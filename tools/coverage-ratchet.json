@@ -28,17 +28,17 @@
     "ledger-compaction-save": {
       "label": "账本压缩、一致性备份、保存与旧库迁移",
       "minLinePct": 68,
-      "minBranchPct": 49,
+      "minBranchPct": 71,
       "minFuncPct": 70,
       "files": {
         "dist/usage/ledger-compact.js": {
           "minLinePct": 88,
-          "minBranchPct": 50,
+          "minBranchPct": 79,
           "minFuncPct": 95
         },
         "dist/usage/ledger-compact-backup.js": {
           "minLinePct": 71,
-          "minBranchPct": 46,
+          "minBranchPct": 78,
           "minFuncPct": 95
         },
         "dist/usage/worker-ops-save.js": {

@@ -7,9 +7,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import {
+  LedgerCompactionError,
   compactLedgerFileWithRollback,
+  compactLedgerInTransaction,
   captureLedgerVerificationSnapshot,
+  diffVerificationSnapshots,
+  isLedgerStorageCompacted,
 } from '../dist/usage/ledger-compact.js';
+import { ensureLedgerSchemaInitialized } from '../dist/usage/worker-validation.js';
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -487,4 +492,213 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   const compactAgain = await ledger.compact();
   assert.equal(compactAgain.compacted, false);
   assert.equal(compactAgain.alreadyCompacted, true);
+});
+
+test('Ledger compaction: diffVerificationSnapshots covers exact fields and 1e-6 float tolerance branches', () => {
+  const base = {
+    activeEventCount: 10,
+    totalEventsRows: 12,
+    totalInputTokens: 1000,
+    totalOutputTokens: 200,
+    totalCachedTokens: 300,
+    totalCacheWriteTokens: 50,
+    totalTokens: 1550,
+    activeLockedCount: 10,
+    activeLockedUsd: 1.25,
+    unmatchedReceiptCount: 2,
+    unmatchedReceiptUsd: 0.5,
+    maxSeq: 20,
+  };
+  assert.deepEqual(diffVerificationSnapshots(base, { ...base }), []);
+
+  const exactFields = [
+    'activeEventCount',
+    'totalInputTokens',
+    'totalOutputTokens',
+    'totalCachedTokens',
+    'totalCacheWriteTokens',
+    'totalTokens',
+    'activeLockedCount',
+    'unmatchedReceiptCount',
+    'maxSeq',
+  ];
+  for (const field of exactFields) {
+    const diffs = diffVerificationSnapshots(base, { ...base, [field]: base[field] + 1 });
+    assert.equal(diffs.length, 1, `exact mismatch on ${field} must report one diff`);
+    assert.match(diffs[0], new RegExp(`^${field}: before=${base[field]} after=${base[field] + 1}$`));
+  }
+
+  for (const floatField of ['activeLockedUsd', 'unmatchedReceiptUsd']) {
+    assert.deepEqual(
+      diffVerificationSnapshots(base, { ...base, [floatField]: base[floatField] + 5e-7 }),
+      [],
+      `${floatField} delta within 1e-6 must not diff`,
+    );
+    const diffs = diffVerificationSnapshots(base, { ...base, [floatField]: base[floatField] + 2e-6 });
+    assert.equal(diffs.length, 1, `${floatField} delta above 1e-6 must report a diff`);
+    assert.match(diffs[0], new RegExp(`^${floatField}: before=`));
+  }
+});
+
+test('Ledger compaction: compactLedgerInTransaction rebuilds WITHOUT ROWID rate_locks storing raw JSON unit_price', (t) => {
+  const dir = makeTempDir('gb-compact-raw-json-lock-');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  // Verify isLedgerStorageCompacted returns false on uninitialized DB (catch branch)
+  const emptyDb = new DatabaseSync(join(dir, 'empty.sqlite'));
+  try {
+    assert.equal(isLedgerStorageCompacted(emptyDb), false);
+  } finally {
+    emptyDb.close();
+  }
+
+  const dbPath = join(dir, 'raw-json-without-rowid.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    ensureLedgerSchemaInitialized(db, dbPath, 0);
+    const rawPriceJson = JSON.stringify(makeLongPrice('gemini-4-neon', 3, 15, 0.15));
+    db.exec(`
+      INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens)
+      VALUES ('ev-raw-1',1780000000,'gemini-4-neon',100,50,0,150);
+      INSERT INTO event_revisions(event_key,timestamp,payload)
+      VALUES ('ev-raw-1',1780000000,'{"input_tokens":100,"output_tokens":50,"cached_tokens":0,"total_tokens":150}');
+    `);
+    db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('ev-raw-1', rawPriceJson, 0.00105);
+    db.exec("DELETE FROM ledger_meta WHERE key = 'storage_compaction_v'");
+
+    const res = compactLedgerInTransaction(db, { force: true, vacuum: false });
+    assert.equal(res.compacted, true);
+    assert.equal(res.stats.rateProfilesCount, 1);
+    const lockRow = db.prepare("SELECT unit_price, usd FROM rate_locks WHERE event_key = 'ev-raw-1'").get();
+    assert.match(String(lockRow?.unit_price), /^@[1-9]\d*$/, 'raw JSON unit_price must be normalized to @id ref');
+    assert.ok(Math.abs(Number(lockRow?.usd) - 0.00105) < 1e-9);
+  } finally {
+    db.close();
+  }
+});
+
+test('Ledger compaction: deterministic LEDGER_COMPACT_VERIFICATION_FAILED and LEDGER_COMPACT_POST_VACUUM_MISMATCH guards', (t) => {
+  const dir = makeTempDir('gb-compact-verify-guards-');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  // 1) LEDGER_COMPACT_VERIFICATION_FAILED inside transaction -> rolls back cleanly
+  const txFailPath = join(dir, 'tx-verify-fail.sqlite');
+  const txDb = new DatabaseSync(txFailPath);
+  try {
+    ensureLedgerSchemaInitialized(txDb, txFailPath, 0);
+    txDb.exec(`
+      INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens)
+      VALUES ('ev-tx',1780000000,'gemini-4-neon',100,50,0,150);
+      INSERT INTO event_revisions(event_key,timestamp,payload)
+      VALUES ('ev-tx',1780000000,'{"input_tokens":100,"output_tokens":50,"cached_tokens":0,"total_tokens":150}');
+      CREATE TRIGGER mutate_tokens_on_compact AFTER INSERT ON ledger_meta
+      WHEN NEW.key = 'storage_compaction_v'
+      BEGIN
+        UPDATE events SET total_tokens = total_tokens + 99 WHERE event_key = 'ev-tx';
+      END;
+    `);
+    assert.throws(
+      () => compactLedgerInTransaction(txDb, { force: true, vacuum: false }),
+      /LEDGER_COMPACT_VERIFICATION_FAILED:.*totalTokens: before=150 after=249/,
+    );
+    const afterRollback = txDb.prepare("SELECT total_tokens FROM events WHERE event_key = 'ev-tx'").get();
+    assert.equal(Number(afterRollback?.total_tokens), 150, 'failed verification must roll back transaction');
+  } finally {
+    txDb.close();
+  }
+
+  // 2) LEDGER_COMPACT_POST_VACUUM_MISMATCH after vacuum -> throws mismatch error
+  const postVacPath = join(dir, 'post-vacuum-mismatch.sqlite');
+  const vacDb = new DatabaseSync(postVacPath);
+  try {
+    ensureLedgerSchemaInitialized(vacDb, postVacPath, 0);
+    vacDb.exec(`
+      INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens)
+      VALUES ('ev-vac',1780000000,'gemini-4-neon',100,50,0,150);
+      INSERT INTO event_revisions(event_key,timestamp,payload)
+      VALUES ('ev-vac',1780000000,'{"input_tokens":100,"output_tokens":50,"cached_tokens":0,"total_tokens":150}');
+    `);
+    let beforeVacuumHookCalled = false;
+    assert.throws(
+      () =>
+        compactLedgerInTransaction(vacDb, {
+          force: true,
+          vacuum: true,
+          hooks: {
+            afterTxCommitBeforeVacuum: () => {
+              beforeVacuumHookCalled = true;
+            },
+            afterVacuumBeforeVerify: () => {
+              vacDb.exec("UPDATE events SET total_tokens = total_tokens + 77 WHERE event_key = 'ev-vac'");
+            },
+          },
+        }),
+      /LEDGER_COMPACT_POST_VACUUM_MISMATCH:.*totalTokens: before=150 after=227/,
+    );
+    assert.equal(beforeVacuumHookCalled, true, 'afterTxCommitBeforeVacuum hook must execute');
+  } finally {
+    vacDb.close();
+  }
+});
+
+test('Ledger compaction: compactLedgerFileWithRollback classifies pre-backup openDb busy vs non-busy prepare errors', (t) => {
+  const dir = makeTempDir('gb-compact-open-errors-');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  const dbPath = join(dir, 'open-err.sqlite');
+
+  // 1) Busy error before backup -> LEDGER_COMPACT_DEFERRED_BUSY
+  assert.throws(
+    () =>
+      compactLedgerFileWithRollback(dbPath, () => {
+        throw new Error('SQLITE_BUSY: database is locked');
+      }),
+    (err) => {
+      assert.ok(err instanceof LedgerCompactionError);
+      assert.equal(err.code, 'LEDGER_COMPACT_DEFERRED_BUSY');
+      assert.equal(err.phase, 'prepare');
+      assert.equal(err.recoveryStatus, 'not_needed');
+      assert.equal(err.safeToContinueWrites, true);
+      assert.equal(err.backupPath, null);
+      return true;
+    },
+  );
+
+  // 2) Non-busy error before backup -> LEDGER_COMPACT_PREPARE_FAILED
+  assert.throws(
+    () =>
+      compactLedgerFileWithRollback(dbPath, () => {
+        throw new Error('EACCES: permission denied');
+      }),
+    (err) => {
+      assert.ok(err instanceof LedgerCompactionError);
+      assert.equal(err.code, 'LEDGER_COMPACT_PREPARE_FAILED');
+      assert.equal(err.phase, 'prepare');
+      assert.equal(err.recoveryStatus, 'not_needed');
+      assert.equal(err.safeToContinueWrites, false);
+      assert.equal(err.backupPath, null);
+      return true;
+    },
+  );
+
+  // 3) Pre-backup LedgerCompactionError passthrough (unsupported user_version)
+  const unsupportedPath = join(dir, 'unsupported-v1.sqlite');
+  const setupDb = new DatabaseSync(unsupportedPath);
+  try {
+    ensureLedgerSchemaInitialized(setupDb, unsupportedPath, 0);
+    setupDb.exec('PRAGMA user_version = 1;');
+  } finally {
+    setupDb.close();
+  }
+  assert.throws(
+    () => compactLedgerFileWithRollback(unsupportedPath, (p) => new DatabaseSync(p), { force: true }),
+    (err) => {
+      assert.ok(err instanceof LedgerCompactionError);
+      assert.equal(err.code, 'LEDGER_COMPACT_UNSUPPORTED_VERSION');
+      assert.equal(err.phase, 'prepare');
+      assert.equal(err.recoveryStatus, 'not_needed');
+      assert.equal(err.safeToContinueWrites, false);
+      return true;
+    },
+  );
 });

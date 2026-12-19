@@ -10,8 +10,16 @@ import {
   LedgerCompactionError,
   compactLedgerFileWithRollback,
   captureLedgerVerificationSnapshot,
+  diffVerificationSnapshots,
   verifyDatabaseIntegrity,
 } from '../dist/usage/ledger-compact.js';
+import {
+  captureLedgerCommitWatermark,
+  coordinateCompactionRecovery,
+  createVerifiedConsistentBackup,
+  diffCommitWatermarks,
+  hasNewerCommits,
+} from '../dist/usage/ledger-compact-backup.js';
 import { ensureLedgerSchemaInitialized } from '../dist/usage/worker-validation.js';
 
 function makeTempDir(prefix) {
@@ -526,5 +534,586 @@ test('01: recovery refuses corrupted backup instead of overwriting live DB', (t)
     assert.equal(Number(afterDb.prepare('SELECT COUNT(*) AS n FROM events').get().n), 1);
   } finally {
     afterDb.close();
+  }
+});
+
+function makeSyntheticSnapshot(overrides = {}) {
+  return {
+    activeEventCount: 10,
+    totalEventsRows: 12,
+    totalInputTokens: 1000,
+    totalOutputTokens: 200,
+    totalCachedTokens: 300,
+    totalCacheWriteTokens: 50,
+    totalTokens: 1550,
+    activeLockedCount: 10,
+    activeLockedUsd: 1.25,
+    unmatchedReceiptCount: 2,
+    unmatchedReceiptUsd: 0.5,
+    maxSeq: 20,
+    ...overrides,
+  };
+}
+
+function makeSyntheticWatermark(overrides = {}) {
+  const { snapshot: snapshotOverrides, ...rest } = overrides;
+  return {
+    instanceId: 'inst-synthetic',
+    userVersion: 3,
+    snapshot: makeSyntheticSnapshot(snapshotOverrides),
+    eventRevisionsCount: 5,
+    maxEventUpdatedSeq: 20,
+    activePinCount: 0,
+    syncReceiptCount: 3,
+    syncReceiptMaxCommittedAt: 1780000100,
+    syncReceiptByEnvCount: 4,
+    syncReceiptByEnvMaxCommittedAt: 1780000200,
+    localSourceReceiptCount: 2,
+    localSourceReceiptMaxCommittedAt: 1780000300,
+    quotaSnapshotCount: 1,
+    ...rest,
+  };
+}
+
+function initSingleEventV3Db(dbPath, eventKey = 'a') {
+  const db = new DatabaseSync(dbPath);
+  try {
+    ensureLedgerSchemaInitialized(db, dbPath, 0);
+    db.exec(`
+      INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens)
+      VALUES ('${eventKey}',100,'demo',10,2,0,12);
+      INSERT INTO event_revisions(event_key,timestamp,payload)
+      VALUES ('${eventKey}',100,'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
+      PRAGMA wal_checkpoint(TRUNCATE);
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+test('02: hasNewerCommits verifies all 19 field comparisons, activeLockedUsd epsilon, and maxEventUpdatedSeq baseline', () => {
+  const baseline = makeSyntheticWatermark();
+  assert.equal(hasNewerCommits(makeSyntheticWatermark(), baseline), false, 'identical watermarks must return false');
+
+  const snapshotFields = [
+    'totalEventsRows',
+    'activeEventCount',
+    'maxSeq',
+    'totalTokens',
+    'totalInputTokens',
+    'totalOutputTokens',
+    'totalCachedTokens',
+    'totalCacheWriteTokens',
+    'activeLockedCount',
+    'unmatchedReceiptCount',
+  ];
+  for (const field of snapshotFields) {
+    const live = makeSyntheticWatermark({ snapshot: { [field]: baseline.snapshot[field] + 1 } });
+    assert.equal(hasNewerCommits(live, baseline), true, `increasing snapshot.${field} must report newer commits`);
+  }
+
+  // maxEventUpdatedSeq compares against Math.max(baseline.maxEventUpdatedSeq, baseline.snapshot.maxSeq)
+  const baselineWithHigherMaxSeq = makeSyntheticWatermark({ maxEventUpdatedSeq: 10, snapshot: { maxSeq: 25 } });
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ maxEventUpdatedSeq: 25, snapshot: { maxSeq: 25 } }),
+      baselineWithHigherMaxSeq,
+    ),
+    false,
+    'maxEventUpdatedSeq equal to Math.max baseline must return false',
+  );
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ maxEventUpdatedSeq: 26, snapshot: { maxSeq: 25 } }),
+      baselineWithHigherMaxSeq,
+    ),
+    true,
+    'maxEventUpdatedSeq above Math.max baseline must return true',
+  );
+  const baselineWithHigherUpdatedSeq = makeSyntheticWatermark({ maxEventUpdatedSeq: 30, snapshot: { maxSeq: 20 } });
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ maxEventUpdatedSeq: 30, snapshot: { maxSeq: 20 } }),
+      baselineWithHigherUpdatedSeq,
+    ),
+    false,
+  );
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ maxEventUpdatedSeq: 31, snapshot: { maxSeq: 20 } }),
+      baselineWithHigherUpdatedSeq,
+    ),
+    true,
+  );
+
+  // activeLockedUsd uses a 1e-6 epsilon guard
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ snapshot: { activeLockedUsd: baseline.snapshot.activeLockedUsd + 5e-7 } }),
+      baseline,
+    ),
+    false,
+    'activeLockedUsd delta within 1e-6 epsilon must return false',
+  );
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ snapshot: { activeLockedUsd: baseline.snapshot.activeLockedUsd + 1e-6 } }),
+      baseline,
+    ),
+    false,
+    'activeLockedUsd delta equal to 1e-6 epsilon must return false',
+  );
+  assert.equal(
+    hasNewerCommits(
+      makeSyntheticWatermark({ snapshot: { activeLockedUsd: baseline.snapshot.activeLockedUsd + 2e-6 } }),
+      baseline,
+    ),
+    true,
+    'activeLockedUsd delta exceeding 1e-6 epsilon must return true',
+  );
+
+  const topLevelFields = [
+    'syncReceiptCount',
+    'syncReceiptMaxCommittedAt',
+    'syncReceiptByEnvCount',
+    'syncReceiptByEnvMaxCommittedAt',
+    'localSourceReceiptCount',
+    'localSourceReceiptMaxCommittedAt',
+    'quotaSnapshotCount',
+  ];
+  for (const field of topLevelFields) {
+    const live = makeSyntheticWatermark({ [field]: baseline[field] + 1 });
+    assert.equal(hasNewerCommits(live, baseline), true, `increasing ${field} must report newer commits`);
+  }
+});
+
+test('02: diffCommitWatermarks reports mismatches for userVersion, instanceId, snapshot, and all 7 receipt/quota fields', () => {
+  const expected = makeSyntheticWatermark();
+  assert.deepEqual(diffCommitWatermarks(expected, makeSyntheticWatermark(), diffVerificationSnapshots), []);
+
+  const versionDiffs = diffCommitWatermarks(
+    expected,
+    makeSyntheticWatermark({ userVersion: 2 }),
+    diffVerificationSnapshots,
+  );
+  assert.equal(versionDiffs.length, 1);
+  assert.match(versionDiffs[0], /^userVersion: expected=3 actual=2$/);
+
+  const instanceDiffs = diffCommitWatermarks(
+    expected,
+    makeSyntheticWatermark({ instanceId: 'inst-other' }),
+    diffVerificationSnapshots,
+  );
+  assert.equal(instanceDiffs.length, 1);
+  assert.match(instanceDiffs[0], /^instanceId: expected=inst-synthetic actual=inst-other$/);
+
+  const snapDiffs = diffCommitWatermarks(
+    expected,
+    makeSyntheticWatermark({ snapshot: { activeEventCount: 9 } }),
+    diffVerificationSnapshots,
+  );
+  assert.equal(snapDiffs.length, 1);
+  assert.match(snapDiffs[0], /^activeEventCount: before=10 after=9$/);
+
+  const numericFields = [
+    'syncReceiptCount',
+    'syncReceiptMaxCommittedAt',
+    'syncReceiptByEnvCount',
+    'syncReceiptByEnvMaxCommittedAt',
+    'localSourceReceiptCount',
+    'localSourceReceiptMaxCommittedAt',
+    'quotaSnapshotCount',
+  ];
+  for (const field of numericFields) {
+    const actual = makeSyntheticWatermark({ [field]: expected[field] + 5 });
+    const diffs = diffCommitWatermarks(expected, actual, diffVerificationSnapshots);
+    assert.equal(diffs.length, 1, `mismatch on ${field} must produce exactly one diff`);
+    assert.match(diffs[0], new RegExp(`^${field}: expected=${expected[field]} actual=${expected[field] + 5}$`));
+  }
+});
+
+test('02: createVerifiedConsistentBackup guards unsupported user_version, concurrent writes, and watermark drift', (t) => {
+  const dir = makeTempDir('gb-b1-backup-guards-');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  // Verify captureLedgerCommitWatermark fallback defaults on minimal DB missing optional tables
+  const minimalDb = new DatabaseSync(join(dir, 'minimal.sqlite'));
+  try {
+    const wm = captureLedgerCommitWatermark(minimalDb, () => makeSyntheticSnapshot());
+    assert.equal(wm.instanceId, null);
+    assert.equal(wm.eventRevisionsCount, 0);
+    assert.equal(wm.maxEventUpdatedSeq, 0);
+    assert.equal(wm.quotaSnapshotCount, 0);
+  } finally {
+    minimalDb.close();
+  }
+
+  // 1) Unsupported user_version -> LEDGER_COMPACT_UNSUPPORTED_VERSION
+  const unsupportedPath = join(dir, 'unsupported.sqlite');
+  const unsupportedDb = new DatabaseSync(unsupportedPath);
+  try {
+    ensureLedgerSchemaInitialized(unsupportedDb, unsupportedPath, 0);
+    unsupportedDb.exec('PRAGMA user_version = 1;');
+    assert.throws(
+      () =>
+        createVerifiedConsistentBackup({
+          db: unsupportedDb,
+          backupPath: join(dir, 'unsupported.bak.sqlite'),
+          captureSnapshot: captureLedgerVerificationSnapshot,
+          diffSnapshots: diffVerificationSnapshots,
+        }),
+      (err) => {
+        assert.ok(err instanceof LedgerCompactionError);
+        assert.equal(err.code, 'LEDGER_COMPACT_UNSUPPORTED_VERSION');
+        assert.equal(err.phase, 'prepare');
+        assert.equal(err.recoveryStatus, 'not_needed');
+        assert.equal(err.safeToContinueWrites, false);
+        assert.equal(err.backupPath, null);
+        return true;
+      },
+    );
+  } finally {
+    unsupportedDb.close();
+  }
+
+  // verifyDatabaseIntegrity error path on closed DB handle
+  const integrityClosed = verifyDatabaseIntegrity(unsupportedDb);
+  assert.equal(integrityClosed.ok, false);
+  assert.ok(integrityClosed.detail.length > 0);
+
+  // 2) Concurrent write during backup -> LEDGER_COMPACT_DEFERRED_CONCURRENT_WRITE
+  const concurrentPath = join(dir, 'concurrent.sqlite');
+  initSingleEventV3Db(concurrentPath, 'a');
+  const concurrentDb = new DatabaseSync(concurrentPath);
+  try {
+    let calls = 0;
+    const backupPath = join(dir, 'concurrent.bak.sqlite');
+    assert.throws(
+      () =>
+        createVerifiedConsistentBackup({
+          db: concurrentDb,
+          backupPath,
+          captureSnapshot: (conn) => {
+            calls++;
+            const snap = captureLedgerVerificationSnapshot(conn);
+            if (calls === 3) {
+              return { ...snap, totalEventsRows: snap.totalEventsRows + 1 };
+            }
+            return snap;
+          },
+          diffSnapshots: diffVerificationSnapshots,
+        }),
+      (err) => {
+        assert.ok(err instanceof LedgerCompactionError);
+        assert.equal(err.code, 'LEDGER_COMPACT_DEFERRED_CONCURRENT_WRITE');
+        assert.equal(err.phase, 'backup');
+        assert.equal(err.recoveryStatus, 'not_needed');
+        assert.equal(err.safeToContinueWrites, true);
+        assert.equal(err.backupPath, null);
+        return true;
+      },
+    );
+    assert.equal(existsSync(backupPath), false, 'deferred backup must not leave final backup file');
+  } finally {
+    concurrentDb.close();
+  }
+
+  // 3) Watermark drift between postBackupLive and backupWatermark -> LEDGER_COMPACT_BACKUP_FAILED
+  const driftPath = join(dir, 'drift.sqlite');
+  initSingleEventV3Db(driftPath, 'a');
+  const driftDb = new DatabaseSync(driftPath);
+  try {
+    let calls = 0;
+    const backupPath = join(dir, 'drift.bak.sqlite');
+    assert.throws(
+      () =>
+        createVerifiedConsistentBackup({
+          db: driftDb,
+          backupPath,
+          captureSnapshot: (conn) => {
+            calls++;
+            const snap = captureLedgerVerificationSnapshot(conn);
+            if (calls === 3) {
+              return { ...snap, activeEventCount: snap.activeEventCount - 1 };
+            }
+            return snap;
+          },
+          diffSnapshots: diffVerificationSnapshots,
+        }),
+      (err) => {
+        assert.ok(err instanceof LedgerCompactionError);
+        assert.equal(err.code, 'LEDGER_COMPACT_BACKUP_FAILED');
+        assert.equal(err.phase, 'backup');
+        assert.equal(err.recoveryStatus, 'not_needed');
+        assert.equal(err.safeToContinueWrites, true);
+        assert.match(err.message, /backup watermark mismatch with live db/);
+        return true;
+      },
+    );
+  } finally {
+    driftDb.close();
+  }
+
+  // 4) Backup watermark lags behind pre-backup source -> LEDGER_COMPACT_BACKUP_FAILED
+  const lagPath = join(dir, 'lag.sqlite');
+  initSingleEventV3Db(lagPath, 'a');
+  const lagDb = new DatabaseSync(lagPath);
+  try {
+    let calls = 0;
+    assert.throws(
+      () =>
+        createVerifiedConsistentBackup({
+          db: lagDb,
+          backupPath: join(dir, 'lag.bak.sqlite'),
+          captureSnapshot: (conn) => {
+            calls++;
+            const snap = captureLedgerVerificationSnapshot(conn);
+            if (calls === 1) {
+              return { ...snap, totalEventsRows: snap.totalEventsRows + 1 };
+            }
+            return snap;
+          },
+          diffSnapshots: diffVerificationSnapshots,
+        }),
+      (err) => {
+        assert.ok(err instanceof LedgerCompactionError);
+        assert.equal(err.code, 'LEDGER_COMPACT_BACKUP_FAILED');
+        assert.match(err.message, /backup watermark lags behind pre-backup source database/);
+        return true;
+      },
+    );
+  } finally {
+    lagDb.close();
+  }
+
+  // 5) Backup instanceId mismatch -> LEDGER_COMPACT_BACKUP_FAILED
+  const metaMismatchPath = join(dir, 'meta-mismatch.sqlite');
+  initSingleEventV3Db(metaMismatchPath, 'a');
+  const metaMismatchDb = new DatabaseSync(metaMismatchPath);
+  try {
+    let mutated = false;
+    assert.throws(
+      () =>
+        createVerifiedConsistentBackup({
+          db: metaMismatchDb,
+          backupPath: join(dir, 'meta-mismatch.bak.sqlite'),
+          captureSnapshot: (conn) => {
+            const snap = captureLedgerVerificationSnapshot(conn);
+            if (!mutated) {
+              mutated = true;
+              conn.exec("UPDATE ledger_meta SET value = 'mutated-inst' WHERE key = 'ledger_instance_id'");
+            }
+            return snap;
+          },
+          diffSnapshots: diffVerificationSnapshots,
+        }),
+      (err) => {
+        assert.ok(err instanceof LedgerCompactionError);
+        assert.equal(err.code, 'LEDGER_COMPACT_BACKUP_FAILED');
+        assert.match(err.message, /backup instanceId mismatch/);
+        return true;
+      },
+    );
+  } finally {
+    metaMismatchDb.close();
+  }
+});
+
+test('02: coordinateCompactionRecovery covers missing backup, pre-restore drift, quiesce busy/non-busy, beforeSwitch race, and post-restore mismatch', (t) => {
+  const dir = makeTempDir('gb-b1-recovery-direct-');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  const createPair = (name) => {
+    const dbPath = join(dir, `${name}.sqlite`);
+    const backupPath = join(dir, `${name}.bak.sqlite`);
+    initSingleEventV3Db(dbPath, 'a');
+    const db = new DatabaseSync(dbPath);
+    let watermark;
+    try {
+      const res = createVerifiedConsistentBackup({
+        db,
+        backupPath,
+        captureSnapshot: captureLedgerVerificationSnapshot,
+        diffSnapshots: diffVerificationSnapshots,
+      });
+      watermark = res.watermark;
+    } finally {
+      db.close();
+    }
+    return { dbPath, backupPath, watermark };
+  };
+
+  // 1) Missing backup file -> failed, backupRetained: false
+  {
+    const { dbPath, watermark } = createPair('missing-bk');
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath: join(dir, 'does-not-exist.sqlite'),
+      backupWatermark: watermark,
+      compactionCommitted: true,
+      keepBackup: false,
+      captureSnapshot: captureLedgerVerificationSnapshot,
+      diffSnapshots: diffVerificationSnapshots,
+    });
+    assert.equal(result.recoveryStatus, 'failed');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, false);
+    assert.match(result.detail, /database file does not exist/);
+  }
+
+  // 2) Pre-restore backup watermark drift -> failed, backupRetained: true
+  {
+    const { dbPath, backupPath, watermark } = createPair('pre-drift');
+    const driftedWatermark = { ...watermark, syncReceiptCount: watermark.syncReceiptCount + 9 };
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath,
+      backupWatermark: driftedWatermark,
+      compactionCommitted: true,
+      keepBackup: false,
+      captureSnapshot: captureLedgerVerificationSnapshot,
+      diffSnapshots: diffVerificationSnapshots,
+    });
+    assert.equal(result.recoveryStatus, 'failed');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Backup watermark drift detected before restore/);
+  }
+
+  // 3) Busy writer lock in checkCanQuiesceLiveDbForReplace -> deferred_busy
+  {
+    const { dbPath, backupPath, watermark } = createPair('quiesce-busy');
+    const locker = new DatabaseSync(dbPath);
+    let result;
+    try {
+      locker.exec('BEGIN IMMEDIATE');
+      result = coordinateCompactionRecovery({
+        dbPath,
+        backupPath,
+        backupWatermark: watermark,
+        compactionCommitted: true,
+        keepBackup: false,
+        captureSnapshot: captureLedgerVerificationSnapshot,
+        diffSnapshots: diffVerificationSnapshots,
+      });
+    } finally {
+      try {
+        locker.exec('ROLLBACK');
+      } catch {}
+      locker.close();
+    }
+    assert.equal(result.recoveryStatus, 'deferred_busy');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Cannot safely switch live DB for restore/);
+  }
+
+  // 4) Non-busy quiesce error in checkCanQuiesceLiveDbForReplace -> failed
+  {
+    const { dbPath, backupPath, watermark } = createPair('quiesce-nonbusy');
+    let inspectCalls = 0;
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath,
+      backupWatermark: watermark,
+      compactionCommitted: true,
+      keepBackup: false,
+      captureSnapshot: (conn) => {
+        inspectCalls++;
+        const snap = captureLedgerVerificationSnapshot(conn);
+        // After liveInspection (call 1) has closed, corrupt dbPath during backupInspection (call 2)
+        // so checkCanQuiesceLiveDbForReplace fails with a non-busy SQLite error ("file is not a database").
+        if (inspectCalls === 2) {
+          writeFileSync(dbPath, 'NOT_A_VALID_SQLITE_FILE');
+        }
+        return snap;
+      },
+      diffSnapshots: diffVerificationSnapshots,
+    });
+    assert.equal(result.recoveryStatus, 'failed');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Cannot safely switch live DB for restore/);
+  }
+
+  // 5) beforeSwitch concurrent commit -> preserved_live_newer_data
+  {
+    const { dbPath, backupPath, watermark } = createPair('before-switch-race');
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath,
+      backupWatermark: watermark,
+      compactionCommitted: true,
+      keepBackup: false,
+      captureSnapshot: captureLedgerVerificationSnapshot,
+      diffSnapshots: diffVerificationSnapshots,
+      beforeSwitch: () => {
+        const writer = new DatabaseSync(dbPath);
+        try {
+          writer.exec(
+            "INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('concurrent-row',200,'demo',20,5,0,25);",
+          );
+        } finally {
+          writer.close();
+        }
+      },
+    });
+    assert.equal(result.recoveryStatus, 'preserved_live_newer_data');
+    assert.equal(result.safeToContinueWrites, true);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Concurrent commit detected immediately before restore switch/);
+    assert.deepEqual(readEventKeys(dbPath), ['a', 'concurrent-row']);
+  }
+
+  // 6) Post-restore watermark mismatch -> failed
+  {
+    const { dbPath, backupPath, watermark } = createPair('post-restore-mismatch');
+    let inspectCalls = 0;
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath,
+      backupWatermark: watermark,
+      compactionCommitted: true,
+      keepBackup: true,
+      captureSnapshot: (conn) => {
+        inspectCalls++;
+        const snap = captureLedgerVerificationSnapshot(conn);
+        // Call 1: liveInspection, Call 2: backupInspection, Call 3: preSwitchLive, Call 4: restoredInspection
+        if (inspectCalls === 4) {
+          return { ...snap, activeEventCount: snap.activeEventCount - 1 };
+        }
+        return snap;
+      },
+      diffSnapshots: diffVerificationSnapshots,
+    });
+    assert.equal(result.recoveryStatus, 'failed');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Post-restore watermark mismatch/);
+  }
+
+  // 7) Post-restore integrity verification failed -> failed
+  {
+    const { dbPath, backupPath, watermark } = createPair('post-restore-integrity-fail');
+    let inspectCalls = 0;
+    const result = coordinateCompactionRecovery({
+      dbPath,
+      backupPath,
+      backupWatermark: watermark,
+      compactionCommitted: true,
+      keepBackup: true,
+      captureSnapshot: (conn) => {
+        inspectCalls++;
+        if (inspectCalls === 4) {
+          throw new Error('simulated post-restore inspection failure');
+        }
+        return captureLedgerVerificationSnapshot(conn);
+      },
+      diffSnapshots: diffVerificationSnapshots,
+    });
+    assert.equal(result.recoveryStatus, 'failed');
+    assert.equal(result.safeToContinueWrites, false);
+    assert.equal(result.backupRetained, true);
+    assert.match(result.detail, /Post-restore integrity verification failed/);
   }
 });
