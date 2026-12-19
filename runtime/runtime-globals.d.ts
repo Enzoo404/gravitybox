@@ -9,6 +9,11 @@ declare module '../dist/metric-format.js' {
   export function formatTurnDurationCompact(seconds: number, locale?: string): string;
 }
 
+declare module '../dist/regex-safety.js' {
+  export function isRepeatableBraceQuantifier(tail: string): boolean;
+  export function hasNestedQuantifiedGroup(pattern: string): boolean;
+}
+
 declare global {
   // CDP Isolated World 注入上下文与跨模块桥接句柄
   var __GRAVITYBOX_BOOT__: any;

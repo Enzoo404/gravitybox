@@ -540,6 +540,7 @@ export function buildGateRegistry() {
           'src/dictionary.ts',
           'src/main.ts',
           'src/metric-format.ts',
+          'src/regex-safety.ts',
           'tools/copy-runtime.mjs',
           'tools/setup-test-browser.mjs',
           'tools/lib/chrome.mjs',

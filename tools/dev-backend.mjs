@@ -22,25 +22,29 @@ function runOnce(args) {
 function watchRuntimeSources() {
   const watchers = [];
   let timer = null;
-  const metricFormatDist = join(root, 'dist', 'metric-format.js');
-  const readMetricSig = () => {
-    try {
-      const st = statSync(metricFormatDist);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
-  };
-  let lastMetricSig = readMetricSig();
+  const sharedRuntimeDistFiles = ['metric-format.js', 'regex-safety.js'];
+  const sharedRuntimeSrcFiles = new Set(['metric-format.ts', 'regex-safety.ts']);
+  const readSharedDistSig = () =>
+    sharedRuntimeDistFiles
+      .map((name) => {
+        try {
+          const st = statSync(join(root, 'dist', name));
+          return `${name}:${st.mtimeMs}:${st.size}`;
+        } catch {
+          return `${name}:missing`;
+        }
+      })
+      .join('|');
+  let lastSharedDistSig = readSharedDistSig();
 
   const trigger = (delayMs = 200) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(async () => {
       timer = null;
       try {
-        lastMetricSig = readMetricSig();
+        lastSharedDistSig = readSharedDistSig();
         await copyRuntime();
-        process.stdout.write('[dev:backend] runtime/i18n/metric-format 已同步重建 dist/engine.js\n');
+        process.stdout.write('[dev:backend] runtime/i18n/metric-format/regex-safety 已同步重建 dist/engine.js\n');
       } catch (error) {
         process.stderr.write(`[dev:backend] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`);
       }
@@ -53,13 +57,13 @@ function watchRuntimeSources() {
       // ignore unavailable watcher
     }
   }
-  // 监听 src/metric-format.ts 编译产物 dist/metric-format.js，修改格式化逻辑时同步刷新内联的 dist/engine.js（避免因写入 dist/engine.js 触发死循环）
+  // 监听 src/metric-format.ts 与 src/regex-safety.ts 编译产物，修改共享逻辑时同步刷新内联的 dist/engine.js（避免因写入 dist/engine.js 触发死循环）
   try {
     watchers.push(watch(join(root, 'dist'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.js') return;
-      const nextSig = readMetricSig();
-      if (nextSig && nextSig !== lastMetricSig) {
-        lastMetricSig = nextSig;
+      if (filename && !sharedRuntimeDistFiles.includes(filename)) return;
+      const nextSig = readSharedDistSig();
+      if (nextSig !== lastSharedDistSig) {
+        lastSharedDistSig = nextSig;
         trigger(150);
       }
     }));
@@ -68,7 +72,7 @@ function watchRuntimeSources() {
   }
   try {
     watchers.push(watch(join(root, 'src'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.ts') return;
+      if (filename && !sharedRuntimeSrcFiles.has(filename)) return;
       trigger(400);
     }));
   } catch {
@@ -103,7 +107,7 @@ async function main() {
     },
   );
 
-  process.stdout.write('[dev:backend] 热重载已启动：修改 src/*.ts 自动编译并重启 dist/main.js；修改 runtime/、assets/i18n/ 或 src/metric-format.ts 自动刷新 dist/engine.js\n');
+  process.stdout.write('[dev:backend] 热重载已启动：修改 src/*.ts 自动编译并重启 dist/main.js；修改 runtime/、assets/i18n/、src/metric-format.ts 或 src/regex-safety.ts 自动刷新 dist/engine.js\n');
 
   let shuttingDown = false;
   const shutdown = (exitCode = 0) => {

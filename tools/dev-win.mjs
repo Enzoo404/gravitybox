@@ -71,23 +71,27 @@ async function main() {
 
   let runtimeTimer = null;
   const runtimeWatchers = [];
-  const metricFormatDist = join(root, 'dist', 'metric-format.js');
-  const readMetricSig = () => {
-    try {
-      const st = statSync(metricFormatDist);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
-  };
-  let lastMetricSig = readMetricSig();
+  const sharedRuntimeDistFiles = ['metric-format.js', 'regex-safety.js'];
+  const sharedRuntimeSrcFiles = new Set(['metric-format.ts', 'regex-safety.ts']);
+  const readSharedDistSig = () =>
+    sharedRuntimeDistFiles
+      .map((name) => {
+        try {
+          const st = statSync(join(root, 'dist', name));
+          return `${name}:${st.mtimeMs}:${st.size}`;
+        } catch {
+          return `${name}:missing`;
+        }
+      })
+      .join('|');
+  let lastSharedDistSig = readSharedDistSig();
 
   const triggerRuntime = (delayMs = 200) => {
     if (runtimeTimer) clearTimeout(runtimeTimer);
     runtimeTimer = setTimeout(async () => {
       runtimeTimer = null;
       try {
-        lastMetricSig = readMetricSig();
+        lastSharedDistSig = readSharedDistSig();
         await copyRuntime();
         process.stdout.write('[dev:win] 已同步重建 dist/engine.js\n');
       } catch (error) {
@@ -100,17 +104,17 @@ async function main() {
   }
   try {
     runtimeWatchers.push(watch(join(root, 'dist'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.js') return;
-      const nextSig = readMetricSig();
-      if (nextSig && nextSig !== lastMetricSig) {
-        lastMetricSig = nextSig;
+      if (filename && !sharedRuntimeDistFiles.includes(filename)) return;
+      const nextSig = readSharedDistSig();
+      if (nextSig !== lastSharedDistSig) {
+        lastSharedDistSig = nextSig;
         triggerRuntime(150);
       }
     }));
   } catch {}
   try {
     runtimeWatchers.push(watch(join(root, 'src'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.ts') return;
+      if (filename && !sharedRuntimeSrcFiles.has(filename)) return;
       triggerRuntime(400);
     }));
   } catch {}

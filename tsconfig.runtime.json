@@ -11,5 +11,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
   "include": ["runtime/**/*.js", "runtime/**/*.d.ts"],
-  "exclude": ["runtime/hud-metric-format.js"]
+  "exclude": ["runtime/hud-metric-format.js", "runtime/engine-regex-safety.js"]
 }
