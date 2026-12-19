@@ -11,6 +11,30 @@
   "checkRuntimeJs": true,
   "checkCrossLayer": true,
   "checkI18nParity": true,
+  "checkI18nUnusedKeys": true,
+  "i18nDynamicPrefixes": [
+    "usage.custom.common.",
+    "annual_report.model_era.",
+    "annual_report.month.",
+    "coverage.status.",
+    "deep_scan.step.",
+    "insights.archetype.",
+    "insights.model_mix.affinity.",
+    "insights.model_mix.role.",
+    "insights.quota_value.metric.",
+    "insights.quota_value.window.",
+    "maintenance.catalog.",
+    "switch.daemon_kind."
+  ],
+  "i18nPlatformSuffixes": [
+    ".win"
+  ],
+  "i18nAllowedKeys": [
+    "account_cloud.warn.argon_disabled",
+    "update.sheet.star_cta",
+    "usage.quota_est.badge.rough",
+    "usage.quota_est.rough_cue"
+  ],
   "fileLineLimits": {},
   "explicitAnyLimits": {}
 }
