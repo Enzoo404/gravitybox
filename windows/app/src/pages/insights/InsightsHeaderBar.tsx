@@ -1,17 +1,7 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import {
-  Check,
-  ChevronDown,
-  CircleUserRound,
-  Layers,
-  RotateCw,
-  Sparkles,
-} from 'lucide-react';
-import {
-  normalizeSshEnvironment,
-  sshStateI18nKey,
-  type NormalizedSshEnv,
-} from '../../lib/ssh';
+import { RotateCw, Sparkles } from 'lucide-react';
+import { ScopeDropdownMenu } from '../../components/ScopeDropdownMenu';
+import { sshStateI18nKey, type NormalizedSshEnv } from '../../lib/ssh';
 import type { InsightsRangeId } from '../../lib/types';
 import { RANGE_OPTIONS } from './InsightsMicroVisuals';
 
@@ -92,182 +82,35 @@ export function InsightsHeaderBar({
 
           <div className="gb-usage-header-filters">
             {showScopePill && (
-              <div ref={scopeMenuRef} style={{ position: 'relative' }}>
-                <button
-                  type="button"
-                  data-testid="insights-scope-trigger"
-                  className={`gb-usage-pill-trigger${scopeSummary.active ? ' is-active' : ''}`}
-                  aria-label={t('insights.ui.filter_scope_a11y')}
-                  aria-haspopup="menu"
-                  aria-expanded={scopeMenuOpen}
-                  onClick={() => setScopeMenuOpen((prev) => !prev)}
-                >
-                  {hasSsh ? (
-                    <Layers size={12.5} className="gb-usage-pill-icon" />
-                  ) : (
-                    <CircleUserRound size={12.5} className="gb-usage-pill-icon" />
-                  )}
-                  <span style={{ maxWidth: 118, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {scopeSummary.label}
-                  </span>
-                  <ChevronDown size={11.5} className="gb-usage-pill-chevron" />
-                </button>
-
-                {scopeMenuOpen && (() => {
-                  const onlineHosts = normalizedSshHosts.filter(
-                    (h) => h.state === 'online' || h.state === 'auth_expired',
-                  );
-                  const offlineHosts = normalizedSshHosts.filter(
-                    (h) => h.state !== 'online' && h.state !== 'auth_expired',
-                  );
-                  const renderHostButton = (host: ReturnType<typeof normalizeSshEnvironment>) => {
-                    const isSelected = environmentId === host.id;
-                    const label =
-                      host.state === 'auth_expired'
-                        ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
-                        : host.state !== 'online'
-                        ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
-                        : host.hostLabel;
-                    const shareText = envShareTextById.get(host.id);
-                    return (
-                      <button
-                        key={host.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isSelected}
-                        className={`gb-usage-scope-item${isSelected ? ' is-selected' : ''}`}
-                        onClick={() => {
-                          setEnvironmentId(host.id);
-                          setScopeMenuOpen(false);
-                        }}
-                      >
-                        <span className="gb-usage-scope-item-main">
-                          <span className="gb-usage-scope-item-check">
-                            {isSelected && <Check size={12} />}
-                          </span>
-                          <span className="gb-usage-scope-item-label">{label}</span>
-                        </span>
-                        {shareText && (
-                          <span className="gb-usage-scope-item-meta tabular">{shareText}</span>
-                        )}
-                      </button>
-                    );
-                  };
-                  return (
-                  <div role="menu" className="gb-dropdown gb-usage-scope-menu" data-testid="insights-scope-menu">
-                    {hasSsh && (
-                      <>
-                        {showAccountSection && (
-                          <div className="gb-usage-scope-section">{t('usage.scope.section.environment')}</div>
-                        )}
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={environmentId === 'all'}
-                          className={`gb-usage-scope-item${environmentId === 'all' ? ' is-selected' : ''}`}
-                          onClick={() => {
-                            setEnvironmentId('all');
-                            setScopeMenuOpen(false);
-                          }}
-                        >
-                          <span className="gb-usage-scope-item-main">
-                            <span className="gb-usage-scope-item-check">
-                              {environmentId === 'all' && <Check size={12} />}
-                            </span>
-                            <span className="gb-usage-scope-item-label">{t('ssh.scope.all')}</span>
-                          </span>
-                          {(envShareTextById.has('local') || normalizedSshHosts.length > 0) && (
-                            <span className="gb-usage-scope-item-meta tabular">100%</span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={environmentId === 'local'}
-                          className={`gb-usage-scope-item${environmentId === 'local' ? ' is-selected' : ''}`}
-                          onClick={() => {
-                            setEnvironmentId('local');
-                            setScopeMenuOpen(false);
-                          }}
-                        >
-                          <span className="gb-usage-scope-item-main">
-                            <span className="gb-usage-scope-item-check">
-                              {environmentId === 'local' && <Check size={12} />}
-                            </span>
-                            <span className="gb-usage-scope-item-label">{t('ssh.scope.local')}</span>
-                          </span>
-                          {envShareTextById.get('local') && (
-                            <span className="gb-usage-scope-item-meta tabular">
-                              {envShareTextById.get('local')}
-                            </span>
-                          )}
-                        </button>
-                        {onlineHosts.length > 0 && (
-                          <>
-                            <div className="gb-usage-scope-divider" />
-                            <div className="gb-usage-scope-section">{t('ssh.picker.group.online')}</div>
-                            {onlineHosts.map(renderHostButton)}
-                          </>
-                        )}
-                        {offlineHosts.length > 0 && (
-                          <>
-                            <div className="gb-usage-scope-divider" />
-                            <div className="gb-usage-scope-section">{t('ssh.picker.group.offline')}</div>
-                            {offlineHosts.map(renderHostButton)}
-                          </>
-                        )}
-                        {showAccountSection && <div className="gb-usage-scope-divider" />}
-                      </>
-                    )}
-
-                    {showAccountSection && (
-                      <>
-                        {hasSsh && (
-                          <div className="gb-usage-scope-section">{t('usage.scope.section.account')}</div>
-                        )}
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={accountId === 'all'}
-                          className={`gb-usage-scope-item${accountId === 'all' ? ' is-selected' : ''}`}
-                          onClick={() => {
-                            setAccountId('all');
-                            setScopeMenuOpen(false);
-                          }}
-                        >
-                          <span className="gb-usage-scope-item-main">
-                            <span className="gb-usage-scope-item-check">
-                              {accountId === 'all' && <Check size={12} />}
-                            </span>
-                            <span className="gb-usage-scope-item-label">{t('usage.account.all')}</span>
-                          </span>
-                        </button>
-                        {mergedAccountOptions.map((acc) => (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={accountId === acc.id}
-                            className={`gb-usage-scope-item${accountId === acc.id ? ' is-selected' : ''}`}
-                            onClick={() => {
-                              setAccountId(acc.id);
-                              setScopeMenuOpen(false);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                {accountId === acc.id && <Check size={12} />}
-                              </span>
-                              <span className="gb-usage-scope-item-label">{acc.label}</span>
-                            </span>
-                          </button>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                  );
-                })()}
-              </div>
+              <ScopeDropdownMenu
+                menuRef={scopeMenuRef}
+                triggerLabel={scopeSummary.label}
+                triggerActive={scopeSummary.active}
+                triggerLabelMaxWidth={118}
+                ariaLabel={t('insights.ui.filter_scope_a11y')}
+                open={scopeMenuOpen}
+                setOpen={setScopeMenuOpen}
+                hasSsh={hasSsh}
+                showAccountSection={showAccountSection}
+                normalizedSshHosts={normalizedSshHosts}
+                environmentId={environmentId}
+                onSelectEnvironment={setEnvironmentId}
+                envShareTextById={envShareTextById}
+                accountId={accountId}
+                onSelectAccount={setAccountId}
+                accountOptions={mergedAccountOptions}
+                groupSshHosts
+                formatHostLabel={(host) =>
+                  host.state === 'online'
+                    ? host.hostLabel
+                    : `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
+                }
+                testIds={{
+                  trigger: 'insights-scope-trigger',
+                  menu: 'insights-scope-menu',
+                }}
+                t={t}
+              />
             )}
 
             <div

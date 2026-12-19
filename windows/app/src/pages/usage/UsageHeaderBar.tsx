@@ -2,14 +2,12 @@ import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'reac
 import {
   AlertTriangle,
   Calendar,
-  Check,
   ChevronDown,
-  CircleUserRound,
   Download,
-  Layers,
   RotateCw,
   Timer,
 } from 'lucide-react';
+import { ScopeDropdownMenu } from '../../components/ScopeDropdownMenu';
 import { UsageCustomRangePopover } from '../../components/UsageCustomRangePopover';
 import type { CustomDatePreset } from '../../lib/date';
 import type { ResolvedLocale } from '../../lib/i18n';
@@ -170,210 +168,64 @@ export function UsageHeaderBar({
 
           <div className="gb-usage-header-filters">
             {showScopePill && (
-              <div ref={scopeMenuRef} style={{ position: 'relative' }}>
-                <button
-                  ref={scopeTriggerRef}
-                  type="button"
-                  className={`gb-usage-pill-trigger${scopeTriggerState.active ? ' is-active' : ''}`}
-                  data-testid="win-usage-scope-trigger"
-                  aria-label={t('usage.scope.a11y')}
-                  aria-haspopup="menu"
-                  aria-expanded={scopeMenuOpen}
-                  onClick={() => setScopeMenuOpen((prev) => !prev)}
-                >
-                  {hasSshEnvs ? (
-                    <Layers size={12.5} className="gb-usage-pill-icon" />
-                  ) : (
-                    <CircleUserRound size={12.5} className="gb-usage-pill-icon" />
-                  )}
-                  <span>{scopeTriggerState.label}</span>
-                  <ChevronDown size={11.5} className="gb-usage-pill-chevron" />
-                </button>
-                {scopeMenuOpen && (() => {
-                  const onlineHosts = normalizedSshHosts.filter(
-                    (h) => h.state === 'online' || h.state === 'auth_expired',
-                  );
-                  const offlineHosts = normalizedSshHosts.filter(
-                    (h) => h.state !== 'online' && h.state !== 'auth_expired',
-                  );
-                  return (
-                    <div
-                      role="menu"
-                      className="gb-dropdown gb-usage-scope-menu"
-                      data-testid="win-usage-scope-menu"
-                    >
-                      {hasSshEnvs && (
-                        <>
-                          {showAccountSection && (
-                            <div className="gb-usage-scope-section">
-                              {t('usage.scope.section.environment')}
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={environmentId === 'all'}
-                            data-testid="win-usage-scope-env-all"
-                            className={`gb-usage-scope-item${environmentId === 'all' ? ' is-selected' : ''}`}
-                            onClick={() => {
-                              environmentBeforeCycleRef.current = null;
-                              setEnvironmentId('all');
-                              setScopeMenuOpen(false);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                {environmentId === 'all' && <Check size={12} />}
-                              </span>
-                              <span className="gb-usage-scope-item-label">
-                                {t('ssh.scope.all', undefined, '全部')}
-                              </span>
-                            </span>
-                            {(envShareTextById.has('local') || normalizedSshHosts.length > 0) && (
-                              <span className="gb-usage-scope-item-meta tabular">100%</span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={environmentId === 'local'}
-                            data-testid="win-usage-scope-env-local"
-                            className={`gb-usage-scope-item${environmentId === 'local' ? ' is-selected' : ''}`}
-                            onClick={() => {
-                              environmentBeforeCycleRef.current = null;
-                              setEnvironmentId('local');
-                              setScopeMenuOpen(false);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                {environmentId === 'local' && <Check size={12} />}
-                              </span>
-                              <span className="gb-usage-scope-item-label">
-                                {t('ssh.scope.local', undefined, '本机')}
-                              </span>
-                            </span>
-                            {envShareTextById.get('local') && (
-                              <span className="gb-usage-scope-item-meta tabular">
-                                {envShareTextById.get('local')}
-                              </span>
-                            )}
-                          </button>
-                          {[...onlineHosts, ...offlineHosts].map((host) => {
-                            const isSelected = environmentId === host.id;
-                            const label =
-                              host.state === 'auth_expired'
-                                ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
-                                : host.state !== 'online'
-                                ? t('usage.env.offline_suffix', { label: host.hostLabel })
-                                : host.hostLabel;
-                            const shareText = envShareTextById.get(host.id);
-                            return (
-                              <button
-                                key={host.id}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={isSelected}
-                                data-testid={`win-usage-scope-env-${host.id}`}
-                                className={`gb-usage-scope-item${isSelected ? ' is-selected' : ''}`}
-                                onClick={() => {
-                                  environmentBeforeCycleRef.current = null;
-                                  setEnvironmentId(host.id);
-                                  setScopeMenuOpen(false);
-                                }}
-                              >
-                                <span className="gb-usage-scope-item-main">
-                                  <span className="gb-usage-scope-item-check">
-                                    {isSelected && <Check size={12} />}
-                                  </span>
-                                  <span className="gb-usage-scope-item-label">{label}</span>
-                                </span>
-                                {shareText && (
-                                  <span className="gb-usage-scope-item-meta tabular">{shareText}</span>
-                                )}
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="gb-usage-scope-item"
-                            disabled={!reachable || remoteSyncing}
-                            style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}
-                            onClick={() => {
-                              setScopeMenuOpen(false);
-                              void refreshRemoteEnvironments(environmentId);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                <RotateCw size={11} className={remoteSyncing ? 'gb-spin' : undefined} />
-                              </span>
-                              <span className="gb-usage-scope-item-label">
-                                {t('ssh.sync.short_btn')}
-                              </span>
-                            </span>
-                          </button>
-                        </>
-                      )}
-                      {hasSshEnvs && showAccountSection && <div className="gb-usage-scope-divider" />}
-                      {showAccountSection && (
-                        <>
-                          {hasSshEnvs && (
-                            <div className="gb-usage-scope-section">
-                              {t('usage.scope.section.account')}
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={accountId === 'all'}
-                            data-testid="win-usage-scope-acc-all"
-                            className={`gb-usage-scope-item${accountId === 'all' ? ' is-selected' : ''}`}
-                            onClick={() => {
-                              handleAccountSelectChange('all');
-                              setScopeMenuOpen(false);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                {accountId === 'all' && <Check size={12} />}
-                              </span>
-                              <span className="gb-usage-scope-item-label">
-                                {t('usage.account.all')}
-                              </span>
-                            </span>
-                          </button>
-                          {formattedAccountItems.map((acc) => {
-                            const isSelected = accountId === acc.id;
-                            return (
-                              <button
-                                key={acc.id}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={isSelected}
-                                data-testid={`win-usage-scope-acc-${acc.id}`}
-                                className={`gb-usage-scope-item${isSelected ? ' is-selected' : ''}`}
-                                onClick={() => {
-                                  handleAccountSelectChange(acc.id);
-                                  setScopeMenuOpen(false);
-                                }}
-                              >
-                                <span className="gb-usage-scope-item-main">
-                                  <span className="gb-usage-scope-item-check">
-                                    {isSelected && <Check size={12} />}
-                                  </span>
-                                  <span className="gb-usage-scope-item-label">{acc.label}</span>
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
+              <ScopeDropdownMenu
+                menuRef={scopeMenuRef}
+                triggerRef={scopeTriggerRef}
+                triggerLabel={scopeTriggerState.label}
+                triggerActive={scopeTriggerState.active}
+                ariaLabel={t('usage.scope.a11y')}
+                open={scopeMenuOpen}
+                setOpen={setScopeMenuOpen}
+                hasSsh={hasSshEnvs}
+                showAccountSection={showAccountSection}
+                normalizedSshHosts={normalizedSshHosts}
+                environmentId={environmentId}
+                onSelectEnvironment={(id) => {
+                  environmentBeforeCycleRef.current = null;
+                  setEnvironmentId(id);
+                }}
+                envShareTextById={envShareTextById}
+                accountId={accountId}
+                onSelectAccount={handleAccountSelectChange}
+                accountOptions={formattedAccountItems}
+                formatHostLabel={(host) =>
+                  host.state === 'auth_expired'
+                    ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
+                    : host.state !== 'online'
+                    ? t('usage.env.offline_suffix', { label: host.hostLabel })
+                    : host.hostLabel
+                }
+                envFooter={
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="gb-usage-scope-item"
+                    disabled={!reachable || remoteSyncing}
+                    style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}
+                    onClick={() => {
+                      setScopeMenuOpen(false);
+                      void refreshRemoteEnvironments(environmentId);
+                    }}
+                  >
+                    <span className="gb-usage-scope-item-main">
+                      <span className="gb-usage-scope-item-check">
+                        <RotateCw size={11} className={remoteSyncing ? 'gb-spin' : undefined} />
+                      </span>
+                      <span className="gb-usage-scope-item-label">{t('ssh.sync.short_btn')}</span>
+                    </span>
+                  </button>
+                }
+                testIds={{
+                  trigger: 'win-usage-scope-trigger',
+                  menu: 'win-usage-scope-menu',
+                  envAll: 'win-usage-scope-env-all',
+                  envLocal: 'win-usage-scope-env-local',
+                  envHost: (hostId) => `win-usage-scope-env-${hostId}`,
+                  accountAll: 'win-usage-scope-acc-all',
+                  account: (accId) => `win-usage-scope-acc-${accId}`,
+                }}
+                t={t}
+              />
             )}
 
             <div className="gb-usage-time-cluster">
