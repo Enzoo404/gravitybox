@@ -167,6 +167,47 @@ export function buildEventIndexFilterWhere(
     return { clauses, params };
 }
 
+export function buildColumnarLedgerRangeWhere(options: {
+    db: DatabaseSync;
+    nonSyntheticActiveCond: string;
+    startSec: number;
+    endExclusiveSec: number;
+    selectedEnvId: string;
+    selectedAccountId: string;
+    selectedIsEmailForm: boolean;
+    targetEmail: string;
+    liveFileSet?: ReadonlySet<string> | null;
+}): { conds: string[]; params: Array<string | number>; whereSql: string } {
+    const conds = [options.nonSyntheticActiveCond, 'ei.timestamp>=?', 'ei.timestamp<?'];
+    const params: Array<string | number> = [Math.max(1, options.startSec), options.endExclusiveSec];
+    if (options.liveFileSet && options.liveFileSet.size > 0) {
+        const liveList = [...options.liveFileSet];
+        conds.push(`(ei.source_id<>'' OR ei.db_file NOT IN (${liveList.map(() => '?').join(',')}))`);
+        params.push(...liveList);
+    }
+    if (options.selectedEnvId === 'local') {
+        conds.push("ei.env_kind='local'");
+    } else if (options.selectedEnvId !== 'all') {
+        conds.push("ei.env_kind='ssh' AND ei.env_id=?");
+        params.push(options.selectedEnvId);
+    }
+    if (options.selectedAccountId === 'unattributed') {
+        conds.push("ei.account_id='' AND ei.account_email=''");
+    } else if (options.selectedAccountId !== 'all') {
+        if (options.selectedIsEmailForm) {
+            conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
+            params.push(options.selectedAccountId, options.targetEmail || options.selectedAccountId.toLowerCase());
+        } else if (options.targetEmail && hasLegacyEmailOnlyIndexRows(options.db, options.targetEmail)) {
+            conds.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
+            params.push(options.selectedAccountId, options.targetEmail);
+        } else {
+            conds.push('ei.account_id=?');
+            params.push(options.selectedAccountId);
+        }
+    }
+    return { conds, params, whereSql: conds.join(' AND ') };
+}
+
 export function buildInsightEventIndexSelectQuery(options: {
     hasRateLocks: boolean;
     startSec?: number | null;

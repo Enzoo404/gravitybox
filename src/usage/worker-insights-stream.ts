@@ -3,13 +3,11 @@ import type { LedgerEvent } from '../usage-ledger.js';
 import {
     buildInsightEventIndexSelectQuery,
     createLegacyRateLockVerifier,
-    isUnpricedZeroSentinel,
     isValidRateLockPrice,
-    parseValidRateLockPriceJson,
     registerSessionGroupKeyFunction,
     type EventIndexFilter,
 } from '../usage-aggregate.js';
-import type { ApiPricing } from '../pricing.js';
+import { createCachedUnitPriceParser } from './aggregate-env-pricing.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import { normalizeEventEnvironment, resolveDatabaseModelFullName } from '../usage-types.js';
 import {
@@ -40,16 +38,7 @@ export function streamInsightEventSamples(
         ? selectRateLockByKeyStmt(conn, hasProfiles)
         : null;
     const legacyLockVerifier = hasRateLocks ? createLegacyRateLockVerifier(conn) : null;
-    const priceParseCache = new Map<string, { price: ApiPricing | null; isUnpricedZero: boolean }>();
-    const parseUnitPrice = (raw: unknown): { price: ApiPricing | null; isUnpricedZero: boolean } => {
-        if (typeof raw !== 'string' || !raw) return { price: null, isUnpricedZero: false };
-        const cached = priceParseCache.get(raw);
-        if (cached !== undefined) return cached;
-        const parsed = parseValidRateLockPriceJson(raw);
-        const entry = { price: parsed, isUnpricedZero: parsed !== null && isUnpricedZeroSentinel(parsed) };
-        if (priceParseCache.size < 2048) priceParseCache.set(raw, entry);
-        return entry;
-    };
+    const parseUnitPrice = createCachedUnitPriceParser(2048, { includeUnpricedZero: true });
     const hydratedModelCache = new Map<string, string>();
     const resolveCachedModel = (rawModel: string): string => {
         const cached = hydratedModelCache.get(rawModel);

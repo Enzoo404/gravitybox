@@ -14,9 +14,9 @@ import { randomUUID } from 'node:crypto';
 import {
     createLegacyRateLockVerifier,
     isUnpricedZeroSentinel,
-    parseValidRateLockPriceJson,
     safeRollback,
 } from '../usage-aggregate.js';
+import { createCachedUnitPriceParser } from './aggregate-env-pricing.js';
 import {
     calculateEstimatedUsd,
     lookupPricingEntry,
@@ -212,13 +212,7 @@ export function runRevaluePreview(
         if (process.platform !== 'win32') chmodSync(candidate, 0o600);
 
         const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
-        const unitPriceParseCache = new Map<string, ApiPricing | null>();
-        const parseUnitPrice = (raw: string): ApiPricing | null => {
-            if (unitPriceParseCache.has(raw)) return unitPriceParseCache.get(raw) ?? null;
-            const hit = parseValidRateLockPriceJson(raw);
-            if (unitPriceParseCache.size < 4096) unitPriceParseCache.set(raw, hit);
-            return hit;
-        };
+        const parseUnitPrice = createCachedUnitPriceParser(4096);
         const compactPriceCache = new Map<ApiPricing, string>();
         const getCompactJson = (price: ApiPricing): string => {
             let hit = compactPriceCache.get(price);

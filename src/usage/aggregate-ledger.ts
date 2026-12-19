@@ -29,10 +29,10 @@ import { bt } from '../i18n.js';
 import {
     buildAvailableEnvironments,
     buildPeriodEnvironmentBreakdown,
+    createCachedUnitPriceParser,
     createEmptyPeriod,
     formatLocalDate,
     isUnpricedZeroSentinel,
-    parseValidRateLockPriceJson,
     safeRollback,
     type AggHourlyBucketEntry,
     type AggModelBucket,
@@ -57,8 +57,8 @@ import {
     normalizePinnedKnownAccounts,
 } from './aggregate-identity.js';
 import {
+    buildColumnarLedgerRangeWhere,
     createLegacyRateLockVerifier,
-    hasLegacyEmailOnlyIndexRows,
     isEventIndexCurrent,
 } from './aggregate-index-query.js';
 import {
@@ -281,13 +281,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const indexedCache: CachedLedgerIndex | null = resolvedCacheKey
         ? getOrCreateLedgerCacheMeta(resolvedCacheKey, revision, rateRevision, Boolean(options.ignoreLegacyRates), tzOffset)
         : null;
-    const priceJsonCache = new Map<string, ApiPricing | null>();
-    const parseUnitPrice = (raw: string): ApiPricing | null => {
-        if (priceJsonCache.has(raw)) return priceJsonCache.get(raw) ?? null;
-        const parsed = parseValidRateLockPriceJson(raw);
-        if (priceJsonCache.size < 2048) priceJsonCache.set(raw, parsed);
-        return parsed;
-    };
+    const parseUnitPrice = createCachedUnitPriceParser(2048);
     const selectLock = dryRunLocks ? null : selectRateLockByKeyStmt(db, hasRateProfiles);
     const rateProfileJoin = rateProfilesLeftJoinSql('l', 'rp', hasRateProfiles);
     const ratePriceExpr = resolvedRatePriceExpr('l', 'rp', hasRateProfiles);
@@ -298,28 +292,16 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         const src = resolveActiveEventsSource(db);
         if (range) {
             if (useColumnar && !dryRunLocks) {
-                const conds = [src.nonSyntheticActiveCond('ei'), 'ei.timestamp>=?', 'ei.timestamp<?'];
-                const params: Array<string | number> = [Math.max(1, range.startSec), range.endExclusiveSec];
-                if (selectedEnvId === 'local') {
-                    conds.push("ei.env_kind='local'");
-                } else if (selectedEnvId !== 'all') {
-                    conds.push("ei.env_kind='ssh' AND ei.env_id=?");
-                    params.push(selectedEnvId);
-                }
-                if (selectedAccountId === 'unattributed') {
-                    conds.push("ei.account_id='' AND ei.account_email=''");
-                } else if (selectedAccountId !== 'all') {
-                    if (selectedIsEmailForm) {
-                        conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
-                        params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
-                    } else if (targetEmail && hasLegacyEmailOnlyIndexRows(db, targetEmail)) {
-                        conds.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
-                        params.push(selectedAccountId, targetEmail);
-                    } else {
-                        conds.push('ei.account_id=?');
-                        params.push(selectedAccountId);
-                    }
-                }
+                const { whereSql, params } = buildColumnarLedgerRangeWhere({
+                    db,
+                    nonSyntheticActiveCond: src.nonSyntheticActiveCond('ei'),
+                    startSec: range.startSec,
+                    endExclusiveSec: range.endExclusiveSec,
+                    selectedEnvId,
+                    selectedAccountId,
+                    selectedIsEmailForm,
+                    targetEmail,
+                });
                 const stmt = db.prepare(
                     `SELECT ei.event_key,ei.timestamp,ei.account_id,ei.account_email,ei.account_email_lower,ei.account_confidence,
                             ei.env_kind,ei.env_id,ei.env_label,ei.model,ei.thinking_effort,
@@ -330,7 +312,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                      FROM ${src.table} ei
                      LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                      ${rateProfileJoin}
-                     WHERE ${conds.join(' AND ')}`
+                     WHERE ${whereSql}`
                 );
                 for (const row of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
                     yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts);

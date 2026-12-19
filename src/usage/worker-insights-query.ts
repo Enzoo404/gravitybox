@@ -7,6 +7,7 @@ import type { QuotaCycleSnapshotQueryOptions } from '../quota-cycle-snapshots.js
 import {
     InsightsAccumulator,
     resolveInsightsWindowBounds,
+    type InsightEventSample,
     type InsightsPreloadedMeta,
     type InsightsQueryOptions,
     type LedgerScopeRollup,
@@ -49,6 +50,49 @@ function isEmailConflictingInLedger(
         asOfExclusiveSec,
         useIndex,
     });
+}
+
+function createFallbackScopeAccumulator(enabled: boolean, asOfExclusiveSec: number) {
+    if (!enabled) return null;
+    const accounts = new Map<string, LedgerScopeRollupAccount>();
+    const environments = new Map<string, LedgerScopeRollupEnvironment>();
+    return {
+        add(sample: InsightEventSample): void {
+            if (!(sample.timestamp > 0 && sample.timestamp < asOfExclusiveSec)) return;
+            const ak = `${sample.account_id}\0${sample.account_email_lower}`;
+            const pa = accounts.get(ak);
+            if (pa) {
+                pa.total_tokens += sample.total_tokens;
+                pa.request_count += 1;
+            } else {
+                accounts.set(ak, {
+                    account_id: sample.account_id,
+                    account_email_lower: sample.account_email_lower,
+                    total_tokens: sample.total_tokens,
+                    request_count: 1,
+                });
+            }
+            const ek = sample.env_kind === 'ssh' ? sample.env_id : 'local';
+            if (ek) {
+                const pe = environments.get(ek);
+                if (pe) {
+                    pe.total_tokens += sample.total_tokens;
+                    pe.request_count += 1;
+                } else {
+                    environments.set(ek, {
+                        env_kind: sample.env_kind,
+                        env_id: ek,
+                        env_label: sample.env_kind === 'ssh' ? ek : '',
+                        total_tokens: sample.total_tokens,
+                        request_count: 1,
+                    });
+                }
+            }
+        },
+        toRollup(): LedgerScopeRollup {
+            return { accounts: [...accounts.values()], environments: [...environments.values()] };
+        },
+    };
 }
 
 export function handleLoadQuotaSnapshotsOp(db: DatabaseSync, version: number, options: unknown) {
@@ -171,35 +215,14 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
                 ...(!hasQuotaMatchers ? { environmentId: resolvedOpts.environmentId } : {}),
             }
             : undefined;
-        const fallbackScopeAcc = !useIndex && queryOpts.includeScopeRollup
-            ? new Map<string, LedgerScopeRollupAccount>()
-            : null;
-        const fallbackScopeEnv = !useIndex && queryOpts.includeScopeRollup
-            ? new Map<string, LedgerScopeRollupEnvironment>()
-            : null;
+        const fallbackScope = createFallbackScopeAccumulator(
+            !useIndex && Boolean(queryOpts.includeScopeRollup),
+            asOfExclusiveSec,
+        );
         streamInsightEventSamples(
             db,
             sample => {
-                if (fallbackScopeAcc && fallbackScopeEnv && sample.timestamp > 0 && sample.timestamp < asOfExclusiveSec) {
-                    const ak = `${sample.account_id}\0${sample.account_email_lower}`;
-                    const pa = fallbackScopeAcc.get(ak);
-                    if (pa) {
-                        pa.total_tokens += sample.total_tokens;
-                        pa.request_count += 1;
-                    } else {
-                        fallbackScopeAcc.set(ak, { account_id: sample.account_id, account_email_lower: sample.account_email_lower, total_tokens: sample.total_tokens, request_count: 1 });
-                    }
-                    const ek = sample.env_kind === 'ssh' ? sample.env_id : 'local';
-                    if (ek) {
-                        const pe = fallbackScopeEnv.get(ek);
-                        if (pe) {
-                            pe.total_tokens += sample.total_tokens;
-                            pe.request_count += 1;
-                        } else {
-                            fallbackScopeEnv.set(ek, { env_kind: sample.env_kind, env_id: ek, env_label: sample.env_kind === 'ssh' ? ek : '', total_tokens: sample.total_tokens, request_count: 1 });
-                        }
-                    }
-                }
+                fallbackScope?.add(sample);
                 accumulator.addEvent(sample);
             },
             useIndex
@@ -212,11 +235,7 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
                 }
                 : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
         );
-        const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? (
-            fallbackScopeAcc && fallbackScopeEnv
-                ? { accounts: [...fallbackScopeAcc.values()], environments: [...fallbackScopeEnv.values()] }
-                : undefined
-        );
+        const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? fallbackScope?.toRollup();
         return { accumulator, scopeRollup: resolvedScopeRollup };
     });
     const finalized = acc.accumulator.finalize();
@@ -269,35 +288,14 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
             streamOrderedBySessionGroup: true,
         };
         const accumulator = new AnnualReportAccumulator(resolvedOpts, preloadedMeta);
-        const fallbackScopeAcc = !useIndex && queryOpts.includeScopeRollup
-            ? new Map<string, LedgerScopeRollupAccount>()
-            : null;
-        const fallbackScopeEnv = !useIndex && queryOpts.includeScopeRollup
-            ? new Map<string, LedgerScopeRollupEnvironment>()
-            : null;
+        const fallbackScope = createFallbackScopeAccumulator(
+            !useIndex && Boolean(queryOpts.includeScopeRollup),
+            asOfExclusiveSec,
+        );
         streamInsightEventSamples(
             db,
             sample => {
-                if (fallbackScopeAcc && fallbackScopeEnv && sample.timestamp > 0 && sample.timestamp < asOfExclusiveSec) {
-                    const ak = `${sample.account_id}\0${sample.account_email_lower}`;
-                    const pa = fallbackScopeAcc.get(ak);
-                    if (pa) {
-                        pa.total_tokens += sample.total_tokens;
-                        pa.request_count += 1;
-                    } else {
-                        fallbackScopeAcc.set(ak, { account_id: sample.account_id, account_email_lower: sample.account_email_lower, total_tokens: sample.total_tokens, request_count: 1 });
-                    }
-                    const ek = sample.env_kind === 'ssh' ? sample.env_id : 'local';
-                    if (ek) {
-                        const pe = fallbackScopeEnv.get(ek);
-                        if (pe) {
-                            pe.total_tokens += sample.total_tokens;
-                            pe.request_count += 1;
-                        } else {
-                            fallbackScopeEnv.set(ek, { env_kind: sample.env_kind, env_id: ek, env_label: sample.env_kind === 'ssh' ? ek : '', total_tokens: sample.total_tokens, request_count: 1 });
-                        }
-                    }
-                }
+                fallbackScope?.add(sample);
                 accumulator.addEvent(sample);
             },
             useIndex
@@ -315,11 +313,7 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
                 }
                 : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
         );
-        const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? (
-            fallbackScopeAcc && fallbackScopeEnv
-                ? { accounts: [...fallbackScopeAcc.values()], environments: [...fallbackScopeEnv.values()] }
-                : undefined
-        );
+        const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? fallbackScope?.toRollup();
         return { accumulator, scopeRollup: resolvedScopeRollup };
     });
     const finalized = acc.accumulator.finalize();

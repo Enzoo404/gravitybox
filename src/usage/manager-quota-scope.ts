@@ -264,12 +264,23 @@ export function isSummaryLiveScanDegraded(
   return false;
 }
 
-export function buildScopeOptionsFromRollup(
+export interface AccountScopeRollupEntry {
+  account_id?: string | null;
+  account_email?: string | null;
+  account_email_lower?: string | null;
+  total_tokens: number;
+  request_count?: number;
+}
+
+export function accumulateAccountScopeOptions<T extends AccountScopeRollupEntry>(
   host: UsageManagerHost,
-  rollup: LedgerScopeRollup,
+  entries: ReadonlyArray<T>,
+  onEntry?: (entry: T) => void,
 ): {
-  availableAccounts: AvailableAccountUsageOption[];
-  availableEnvironments: AvailableEnvironmentUsageOption[];
+  accountMap: Map<string, AvailableAccountUsageOption>;
+  conflictingEmails: Set<string>;
+  unattributedRequests: number;
+  unattributedTokens: number;
 } {
   const accountMap = new Map<string, AvailableAccountUsageOption>();
   accountMap.set('all', { id: 'all', label: bt('usage.all_accounts'), type: 'all', total_tokens: 0, request_count: 0 });
@@ -310,8 +321,10 @@ export function buildScopeOptionsFromRollup(
   }
 
   const emailIds = new Map<string, Set<string>>();
-  const noteEmailId = (aid: string, em: string) => {
-    if (!aid || !em) return;
+  const noteEmailId = (rawId: unknown, rawEmail: unknown) => {
+    const aid = typeof rawId === 'string' ? rawId.trim() : '';
+    const em = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+    if (!aid || !em || aid === 'all' || aid === 'unattributed' || aid.includes('@')) return;
     let set = emailIds.get(em);
     if (!set) {
       set = new Set();
@@ -320,14 +333,10 @@ export function buildScopeOptionsFromRollup(
     set.add(aid);
   };
   for (const acc of host.knownAccounts) {
-    const aid = typeof acc.id === 'string' ? acc.id.trim() : '';
-    const em = typeof acc.email === 'string' ? acc.email.trim().toLowerCase() : '';
-    if (aid && !aid.includes('@') && em) noteEmailId(aid, em);
+    noteEmailId(acc.id, acc.email);
   }
-  for (const row of rollup.accounts) {
-    if (row.account_id && !row.account_id.includes('@') && row.account_email_lower) {
-      noteEmailId(row.account_id, row.account_email_lower);
-    }
+  for (const entry of entries) {
+    noteEmailId(entry.account_id, entry.account_email ?? entry.account_email_lower);
   }
   const conflictingEmails = new Set<string>();
   for (const [em, ids] of emailIds.entries()) {
@@ -343,41 +352,64 @@ export function buildScopeOptionsFromRollup(
     }
   }
 
+  let unattributedRequests = 0;
+  let unattributedTokens = 0;
   const allOpt = accountMap.get('all')!;
-  for (const row of rollup.accounts) {
-    allOpt.total_tokens = (allOpt.total_tokens ?? 0) + row.total_tokens;
-    allOpt.request_count = (allOpt.request_count ?? 0) + row.request_count;
-    if (!row.account_id && !row.account_email_lower) {
+  for (const entry of entries) {
+    onEntry?.(entry);
+    const reqCount = entry.request_count ?? 1;
+    allOpt.total_tokens = (allOpt.total_tokens ?? 0) + entry.total_tokens;
+    allOpt.request_count = (allOpt.request_count ?? 0) + reqCount;
+
+    const rawEmail = entry.account_email ?? entry.account_email_lower ?? '';
+    if (!entry.account_id && !rawEmail) {
+      unattributedRequests += reqCount;
+      unattributedTokens += entry.total_tokens;
       continue;
     }
+
+    const evAccId = typeof entry.account_id === 'string' ? entry.account_id.trim() : '';
+    const evEmailLower = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
     let targetKey: string | null = null;
-    if (row.account_id) {
-      targetKey = accountMap.has(row.account_id) ? row.account_id : null;
-    } else if (row.account_email_lower && !conflictingEmails.has(row.account_email_lower)) {
-      targetKey = emailToAccountKey.get(row.account_email_lower) ?? null;
+    if (evAccId) {
+      targetKey = accountMap.has(evAccId) ? evAccId : null;
+    } else if (evEmailLower && !conflictingEmails.has(evEmailLower)) {
+      targetKey = emailToAccountKey.get(evEmailLower) ?? null;
     }
     if (!targetKey) {
-      const newKey = row.account_id || row.account_email_lower;
-      const label = row.account_email_lower || row.account_id;
+      const newKey = evAccId || rawEmail;
+      const label = rawEmail || evAccId;
       if (!accountMap.has(newKey)) {
         accountMap.set(newKey, {
           id: newKey,
           label,
-          email: row.account_email_lower || undefined,
+          email: rawEmail || undefined,
           type: 'account',
           total_tokens: 0,
           request_count: 0,
         });
       }
-      if (row.account_email_lower && !conflictingEmails.has(row.account_email_lower) && !emailToAccountKey.has(row.account_email_lower)) {
-        emailToAccountKey.set(row.account_email_lower, newKey);
+      if (evEmailLower && !conflictingEmails.has(evEmailLower) && !emailToAccountKey.has(evEmailLower)) {
+        emailToAccountKey.set(evEmailLower, newKey);
       }
       targetKey = newKey;
     }
     const target = accountMap.get(targetKey)!;
-    target.total_tokens = (target.total_tokens ?? 0) + row.total_tokens;
-    target.request_count = (target.request_count ?? 0) + row.request_count;
+    target.total_tokens = (target.total_tokens ?? 0) + entry.total_tokens;
+    target.request_count = (target.request_count ?? 0) + reqCount;
   }
+
+  return { accountMap, conflictingEmails, unattributedRequests, unattributedTokens };
+}
+
+export function buildScopeOptionsFromRollup(
+  host: UsageManagerHost,
+  rollup: LedgerScopeRollup,
+): {
+  availableAccounts: AvailableAccountUsageOption[];
+  availableEnvironments: AvailableEnvironmentUsageOption[];
+} {
+  const { accountMap } = accumulateAccountScopeOptions(host, rollup.accounts);
 
   const envStats = new Map<string, EnvAggregateCounters>();
   const allSshEnvsSeen = new Map<string, string>();
