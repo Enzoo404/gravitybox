@@ -49,9 +49,7 @@ export {
 } from './usage/aggregate-index-query.js';
 export {
     ensureEventIndexSynced,
-    getActiveEventIndexBackfillCursor,
     markEventIndexSynced,
-    resetEventIndexBackfillState,
     stepEventIndexBackfill,
 } from './usage/aggregate-index-backfill.js';
 export { aggregateLedger } from './usage/aggregate-ledger.js';

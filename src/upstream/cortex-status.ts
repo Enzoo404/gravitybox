@@ -18,9 +18,6 @@ export const CORTEX_STEP_STATUS = {
   INTERRUPTED: 12,
 } as const;
 
-export type CortexStepStatusNumeric =
-  (typeof CORTEX_STEP_STATUS)[keyof typeof CORTEX_STEP_STATUS];
-
 export const KNOWN_CORTEX_STEP_STATUSES = new Set<number>(
   Object.values(CORTEX_STEP_STATUS)
 );

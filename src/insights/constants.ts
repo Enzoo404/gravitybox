@@ -35,7 +35,6 @@ export const MODEL_MIX_TREND_SERIES_LIMIT = 4;
 
 export const DEEP_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['high', 'xhigh', 'max']);
 export const MEDIUM_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['medium', 'thinking']);
-export const LIGHT_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['minimal', 'extra_low', 'low']);
 export const LATE_NIGHT_HOURS = new Set<number>([23, 0, 1, 2, 3, 4]);
 export const EARLY_BIRD_HOURS = new Set<number>([5, 6, 7]);
 

@@ -30,10 +30,7 @@ export {
   getEffectiveModelAliasKeys,
   getEffectiveModelDisplayName,
   prettifyModelSlug,
-  getFriendlyModelDisplayName,
   getTrustedPublicModelDisplayName,
-  isTrustedPublicModel,
   getCanonicalTrustedPublicDisplayValue,
-  isTrustedPublicDisplayValue,
   getEffectiveModelPriceAlias,
 } from './model-catalog/display-resolver.js';

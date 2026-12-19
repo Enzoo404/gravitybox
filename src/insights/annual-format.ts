@@ -76,25 +76,6 @@ export function formatHumanDate(iso: string | null | undefined, locale: Insights
   return includeYear ? `${year}年${monthNum}月${dayNum}日` : `${monthNum}月${dayNum}日`;
 }
 
-export function formatHumanDateRange(start: string | null | undefined, end: string | null | undefined, locale: InsightsLocale): string {
-  if (!start && !end) return '—';
-  if (!end || start === end) return formatHumanDate(start, locale);
-  if (!start) return formatHumanDate(end, locale);
-  const s = start.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  const e = end.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!s || !e) return `${start} – ${end}`;
-  const sy = s[1]!; const sm = Number(s[2]); const sd = Number(s[3]);
-  const ey = e[1]!; const em = Number(e[2]); const ed = Number(e[3]);
-  if (locale === 'en') {
-    if (sy === ey && sm === em) return `${EN_MONTH_SHORT[sm - 1]!} ${sd}–${ed}`;
-    if (sy === ey) return `${EN_MONTH_SHORT[sm - 1]!} ${sd} – ${EN_MONTH_SHORT[em - 1]!} ${ed}`;
-    return `${EN_MONTH_SHORT[sm - 1]!} ${sd}, ${sy} – ${EN_MONTH_SHORT[em - 1]!} ${ed}, ${ey}`;
-  }
-  if (sy === ey && sm === em) return `${sm}月${sd}日–${ed}日`;
-  if (sy === ey) return `${sm}月${sd}日–${em}月${ed}日`;
-  return `${sy}年${sm}月${sd}日–${ey}年${em}月${ed}日`;
-}
-
 export function calendarDayDiff(startIso: string, endIso: string): number {
   const s = Date.parse(startIso);
   const e = Date.parse(endIso);

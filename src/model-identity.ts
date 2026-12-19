@@ -47,23 +47,6 @@ const EFFORT_WORD_MAP: Readonly<Record<string, ThinkingEffortLevel>> = {
   thinking: 'thinking',
 };
 
-const EFFORT_DISPLAY_LABELS: Readonly<Record<ThinkingEffortLevel, string>> = {
-  minimal: 'Minimal',
-  extra_low: 'Extra Low',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'XHigh',
-  max: 'Max',
-  thinking: 'Thinking',
-};
-
-/** Format canonical thinking effort into untranslated UI badge text. */
-export function formatThinkingEffortLabel(level?: ThinkingEffortLevel | null): string | null {
-  if (!level) return null;
-  return Object.hasOwn(EFFORT_DISPLAY_LABELS, level) ? EFFORT_DISPLAY_LABELS[level] : null;
-}
-
 /** Normalize a raw thinking effort token or label suffix into a canonical ThinkingEffortLevel. */
 export function normalizeThinkingEffort(raw: unknown): ThinkingEffortLevel | undefined {
   if (typeof raw !== 'string') return undefined;

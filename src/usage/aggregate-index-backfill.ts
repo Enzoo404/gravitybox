@@ -54,32 +54,6 @@ export function markEventIndexSynced(
     db.prepare(`DELETE FROM ledger_meta WHERE key IN (${BACKFILL_META_KEYS_SQL})`).run();
 }
 
-export function resetEventIndexBackfillState(db: DatabaseSync): void {
-    try {
-        db.prepare(
-            `DELETE FROM ledger_meta WHERE key IN ('event_index_schema','event_index_rev','event_index_aliases','event_index_events_n',${BACKFILL_META_KEYS_SQL})`
-        ).run();
-    } catch {
-        // ignore if ledger_meta absent
-    }
-}
-
-export function getActiveEventIndexBackfillCursor(db: DatabaseSync): string | null {
-    try {
-        const schemaRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_backfill_schema'").get() as { value?: unknown } | undefined;
-        if (schemaRow?.value !== EVENT_INDEX_SCHEMA_VERSION) return null;
-        const phaseRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_backfill_phase'").get() as { value?: unknown } | undefined;
-        const phase = typeof phaseRow?.value === 'string' ? phaseRow.value : 'fill';
-        if (phase === 'verify_missing' || phase === 'verify_extra') {
-            return '\uffff';
-        }
-        const row = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_backfill_cursor'").get() as { value?: unknown } | undefined;
-        return typeof row?.value === 'string' && row.value.length > 0 ? row.value : null;
-    } catch {
-        return null;
-    }
-}
-
 export function stepEventIndexBackfill(
     db: DatabaseSync,
     revision: number,

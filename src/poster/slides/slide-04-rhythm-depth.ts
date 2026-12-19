@@ -32,24 +32,6 @@ export function planSlide04Layout(
   return { hasMarathon: false, stack };
 }
 
-/**
- * Retained helper export for compatibility with legacy unit tests.
- */
-export function computeSessionStageDeltas(curve: number[], fallbackTotalTokens: number): number[] {
-  if (curve.length >= 2) {
-    const out: number[] = [];
-    let prev = 0;
-    for (const v of curve) {
-      const cur = Math.max(prev, Number.isFinite(v) ? v : prev);
-      out.push(Math.max(0, cur - prev));
-      prev = cur;
-    }
-    return out;
-  }
-  if (fallbackTotalTokens > 0) return [fallbackTotalTokens];
-  return [];
-}
-
 export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
   const { width, padX, innerW, isEn, atm, uid, extraDefs } = ctx;
   const slide = annual.slides.find(s => s.id === 'rhythm_and_depth');

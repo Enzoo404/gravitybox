@@ -445,12 +445,6 @@ export function buildReplayTag(annual: AnnualReport, isEn = true): string {
   return isEn ? 'ANTIGRAVITY ALL-TIME' : '全历史算力档案';
 }
 
-export function buildYearStamp(annual: AnnualReport): string {
-  if (annual.year) return `’${String(annual.year).slice(-2)}`;
-  if (annual.is_rolling_365) return '365D';
-  return 'ALL';
-}
-
 export function formatCompactTokensParts(tokens: number): { value: string; unit: string } {
   if (!Number.isFinite(tokens) || tokens <= 0) return { value: '0', unit: '' };
   if (tokens >= 1_000_000_000) return { value: (tokens / 1_000_000_000).toFixed(2), unit: 'B' };

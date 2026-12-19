@@ -1,5 +1,4 @@
 import type { CDP } from '../cdp.js';
-import type { Endpoint } from '../discovery.js';
 import type { WindowSourceKind } from '../ssh-context.js';
 import type { SshRemoteRpcClient, RemoteRpcClientLike } from '../ssh-remote-rpc.js';
 import type { QuotaData, QuotaOverview } from '../accounts.js';
@@ -148,18 +147,3 @@ export class StaleExecutionContextError extends Error {
 }
 
 export type TranslateFn = (key: string, params?: Record<string, string | number | boolean | null | undefined>) => string;
-
-export interface IsolatedSessionHost {
-  readonly pages: Map<string, PageSession>;
-  readonly endpoint: Endpoint | undefined;
-  readonly stopped: boolean;
-  readonly fixture?: { port: number; origin: string };
-  activeAppPath(): string;
-  checkPageService(url: string, appPath: string): Promise<boolean>;
-  ensureIsolatedContext(session: PageSession, frameId: string): Promise<{ contextId: number; navGeneration: number } | undefined>;
-  evaluateInIsolatedWorld(session: PageSession, contextId: number, navGeneration: number, expression: string): Promise<unknown>;
-  invokeIsolatedEvaluate(cdp: CDP, expression: string, contextId: number): Promise<unknown>;
-  applyDocumentRegistration(session: PageSession): Promise<void>;
-  scheduleSync(delayMs?: number): void;
-  getActiveSshWindowsSummary(): { count: number; hosts: string[] };
-}

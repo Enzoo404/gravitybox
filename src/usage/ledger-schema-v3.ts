@@ -251,10 +251,6 @@ export function getLedgerUserVersion(db: DatabaseSync): number {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
 }
 
-export function isLedgerV3(db: DatabaseSync): boolean {
-  return getLedgerUserVersion(db) === LEDGER_SCHEMA_VERSION_V3;
-}
-
 export function hasV3EventsTable(db: DatabaseSync): boolean {
   try {
     const cols = new Set(

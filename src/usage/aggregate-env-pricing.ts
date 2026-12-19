@@ -473,12 +473,3 @@ export interface AggModelBucket {
     unpriced_tokens: number;
     speedTracker: WeightedSpeedTracker;
 }
-
-export interface PeriodEnvCounter {
-    localTokens: number;
-    sshTokens: number;
-    localRequests: number;
-    sshRequests: number;
-    localUsd: number;
-    sshUsd: number;
-}

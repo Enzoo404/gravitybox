@@ -82,7 +82,6 @@ export async function inspectPathTree(root: string, deadline: number, counter: {
 }
 
 export const SQLITE_SIDECAR_SUFFIXES = ['-journal', '-wal', '-shm'] as const;
-export type SqliteSidecarSuffix = (typeof SQLITE_SIDECAR_SUFFIXES)[number];
 
 export async function inspectSqliteSidecars(targetPath: string): Promise<{
   bytes: number;

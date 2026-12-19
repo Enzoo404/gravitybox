@@ -10,12 +10,6 @@ export const STORAGE_COMPACTION_VERSION = '1';
 export const RATE_PROFILES_TABLE_SQL =
     'CREATE TABLE IF NOT EXISTS rate_profiles(ref TEXT PRIMARY KEY, unit_price TEXT NOT NULL UNIQUE) WITHOUT ROWID;';
 
-export const RATE_LOCKS_COMPACT_TABLE_SQL =
-    'CREATE TABLE IF NOT EXISTS rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL) WITHOUT ROWID;';
-
-export const EVENT_ALIASES_COMPACT_TABLE_SQL =
-    'CREATE TABLE IF NOT EXISTS event_aliases(legacy_key TEXT PRIMARY KEY, event_key TEXT NOT NULL) WITHOUT ROWID;';
-
 export const EVENT_ALIAS_SEQUENCES_COMPACT_TABLE_SQL =
     'CREATE TABLE IF NOT EXISTS event_alias_sequences(legacy_key TEXT PRIMARY KEY, created_seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;';
 
@@ -88,10 +82,6 @@ export interface RateProfileEncoder {
 }
 
 const RATE_PROFILE_REF_RE = /^@[1-9]\d*$/;
-
-export function isRateProfileRef(value: string): boolean {
-    return RATE_PROFILE_REF_RE.test(value);
-}
 
 /**
  * Normalizes JSON unit_price strings into compact '@<id>' references stored in `rate_profiles`.

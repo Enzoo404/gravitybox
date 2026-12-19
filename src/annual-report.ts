@@ -22,7 +22,6 @@ export {
 
 export {
   formatHumanDate,
-  formatHumanDateRange,
   formatHumanMonth,
   resolveAnnualPrevYearBounds,
   resolveAnnualReportBounds,

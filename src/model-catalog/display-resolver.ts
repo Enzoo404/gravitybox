@@ -86,12 +86,6 @@ export function prettifyModelSlug(key: string): string {
   return out.join(' ');
 }
 
-/** 展示名：优先目录/观测名，未收录时退回 slug 美化。 */
-export function getFriendlyModelDisplayName(key: string): string {
-  const name = getEffectiveModelDisplayName(key);
-  return name && name !== key ? name : prettifyModelSlug(key);
-}
-
 /**
  * 仅依据受信任公开目录（内置 `MODEL_NAMES`、受控远端 `remoteModelSpecs` 及公开别名）解析展示名；
  * 严格排除本机 Live IDE `observedDisplayNames`/`observedAliases`，防止私有代号或项目名透传至公开报告与 SVG 海报。
@@ -152,10 +146,6 @@ export function getTrustedPublicModelDisplayName(key: string): string | null {
   return null;
 }
 
-export function isTrustedPublicModel(key: string): boolean {
-  return getTrustedPublicModelDisplayName(key) !== null;
-}
-
 let cachedTrustedDisplayEpoch = -1;
 let cachedTrustedDisplayMap: Map<string, string> | null = null;
 
@@ -197,11 +187,6 @@ export function getCanonicalTrustedPublicDisplayValue(displayName: string): stri
   const trimmed = displayName.trim();
   if (!trimmed || /[\u0000-\u001F\u007F/\\]/.test(trimmed)) return null;
   return getTrustedPublicDisplayIndex().get(trimmed.toLowerCase()) ?? null;
-}
-
-/** 判断传入字符串是否本身就是受信任公开目录（内置 `MODEL_NAMES` 或受控远端 `remoteModelSpecs`）的规范展示名。 */
-export function isTrustedPublicDisplayValue(displayName: string): boolean {
-  return getCanonicalTrustedPublicDisplayValue(displayName) !== null;
 }
 
 export function getEffectiveModelPriceAlias(key: string): string | undefined {

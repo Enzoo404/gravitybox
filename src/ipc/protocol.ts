@@ -21,14 +21,6 @@ export function optTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function optBool(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-export function optNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 export function optStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.every((item): item is string => typeof item === 'string') ? value : undefined;

@@ -508,10 +508,3 @@ export function getChronotypePersonaLabel(
   }
   return isEn ? 'Balanced Cadence' : '稳健编码节拍';
 }
-
-export function getWeekdayLabel(idx: number | null | undefined, isEn: boolean): string {
-  const zh = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const en = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  if (typeof idx !== 'number' || idx < 0 || idx > 6) return '—';
-  return (isEn ? en[idx] : zh[idx]) ?? '—';
-}
