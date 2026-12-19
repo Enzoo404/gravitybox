@@ -149,50 +149,6 @@ extension FixtureContext {
                 check(enPopVC.monthYearGridView.visibleCellTitles.allSatisfy { $0.range(of: "[\\u4E00-\\u9FFF]", options: .regularExpression) == nil }, "UI-Polish#3 EN: month/year grid cells must contain zero Chinese text")
             }
 
-            // Issue 3 on standalone DesignCalendarPopoverViewController
-            _ = L10n.shared.setLanguage("zh-Hans", notify: false)
-            var greg = Calendar(identifier: .gregorian)
-            greg.timeZone = .current
-            let minD = greg.date(from: DateComponents(year: 2024, month: 6, day: 1, hour: 12))!
-            let maxD = greg.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12))!
-            let selD = greg.date(from: DateComponents(year: 2026, month: 3, day: 15, hour: 12))!
-            let standaloneVC = DesignCalendarPopoverViewController(
-                calendar: greg,
-                selectedDate: selD,
-                minDate: minD,
-                maxDate: maxD,
-                rangeStartDate: nil,
-                rangeEndDate: nil,
-                pickerRole: .single,
-                isInvalid: false
-            )
-            var standaloneDismissCount = 0
-            standaloneVC.onDismissRequested = { standaloneDismissCount += 1 }
-            let standaloneWin = makeHeadlessHostWindow(width: 248, height: 260)
-            defer { standaloneWin.orderOut(nil) }
-            standaloneWin.contentViewController = standaloneVC
-            standaloneVC.view.layoutSubtreeIfNeeded()
-            let saFit = standaloneVC.view.fittingSize
-            standaloneWin.setContentSize(saFit)
-            standaloneVC.view.layoutSubtreeIfNeeded()
-            let saDaysH = standaloneVC.view.bounds.height
-
-            standaloneVC.titleButtonPressed()
-            standaloneVC.view.layoutSubtreeIfNeeded()
-            check(standaloneVC.pickerMode == .months && abs(standaloneVC.view.bounds.height - saDaysH) <= 1.0, "UI-Polish#3 standalone: .months keeps zero height jump")
-            standaloneVC.titleButtonPressed()
-            standaloneVC.view.layoutSubtreeIfNeeded()
-            check(standaloneVC.pickerMode == .years && abs(standaloneVC.view.bounds.height - saDaysH) <= 1.0, "UI-Polish#3 standalone: .years keeps zero height jump")
-            standaloneVC.cancelOperation(nil)
-            check(standaloneVC.pickerMode == .months && standaloneDismissCount == 0, "UI-Polish#3 standalone: Esc from .years returns to .months")
-            standaloneVC.cancelOperation(nil)
-            check(standaloneVC.pickerMode == .days && standaloneDismissCount == 0, "UI-Polish#3 standalone: Esc from .months returns to .days")
-            standaloneVC.cancelOperation(nil)
-            check(standaloneDismissCount == 1, "UI-Polish#3 standalone: Esc from .days dismisses")
-            standaloneVC.setPickerMode(.years)
-            standaloneVC.selectYear(2024)
-            standaloneVC.selectMonth(year: 2024, month: 7)
-            check(standaloneVC.pickerMode == .days && greg.dateComponents([.year, .month], from: standaloneVC.displayedMonthStart) == DateComponents(year: 2024, month: 7), "UI-Polish#3 standalone: selecting 2024-07 jumps to 2024-07 days grid")
             _ = L10n.shared.setLanguage("zh-Hans", notify: false)
         }
 

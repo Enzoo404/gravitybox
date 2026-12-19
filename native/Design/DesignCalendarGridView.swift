@@ -1,5 +1,11 @@
 import Cocoa
 final class DesignCalendarGridView: NSView {
+    enum PickerRole {
+        case single
+        case rangeStart
+        case rangeEnd
+    }
+
     static let cellWidth: CGFloat = 32
     static let cellHeight: CGFloat = 28
     static let columns: Int = 7
@@ -29,7 +35,7 @@ final class DesignCalendarGridView: NSView {
     private var maxDate: Date?
     private var rangeStartDate: Date?
     private var rangeEndDate: Date?
-    private var pickerRole: DesignDatePicker.PickerRole = .single
+    private var pickerRole: PickerRole = .single
     private var isInvalid: Bool = false
     private var showsSelection: Bool = true
 
@@ -71,7 +77,7 @@ final class DesignCalendarGridView: NSView {
         maxDate: Date?,
         rangeStartDate: Date?,
         rangeEndDate: Date?,
-        pickerRole: DesignDatePicker.PickerRole,
+        pickerRole: PickerRole,
         isInvalid: Bool,
         preserveFocusedDate: Bool = false,
         showsSelection: Bool = true

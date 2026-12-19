@@ -383,7 +383,7 @@ extension FixtureContext {
                 fatalError("Unreachable")
             }
             func countDatePickers(in root: NSView) -> Int {
-                ((root is NSDatePicker || root is DesignDatePicker) ? 1 : 0) + root.subviews.reduce(0) { $0 + countDatePickers(in: $1) }
+                (root is NSDatePicker ? 1 : 0) + root.subviews.reduce(0) { $0 + countDatePickers(in: $1) }
             }
             check(v130Log.usingCustomRange && !v130Log.customRangeBadge.isHidden && v130Log.customRangeBadge.title == "2026-11-20 – 2026-11-25", "v1.3.0 D5: UsageLogController must inherit read-only custom range badge")
             check(v130Log.sheet.contentView.map(countDatePickers(in:)) == 0, "v1.3.0 D5: UsageLogController must not embed duplicate NSDatePicker controls")
