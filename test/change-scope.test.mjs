@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classifyChangedFiles, resolveImpactedTestFiles } from '../tools/gate/scope.mjs';
+import { classifyChangedFiles, detectLocalChangedFiles, resolveImpactedTestFiles } from '../tools/gate/scope.mjs';
 import { parseDevMacArgs } from '../tools/dev-mac.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -46,6 +50,50 @@ test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路�
   assert.equal(coreTs.ci.browser_e2e, true);
   assert.equal(coreTs.ci.native_swift, true);
   assert.equal(coreTs.ci.native_release_opt, false);
+  assert.equal(coreTs.ci.workflow_sec, false);
+  assert.equal(coreTs.ci.dep_audit, false);
+});
+
+test('change-scope: 安全 CLI 清单与审计脚本变更精确触发 workflow_sec / dep_audit，无关文档与代码跳过', () => {
+  const toolVersions = classifyChangedFiles(['tools/gate/tool-versions.json']);
+  assert.equal(toolVersions.workflows, true);
+  assert.equal(toolVersions.deps, true);
+  assert.equal(toolVersions.ci.workflow_sec, true);
+  assert.equal(toolVersions.ci.dep_audit, true);
+
+  const installer = classifyChangedFiles(['tools/gate/install-security-clis.mjs']);
+  assert.equal(installer.workflows, true);
+  assert.equal(installer.deps, true);
+  assert.equal(installer.ci.workflow_sec, true);
+  assert.equal(installer.ci.dep_audit, true);
+
+  const wfAudit = classifyChangedFiles(['tools/gate/workflow-audit.mjs']);
+  assert.equal(wfAudit.workflows, true);
+  assert.equal(wfAudit.deps, false);
+  assert.equal(wfAudit.ci.workflow_sec, true);
+  assert.equal(wfAudit.ci.dep_audit, false);
+
+  const depAudit = classifyChangedFiles(['tools/gate/dep-audit.mjs']);
+  assert.equal(depAudit.workflows, false);
+  assert.equal(depAudit.deps, true);
+  assert.equal(depAudit.ci.workflow_sec, false);
+  assert.equal(depAudit.ci.dep_audit, true);
+
+  const wfFile = classifyChangedFiles(['.github/workflows/ci.yml']);
+  assert.equal(wfFile.ci.workflow_sec, true);
+  assert.equal(wfFile.ci.dep_audit, false);
+
+  for (const depFile of ['package-lock.json', 'windows/win-helper/Cargo.lock', 'windows/deny.toml']) {
+    const depScope = classifyChangedFiles([depFile]);
+    assert.equal(depScope.ci.dep_audit, true, `${depFile} 应触发 dep_audit`);
+    assert.equal(depScope.ci.workflow_sec, false, `${depFile} 不应触发 workflow_sec`);
+  }
+
+  for (const unrelated of ['README.md', 'src/main.ts']) {
+    const uScope = classifyChangedFiles([unrelated]);
+    assert.equal(uScope.ci.workflow_sec, false, `${unrelated} 不应触发 workflow_sec`);
+    assert.equal(uScope.ci.dep_audit, false, `${unrelated} 不应触发 dep_audit`);
+  }
 });
 
 test('change-scope: 静态依赖图精准映射小范围改动，高扇出或基座改动安全回退全量', () => {
@@ -83,4 +131,46 @@ test('dev-mac: 参数解析正确区分沙盒/真实目录/监听/仅构建模�
   assert.equal(parsed.skipBackend, true);
   assert.throws(() => parseDevMacArgs(['--unknown']), /未知参数/);
   assert.throws(() => parseDevMacArgs(['--state-dir']), /有效目录路径/);
+});
+
+test('change-scope: detectLocalChangedFiles 在 CI 下优先按 BASE_SHA 计算且默认不阻断无 BASE_SHA 的发布作业', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-scope-ci-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const git = (args) =>
+    execFileSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    }).trim();
+
+  git(['init', '-b', 'main']);
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await writeFile(join(dir, 'src/a.ts'), 'export const a = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+  const baseSha = git(['rev-parse', 'HEAD']);
+
+  git(['checkout', '-b', 'feat/edit']);
+  await writeFile(join(dir, 'src/a.ts'), 'export const a = 2;\n');
+  git(['add', 'src/a.ts']);
+  git(['commit', '-m', 'edit']);
+
+  assert.deepEqual(
+    detectLocalChangedFiles(dir, { env: { CI: 'true', GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: baseSha } }),
+    ['src/a.ts'],
+  );
+  assert.deepEqual(
+    detectLocalChangedFiles(dir, { env: { CI: 'true', GITHUB_EVENT_NAME: 'push', BASE_SHA: '' } }),
+    [],
+  );
+  assert.throws(
+    () => detectLocalChangedFiles(dir, { env: { CI: 'true', GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: '' }, strictCi: true }),
+    /CI base commit resolution failed/,
+  );
 });

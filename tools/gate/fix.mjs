@@ -5,7 +5,8 @@ import { pruneGateCache } from './cache.mjs';
 import { biomeBinary, biomeCommand } from './runners.mjs';
 import { detectAddedManagedFiles, detectLocalChangedFiles } from './scope.mjs';
 
-const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts)\/.*\.(?:ts|tsx|js|mjs)$/;
+const MANAGED_JS_RE =
+  /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts|windows\/tools)\/.*\.(?:ts|tsx|js|mjs)$/;
 
 /**
  * `gate --fix` 自动修复可机械解决的问题：

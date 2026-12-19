@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +7,9 @@ import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import {
   biomeBinary,
   biomeCommand,
+  listRepoPrivacyFiles,
   npmCommand,
+  probeCliVersionTag,
   runDictGates,
   runProcessStep,
   verifyChangedJsonFiles,
@@ -19,36 +20,6 @@ import { classifyChangedFiles, resolveImpactedTestFiles } from './scope.mjs';
 export { finalizeReleaseStamp } from './release-stamp.mjs';
 
 const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts|windows\/tools)\/.*\.(?:ts|tsx|js|mjs)$/;
-
-function probeCliVersionTag(cmd, args = ['--version']) {
-  const res = spawnSync(cmd, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 5000,
-    windowsHide: true,
-  });
-  if (res.error || res.status !== 0) return 'missing';
-  return `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || 'present';
-}
-
-function listRepoPrivacyFiles(root) {
-  if (!root || !existsSync(join(root, '.git'))) return null;
-  try {
-    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-      .split('\0')
-      .filter(Boolean);
-    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
-      cwd: root,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    })
-      .split('\0')
-      .filter(Boolean);
-    return [...new Set([...tracked, ...untracked])];
-  } catch {
-    return null;
-  }
-}
 
 function collectCoverageGateInputFiles() {
   const files = new Set(['tools/coverage-ratchet.json', 'tools/gate/coverage-gate.mjs']);
@@ -283,17 +254,18 @@ export function buildGateRegistry() {
       priority: 21,
       cacheable: true,
       when: (ctx) => (ctx.profile === 'push' && !ctx.scope.workflows ? { run: false, reason: '未修改工作流' } : true),
-      inputs: async () => ({
+      inputs: async (ctx) => ({
         dirs: ['.github/workflows'],
         files: ['tools/gate/workflow-audit.mjs', '.github/dependabot.yml'],
         extra: {
+          requireExternal: Boolean(ctx.options?.requireExternal),
           actionlint: probeCliVersionTag('actionlint', ['-version']),
           zizmor: probeCliVersionTag('zizmor', ['--version']),
         },
       }),
       run: async (ctx) => {
         const { auditWorkflows } = await import('./workflow-audit.mjs');
-        const res = auditWorkflows(ctx.root);
+        const res = auditWorkflows(ctx.root, { requireExternal: Boolean(ctx.options?.requireExternal) });
         const sarifRun = { toolName: 'GravityBox Workflow Security', findings: res.findings };
         if (!res.ok) {
           const err = new Error(`Workflow 安全审计未通过（${res.findings.length} 项）`);
@@ -326,7 +298,8 @@ export function buildGateRegistry() {
         ],
         extra: {
           online: process.env.CI === 'true',
-          strict: Boolean(ctx.options.strict),
+          strict: Boolean(ctx.options?.strict),
+          requireExternal: Boolean(ctx.options?.requireExternal),
           utcDay: new Date().toISOString().slice(0, 10),
           cargoDeny: probeCliVersionTag('cargo-deny', ['--version']),
         },
@@ -335,7 +308,8 @@ export function buildGateRegistry() {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
         const res = runDependencyAudit(ctx.root, {
           online: process.env.CI === 'true',
-          strict: ctx.options.strict,
+          strict: ctx.options?.strict,
+          requireExternal: Boolean(ctx.options?.requireExternal),
         });
         const sarifRun = { toolName: 'GravityBox Dependency Audit', findings: res.findings };
         if (!res.ok) {
@@ -344,10 +318,7 @@ export function buildGateRegistry() {
           err.sarifRun = sarifRun;
           throw err;
         }
-        return {
-          note: `${res.mode === 'online' ? '在线扫描' : '仅离线豁免校验'}：${res.notes.join(', ')}`,
-          sarifRun,
-        };
+        return { note: `${res.mode === 'online' ? '在线扫描' : '仅离线豁免校验'}：${res.notes.join(', ')}`, sarifRun };
       },
     },
     {

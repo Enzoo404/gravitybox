@@ -61,15 +61,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      actions: write
-      contents: write
-      pull-requests: write
-      issues: write
+      contents: read
+    outputs:
+      decision: ${{ steps.audit.outputs.decision }}
+      files_modified: ${{ steps.audit.outputs.files_modified }}
+      staged_new_count: ${{ steps.audit.outputs.staged_new_count }}
+      gate_passed: ${{ steps.gate.outputs.passed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.PRICING_AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -130,15 +131,105 @@ jobs:
         if: steps.gate.outputs.passed != 'true' && steps.audit.outputs.files_modified != 'true'
         run: exit 1
 
+      - name: Upload Pricing Audit Artifacts
+        if: inputs.dry_run != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pricing-audit-${{ github.run_id }}
+          path: |
+            assets/model-catalog.json
+            assets/pricing-feed.json
+            pricing-watch-alert.json
+          retention-days: 1
+          if-no-files-found: error
+
+  apply-pricing-update:
+    name: Apply Pricing Update & Sync Alerts
+    needs: pricing-audit
+    if: inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Download Pricing Audit Artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/pricing-audit"
+          mkdir -p "$STAGE"
+          gh run download "$GITHUB_RUN_ID" -n "pricing-audit-${GITHUB_RUN_ID}" -D "$STAGE"
+
+      - name: Validate & Stage Downloaded Pricing Artifacts
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/pricing-audit
+          FILES_MODIFIED: ${{ needs.pricing-audit.outputs.files_modified }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016
+          node --input-type=module -e '
+            import { copyFileSync, lstatSync, readFileSync } from "node:fs";
+            import { join } from "node:path";
+
+            const artifactDir = process.env.ARTIFACT_DIR;
+            if (!artifactDir) {
+              throw new Error("ARTIFACT_DIR is required");
+            }
+
+            const requiredFiles = [
+              "assets/model-catalog.json",
+              "assets/pricing-feed.json",
+              "pricing-watch-alert.json",
+            ];
+
+            for (const relPath of requiredFiles) {
+              const src = join(artifactDir, relPath);
+              const stat = lstatSync(src);
+              if (!stat.isFile()) {
+                throw new Error(`Artifact entry is not a regular file: ${relPath}`);
+              }
+              const parsed = JSON.parse(readFileSync(src, "utf8"));
+              if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+                throw new Error(`Artifact JSON must be a plain object: ${relPath}`);
+              }
+              if (relPath === "pricing-watch-alert.json" && typeof parsed.summaryMarkdown !== "string") {
+                throw new Error("pricing-watch-alert.json missing string summaryMarkdown");
+              }
+            }
+
+            copyFileSync(join(artifactDir, "pricing-watch-alert.json"), "pricing-watch-alert.json");
+            if (process.env.FILES_MODIFIED === "true") {
+              copyFileSync(join(artifactDir, "assets/model-catalog.json"), "assets/model-catalog.json");
+              copyFileSync(join(artifactDir, "assets/pricing-feed.json"), "assets/pricing-feed.json");
+            }
+          '
+
       - name: Create PR & Auto-Merge (Green) or Hold for Review (Yellow)
-        if: inputs.dry_run != true && steps.audit.outputs.files_modified == 'true'
+        if: needs.pricing-audit.outputs.files_modified == 'true'
         id: pr
         env:
           GH_TOKEN: ${{ secrets.PRICING_AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PRICING_AUTO_MERGE_TOKEN: ${{ secrets.PRICING_AUTO_MERGE_TOKEN }}
-          DECISION: ${{ steps.audit.outputs.decision }}
-          GATE_PASSED: ${{ steps.gate.outputs.passed }}
-          STAGED_NEW_COUNT: ${{ steps.audit.outputs.staged_new_count || '0' }}
+          DECISION: ${{ needs.pricing-audit.outputs.decision }}
+          GATE_PASSED: ${{ needs.pricing-audit.outputs.gate_passed }}
+          STAGED_NEW_COUNT: ${{ needs.pricing-audit.outputs.staged_new_count || '0' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
           REF_NAME: ${{ github.ref_name }}
           REPO_SLUG: ${{ github.repository }}
@@ -149,11 +240,21 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          git_auth() {
+            local basic_auth
+            basic_auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            GIT_TERMINAL_PROMPT=0 \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
+              git "$@"
+          }
+
           BASE_SHA=$(git rev-parse HEAD)
           EXISTING_PR_JSON=$(gh pr list --head "$BRANCH" --state open --json url,title,body --jq '.[0] // empty')
           EXISTING_PR=$(node --input-type=module -e 'const s = process.argv[1]; console.log(s ? JSON.parse(s).url : "");' "$EXISTING_PR_JSON")
           HAS_REMOTE_BRANCH=false
-          if git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+          if git_auth fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
             HAS_REMOTE_BRANCH=true
           fi
 
@@ -183,6 +284,7 @@ jobs:
           fi
 
           BODY_FILE="pricing-pr-body.md"
+          # shellcheck disable=SC2016
           node --input-type=module -e '
             import { readFile, writeFile } from "node:fs/promises";
             const report = JSON.parse(await readFile("pricing-watch-alert.json", "utf8"));
@@ -193,6 +295,7 @@ jobs:
 
           NEED_PUSH=true
           if [ "$HAS_REMOTE_BRANCH" = "true" ] && [ -n "$EXISTING_PR" ] && git merge-base --is-ancestor "$BASE_SHA" "origin/$BRANCH"; then
+            # shellcheck disable=SC2016
             SEMANTIC_CHANGED=$(node --input-type=module -e '
               import { execFileSync } from "node:child_process";
               import { readFileSync } from "node:fs";
@@ -220,7 +323,7 @@ jobs:
               exit 0
             fi
             git commit -m "$COMMIT_MSG"
-            git push --force-with-lease origin "$BRANCH"
+            git_auth push --force-with-lease origin "$BRANCH"
           fi
 
           if [ -n "$EXISTING_PR" ]; then
@@ -310,7 +413,7 @@ jobs:
           fi
 
       - name: Auto-Close Obsolete Pricing PR When Main Is Already Synced
-        if: inputs.dry_run != true && steps.audit.outputs.files_modified != 'true' && steps.audit.outputs.decision == 'no_change'
+        if: needs.pricing-audit.outputs.files_modified != 'true' && needs.pricing-audit.outputs.decision == 'no_change'
         env:
           GH_TOKEN: ${{ secrets.PRICING_AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
         shell: bash
@@ -321,8 +424,19 @@ jobs:
           if [ -z "$PR_NUMBER" ]; then
             exit 0
           fi
+
+          git_auth() {
+            local basic_auth
+            basic_auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            GIT_TERMINAL_PROMPT=0 \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
+              git "$@"
+          }
+
           BASE_SHA=$(git rev-parse HEAD)
-          if git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+          if git_auth fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
             HUMAN_AUTHORS=$(git log "${BASE_SHA}..origin/${BRANCH}" --format='%an' | grep -vx 'github-actions\[bot\]' || true)
             if [ -n "$HUMAN_AUTHORS" ]; then
               echo "::warning::Open PR #$PR_NUMBER on $BRANCH contains manual commits ($HUMAN_AUTHORS); skipping auto-close."
@@ -332,12 +446,11 @@ jobs:
           gh pr close "$PR_NUMBER" --delete-branch --comment "当前 \`main\` 分支价格资产已与上游官网及 Antigravity 宿主清单保持一致，本自动 PR 已过时，自动关闭并清理远端分支。"
 
       - name: Open, Update, or Auto-Close Pricing Drift Alert Issue
-        if: inputs.dry_run != true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          DECISION: ${{ steps.audit.outputs.decision }}
-          FILES_MODIFIED: ${{ steps.audit.outputs.files_modified || 'false' }}
-          GATE_PASSED: ${{ steps.gate.outputs.passed }}
+          DECISION: ${{ needs.pricing-audit.outputs.decision }}
+          FILES_MODIFIED: ${{ needs.pricing-audit.outputs.files_modified || 'false' }}
+          GATE_PASSED: ${{ needs.pricing-audit.outputs.gate_passed }}
           MERGED: ${{ steps.pr.outputs.merged || 'false' }}
         with:
           script: |

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileSha256, writeSha256Sidecar, sourceDigest } from '../tools/release-integrity.mjs';
-import { validateVersion, releaseAssetNames, optionalReleaseAssetNames, assertNewRelease, findReleaseByTag, validateDraft, requireAcceptance, githubClient, releaseContext, writeReleaseManifest, verifyAcceptedFiles, publishAcceptedDraft } from '../tools/release-control.mjs';
+import { validateVersion, releaseAssetNames, optionalReleaseAssetNames, assertNewRelease, findReleaseByTag, validateDraft, requireAcceptance, githubClient, releaseContext, writeReleaseManifest, verifyAcceptedFiles, publishAcceptedDraft, inspectDraftRelease } from '../tools/release-control.mjs';
 
 const version = '1.0.1', tag = 'v1.0.1', commit = 'a'.repeat(40);
 const pkg = { version }, lock = { version, packages: { '': { version } } };
@@ -220,4 +220,178 @@ test('[06] Windows 同版本异提交的自洽附件无法通过验收或公开'
   };
   await assert.rejects(publishAcceptedDraft({ api, directory, context, expectedHash: hash }), /Windows 构建提交与标签提交不一致/);
   assert.equal(patched, false);
+}));
+
+function makeInspectAttestation({
+  sha256,
+  name,
+  repository = 'Enzoo404/gravitybox',
+  workflowPath = '.github/workflows/release.yml',
+  ref = `refs/tags/${tag}`,
+  commitSha = commit,
+}) {
+  const statement = {
+    _type: 'https://in-toto.io/Statement/v1',
+    subject: [{ name, digest: { sha256 } }],
+    predicateType: 'https://slsa.dev/provenance/v1',
+    predicate: {
+      buildDefinition: {
+        buildType: 'https://actions.github.io/buildtypes/workflow/v1',
+        externalParameters: {
+          workflow: {
+            ref,
+            repository: `https://github.com/${repository}`,
+            path: workflowPath,
+          },
+        },
+        resolvedDependencies: [
+          {
+            uri: `git+https://github.com/${repository}@${ref}`,
+            digest: { gitCommit: commitSha },
+          },
+        ],
+      },
+    },
+  };
+  return {
+    bundle: {
+      mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
+      dsseEnvelope: {
+        payloadType: 'application/vnd.in-toto+json',
+        payload: Buffer.from(JSON.stringify(statement), 'utf8').toString('base64'),
+      },
+    },
+  };
+}
+
+test('inspect --require-all-platforms 校验三件核心产物的标签绑定 SLSA 来源证明', () => fixture(async ({ directory, context, hash: dmgSha, release }) => {
+  const repo = 'Enzoo404/gravitybox';
+  const expectedSourceDigests = { sourceDigest: 'b'.repeat(64), windowsDigest: 'd'.repeat(64) };
+  const [dmgName] = releaseAssetNames(version);
+  const winNames = optionalReleaseAssetNames(version);
+  const [zipName, , exeName, , winManifestName] = winNames;
+
+  await writeFile(join(directory, zipName), `synthetic Windows asset ${zipName}`);
+  const zipSha = (await writeSha256Sidecar(join(directory, zipName))).hash;
+  await writeFile(join(directory, exeName), `synthetic Windows asset ${exeName}`);
+  const exeSha = (await writeSha256Sidecar(join(directory, exeName))).hash;
+  await writeFile(join(directory, winManifestName), JSON.stringify({
+    schema: 1,
+    version,
+    arch: 'x64',
+    commit,
+    sourceDigest: expectedSourceDigests.sourceDigest,
+    windowsDigest: expectedSourceDigests.windowsDigest,
+    smokeTest: {
+      executed: true,
+      zipSmokePassed: true,
+      installerSmokePassed: true,
+      peArchVerified: true,
+      zipSha256: zipSha,
+      installerSha256: exeSha,
+    },
+    assets: {
+      zip: { name: zipName, sha256: zipSha },
+      installer: { name: exeName, sha256: exeSha },
+    },
+  }));
+  const winAssets = await Promise.all(winNames.map(async (name, i) => ({
+    id: 301 + i,
+    name,
+    state: 'uploaded',
+    size: (await readFile(join(directory, name))).length,
+    digest: `sha256:${await fileSha256(join(directory, name))}`,
+  })));
+  const combined = { ...release, assets: [...release.assets, ...winAssets] };
+
+  const goodAttestations = {
+    [dmgSha]: [makeInspectAttestation({ sha256: dmgSha, name: dmgName })],
+    [zipSha]: [makeInspectAttestation({ sha256: zipSha, name: zipName })],
+    [exeSha]: [makeInspectAttestation({ sha256: exeSha, name: exeName })],
+  };
+
+  const makeApi = (attestationsBySha) => async (path) => {
+    if (path.startsWith('releases?')) return [combined];
+    if (path.startsWith('attestations/sha256:')) {
+      const digest = path.split('sha256:')[1];
+      return { attestations: attestationsBySha[digest] ?? [] };
+    }
+    throw Error(`unexpected api path: ${path}`);
+  };
+  const downloadDraftAssets = async (_tag, _repo, targetDir) => {
+    for (const asset of combined.assets) {
+      await cp(join(directory, asset.name), join(targetDir, asset.name));
+    }
+  };
+  const computeSourceDigests = async () => expectedSourceDigests;
+
+  // 非 --require-all-platforms 模式仅检查草稿元数据，不拉取附件也不查来源证明
+  const metaOnly = await inspectDraftRelease({
+    api: async (path) => {
+      assert.match(path, /^releases\?/);
+      return [release];
+    },
+    context,
+    repository: repo,
+    requireAllPlatforms: false,
+  });
+  assert.equal(metaOnly.releaseId, release.id);
+  assert.equal(metaOnly.attestations, undefined);
+
+  // 正例：三件核心产物均具备 refs/tags/<tag> 与标签提交绑定的 SLSA 证明
+  const ok = await inspectDraftRelease({
+    api: makeApi(goodAttestations),
+    context,
+    repository: repo,
+    requireAllPlatforms: true,
+    downloadDraftAssets,
+    computeSourceDigests,
+  });
+  assert.equal(ok.releaseId, combined.id);
+  assert.deepEqual(Object.keys(ok.attestations).sort(), ['dmg', 'exe', 'zip']);
+
+  // 反例 1：任一核心产物缺失来源证明
+  await assert.rejects(
+    inspectDraftRelease({
+      api: makeApi({ ...goodAttestations, [exeSha]: [] }),
+      context,
+      repository: repo,
+      requireAllPlatforms: true,
+      downloadDraftAssets,
+      computeSourceDigests,
+    }),
+    /缺少可信 SLSA 来源证明/,
+  );
+
+  // 反例 2：来源证明绑定到 refs/heads/main（手动 workflow_dispatch 签发）而非 refs/tags/<tag>
+  await assert.rejects(
+    inspectDraftRelease({
+      api: makeApi({
+        ...goodAttestations,
+        [dmgSha]: [makeInspectAttestation({ sha256: dmgSha, name: dmgName, ref: 'refs/heads/main' })],
+      }),
+      context,
+      repository: repo,
+      requireAllPlatforms: true,
+      downloadDraftAssets,
+      computeSourceDigests,
+    }),
+    /签发标签 ref 不匹配/,
+  );
+
+  // 反例 3：来源证明绑定到非标签提交
+  await assert.rejects(
+    inspectDraftRelease({
+      api: makeApi({
+        ...goodAttestations,
+        [zipSha]: [makeInspectAttestation({ sha256: zipSha, name: zipName, commitSha: 'e'.repeat(40) })],
+      }),
+      context,
+      repository: repo,
+      requireAllPlatforms: true,
+      downloadDraftAssets,
+      computeSourceDigests,
+    }),
+    /签发提交/,
+  );
 }));

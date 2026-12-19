@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { cpus } from 'node:os';
@@ -228,4 +228,38 @@ export async function runDictGates(ctx) {
   return {
     note: `${scope.targetAppVersions.length} 个版本（字节核验=${vendorVersions.length}, 快照核验=${snapshotOnlyVersions.length}）`,
   };
+}
+
+export function probeCliVersionTag(cmd, args = ['--version']) {
+  const res = spawnSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 5000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return 'missing';
+  return `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || 'present';
+}
+
+export function listRepoPrivacyFiles(root) {
+  if (!root || !existsSync(join(root, '.git'))) return null;
+  try {
+    const tracked = execFileSync('git', ['ls-files', '-z'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
+      .split('\0')
+      .filter(Boolean);
+    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
+      .split('\0')
+      .filter(Boolean);
+    return [...new Set([...tracked, ...untracked])];
+  } catch {
+    return null;
+  }
 }

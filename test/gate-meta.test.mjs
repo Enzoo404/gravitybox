@@ -429,3 +429,71 @@ test('invariants 门禁校验 assets/ui-extraction-manifest.json 与 dict/base.j
   assert.equal(corrupt.length, 1);
   assert.equal(corrupt[0].ruleId, 'invariants/dictionary-manifest-digest');
 });
+
+test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audit 门禁透传严格模式', async (t) => {
+  const { parseGateArgs } = await import('../tools/gate.mjs');
+  const { buildGateRegistry } = await import('../tools/gate/registry.mjs');
+
+  const defaultOpts = parseGateArgs(['pr', '--strict']);
+  assert.equal(defaultOpts.requireExternal, false);
+
+  const strictExtOpts = parseGateArgs(['pr', '--only', 'workflow-sec,dep-audit', '--strict', '--require-external']);
+  assert.equal(strictExtOpts.requireExternal, true);
+  assert.deepEqual(strictExtOpts.only, ['workflow-sec', 'dep-audit']);
+
+  const dir = await makeSandbox(t, 'gb-meta-req-ext-');
+  await mkdir(join(dir, '.github/workflows'), { recursive: true });
+  await mkdir(join(dir, 'windows'), { recursive: true });
+  await writeFile(
+    join(dir, '.github/workflows/ok.yml'),
+    [
+      'name: OK',
+      'on: workflow_dispatch',
+      'permissions:',
+      '  contents: read',
+      'jobs:',
+      '  check:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: echo ok',
+    ].join('\n'),
+  );
+  await writeFile(join(dir, 'windows/deny.toml'), '[advisories]\n');
+
+  const gates = buildGateRegistry();
+  const wfGate = gates.find((g) => g.id === 'workflow-sec');
+  const depGate = gates.find((g) => g.id === 'dep-audit');
+  assert.ok(wfGate && depGate);
+
+  const wfInputs = await wfGate.inputs({ root: dir, options: { requireExternal: true } });
+  assert.equal(wfInputs.extra.requireExternal, true);
+  const depInputs = await depGate.inputs({ root: dir, options: { strict: true, requireExternal: true } });
+  assert.equal(depInputs.extra.requireExternal, true);
+
+  const prevPath = process.env.PATH;
+  const prevCi = process.env.CI;
+  try {
+    process.env.PATH = dir;
+    delete process.env.CI;
+
+    // 默认不启用 requireExternal 时，缺少外部 CLI 仍放行本地开发流程
+    const wfLocal = await wfGate.run({ root: dir, options: { requireExternal: false } });
+    assert.ok(wfLocal.note.includes('工作流通过'));
+    const depLocal = await depGate.run({ root: dir, options: { strict: true, requireExternal: false } });
+    assert.ok(depLocal.note.includes('cargo-deny(not-installed)'));
+
+    // 启用 requireExternal 时，缺少外部 CLI 必须失败关闭
+    await assert.rejects(
+      () => wfGate.run({ root: dir, options: { requireExternal: true } }),
+      (err) => err instanceof Error && /Workflow 安全审计未通过/.test(err.message) && /actionlint-missing/.test(err.detail ?? ''),
+    );
+    await assert.rejects(
+      () => depGate.run({ root: dir, options: { strict: true, requireExternal: true } }),
+      (err) => err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
+    );
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevCi === undefined) delete process.env.CI;
+    else process.env.CI = prevCi;
+  }
+});

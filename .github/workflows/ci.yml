@@ -54,6 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
@@ -65,6 +66,9 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Static Docs, Privacy, Architecture, Invariants & Security Gates
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --strict --sarif
 
       - name: Upload Static Gate SARIF Report
@@ -72,6 +76,69 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: static-gate-sarif
+          path: .cache/gate/reports/*/gate.sarif
+          if-no-files-found: ignore
+
+  security-clis:
+    name: Security CLIs (actionlint / zizmor / cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.workflow_sec == 'true' || needs.changes.outputs.dep_audit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Cache Pinned External Security CLIs
+        id: sec-cli-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] (v6.1.0) read-only CI (contents: read), publishes no release artifacts
+        with:
+          path: ${{ runner.temp }}/sec-bin
+          key: ${{ runner.os }}-${{ runner.arch }}-sec-clis-${{ hashFiles('tools/gate/tool-versions.json') }}
+
+      - name: Install & Verify Pinned External Security CLIs
+        if: steps.sec-cli-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
+
+      - name: Add Security CLIs to PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Strict External Security Gates
+        shell: bash
+        env:
+          RUN_WORKFLOW_SEC: ${{ needs.changes.outputs.workflow_sec }}
+          RUN_DEP_AUDIT: ${{ needs.changes.outputs.dep_audit }}
+        run: |
+          set -euo pipefail
+          GATES=()
+          if [ "$RUN_WORKFLOW_SEC" = "true" ]; then
+            GATES+=("workflow-sec")
+          fi
+          if [ "$RUN_DEP_AUDIT" = "true" ]; then
+            GATES+=("dep-audit")
+          fi
+          ONLY="$(IFS=,; echo "${GATES[*]}")"
+          node tools/gate.mjs pr --only "$ONLY" --no-cache --strict --require-external --sarif
+
+      - name: Upload Security CLI SARIF Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-cli-sarif
           path: .cache/gate/reports/*/gate.sarif
           if-no-files-found: ignore
 
@@ -199,8 +266,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-swift-verified-
 
-      - name: Native UI Harness Typecheck
-        run: node tools/native-build.mjs --typecheck --ui-test
+      - name: Native Swift Typecheck (UI Harness and AppEntry)
+        run: node tools/gate.mjs pr --only swift-ui-typecheck --no-cache
 
       - name: Release-Mode Swift (-O) Build Check
         if: needs.changes.outputs.native_release_opt == 'true'
@@ -218,7 +285,7 @@ jobs:
     name: CI Gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [changes, docs-check, unit-and-dict, browser-e2e, native-swift]
+    needs: [changes, docs-check, security-clis, unit-and-dict, browser-e2e, native-swift]
     steps:
       - name: Evaluate Required Gate Status
         shell: bash
@@ -234,7 +301,12 @@ jobs:
               exit 1
             fi
           }
+          sec_enabled="false"
+          if [ "${{ needs.changes.outputs.workflow_sec }}" = "true" ] || [ "${{ needs.changes.outputs.dep_audit }}" = "true" ]; then
+            sec_enabled="true"
+          fi
+          check_required "security-clis" "$sec_enabled" "${{ needs.security-clis.result }}"
           check_required "unit-and-dict" "${{ needs.changes.outputs.unit_dict }}" "${{ needs.unit-and-dict.result }}"
           check_required "browser-e2e" "${{ needs.changes.outputs.browser_e2e }}" "${{ needs.browser-e2e.result }}"
           check_required "native-swift" "${{ needs.changes.outputs.native_swift }}" "${{ needs.native-swift.result }}"
-          echo "All CI gates passed (unit_dict=${{ needs.changes.outputs.unit_dict }}, browser_e2e=${{ needs.changes.outputs.browser_e2e }}, native_swift=${{ needs.changes.outputs.native_swift }})."
+          echo "All CI gates passed (security_clis=$sec_enabled, unit_dict=${{ needs.changes.outputs.unit_dict }}, browser_e2e=${{ needs.changes.outputs.browser_e2e }}, native_swift=${{ needs.changes.outputs.native_swift }})."

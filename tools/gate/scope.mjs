@@ -44,10 +44,11 @@ const NATIVE_RELEASE_OPT_RE = /^(?:native\/|tools\/(?:native-build\.mjs|native-t
 const POSTER_AUDIT_RE =
   /^(?:src\/(?:poster|insights)\/|src\/usage-insights\.ts$|src\/annual-report\.ts$|tools\/poster-.*\.mjs$|test\/poster-.*\.test\.mjs$)/;
 
-const WORKFLOW_SEC_RE = /^\.github\/(?:workflows\/|dependabot\.yml$|security-allowlist\.json$)/;
+const WORKFLOW_SEC_RE =
+  /^(?:\.github\/(?:workflows\/|dependabot\.yml$|security-allowlist\.json$)|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|workflow-audit\.mjs)$)/;
 
 const DEP_AUDIT_RE =
-  /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json)$/;
+  /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|dep-audit\.mjs))$/;
 
 const BROAD_FOUNDATION_RE =
   /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
@@ -425,21 +426,110 @@ export function detectAddedManagedFiles(root = DEFAULT_ROOT, { stagedOnly = fals
   return [...results].sort();
 }
 
-export function detectLocalChangedFiles(root = DEFAULT_ROOT, { stagedOnly = false } = {}) {
+const ZERO_SHA = '0000000000000000000000000000000000000000';
+
+function isCiEnvironment(env = process.env) {
+  const ci = String(env?.CI ?? '').trim().toLowerCase();
+  const gha = String(env?.GITHUB_ACTIONS ?? '').trim().toLowerCase();
+  return (ci !== '' && ci !== '0' && ci !== 'false') || gha === 'true' || gha === '1';
+}
+
+function commitExists(root, ref) {
+  try {
+    execFileSync('git', ['cat-file', '-e', `${ref}^{commit}`], { cwd: root, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseGitFileLines(output) {
+  return String(output || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim().replaceAll('\\', '/'))
+    .filter(Boolean);
+}
+
+export function detectLocalChangedFiles(
+  root = DEFAULT_ROOT,
+  { stagedOnly = false, env = process.env, strictCi = false } = {},
+) {
   if (stagedOnly) {
     try {
-      return execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      return parseGitFileLines(
+        execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+          cwd: root,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      );
     } catch {
       return [];
     }
   }
+
+  if (isCiEnvironment(env)) {
+    const eventName = String(env?.GITHUB_EVENT_NAME ?? '').trim();
+    const baseSha = String(env?.BASE_SHA ?? '').trim();
+
+    if (baseSha && baseSha !== ZERO_SHA) {
+      if (!commitExists(root, baseSha)) {
+        if (strictCi) {
+          throw new Error(
+            `CI base commit resolution failed: BASE_SHA (${baseSha}) is not available in git history. Ensure actions/checkout uses fetch-depth: 0.`,
+          );
+        }
+        return [];
+      }
+      const diffArgs =
+        eventName === 'pull_request'
+          ? ['diff', '--name-only', `${baseSha}...HEAD`]
+          : ['diff', '--name-only', baseSha, 'HEAD'];
+      return parseGitFileLines(
+        execFileSync('git', diffArgs, {
+          cwd: root,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      );
+    }
+
+    if ((eventName === 'push' && baseSha === ZERO_SHA) || eventName === 'workflow_dispatch') {
+      if (commitExists(root, 'HEAD~1')) {
+        return parseGitFileLines(
+          execFileSync('git', ['diff', '--name-only', 'HEAD~1', 'HEAD'], {
+            cwd: root,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }),
+        );
+      }
+    }
+
+    if (strictCi) {
+      throw new Error(
+        `CI base commit resolution failed: BASE_SHA is missing or invalid (event=${eventName || 'unknown'}, BASE_SHA=${baseSha || '<empty>'}). Ensure actions/checkout uses fetch-depth: 0 and pass BASE_SHA and GITHUB_EVENT_NAME.`,
+      );
+    }
+    return [];
+  }
+
+  const readGitLinesSafe = (args) => {
+    try {
+      return parseGitFileLines(
+        execFileSync('git', args, {
+          cwd: root,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  const working = readGitLinesSafe(['diff', '--name-only']);
+  const staged = readGitLinesSafe(['diff', '--cached', '--name-only']);
 
   try {
     const base = execFileSync('git', ['merge-base', 'HEAD', 'origin/main'], {
@@ -448,18 +538,7 @@ export function detectLocalChangedFiles(root = DEFAULT_ROOT, { stagedOnly = fals
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (base) {
-      const committed = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], { cwd: root, encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const working = execFileSync('git', ['diff', '--name-only'], { cwd: root, encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const committed = readGitLinesSafe(['diff', '--name-only', `${base}...HEAD`]);
       const merged = [...new Set([...committed, ...working, ...staged])];
       if (merged.length > 0) return merged;
     }
@@ -467,18 +546,8 @@ export function detectLocalChangedFiles(root = DEFAULT_ROOT, { stagedOnly = fals
     // fall through to HEAD~1
   }
 
-  try {
-    return execFileSync('git', ['diff', '--name-only', 'HEAD~1', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
+  const headDiff = readGitLinesSafe(['diff', '--name-only', 'HEAD~1', 'HEAD']);
+  return [...new Set([...headDiff, ...working, ...staged])];
 }
 
 function runCiCli() {

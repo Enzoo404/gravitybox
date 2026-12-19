@@ -6,10 +6,58 @@ import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const setup = process.argv.includes('--setup');
+const setupHooks = process.argv.includes('--setup-hooks');
 const install = setup || process.argv.includes('--install');
 const skipNative = process.argv.includes('--skip-native');
 const isWin = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
+const isCI = Boolean(process.env.CI && !['0', 'false'].includes(String(process.env.CI).toLowerCase()));
+
+export function configureGitHooks(repoRoot = root, { enable = false, quietOnError = false } = {}) {
+  let hooksConfigured = false;
+  for (const hookName of ['pre-commit', 'pre-push']) {
+    const hookPath = join(repoRoot, '.githooks', hookName);
+    if (enable && existsSync(hookPath)) {
+      try { chmodSync(hookPath, 0o755); } catch {}
+    }
+  }
+  if (!existsSync(join(repoRoot, '.git'))) {
+    return false;
+  }
+  try {
+    const currentHooks = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+      windowsHide: true,
+    }).toString().trim();
+    hooksConfigured = currentHooks === '.githooks';
+  } catch {
+    hooksConfigured = false;
+  }
+  if (!hooksConfigured && enable) {
+    try {
+      execFileSync('git', ['config', 'core.hooksPath', '.githooks'], {
+        cwd: repoRoot,
+        stdio: 'pipe',
+        windowsHide: true,
+      });
+      hooksConfigured = true;
+      process.stdout.write('已配置 Git 门禁钩子：core.hooksPath = .githooks\n');
+    } catch {
+      if (!quietOnError) {
+        process.stderr.write('配置 Git hooksPath 失败。\n');
+      }
+    }
+  }
+  return hooksConfigured;
+}
+
+if (setupHooks) {
+  if (!isCI && existsSync(join(root, '.git'))) {
+    configureGitHooks(root, { enable: true, quietOnError: true });
+  }
+  process.exit(0);
+}
 
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
 if (!process.versions.node.startsWith('22.')) {
@@ -97,30 +145,7 @@ if (!ready) {
 }
 
 // Git pre-commit / pre-push hook 门禁配置
-let hooksConfigured = false;
-for (const hookName of ['pre-commit', 'pre-push']) {
-  const hookPath = join(root, '.githooks', hookName);
-  if (setup && existsSync(hookPath)) {
-    try { chmodSync(hookPath, 0o755); } catch {}
-  }
-}
-if (existsSync(join(root, '.git'))) {
-  try {
-    const currentHooks = execFileSync('git', ['config', '--get', 'core.hooksPath'], { cwd: root, stdio: 'pipe', windowsHide: true }).toString().trim();
-    hooksConfigured = currentHooks === '.githooks';
-  } catch {
-    hooksConfigured = false;
-  }
-  if (!hooksConfigured && setup) {
-    try {
-      execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: root, stdio: 'pipe', windowsHide: true });
-      hooksConfigured = true;
-      process.stdout.write('已配置 Git 门禁钩子：core.hooksPath = .githooks\n');
-    } catch {
-      process.stderr.write('配置 Git hooksPath 失败。\n');
-    }
-  }
-}
+const hooksConfigured = configureGitHooks(root, { enable: setup });
 
 if (setup) runNpm(['run', 'build']);
 

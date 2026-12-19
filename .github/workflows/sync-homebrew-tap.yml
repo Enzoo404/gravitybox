@@ -101,6 +101,7 @@ jobs:
             --pattern "release-manifest.json" \
             --pattern "${DMG_NAME}.sha256" \
             --dir "$DL_DIR"
+          # shellcheck disable=SC2016
           node -e '
             const fs = require("node:fs");
             const crypto = require("node:crypto");
