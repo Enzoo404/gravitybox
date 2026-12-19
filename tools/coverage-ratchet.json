@@ -35,19 +35,19 @@
     },
     "proxy-stream-download": {
       "label": "代理配置决策与流式更新下载",
-      "minLinePct": 76,
-      "minBranchPct": 63,
-      "minFuncPct": 72,
+      "minLinePct": 91,
+      "minBranchPct": 81,
+      "minFuncPct": 90,
       "files": {
         "dist/proxy/stream-download.js": {
-          "minLinePct": 74,
-          "minBranchPct": 54,
-          "minFuncPct": 70
+          "minLinePct": 91,
+          "minBranchPct": 82,
+          "minFuncPct": 88
         },
         "dist/proxy/config.js": {
-          "minLinePct": 78,
-          "minBranchPct": 76,
-          "minFuncPct": 74
+          "minLinePct": 90,
+          "minBranchPct": 80,
+          "minFuncPct": 95
         }
       }
     },
@@ -63,9 +63,31 @@
     },
     "ledger-v3-migration": {
       "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
-      "minLinePct": 70,
-      "minBranchPct": 45,
-      "minFuncPct": 70
+      "minLinePct": 88,
+      "minBranchPct": 64,
+      "minFuncPct": 86,
+      "files": {
+        "dist/usage/ledger-migrate-v3.js": {
+          "minLinePct": 87,
+          "minBranchPct": 73,
+          "minFuncPct": 98
+        },
+        "dist/usage/ledger-migrate-v3-copy.js": {
+          "minLinePct": 98,
+          "minBranchPct": 52,
+          "minFuncPct": 98
+        },
+        "dist/usage/ledger-migrate-v3-verify.js": {
+          "minLinePct": 98,
+          "minBranchPct": 59,
+          "minFuncPct": 90
+        },
+        "dist/usage/ledger-schema-v3.js": {
+          "minLinePct": 78,
+          "minBranchPct": 73,
+          "minFuncPct": 72
+        }
+      }
     }
   }
 }

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ProxyConfigurationError,
+  getRuntimeProxyConfig,
   loadProxyConfigFromStateDir,
   resolveEffectiveProxy,
   setRuntimeProxyConfig,
@@ -18,6 +19,7 @@ import { createProxyFetch } from '../dist/proxy/transport.js';
 import { downloadFileWithProxy } from '../dist/proxy/stream-download.js';
 import { exportAccountsBackupWithHost } from '../dist/accounts/backup-transfer.js';
 import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
+import { resolveOpensslBin } from './test-ipc.mjs';
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -398,4 +400,473 @@ test('12: normal full export roundtrips cleanly into blank sandbox with identica
     'Unified flag must survive export/re-import roundtrip',
   );
   assert.equal(byEmail.get('legacy-user@example.invalid')?.token?.refresh_token, 'rt-l1');
+});
+
+async function waitForFileRemoved(filePath, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (existsSync(filePath) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(existsSync(filePath), false, `expected leftover file to be removed: ${filePath}`);
+}
+
+function createSelfSignedCert(dir, commonName, san) {
+  const keyPath = join(dir, `${commonName}.key`);
+  const certPath = join(dir, `${commonName}.crt`);
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      `/CN=${commonName}`,
+      '-addext',
+      `subjectAltName=${san}`,
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  return {
+    key: readFileSync(keyPath),
+    cert: readFileSync(certPath),
+  };
+}
+
+test('downloadFileWithProxy tunnels HTTPS via CONNECT with Proxy-Authorization, enforces tunnel timeout, blocks loopback SSRF redirects, and strips cross-origin sensitive headers', async (t) => {
+  const prevProxy = getRuntimeProxyConfig();
+  const dir = makeTempDir('gb-b6-connect-dl-');
+  const openSockets = new Set();
+
+  const { key, cert } = createSelfSignedCert(
+    dir,
+    'dl.example.invalid',
+    'DNS:dl.example.invalid,DNS:cdn.example.invalid',
+  );
+
+  const payload = Buffer.from('tunneled-installer-payload-'.repeat(2048));
+  const payloadSha = createHash('sha256').update(payload).digest('hex');
+  const receivedHeadersByPath = new Map();
+
+  let tlsPort = 0;
+  const tlsOriginServer = https.createServer({ key, cert }, (req, res) => {
+    receivedHeadersByPath.set(req.url ?? '', { ...req.headers });
+    if (req.url === '/file.bin' || req.url === '/final.bin') {
+      res.writeHead(200, { 'Content-Length': String(payload.length) });
+      res.end(payload);
+      return;
+    }
+    if (req.url === '/stall-body') {
+      // Hold open until client tunnel/request timeout triggers
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200);
+          res.end('too-late');
+        }
+      }, 10_000);
+      timer.unref();
+      req.on('close', () => clearTimeout(timer));
+      return;
+    }
+    if (req.url === '/to-loopback') {
+      res.writeHead(302, { Location: `https://127.0.0.1:${tlsPort}/secret` });
+      res.end();
+      return;
+    }
+    if (req.url === '/to-cdn') {
+      res.writeHead(302, { Location: 'https://cdn.example.invalid/final.bin' });
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise((ok) => tlsOriginServer.listen(0, '127.0.0.1', ok));
+  tlsPort = tlsOriginServer.address().port;
+
+  const connectEvents = [];
+  const connectProxyServer = http.createServer((_req, res) => {
+    res.writeHead(405);
+    res.end('CONNECT only');
+  });
+  connectProxyServer.on('connect', (req, clientSocket, head) => {
+    openSockets.add(clientSocket);
+    clientSocket.on('error', () => {});
+    clientSocket.once('close', () => openSockets.delete(clientSocket));
+    connectEvents.push({
+      target: req.url,
+      proxyAuth: req.headers['proxy-authorization'],
+    });
+
+    if (req.url === 'stall-connect.example.invalid:443') {
+      // Intentionally stall before replying 200 Connection Established
+      return;
+    }
+
+    const upstream = net.connect(tlsPort, '127.0.0.1', () => {
+      openSockets.add(upstream);
+      upstream.once('close', () => openSockets.delete(upstream));
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head && head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.on('error', () => clientSocket.destroy());
+    clientSocket.on('error', () => upstream.destroy());
+  });
+  await new Promise((ok) => connectProxyServer.listen(0, '127.0.0.1', ok));
+  const proxyPort = connectProxyServer.address().port;
+
+  t.after(async () => {
+    setRuntimeProxyConfig(prevProxy);
+    for (const sock of openSockets) sock.destroy();
+    openSockets.clear();
+    connectProxyServer.closeAllConnections?.();
+    tlsOriginServer.closeAllConnections?.();
+    await new Promise((r) => connectProxyServer.close(() => r()));
+    await new Promise((r) => tlsOriginServer.close(() => r()));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  setRuntimeProxyConfig({
+    mode: 'manual',
+    manualUrl: `http://alice:s3cr3t@127.0.0.1:${proxyPort}`,
+  });
+
+  // 1. Successful HTTPS download over CONNECT tunnel with Proxy-Authorization
+  const okDest = join(dir, 'tunneled.bin');
+  const okRes = await downloadFileWithProxy({
+    url: 'https://dl.example.invalid/file.bin',
+    destinationPath: okDest,
+    allowedHosts: new Set(['dl.example.invalid']),
+    tlsCa: cert,
+    maxBytes: 2_000_000,
+    timeoutMs: 5_000,
+  });
+  assert.equal(okRes.finalUrl, 'https://dl.example.invalid/file.bin');
+  assert.equal(okRes.bytesWritten, payload.length);
+  assert.equal(okRes.sha256, payloadSha);
+  assert.equal(sha256File(okDest), payloadSha);
+  assert.equal(connectEvents[0]?.target, 'dl.example.invalid:443');
+  assert.equal(connectEvents[0]?.proxyAuth, `Basic ${Buffer.from('alice:s3cr3t').toString('base64')}`);
+
+  // 2. Stalled CONNECT handshake enforces timeoutMs
+  const stallConnectDest = join(dir, 'stall-connect.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: 'https://stall-connect.example.invalid/file.bin',
+        destinationPath: stallConnectDest,
+        allowedHosts: new Set(['stall-connect.example.invalid']),
+        tlsCa: cert,
+        timeoutMs: 100,
+      }),
+    /Proxy CONNECT tunnel timed out after 100ms/,
+  );
+  await waitForFileRemoved(stallConnectDest);
+
+  // 3. Stalled tunneled response enforces timeoutMs on request/tunnel
+  const stallBodyDest = join(dir, 'stall-body.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: 'https://dl.example.invalid/stall-body',
+        destinationPath: stallBodyDest,
+        allowedHosts: new Set(['dl.example.invalid']),
+        tlsCa: cert,
+        timeoutMs: 100,
+      }),
+    /Download (?:request|tunnel) timed out after 100ms/,
+  );
+  await waitForFileRemoved(stallBodyDest);
+
+  // 4. Tunneled redirect from external host to loopback host is blocked (even if 127.0.0.1 is in allowedHosts)
+  const ssrfDest = join(dir, 'ssrf.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: 'https://dl.example.invalid/to-loopback',
+        destinationPath: ssrfDest,
+        allowedHosts: new Set(['dl.example.invalid', '127.0.0.1']),
+        allowCustomPort: true,
+        tlsCa: cert,
+        timeoutMs: 5_000,
+      }),
+    /Blocked redirect to loopback host: 127\.0\.0\.1/,
+  );
+  await waitForFileRemoved(ssrfDest);
+
+  // 5. Cross-origin allowlisted redirect strips Authorization, Cookie, and Proxy-Authorization headers
+  receivedHeadersByPath.clear();
+  const cdnDest = join(dir, 'cdn-final.bin');
+  const cdnRes = await downloadFileWithProxy({
+    url: 'https://dl.example.invalid/to-cdn',
+    destinationPath: cdnDest,
+    allowedHosts: new Set(['dl.example.invalid', 'cdn.example.invalid']),
+    tlsCa: cert,
+    headers: {
+      Authorization: 'Bearer top-secret-token',
+      Cookie: 'session=secret-cookie',
+      'Proxy-Authorization': 'Basic caller-supplied',
+      'X-Trace-Keep': 'preserve-me',
+    },
+    timeoutMs: 5_000,
+  });
+  assert.equal(cdnRes.finalUrl, 'https://cdn.example.invalid/final.bin');
+  assert.equal(cdnRes.bytesWritten, payload.length);
+  assert.equal(cdnRes.sha256, payloadSha);
+
+  const hop1Headers = receivedHeadersByPath.get('/to-cdn');
+  assert.equal(hop1Headers?.authorization, 'Bearer top-secret-token');
+  assert.equal(hop1Headers?.cookie, 'session=secret-cookie');
+  assert.equal(hop1Headers?.['x-trace-keep'], 'preserve-me');
+
+  const hop2Headers = receivedHeadersByPath.get('/final.bin');
+  assert.equal(hop2Headers?.authorization, undefined, 'cross-origin redirect must strip Authorization');
+  assert.equal(hop2Headers?.cookie, undefined, 'cross-origin redirect must strip Cookie');
+  assert.equal(hop2Headers?.['proxy-authorization'], undefined, 'cross-origin redirect must strip Proxy-Authorization');
+  assert.equal(hop2Headers?.['x-trace-keep'], 'preserve-me');
+});
+
+test('downloadFileWithProxy handles chunked maxBytes overflow, premature close, non-200, redirect guards, pre-aborted signal, and onProgress error isolation', async (t) => {
+  const prevProxy = getRuntimeProxyConfig();
+  const dir = makeTempDir('gb-b6-stream-faults-');
+  const { key, cert } = createSelfSignedCert(dir, '127.0.0.1', 'IP:127.0.0.1');
+
+  const validBody = Buffer.from('progress-body-chunk-'.repeat(4096));
+  const validSha = createHash('sha256').update(validBody).digest('hex');
+
+  const tlsServer = https.createServer({ key, cert }, (req, res) => {
+    if (req.url === '/chunked-overflow') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.write(Buffer.alloc(64, 0x61), () => {
+        if (!res.destroyed) {
+          res.write(Buffer.alloc(128, 0x62), () => {
+            if (!res.destroyed) res.end();
+          });
+        }
+      });
+      return;
+    }
+    if (req.url === '/premature-close') {
+      res.writeHead(200, { 'Content-Length': '10000' });
+      res.write(Buffer.alloc(128, 0x63), () => {
+        req.socket.destroy();
+      });
+      return;
+    }
+    if (req.url === '/status-503') {
+      res.writeHead(503, { 'Content-Type': 'text/plain' });
+      res.end('service unavailable');
+      return;
+    }
+    if (req.url === '/redirect-no-location') {
+      res.writeHead(302);
+      res.end();
+      return;
+    }
+    if (req.url === '/redirect-loop') {
+      res.writeHead(302, { Location: '/redirect-loop' });
+      res.end();
+      return;
+    }
+    if (req.url === '/chunked-ok') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.write(validBody.subarray(0, 1024));
+      res.end(validBody.subarray(1024));
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': String(validBody.length) });
+    res.write(validBody.subarray(0, Math.floor(validBody.length / 2)));
+    res.end(validBody.subarray(Math.floor(validBody.length / 2)));
+  });
+
+  await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
+  const tlsPort = tlsServer.address().port;
+
+  t.after(async () => {
+    setRuntimeProxyConfig(prevProxy);
+    tlsServer.closeAllConnections?.();
+    await new Promise((r) => tlsServer.close(() => r()));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+  const baseUrl = `https://127.0.0.1:${tlsPort}`;
+  const allowedHosts = new Set(['127.0.0.1']);
+
+  // 1. Chunked 200 without Content-Length exceeding maxBytes rejects and deletes partial file
+  const overflowDest = join(dir, 'overflow.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/chunked-overflow`,
+        destinationPath: overflowDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 100,
+        timeoutMs: 3_000,
+      }),
+    /RESPONSE_TOO_LARGE/,
+  );
+  await waitForFileRemoved(overflowDest);
+
+  // 2. Server socket destroyed mid-body with declared Content-Length rejects and cleans up partial file
+  const prematureDest = join(dir, 'premature.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/premature-close`,
+        destinationPath: prematureDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 100_000,
+        timeoutMs: 3_000,
+      }),
+    /aborted|Download response closed prematurely/,
+  );
+  await waitForFileRemoved(prematureDest);
+
+  // 3. Non-200 status error preserves statusCode and creates no file
+  const err503Dest = join(dir, 'err-503.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/status-503`,
+        destinationPath: err503Dest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        timeoutMs: 3_000,
+      }),
+    (err) => err instanceof Error && err.message === 'HTTP 503' && err.statusCode === 503,
+  );
+  assert.equal(existsSync(err503Dest), false);
+
+  // 4. Redirect missing Location header rejects with HTTP status
+  const noLocDest = join(dir, 'no-loc.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/redirect-no-location`,
+        destinationPath: noLocDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        timeoutMs: 3_000,
+      }),
+    /^Error: HTTP 302$/,
+  );
+  assert.equal(existsSync(noLocDest), false);
+
+  // 5. maxRedirects exhaustion rejects clearly
+  const loopDest = join(dir, 'loop.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/redirect-loop`,
+        destinationPath: loopDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxRedirects: 2,
+        timeoutMs: 3_000,
+      }),
+    /Too many redirects \(exceeded 2 hops\)/,
+  );
+  assert.equal(existsSync(loopDest), false);
+
+  // 6. Pre-aborted AbortSignal rejects immediately with reason
+  const abortedDest = join(dir, 'aborted.bin');
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('pre-aborted-stream-download'));
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/valid`,
+        destinationPath: abortedDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        signal: preAborted.signal,
+      }),
+    /pre-aborted-stream-download/,
+  );
+  assert.equal(existsSync(abortedDest), false);
+
+  // 7. Invalid and non-HTTPS URLs rejected before network I/O
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: 'not-a-valid-url',
+        destinationPath: join(dir, 'invalid-url.bin'),
+        allowedHosts,
+      }),
+    /Invalid download URL/,
+  );
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `http://127.0.0.1:${tlsPort}/valid`,
+        destinationPath: join(dir, 'http-url.bin'),
+        allowedHosts,
+        allowCustomPort: true,
+      }),
+    /HTTPS allowlisted download URL required/,
+  );
+
+  // 8. onProgress reports progress and isolates callback exceptions without failing the download
+  const progressEvents = [];
+  let threwOnce = false;
+  const progressDest = join(dir, 'progress.bin');
+  const progressRes = await downloadFileWithProxy({
+    url: `${baseUrl}/valid`,
+    destinationPath: progressDest,
+    allowedHosts,
+    allowCustomPort: true,
+    tlsCa: cert,
+    timeoutMs: 3_000,
+    onProgress: (ev) => {
+      progressEvents.push(ev);
+      if (!threwOnce) {
+        threwOnce = true;
+        throw new Error('progress-callback-boom');
+      }
+    },
+  });
+  assert.equal(progressRes.bytesWritten, validBody.length);
+  assert.equal(progressRes.sha256, validSha);
+  assert.equal(threwOnce, true);
+  assert.ok(progressEvents.length >= 1);
+  const lastEvent = progressEvents[progressEvents.length - 1];
+  assert.equal(lastEvent.downloadedBytes, validBody.length);
+  assert.equal(lastEvent.totalBytes, validBody.length);
+  assert.equal(lastEvent.percent, 100);
+
+  // 9. Chunked download without Content-Length reports null totalBytes/percent to onProgress
+  const chunkedEvents = [];
+  const chunkedOkDest = join(dir, 'chunked-ok.bin');
+  const chunkedOkRes = await downloadFileWithProxy({
+    url: `${baseUrl}/chunked-ok`,
+    destinationPath: chunkedOkDest,
+    allowedHosts,
+    allowCustomPort: true,
+    tlsCa: cert,
+    timeoutMs: 3_000,
+    onProgress: (ev) => chunkedEvents.push(ev),
+  });
+  assert.equal(chunkedOkRes.bytesWritten, validBody.length);
+  assert.equal(chunkedOkRes.sha256, validSha);
+  assert.ok(chunkedEvents.length >= 1);
+  assert.equal(chunkedEvents[chunkedEvents.length - 1].totalBytes, null);
+  assert.equal(chunkedEvents[chunkedEvents.length - 1].percent, null);
 });

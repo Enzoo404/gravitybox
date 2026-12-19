@@ -21,6 +21,7 @@ import {
   normalizeManualProxyUrl,
   parseScutilProxyOutput,
   proxyUrlHasCredentials,
+  readMacProxyAuthFromKeychain,
   readSystemProxySnapshot,
   redactProxyUrl,
   resolveEffectiveProxy,
@@ -1239,4 +1240,95 @@ test('proxy 模块化拆解：薄 barrel 完整再导出、unbracketHost/safeDec
   assert.doesNotMatch(readSrc('src/proxy/config.ts'), /from '\.\/transport\.js'/);
   assert.match(readSrc('src/release-update-checker.ts'), /isRedirectStatus/);
   assert.match(readSrc('src/release-update-downloader.ts'), /isRedirectStatus/);
+});
+
+test('loadProxyConfigFromStateDir injects Keychain credentials cleanly and readMacProxyAuthFromKeychain enforces guard branches', async () => {
+  const prevConfig = getRuntimeProxyConfig();
+  const prevDisableKeychain = process.env.GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ;
+  const tempDir = await mkdtemp(join(tmpdir(), 'gb-proxy-keychain-'));
+
+  try {
+    const writeCfg = async (obj) => {
+      await writeFile(join(tempDir, 'config.json'), JSON.stringify(obj), 'utf8');
+    };
+
+    // 1. Raw special characters in username and password are percent-encoded
+    await writeCfg({
+      antigravityProxyMode: 'manual',
+      antigravityProxyManualUrl: 'http://127.0.0.1:7890',
+      antigravityProxyAuthRef: 'proxy-auth-special',
+    });
+    const seenRefs = [];
+    const specialCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: (ref) => {
+        seenRefs.push(ref);
+        return 'alice@corp:p@ss:w/rd?q#f[1]';
+      },
+    });
+    assert.deepEqual(seenRefs, ['proxy-auth-special']);
+    assert.equal(specialCfg.mode, 'manual');
+    const specialParsed = new URL(specialCfg.manualUrl);
+    assert.equal(decodeURIComponent(specialParsed.username), 'alice@corp');
+    assert.equal(decodeURIComponent(specialParsed.password), 'p@ss:w/rd?q#f[1]');
+    assert.equal(specialParsed.host, '127.0.0.1:7890');
+
+    // 2. Pre-encoded credentials are preserved without double-encoding
+    const preEncodedCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: () => 'alice%20smith:p%2Bss%2520',
+    });
+    assert.equal(preEncodedCfg.manualUrl, 'http://alice%20smith:p%2Bss%2520@127.0.0.1:7890');
+
+    // 3. Malformed percent sequence without reserved chars falls back to encodeURIComponent
+    const malformedPctCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: () => 'alice:p%zz',
+    });
+    assert.equal(malformedPctCfg.manualUrl, 'http://alice:p%25zz@127.0.0.1:7890');
+
+    // 4. Token-only credentials (without colon) are encoded cleanly
+    const tokenOnlyCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: () => 'tok@en/only',
+    });
+    assert.equal(tokenOnlyCfg.manualUrl, 'http://tok%40en%2Fonly@127.0.0.1:7890');
+
+    // 5. Returns URL unchanged when readKeychainAuth returns null
+    const nullAuthCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: () => null,
+    });
+    assert.equal(nullAuthCfg.manualUrl, 'http://127.0.0.1:7890');
+
+    // 6. Skips Keychain lookup when antigravityProxyManualUrl already contains credentials
+    await writeCfg({
+      antigravityProxyMode: 'manual',
+      antigravityProxyManualUrl: 'http://existing:inline-pw@127.0.0.1:7890',
+      antigravityProxyAuthRef: 'proxy-auth-should-skip',
+    });
+    let keychainCalls = 0;
+    const inlineCredsCfg = loadProxyConfigFromStateDir(tempDir, {
+      readKeychainAuth: () => {
+        keychainCalls += 1;
+        return 'other:secret';
+      },
+    });
+    assert.equal(keychainCalls, 0, 'must skip Keychain lookup when URL already has credentials');
+    assert.equal(inlineCredsCfg.manualUrl, 'http://existing:inline-pw@127.0.0.1:7890');
+
+    // 7. readMacProxyAuthFromKeychain rejects invalid auth references
+    assert.equal(readMacProxyAuthFromKeychain(''), null);
+    assert.equal(readMacProxyAuthFromKeychain('   '), null);
+    assert.equal(readMacProxyAuthFromKeychain('bad ref with spaces'), null);
+    assert.equal(readMacProxyAuthFromKeychain('../escape'), null);
+    assert.equal(readMacProxyAuthFromKeychain('a'.repeat(129)), null);
+
+    // 8. readMacProxyAuthFromKeychain honors GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ=1
+    process.env.GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ = '1';
+    assert.equal(readMacProxyAuthFromKeychain('proxy-auth-default'), null);
+  } finally {
+    if (prevDisableKeychain === undefined) {
+      delete process.env.GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ;
+    } else {
+      process.env.GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ = prevDisableKeychain;
+    }
+    setRuntimeProxyConfig(prevConfig);
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });

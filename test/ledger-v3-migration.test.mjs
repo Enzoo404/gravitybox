@@ -1,15 +1,34 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   getV3MigrationPaths,
+  hasPendingV3MigrationArtifacts,
   migrateLedgerV2ToV3,
   recoverInterruptedV3MigrationIfNeeded,
 } from '../dist/usage/ledger-migrate-v3.js';
+import { copyV2DataIntoV3Stage } from '../dist/usage/ledger-migrate-v3-copy.js';
+import {
+  captureParityFingerprint,
+  diffParityFingerprints,
+  hasPendingAppUpdateTransaction,
+  isValidParityFingerprint,
+} from '../dist/usage/ledger-migrate-v3-verify.js';
+import { createV3BaseTables } from '../dist/usage/ledger-schema-v3.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 
 function sha256File(filePath) {
@@ -1000,5 +1019,862 @@ test('P0-1/P0-2/P0-3/P2-5 regressions: whitespace email/id parity, self-alias cl
     assert.equal(saveCalls, 2);
     assert.equal(host.pendingLedgerEvents.size, 0);
     assert.equal(host.usageLedgerDirty, false);
+  }
+});
+
+test('v2 -> v3 post-swap reopen mismatches, non-WAL WAL_NONEMPTY abort, and version guards', (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // 1) Post-swap reopen user_version mismatch -> rolls back to untouched v2 backup and cleans temp files
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reopen-ver-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    const paths = getV3MigrationPaths(dbPath);
+
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterSwapBeforeReopenVerify: ({ dbPath: live }) => {
+              const liveDb = new DatabaseSync(live);
+              try {
+                liveDb.exec('PRAGMA user_version = 2;');
+              } finally {
+                liveDb.close();
+              }
+            },
+          },
+        }),
+      /Reopened v3 ledger user_version mismatch: 2/,
+    );
+    assert.equal(sha256File(dbPath), hashBefore, 'must roll back to byte-identical v2 backup on user_version mismatch');
+    assert.equal(existsSync(paths.backupPath), false);
+    assert.equal(existsSync(paths.stagePath), false);
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // 2) Post-swap reopen parity mismatch -> rolls back to untouched v2 backup and cleans temp files
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reopen-parity-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    const paths = getV3MigrationPaths(dbPath);
+
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterSwapBeforeReopenVerify: ({ dbPath: live }) => {
+              const liveDb = new DatabaseSync(live);
+              try {
+                liveDb.exec(
+                  'UPDATE events SET output_tokens = output_tokens + 1 WHERE event_key = (SELECT event_key FROM events WHERE is_superseded = 0 LIMIT 1)',
+                );
+              } finally {
+                liveDb.close();
+              }
+            },
+          },
+        }),
+      /Reopened v3 ledger parity mismatch/,
+    );
+    assert.equal(sha256File(dbPath), hashBefore, 'must roll back to byte-identical v2 backup on reopen parity mismatch');
+    assert.equal(existsSync(paths.backupPath), false);
+    assert.equal(existsSync(paths.stagePath), false);
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // 3) Staged user_version mismatch before swap -> aborts cleanly without touching v2
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-stage-ver-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    const paths = getV3MigrationPaths(dbPath);
+
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterStageBuild: (stagePath) => {
+              const stageDb = new DatabaseSync(stagePath);
+              try {
+                stageDb.exec('PRAGMA user_version = 2;');
+              } finally {
+                stageDb.close();
+              }
+            },
+          },
+        }),
+      /Staged v3 ledger user_version mismatch: 2/,
+    );
+    assert.equal(sha256File(dbPath), hashBefore);
+    assert.equal(existsSync(paths.stagePath), false);
+  }
+
+  // 4) Non-WAL v2 database with non-empty -wal file -> triggers LEDGER_V3_MIGRATION_WAL_NONEMPTY without deleting -wal
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-wal-nonempty-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const prep = new DatabaseSync(dbPath);
+    try {
+      prep.exec('PRAGMA journal_mode = DELETE;');
+    } finally {
+      prep.close();
+    }
+    const hashBefore = sha256File(dbPath);
+    const walPath = `${dbPath}-wal`;
+    const walSentinel = Buffer.from('UNMERGED_WAL_SENTINEL_BYTES');
+    try {
+      assert.throws(
+        () =>
+          migrateLedgerV2ToV3(dbPath, {
+            hooks: {
+              afterStageVerify: () => {
+                writeFileSync(walPath, walSentinel);
+                chmodSync(walPath, 0o444);
+              },
+            },
+          }),
+        /LEDGER_V3_MIGRATION_WAL_NONEMPTY/,
+      );
+      assert.equal(existsSync(walPath), true, 'non-empty -wal file must not be deleted on WAL_NONEMPTY abort');
+      assert.deepEqual(readFileSync(walPath), walSentinel, 'non-empty -wal file bytes must stay intact');
+      assert.equal(sha256File(dbPath), hashBefore, 'source v2 DB must remain untouched on WAL_NONEMPTY abort');
+      assert.equal(existsSync(getV3MigrationPaths(dbPath).stagePath), false);
+    } finally {
+      if (existsSync(walPath)) {
+        try {
+          chmodSync(walPath, 0o644);
+        } catch {}
+      }
+    }
+  }
+
+  // 5) Missing dbPath, already-v3 dbPath, and unsupported user_version guards
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-guards-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+    const missingPath = join(dir, 'does-not-exist.sqlite');
+    const missingRes = migrateLedgerV2ToV3(missingPath);
+    assert.equal(missingRes.migrated, false);
+    assert.equal(missingRes.alreadyV3, false);
+    assert.equal(missingRes.bytesBefore, 0);
+
+    const unsupportedPath = join(dir, 'unsupported-v1.sqlite');
+    const uDb = new DatabaseSync(unsupportedPath);
+    try {
+      uDb.exec('PRAGMA user_version = 1;');
+    } finally {
+      uDb.close();
+    }
+    assert.throws(() => migrateLedgerV2ToV3(unsupportedPath), /Unsupported ledger user_version=1/);
+
+    const v3Path = join(dir, 'already-v3.sqlite');
+    createRealisticV2Ledger(v3Path, nowSec);
+    const first = migrateLedgerV2ToV3(v3Path);
+    assert.equal(first.migrated, true);
+    const second = migrateLedgerV2ToV3(v3Path);
+    assert.equal(second.migrated, false);
+    assert.equal(second.alreadyV3, true);
+  }
+});
+
+test('v2 -> v3 copyV2DataIntoV3Stage rollback, legacy pre-seq schema, empty revisions sqlite_sequence, and minimal tables', (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // 1) BEFORE INSERT trigger failure -> copyV2DataIntoV3Stage runs ROLLBACK, leaves events empty and user_version at 0
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-copy-rollback-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const srcPath = join(dir, 'src-v2.sqlite');
+    const stagePath = join(dir, 'stage-v3.sqlite');
+    createRealisticV2Ledger(srcPath, nowSec);
+
+    const srcDb = new DatabaseSync(srcPath, { readOnly: true });
+    const stageDb = new DatabaseSync(stagePath);
+    try {
+      createV3BaseTables(stageDb);
+      stageDb.exec(`
+        CREATE TRIGGER fail_second_event_insert
+        BEFORE INSERT ON events
+        WHEN (SELECT COUNT(*) FROM events) >= 1
+        BEGIN
+          SELECT RAISE(ABORT, 'INJECTED_STAGE_INSERT_FAILURE');
+        END;
+      `);
+      assert.throws(() => copyV2DataIntoV3Stage(srcDb, stageDb), /INJECTED_STAGE_INSERT_FAILURE/);
+      assert.equal(
+        Number(stageDb.prepare('SELECT COUNT(*) AS n FROM events').get().n),
+        0,
+        'ROLLBACK must leave events table empty after partial insert failure',
+      );
+      assert.equal(
+        Number(stageDb.prepare('PRAGMA user_version').get().user_version),
+        0,
+        'ROLLBACK must keep user_version at 0',
+      );
+    } finally {
+      srcDb.close();
+      stageDb.close();
+    }
+  }
+
+  // 2) Legacy pre-seq v2 schema lacking observed_at, created_seq, updated_seq, rate_profiles, and optional columns
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-legacy-preseq-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const k1 = shaKey('legacy-ev-1');
+    const k2 = shaKey('legacy-ev-2');
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL);
+        CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE ledger_maintenance(key TEXT PRIMARY KEY, last_run INTEGER NOT NULL);
+        CREATE TABLE sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'local', cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');
+        CREATE TABLE quota_cycle_snapshot_observations(snapshot_key TEXT NOT NULL, observed_at INTEGER NOT NULL, remaining_pct REAL NOT NULL, PRIMARY KEY(snapshot_key, observed_at));
+      `);
+
+      const p1 = JSON.stringify({
+        event_key: k1,
+        timestamp_seconds: nowSec - 200,
+        model: 'gemini-2.5-pro',
+        input_tokens: 120,
+        output_tokens: 30,
+        cached_tokens: 10,
+        total_tokens: 160,
+      });
+      const p2 = JSON.stringify({
+        event_key: k2,
+        timestamp_seconds: nowSec - 100,
+        model: 'gemini-2.5-flash',
+        input_tokens: 40,
+        output_tokens: 20,
+        cached_tokens: 0,
+        total_tokens: 60,
+      });
+      db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)').run(
+        k1,
+        nowSec - 200,
+        'acc-legacy',
+        'gemini-2.5-pro',
+        p1,
+      );
+      db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)').run(
+        k2,
+        nowSec - 100,
+        null,
+        'gemini-2.5-flash',
+        p2,
+      );
+      // Multiple revisions for k1 so revisionBounds computes MIN(seq)=5, MAX(seq)=19; k2 has no revisions
+      db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)').run(
+        5,
+        k1,
+        nowSec - 200,
+        p1,
+      );
+      db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)').run(
+        19,
+        k1,
+        nowSec - 200,
+        p1,
+      );
+      db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run(
+        k1,
+        JSON.stringify({ model: 'gemini-2.5-pro', input: 1.25, output: 10 }),
+        0.00045,
+      );
+      db.prepare('INSERT INTO snapshot_pins(snapshot_id, revision, expires) VALUES(?, ?, ?)').run(
+        'pin-1',
+        19,
+        nowSec + 600,
+      );
+      db.prepare('INSERT INTO ledger_maintenance(key, last_run) VALUES(?, ?)').run('vacuum', nowSec - 50);
+      db.prepare(
+        'INSERT INTO sync_receipts(source_id, environment_id, cursor_offset, step_offset, last_modified_sec, step_count, committed_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+      ).run('legacy-src', 'local', 10, 2, nowSec - 20, 2, nowSec - 10);
+      db.prepare('INSERT INTO quota_cycle_snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+        'legacy-snap',
+        'acc-legacy',
+        '',
+        '',
+        'FREE',
+        'local',
+        'local',
+        'pool-1',
+        'Pool 1',
+        0,
+        '[]',
+        '[]',
+        '5h',
+        nowSec - 1000,
+        nowSec + 1000,
+        18000,
+        55,
+        60,
+        45,
+        nowSec - 500,
+        nowSec - 100,
+        nowSec - 300,
+        2,
+        'live',
+      );
+      db.prepare(
+        'INSERT INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct) VALUES(?, ?, ?)',
+      ).run('legacy-snap', nowSec - 300, 55);
+      db.exec('PRAGMA user_version = 2;');
+    } finally {
+      db.close();
+    }
+
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+
+    const chk = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(Number(chk.prepare('PRAGMA user_version').get().user_version), 3);
+      const r1 = chk.prepare('SELECT observed_at, created_seq, updated_seq FROM events WHERE event_key = ?').get(k1);
+      assert.equal(Number(r1.observed_at), 0);
+      assert.equal(Number(r1.created_seq), 5, 'revisionBounds must populate created_seq from MIN(seq)');
+      assert.equal(Number(r1.updated_seq), 19, 'revisionBounds must populate updated_seq from MAX(seq)');
+
+      const r2 = chk.prepare('SELECT created_seq, updated_seq FROM events WHERE event_key = ?').get(k2);
+      assert.equal(Number(r2.created_seq), 0);
+      assert.equal(Number(r2.updated_seq), 0);
+
+      const syncRow = chk
+        .prepare('SELECT incomplete, unresolved_ts_offset FROM sync_receipts WHERE source_id = ?')
+        .get('legacy-src');
+      assert.equal(Number(syncRow.incomplete), 0);
+      assert.equal(Number(syncRow.unresolved_ts_offset), -1);
+
+      const obsRow = chk
+        .prepare('SELECT subscription_tier, has_meta FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?')
+        .get('legacy-snap');
+      assert.equal(obsRow.subscription_tier, null);
+      assert.equal(Number(obsRow.has_meta), 0);
+
+      assert.equal(Number(chk.prepare('SELECT COUNT(*) AS n FROM snapshot_pins').get().n), 1);
+      assert.equal(Number(chk.prepare('SELECT COUNT(*) AS n FROM ledger_maintenance').get().n), 1);
+      const instId = chk.prepare("SELECT value FROM ledger_meta WHERE key = 'ledger_instance_id'").get()?.value;
+      assert.ok(typeof instId === 'string' && instId.length > 0, 'migration must generate ledger_instance_id if absent');
+    } finally {
+      chk.close();
+    }
+  }
+
+  // 3) Empty event_revisions with non-zero sqlite_sequence watermark preserves sequence via INSERT into sqlite_sequence
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-empty-rev-seq-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const k = shaKey('empty-rev-ev');
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+      `);
+      db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)').run(
+        k,
+        nowSec - 10,
+        null,
+        'gemini-3.1-pro',
+        JSON.stringify({
+          event_key: k,
+          timestamp_seconds: nowSec - 10,
+          model: 'gemini-3.1-pro',
+          input_tokens: 10,
+          output_tokens: 5,
+          cached_tokens: 0,
+          total_tokens: 15,
+        }),
+      );
+      // Insert & delete a revision so sqlite_sequence exists with non-zero watermark while event_revisions is empty
+      db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(77, ?, ?, ?)').run(
+        k,
+        nowSec - 10,
+        '{}',
+      );
+      db.exec('DELETE FROM event_revisions; PRAGMA user_version = 2;');
+    } finally {
+      db.close();
+    }
+
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+
+    const chk = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(Number(chk.prepare('SELECT COUNT(*) AS n FROM event_revisions').get().n), 0);
+      const seqRow = chk.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'event_revisions'").get();
+      assert.equal(
+        Number(seqRow?.seq ?? 0),
+        77,
+        'sqlite_sequence watermark must be preserved even when event_revisions is empty',
+      );
+    } finally {
+      chk.close();
+    }
+  }
+});
+
+test('v2 -> v3 recovery branches: hasPendingV3MigrationArtifacts, missing-primary restore, orphan stage, Case A/B, relocated journals, corrupt backups, and symlink rejection', (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // Helper to produce both a v2 byte buffer and a verified v3 byte buffer + parity fingerprint
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-fixture-'));
+  t.after(() => rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const fixtureDbPath = join(fixtureDir, 'usage-ledger-v2.sqlite');
+  createRealisticV2Ledger(fixtureDbPath, nowSec);
+  const v2Bytes = readFileSync(fixtureDbPath);
+  const v2Hash = sha256File(fixtureDbPath);
+  let fixtureFp;
+  {
+    const db = new DatabaseSync(fixtureDbPath, { readOnly: true });
+    try {
+      fixtureFp = captureParityFingerprint(db);
+    } finally {
+      db.close();
+    }
+  }
+  assert.equal(migrateLedgerV2ToV3(fixtureDbPath).migrated, true);
+  const v3Bytes = readFileSync(fixtureDbPath);
+
+  // 1) hasPendingV3MigrationArtifacts across clean, journal-only, missing-primary+backup, and primary+backup-without-journal
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-pending-artifacts-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+
+    assert.equal(hasPendingV3MigrationArtifacts(dbPath), false);
+    writeFileSync(dbPath, v2Bytes);
+    assert.equal(hasPendingV3MigrationArtifacts(dbPath), false);
+    writeFileSync(paths.backupPath, v2Bytes);
+    assert.equal(hasPendingV3MigrationArtifacts(dbPath), false, 'backup with existing primary and no journal is not pending');
+    rmSync(dbPath);
+    assert.equal(hasPendingV3MigrationArtifacts(dbPath), true, 'missing primary with backup is pending');
+    writeFileSync(dbPath, v2Bytes);
+    rmSync(paths.backupPath);
+    writeFileSync(paths.journalPath, '{}');
+    assert.equal(hasPendingV3MigrationArtifacts(dbPath), true, 'journal presence is pending');
+  }
+
+  // 2) No journal + missing primary + healthy v2 backup -> restores backup and cleans orphan stage
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-nojournal-restore-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(paths.backupPath, v2Bytes);
+    writeFileSync(paths.stagePath, 'ORPHAN_STAGE');
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(existsSync(dbPath), true);
+    assert.equal(sha256File(dbPath), v2Hash);
+    assert.equal(existsSync(paths.backupPath), false);
+    assert.equal(existsSync(paths.stagePath), false);
+  }
+
+  // 3) No journal + primary exists + orphan stage -> removes orphan stage and returns false
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-orphan-stage-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(dbPath, v2Bytes);
+    writeFileSync(paths.stagePath, 'ORPHAN_STAGE');
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), false);
+    assert.equal(existsSync(paths.stagePath), false);
+    assert.equal(sha256File(dbPath), v2Hash);
+  }
+
+  // 4) Case A: local journal + healthy v2 primary + no backup -> cleans stage & journal, returns true
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-case-a-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(dbPath, v2Bytes);
+    writeFileSync(paths.stagePath, v3Bytes);
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        version: 2,
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        expectedFingerprint: fixtureFp,
+        createdAt: Date.now(),
+      }),
+    );
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(sha256File(dbPath), v2Hash);
+    assert.equal(existsSync(paths.stagePath), false);
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // 5) Case B: local journal + verified v3 primary + intact v2 backup -> finalizes & deletes backup/stage/journal
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-case-b-bak-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(dbPath, v3Bytes);
+    writeFileSync(paths.backupPath, v2Bytes);
+    writeFileSync(paths.stagePath, 'LEFTOVER_STAGE');
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        version: 2,
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        expectedFingerprint: fixtureFp,
+        createdAt: Date.now(),
+      }),
+    );
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(existsSync(dbPath), true);
+    assert.equal(existsSync(paths.backupPath), false);
+    assert.equal(existsSync(paths.stagePath), false);
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // 6) Case B (no backup): local journal with valid expectedFingerprint + verified v3 primary -> finalizes cleanly
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-case-b-fp-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(dbPath, v3Bytes);
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        version: 2,
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        expectedFingerprint: fixtureFp,
+        createdAt: Date.now(),
+      }),
+    );
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // 7) Relocated journal: (a) missing primary + healthy backup -> restores; (b) primary + backup -> ambiguous false
+  {
+    const extDir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-reloc-ext-'));
+    const curDir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-reloc-cur-'));
+    t.after(() => {
+      rmSync(extDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      rmSync(curDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+    const dbPath = join(curDir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    const relocJournal = JSON.stringify({
+      version: 2,
+      dbPath: join(extDir, 'usage-ledger-v2.sqlite'),
+      backupPath: join(extDir, 'usage-ledger-v2.sqlite.v2-pre-v3.bak'),
+      stagePath: join(extDir, 'usage-ledger-v2.sqlite.v3-stage.tmp'),
+      createdAt: Date.now(),
+    });
+
+    // (a) missing primary + healthy local backup
+    writeFileSync(paths.backupPath, v2Bytes);
+    writeFileSync(paths.journalPath, relocJournal);
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(sha256File(dbPath), v2Hash);
+    assert.equal(existsSync(paths.backupPath), false);
+    assert.equal(existsSync(paths.journalPath), false);
+
+    // (b) both primary and backup exist -> ambiguous, keeps both and journal untouched
+    writeFileSync(paths.backupPath, v2Bytes);
+    writeFileSync(paths.journalPath, relocJournal);
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), false);
+    assert.equal(existsSync(dbPath), true);
+    assert.equal(existsSync(paths.backupPath), true);
+    assert.equal(existsSync(paths.journalPath), true);
+  }
+
+  // 8) Corrupt backup + valid v3 primary -> refuses destructive cleanup and returns false
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-corrupt-bak-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(dbPath, v3Bytes);
+    writeFileSync(paths.backupPath, 'NOT_A_VALID_SQLITE_DB');
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        version: 2,
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        expectedFingerprint: fixtureFp,
+        createdAt: Date.now(),
+      }),
+    );
+
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), false);
+    assert.equal(existsSync(dbPath), true);
+    assert.equal(existsSync(paths.backupPath), true);
+    assert.equal(existsSync(paths.journalPath), true);
+  }
+
+  // 9) Missing primary + no valid stage + healthy v2 backup -> restores backup; corrupt backup -> preserves & returns false
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-missing-primary-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+
+    // Healthy backup fallback
+    writeFileSync(paths.backupPath, v2Bytes);
+    writeFileSync(paths.journalPath, 'NOT_JSON');
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    assert.equal(sha256File(dbPath), v2Hash);
+    assert.equal(existsSync(paths.journalPath), false);
+
+    // Corrupt backup + missing primary -> returns false and preserves artifacts
+    rmSync(dbPath);
+    writeFileSync(paths.backupPath, 'CORRUPT_BACKUP');
+    writeFileSync(paths.journalPath, '{}');
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), false);
+    assert.equal(existsSync(paths.backupPath), true);
+    assert.equal(existsSync(paths.journalPath), true);
+  }
+
+  // 10) Symlink rejection across dbPath, stagePath, backupPath, and journalPath
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-rec-symlink-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const realTarget = join(dir, 'real-target.sqlite');
+    writeFileSync(realTarget, v2Bytes);
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const paths = getV3MigrationPaths(dbPath);
+
+    let symlinksSupported = true;
+    for (const [label, linkPath] of [
+      ['dbPath', dbPath],
+      ['stagePath', paths.stagePath],
+      ['backupPath', paths.backupPath],
+      ['journalPath', paths.journalPath],
+    ]) {
+      try {
+        symlinkSync(realTarget, linkPath);
+      } catch (err) {
+        if (process.platform === 'win32' && err?.code === 'EPERM') {
+          symlinksSupported = false;
+          break;
+        }
+        throw err;
+      }
+      try {
+        assert.throws(
+          () => recoverInterruptedV3MigrationIfNeeded(dbPath),
+          new RegExp(`Refusing ledger migration operation on symbolic link \\(${label}\\)`),
+        );
+      } finally {
+        rmSync(linkPath, { force: true });
+      }
+    }
+    if (process.platform !== 'win32') {
+      assert.equal(symlinksSupported, true);
+    }
+  }
+});
+
+test('v2 -> v3 parity fingerprint validation, diffing, and hasPendingAppUpdateTransaction deferral checks', (t) => {
+  const validDigest = 'a'.repeat(64);
+  const makeFp = (overrides = {}) => ({
+    instanceId: 'inst-1',
+    snapshot: {
+      activeEventCount: 3,
+      totalEventsRows: 4,
+      totalInputTokens: 3000,
+      totalOutputTokens: 1200,
+      totalCachedTokens: 700,
+      totalCacheWriteTokens: 50,
+      totalTokens: 4950,
+      activeLockedCount: 2,
+      activeLockedUsd: 0.025115,
+      unmatchedReceiptCount: 1,
+      unmatchedReceiptUsd: 0.12,
+      maxSeq: 15,
+      ...(overrides.snapshot ?? {}),
+    },
+    tableCounts: {
+      event_revisions: 1,
+      event_aliases: 1,
+      event_alias_sequences: 1,
+      rate_locks: 3,
+      rate_changes: 1,
+      snapshot_pins: 0,
+      sync_receipts: 1,
+      sync_receipts_by_env: 1,
+      local_source_receipts: 1,
+      quota_cycle_snapshots: 1,
+      quota_cycle_snapshot_observations: 1,
+      quota_cycle_snapshot_legacy_bounds: 1,
+      ...(overrides.tableCounts ?? {}),
+    },
+    businessDigest: validDigest,
+    ...(overrides.instanceId !== undefined ? { instanceId: overrides.instanceId } : {}),
+    ...(overrides.businessDigest !== undefined ? { businessDigest: overrides.businessDigest } : {}),
+  });
+
+  // 1) isValidParityFingerprint: malformed inputs vs valid fingerprint
+  assert.equal(isValidParityFingerprint(null), false);
+  assert.equal(isValidParityFingerprint(undefined), false);
+  assert.equal(isValidParityFingerprint('invalid'), false);
+  assert.equal(isValidParityFingerprint([]), false);
+  assert.equal(isValidParityFingerprint({ ...makeFp(), businessDigest: 'not-a-sha256' }), false);
+  assert.equal(isValidParityFingerprint({ ...makeFp(), snapshot: null }), false);
+  assert.equal(isValidParityFingerprint({ ...makeFp(), tableCounts: null }), false);
+  assert.equal(isValidParityFingerprint(makeFp({ snapshot: { totalEventsRows: '4' } })), false);
+  assert.equal(isValidParityFingerprint(makeFp({ snapshot: { activeEventCount: '3' } })), false);
+  assert.equal(isValidParityFingerprint(makeFp()), true);
+
+  // 2) diffParityFingerprints: identical, instanceId, snapshot exact keys, USD tolerance, tableCounts, businessDigest
+  const baseFp = makeFp();
+  assert.deepEqual(diffParityFingerprints(baseFp, makeFp()), []);
+
+  // Null before.instanceId does not trigger instanceId diff
+  assert.deepEqual(diffParityFingerprints(makeFp({ instanceId: null }), makeFp({ instanceId: 'inst-new' })), []);
+
+  // Non-null instanceId mismatch
+  const instDiffs = diffParityFingerprints(baseFp, makeFp({ instanceId: 'inst-other' }));
+  assert.ok(instDiffs.some((d) => d.startsWith('instanceId:')));
+
+  // USD delta within 1e-6 tolerance produces zero diffs
+  assert.deepEqual(
+    diffParityFingerprints(
+      baseFp,
+      makeFp({
+        snapshot: {
+          activeLockedUsd: baseFp.snapshot.activeLockedUsd + 5e-7,
+          unmatchedReceiptUsd: baseFp.snapshot.unmatchedReceiptUsd - 5e-7,
+        },
+      }),
+    ),
+    [],
+  );
+
+  // Snapshot exact key, USD tolerance > 1e-6, secondary table count, and businessDigest diffs
+  const multiDiffs = diffParityFingerprints(
+    baseFp,
+    makeFp({
+      snapshot: {
+        activeEventCount: 2,
+        activeLockedUsd: baseFp.snapshot.activeLockedUsd + 1e-5,
+        unmatchedReceiptUsd: baseFp.snapshot.unmatchedReceiptUsd + 2e-5,
+      },
+      tableCounts: { rate_locks: 2 },
+      businessDigest: 'b'.repeat(64),
+    }),
+  );
+  assert.ok(multiDiffs.some((d) => d.startsWith('activeEventCount:')));
+  assert.ok(multiDiffs.some((d) => d.startsWith('activeLockedUsd:')));
+  assert.ok(multiDiffs.some((d) => d.startsWith('unmatchedReceiptUsd:')));
+  assert.ok(multiDiffs.some((d) => d.startsWith('table[rate_locks]:')));
+  assert.ok(multiDiffs.some((d) => d.startsWith('businessDigest:')));
+
+  // 3) hasPendingAppUpdateTransaction with explicit nowMs across Windows & macOS receipts
+  const HOUR_MS = 3600 * 1000;
+  assert.equal(hasPendingAppUpdateTransaction('', 1_000_000), false);
+  assert.equal(hasPendingAppUpdateTransaction(join(tmpdir(), 'gb-nonexistent-state-dir-999999'), 1_000_000), false);
+
+  // Windows update-pending.json: fresh vs stale
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-upd-win-pending-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const pendingPath = join(dir, 'update-pending.json');
+    writeFileSync(pendingPath, JSON.stringify({ toVersion: '1.4.3' }));
+    const mtimeMs = statSync(pendingPath).mtimeMs;
+    assert.equal(hasPendingAppUpdateTransaction(dir, mtimeMs + 1000), true, 'fresh update-pending.json defers migration');
+    assert.equal(
+      hasPendingAppUpdateTransaction(dir, mtimeMs + 25 * HOUR_MS),
+      false,
+      'stale (>24h) update-pending.json does not defer migration',
+    );
+  }
+
+  // Windows update-last-result.json: staged_relaunch fresh/stale, confirmed status, malformed JSON
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-upd-win-result-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const resultPath = join(dir, 'update-last-result.json');
+
+    writeFileSync(resultPath, JSON.stringify({ status: 'staged_relaunch' }));
+    const mtimeMs = statSync(resultPath).mtimeMs;
+    assert.equal(hasPendingAppUpdateTransaction(dir, mtimeMs + 1000), true, 'fresh staged_relaunch defers migration');
+    assert.equal(hasPendingAppUpdateTransaction(dir, mtimeMs + 25 * HOUR_MS), false, 'stale staged_relaunch ignored');
+
+    writeFileSync(resultPath, JSON.stringify({ status: 'confirmed' }));
+    assert.equal(hasPendingAppUpdateTransaction(dir, statSync(resultPath).mtimeMs + 1000), false);
+
+    writeFileSync(resultPath, '{broken json');
+    assert.equal(hasPendingAppUpdateTransaction(dir, statSync(resultPath).mtimeMs + 1000), false);
+  }
+
+  // macOS updates/transactions/install-*/install-receipt.json: ignored entries, fresh/stale unconfirmed, confirmed, malformed
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-upd-mac-tx-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const txRoot = join(dir, 'updates', 'transactions');
+    mkdirSync(txRoot, { recursive: true });
+
+    // Non-matching file, non-install-* dir, and install-* dir without receipt are all ignored
+    writeFileSync(join(txRoot, 'notes.txt'), 'ignore');
+    mkdirSync(join(txRoot, 'other-dir'), { recursive: true });
+    mkdirSync(join(txRoot, 'install-empty'), { recursive: true });
+    assert.equal(hasPendingAppUpdateTransaction(dir, Date.now()), false);
+
+    // Malformed receipt is ignored
+    const badDir = join(txRoot, 'install-bad');
+    mkdirSync(badDir, { recursive: true });
+    writeFileSync(join(badDir, 'install-receipt.json'), 'NOT_JSON');
+    assert.equal(hasPendingAppUpdateTransaction(dir, statSync(join(badDir, 'install-receipt.json')).mtimeMs + 1000), false);
+
+    // Confirmed phase is ignored
+    const confirmedDir = join(txRoot, 'install-confirmed');
+    mkdirSync(confirmedDir, { recursive: true });
+    const confirmedReceipt = join(confirmedDir, 'install-receipt.json');
+    writeFileSync(confirmedReceipt, JSON.stringify({ phase: 'confirmed' }));
+    assert.equal(hasPendingAppUpdateTransaction(dir, statSync(confirmedReceipt).mtimeMs + 1000), false);
+
+    // Fresh unconfirmed phase (mixed case + whitespace) defers migration; stale (>24h) does not
+    const activeDir = join(txRoot, 'install-active');
+    mkdirSync(activeDir, { recursive: true });
+    const activeReceipt = join(activeDir, 'install-receipt.json');
+    writeFileSync(activeReceipt, JSON.stringify({ phase: '  Installing  ' }));
+    const activeMtime = statSync(activeReceipt).mtimeMs;
+    assert.equal(hasPendingAppUpdateTransaction(dir, activeMtime + 1000), true);
+    assert.equal(hasPendingAppUpdateTransaction(dir, activeMtime + 25 * HOUR_MS), false);
   }
 });
