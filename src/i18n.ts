@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 export type LocaleMeta = {
   code: string;
@@ -23,7 +22,7 @@ const DEFAULT_FALLBACK_LOCALE = 'en';
 const DEFAULT_LEGACY_LOCALE = 'zh-Hans';
 
 function resolveI18nDirectory(): string | null {
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = import.meta.dirname;
   const candidates = [
     join(here, '../assets/i18n'),
     join(here, '../../assets/i18n'),

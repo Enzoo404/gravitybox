@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join, } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
 import { TEST_CHROME_PATH } from './setup-test-browser.mjs';
 import { resolveChromeBinaryOrThrow } from './lib/chrome.mjs';
 import { isDirectEntry } from './lib/common.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const defaultAssetsDir = join(root, 'assets');
 
 // 官方标准波形路径 (提取自官方 mark.svg 贝塞尔曲线定义)

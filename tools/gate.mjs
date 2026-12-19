@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isDirectEntry } from './lib/common.mjs';
 import { executeGateDag, readLastFailed, resolveDagSelection } from './gate/engine.mjs';
 import { runGateAutoFix } from './gate/fix.mjs';
@@ -20,7 +20,7 @@ import { parseTargetAppVersionArg, resolveValidationScope } from './release-scop
 
 export { resolveVerifiedWinBinaryHashes };
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const ROOT = resolve(import.meta.dirname, '..');
 const VALID_PROFILES = new Set(['commit', 'push', 'pr', 'release']);
 
 export function parseGateArgs(argv = []) {

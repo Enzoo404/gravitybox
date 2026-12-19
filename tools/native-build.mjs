@@ -4,8 +4,8 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { cpus } from 'node:os';
 import { promisify } from 'node:util';
-import { join, relative } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { nativeTargetTriple } from './native-target.mjs';
 
 const run = promisify(execFile);
@@ -105,7 +105,7 @@ export async function computeUiTestSwiftInputsDigest(root, { optimize = false } 
 }
 
 async function runCli() {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const root = resolve(import.meta.dirname, '..');
   const uiTest = process.argv.includes('--ui-test');
   const typecheck = process.argv.includes('--typecheck');
   const force = process.argv.includes('--force') || process.env.GRAVITYBOX_FORCE_SWIFT === '1';

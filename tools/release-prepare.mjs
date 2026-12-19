@@ -8,7 +8,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseSha256Sidecar as parseStrictSha256Sidecar } from './release-integrity.mjs';
 
 const TAG_RE = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
@@ -394,7 +393,7 @@ async function prepare(tag, opts) {
 
   if (!opts.dryRun) {
     const env = { ...process.env, GH_TOKEN: process.env.GH_TOKEN || sh('gh', ['auth', 'token']), GITHUB_REPOSITORY: repo, RELEASE_TAG: tag };
-    const r = spawnSync(process.execPath, [fileURLToPath(new URL('./release-control.mjs', import.meta.url)), 'inspect', '--require-all-platforms'], { env, stdio: 'inherit' });
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, 'release-control.mjs'), 'inspect', '--require-all-platforms'], { env, stdio: 'inherit' });
     if (r.status !== 0) throw new Error('release-control inspect 失败');
   }
 
@@ -447,7 +446,7 @@ export function parsePrepareCliOptions(args) {
   return opts;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (process.argv[1] && import.meta.filename === resolve(process.argv[1])) {
   const [mode, a, b, ...rest] = process.argv.slice(2);
   try {
     if (mode === 'prepare') {

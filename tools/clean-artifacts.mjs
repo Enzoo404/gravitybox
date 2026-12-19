@@ -1,9 +1,8 @@
 import { existsSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from './lib/common.mjs';
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..');
 
 const ARTIFACT_TARGETS = [
   { rel: 'build', kind: 'mac-build', desc: 'macOS 构建与 DMG 暂存目录' },

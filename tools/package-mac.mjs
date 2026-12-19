@@ -1,14 +1,14 @@
 import { chmod, mkdir, cp, copyFile, writeFile, rm, readFile, readdir } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { sourceDigest, includeDictionaryPath, assertReleaseArtifacts, listCompiledScripts, writeSha256Sidecar, verifySha256Sidecar } from './release-integrity.mjs';
 import { buildInfoPayload, describeValidationScope, resolvePackagingScope } from './release-scope.mjs';
 import { scanDirectoryForPrivacy } from './check-privacy.mjs';
 import { isSupportedMacArch, releaseArchSuffix, releaseDmgName } from './native-target.mjs';
-const run = promisify(execFile), root = fileURLToPath(new URL('../', import.meta.url));
+const run = promisify(execFile), root = resolve(import.meta.dirname, '..');
 
 /** 返回 Mach-O 文件的实际架构列表（lipo 输出的空格分隔架构名）。 */
 async function machOArchs(file) {

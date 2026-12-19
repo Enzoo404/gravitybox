@@ -2,7 +2,6 @@ import { existsSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { AccountsManager } from './accounts.js';
 import { detectInstalledChannels } from './application-target.js';
 import { loadBootstrapCliConfig, migrateLegacyInsidersConfig } from './bootstrap/cli-config.js';
@@ -103,7 +102,7 @@ export function isManualOnlyQuotaRefreshConfiguredFor(
 }
 
 async function run() {
-  const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const projectRoot = resolve(import.meta.dirname, '..');
   const loaded = await loadBootstrapCliConfig(process.argv.slice(2), projectRoot);
   if (loaded.action === 'exit') return;
   const config = loaded.config;
@@ -181,7 +180,7 @@ async function run() {
     const ipcTransport = await prepareIpcTransport(stateDir);
     ipcTransportHandle = ipcTransport;
 
-    const baseDir = fileURLToPath(new URL('../dict/', import.meta.url));
+    const baseDir = resolve(import.meta.dirname, '..', 'dict');
     const localization = await createLocalizationRuntime({
       stateDir,
       channelStateDir,
@@ -394,7 +393,7 @@ async function run() {
 function isDirectEntry(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
-  const modulePath = fileURLToPath(import.meta.url);
+  const modulePath = import.meta.filename;
   if (pathsEqual(resolve(entry), modulePath)) return true;
   try {
     return pathsEqual(realpathSync(entry), realpathSync(modulePath));

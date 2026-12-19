@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   Win32HelperError,
   type Win32AppProcess,
@@ -68,7 +67,7 @@ function stripVerbatimPrefix(filePath: string): string {
 }
 
 export function resolveWin32HelperCandidates(explicitPath?: string): string[] {
-  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const moduleDir = import.meta.dirname;
   const repoRoot = join(moduleDir, '..', '..');
   const execDir = dirname(process.execPath);
 

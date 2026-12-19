@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseSha256Sidecar } from './release-integrity.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -259,7 +258,7 @@ async function main() {
 
 const isMain =
   typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+  resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
 
 if (isMain) {
   main().catch(error => {

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { fileSha256, sourceDigest } from './release-integrity.mjs';
 import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
@@ -14,7 +14,7 @@ import { parseTestCounts, parseBrowserLog, parseGateLog, countFiles } from './up
  * .cache/gate/reports 日志、成品/*.dmg、已安装 build-info、accounts.json 当前账号）是否一致。
  * 有差异时 exit 1，无差异 exit 0。
  */
-const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+const repoRoot = resolve(import.meta.dirname, '..');
 
 async function readText(path) { try { return await readFile(path, 'utf8'); } catch { return null; } }
 async function readJson(path) { try { return JSON.parse(await readFile(path, 'utf8')); } catch { return null; } }

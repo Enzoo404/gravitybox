@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
   fileSha256,
   sourceDigest,
@@ -11,7 +11,7 @@ import {
 } from '../../tools/release-integrity.mjs';
 
 export async function generateWindowsReleaseManifest({
-  root = fileURLToPath(new URL('../../', import.meta.url)),
+  root = resolve(import.meta.dirname, '..', '..'),
   includeInstaller = false,
   requireSmoke = false,
   requireInstallerSmoke = false,

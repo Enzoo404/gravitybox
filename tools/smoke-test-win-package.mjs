@@ -5,7 +5,6 @@ import { appendFile, copyFile, lstat, mkdir, open, readFile, rm, writeFile } fro
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, } from 'node:url';
 import { promisify } from 'node:util';
 import { SHA256_HEX_RE } from './lib/common.mjs';
 import {
@@ -46,7 +45,7 @@ export {
 };
 
 const run = promisify(execFile);
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 
 function cliFlagValue(args, flag) {
   for (let i = 0; i < args.length; i++) {
@@ -758,7 +757,7 @@ async function main() {
 }
 
 const isMain = typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+  resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
 
 if (isMain) {
   main().catch(error => {

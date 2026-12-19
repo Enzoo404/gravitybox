@@ -1,11 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
 import { npmCommand } from './runners.mjs';
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..', '..');
 const MAX_ALLOWLIST_WINDOW_DAYS = 35;
 const SUPPORTED_NPM_AUDIT_REPORT_VERSIONS = new Set([2]);
 

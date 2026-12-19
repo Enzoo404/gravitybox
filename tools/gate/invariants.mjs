@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { isDirectEntry } from '../lib/common.mjs';
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..', '..');
 
 const AUDITED_RUNTIME_INNER_HTML_ALLOWLIST = new Set([
   'runtime/hud-instance-events.js',

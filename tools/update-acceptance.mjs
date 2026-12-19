@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdir, readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { evaluateManualAcceptanceEvidence, fileSha256 } from './release-integrity.mjs';
 import { normalizeRecordedValidationScope } from './release-scope.mjs';
@@ -15,7 +15,7 @@ import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
  * 只写 `文档/当前版本验收摘要.json`（或用 --out 指定），绝不触碰词典/账号/成品等用户数据。
  * `--dry-run` 只打印差异，不落盘。
  */
-const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+const repoRoot = resolve(import.meta.dirname, '..');
 const run = promisify(execFile);
 
 const pad = (value, width = 2) => String(value).padStart(width, '0');

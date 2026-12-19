@@ -1,12 +1,11 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { discover, allowedTarget, verifyPageService } from '../dist/discovery.js';
 import { fetchBundleFromOrigin, computeBundleSha256, SUPPORTED_BUNDLES } from '../dist/bundle.js';
 import { rendererSources, nativeSources, createCoverage, coverageMarkdown } from '../dist/coverage.js';
 import { loadDictionary } from '../dist/dictionary.js';
-const root=fileURLToPath(new URL('../',import.meta.url));const app='/Applications/Antigravity.app';
+const root=resolve(import.meta.dirname, '..');const app='/Applications/Antigravity.app';
 if(!process.argv.includes('--resources-only'))throw new Error('此工具只扫描已验证应用的静态资源，请指定 --resources-only；当前可见界面取证请使用 node tools/real-acceptance.mjs；自动遍历仅保留为开发API，暂无原生入口');
 const endpoint=await discover(app,join(homedir(),'Library/Application Support/Antigravity'));
 if(!endpoint)throw new Error('应用未运行');

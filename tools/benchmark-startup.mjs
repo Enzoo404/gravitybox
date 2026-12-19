@@ -1,14 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
 import { resolveIpcEndpoint } from '../dist/platform/ipc.js';
 import { sendIpcRequestToEndpoint } from '../dist/ipc/client.js';
 import { isDirectEntry } from './lib/common.mjs';
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const ROOT = resolve(import.meta.dirname, '..');
 const MAIN_ENTRY = join(ROOT, 'dist', 'main.js');
 
 function parseArgs(argv) {

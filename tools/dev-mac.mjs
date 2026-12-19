@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { existsSync, watch } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { cleanDist } from './clean-dist.mjs';
 import { copyRuntime } from './copy-runtime.mjs';
 import { isDirectEntry } from './lib/common.mjs';
@@ -10,7 +9,7 @@ import { collectNativeSwiftSources } from './native-build.mjs';
 import { computeMacBuildNumber, escapeXml, validateLocalizations } from './package-mac.mjs';
 import { compileAgainstSwiftCore } from './swift-incremental.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const tscBin = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
 
 export function parseDevMacArgs(argv) {

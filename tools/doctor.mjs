@@ -1,10 +1,9 @@
 import { existsSync, chmodSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const setup = process.argv.includes('--setup');
 const install = setup || process.argv.includes('--install');
 const skipNative = process.argv.includes('--skip-native');

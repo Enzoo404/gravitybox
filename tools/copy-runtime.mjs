@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { Script, runInNewContext } from 'node:vm';
 
 /**
@@ -128,7 +128,7 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
 function isDirectEntry() {
   if (!process.argv[1]) return false;
   if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+    return resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
   }
   return import.meta.url === pathToFileURL(process.argv[1]).href;
 }

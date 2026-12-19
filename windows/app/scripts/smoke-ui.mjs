@@ -5,9 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const scriptDir = fileURLToPath(new URL('./', import.meta.url));
+const scriptDir = import.meta.dirname;
 const appRoot = resolve(scriptDir, '..');
 const repoRoot = resolve(appRoot, '..', '..');
 const distDir = join(appRoot, 'dist');
@@ -1797,7 +1796,7 @@ async function runPreview() {
 }
 
 const isMain = typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+  resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
 
 if (isMain) {
   const argv = process.argv.slice(2);

@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
 
 const require = createRequire(import.meta.url);
@@ -20,7 +19,7 @@ function loadTypeScript() {
 const IMPORT_SPEC_FALLBACK_RE =
   /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..', '..');
 
 const DOC_ONLY_RE =
   /^(?:README(?:_ZH|_EN|\.zh-CN)?\.md|CHANGELOG\.md|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|PROJECT\.md|SECURITY\.md|AGENTS\.md|docs\/|assets\/screenshots\/|assets\/model-icons\/sources\.json$|\.github\/(?:ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE\.md$))/;

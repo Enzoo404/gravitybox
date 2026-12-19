@@ -4,8 +4,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fileSha256 } from './release-integrity.mjs';
 import { chromeArchDir, isSupportedMacArch } from './native-target.mjs';
 
@@ -25,7 +25,7 @@ const CHROME_ARCHIVES = {
     binaryHash: '8e48f6ba1eefe1d41a143daa07115d099572a6239107808966af9143c59186d2',
   },
 };
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const archDir = process.platform === 'darwin' && isSupportedMacArch()
   ? chromeArchDir()
   : (process.platform === 'linux' && process.arch === 'x64' ? 'linux64' : null);

@@ -26,7 +26,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, mkdir } from 'node:fs/promises';
 import { join, dirname, basename, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { normalizeText as normalize } from '../dist/bundle.js';
 import { validateEntries } from '../dist/dictionary.js';
 import { atomicJson } from '../dist/files.js';
@@ -112,7 +112,7 @@ function validateWithRuntime(items, existing = {}) {
   return { accepted, rejected };
 }
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
   const i = args.indexOf(name);

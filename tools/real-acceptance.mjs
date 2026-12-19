@@ -1,12 +1,11 @@
 // Read-only probes of a verified real application. No page content is returned or saved as plaintext.
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { CDP } from '../dist/cdp.js';
 import { discover, allowedTarget, inspectPageService } from '../dist/discovery.js';
 import { verifyRemotePageWindow, sanitizeHostLabel } from '../dist/ssh-context.js';
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const phase = process.argv[2] ?? 'sample'; if (!/^[A-Za-z0-9-]+$/.test(phase)) throw new Error('Invalid phase');
 const sampleCount = Math.min(11, Math.max(1, Number(process.argv[3]) || 1));
 const baselineIndex=process.argv.indexOf('--baseline');

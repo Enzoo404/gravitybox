@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { join, dirname, resolve, relative, isAbsolute } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
   isEnglishSource,
   isFragmentLiteral,
@@ -23,7 +23,7 @@ import { compareVersions } from './release-scope.mjs';
 import { extractUiStringsAst as extractUiStrings } from './extract-ui-ast.mjs';
 import { snapshotDigest } from './extraction-snapshot.mjs';
 export { isEnglishSource, isFragmentLiteral, CODE_ONLY_WORDS };
-const root = fileURLToPath(new URL('../', import.meta.url)), args = process.argv.slice(2);
+const root = resolve(import.meta.dirname, '..'), args = process.argv.slice(2);
 const option = (name, fallback) => {
   const i = args.indexOf(name);
   if (i < 0) return fallback;

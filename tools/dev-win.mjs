@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { existsSync, statSync, watch } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { cleanDist } from './clean-dist.mjs';
 import { copyRuntime } from './copy-runtime.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const tscBin = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
 const winAppDir = join(root, 'windows', 'app');
 const winHelperDir = join(root, 'windows', 'win-helper');
@@ -147,7 +147,7 @@ async function main() {
 function isDirectEntry() {
   if (!process.argv[1]) return false;
   if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+    return resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
   }
   return import.meta.url === pathToFileURL(process.argv[1]).href;
 }

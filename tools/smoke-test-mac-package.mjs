@@ -5,13 +5,13 @@ import { appendFile, lstat, mkdir, readFile, readlink, rm, writeFile } from 'nod
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { sourceDigest, verifySha256Sidecar } from './release-integrity.mjs';
 import { releaseDmgName } from './native-target.mjs';
 
 const run = promisify(execFile);
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const FATAL_LOG_RE = /ERR_MODULE_NOT_FOUND|SyntaxError|ReferenceError|UnhandledPromiseRejection|TypeError:/;
 

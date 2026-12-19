@@ -4,10 +4,10 @@
  * 3/2/0 medals, empty report, solo full-year model, peak==transition month,
  * all-time multi-year, and ultra-long English model names.
  */
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(import.meta.dirname, '..');
 const { computeAnnualReport } = await import(pathToFileURL(join(root, 'dist', 'annual-report.js')).href);
 
 function ev(ts, o = {}) {

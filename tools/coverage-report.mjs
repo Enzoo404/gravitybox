@@ -48,9 +48,9 @@ import { PROPER_NOUNS } from '../dist/coverage.js';
 import { appVersion as detectInstalledAppVersion } from './extract-ui-strings.mjs';
 export { PROPER_NOUNS };
 import { join, dirname, resolve, isAbsolute } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 

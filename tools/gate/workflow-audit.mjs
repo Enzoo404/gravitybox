@@ -1,10 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..', '..');
 const SHA_USES_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
 const LOCAL_WORKFLOW_RE = /^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/;
 const UNTRUSTED_EXPR_RE =

@@ -1,5 +1,5 @@
 import { readdir, rm } from 'node:fs/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
 
@@ -8,7 +8,7 @@ import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
  * - 白名单只放构建期生成物（engine.js 由 tools/copy-runtime.mjs 生成），非编译期资源文件不会被触碰。
  * - 默认 dry-run 之外的行为只有删除孤儿；缺失 src/dist 目录时视为无孤儿，不报错。
  */
-const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
+const defaultRoot = resolve(import.meta.dirname, '..');
 const DIST_ARTIFACT_RE = /\.(?:js|d\.ts)(?:\.map)?$/;
 
 function toJsStem(file) {
@@ -56,7 +56,7 @@ export async function cleanDist(options = {}) {
 function isDirectEntry() {
   if (!process.argv[1]) return false;
   if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+    return resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
   }
   return import.meta.url === pathToFileURL(process.argv[1]).href;
 }

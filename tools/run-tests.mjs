@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 const TEST_TIMINGS_REL = join('.cache', 'gate', 'test-timings.json');
 const LAST_FAILED_REL = join('.cache', 'gate', 'last-failed.json');
 
@@ -269,7 +269,7 @@ async function main() {
 }
 
 const entryPath = process.argv[1] ? await realpath(process.argv[1]).catch(() => null) : null;
-const selfPath = await realpath(fileURLToPath(import.meta.url)).catch(() => fileURLToPath(import.meta.url));
+const selfPath = await realpath(import.meta.filename).catch(() => import.meta.filename);
 const isMain = Boolean(
   entryPath &&
     (process.platform === 'win32'

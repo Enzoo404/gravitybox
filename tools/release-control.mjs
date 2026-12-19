@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { fileSha256, parseSha256Sidecar, sourceDigest, verifySha256Sidecar, windowsSourceDigest } from './release-integrity.mjs';
 import {
   assetSnapshot,
@@ -411,7 +411,7 @@ export async function publishAcceptedDraft({
 }
 
 async function main() {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const root = resolve(import.meta.dirname, '..');
   const mode = process.argv[2], tag = process.env.RELEASE_TAG ?? '';
   const repository = process.env.GITHUB_REPOSITORY ?? '';
   const requireAllPlatforms = process.argv.slice(3).includes('--require-all-platforms');

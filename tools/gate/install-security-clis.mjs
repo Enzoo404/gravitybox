@@ -12,10 +12,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
 
-const DEFAULT_MANIFEST = fileURLToPath(new URL('./tool-versions.json', import.meta.url));
+const DEFAULT_MANIFEST = join(import.meta.dirname, 'tool-versions.json');
 
 function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex');

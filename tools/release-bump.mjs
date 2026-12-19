@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from './lib/common.mjs';
 
-const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..');
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

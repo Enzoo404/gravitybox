@@ -5,11 +5,11 @@ import { readdir, readFile } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { extname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 const execFileAsync = promisify(execFile);
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 
 /** 测试与文档允许使用的邮箱域名白名单（禁止真实私人域名邮箱入库）。 */
 export const ALLOWED_EMAIL_DOMAINS = new Set([
@@ -780,7 +780,7 @@ async function main() {
 const isDirectPrivacyEntry =
   typeof process.argv[1] === 'string' &&
   (process.platform === 'win32'
-    ? resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase()
+    ? resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase()
     : import.meta.url === pathToFileURL(process.argv[1]).href);
 
 if (isMainThread && isDirectPrivacyEntry) {

@@ -11,7 +11,6 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   MinimalCDP,
   buildTauriMockInitScript,
@@ -20,7 +19,7 @@ import {
   startDistServer,
 } from './smoke-ui.mjs';
 
-const scriptDir = fileURLToPath(new URL('./', import.meta.url));
+const scriptDir = import.meta.dirname;
 const appRoot = resolve(scriptDir, '..');
 const repoRoot = resolve(appRoot, '..', '..');
 const distDir = join(appRoot, 'dist');

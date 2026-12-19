@@ -2,8 +2,8 @@ import { mkdir, cp, copyFile, writeFile, rm, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join, relative, } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
   WIN_RELEASE_BUILD_META_REL,
   sourceDigest,
@@ -21,7 +21,7 @@ import { scanDirectoryForPrivacy } from './check-privacy.mjs';
 import { isDirectEntry, SHA256_HEX_RE } from './lib/common.mjs';
 
 const run = promisify(execFile);
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = resolve(import.meta.dirname, '..');
 
 export { WIN_RELEASE_BUILD_META_REL };
 export const WINDOWS_TARGET_ARCH = 'x64';

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
@@ -252,7 +252,7 @@ async function main() {
 function isDirectEntry() {
   if (typeof process.argv[1] !== 'string') return false;
   if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
+    return resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
   }
   return import.meta.url === pathToFileURL(process.argv[1]).href;
 }
