@@ -530,15 +530,6 @@ export function formatBarTitleParts(
   return { modelName: name, periodLabel: null };
 }
 
-export function formatBarTitle(group: QuotaGroupView, win: QuotaWindowView, locale: ResolvedLocale): string {
-  const { modelName, periodLabel } = formatBarTitleParts(group, win);
-  if (!periodLabel) return modelName;
-  if (!group.isStandalone) {
-    return `${modelName} · ${periodLabel}`;
-  }
-  return translate(locale, 'quota.model_with_period', { model: modelName, period: periodLabel });
-}
-
 export function formatCollapsedQuotaSummary(contract: QuotaContractView, locale: ResolvedLocale): string {
   const parts: string[] = [];
   for (const grp of contract.displayGroups) {

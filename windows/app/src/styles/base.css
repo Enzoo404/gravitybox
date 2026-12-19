@@ -215,12 +215,6 @@ body,
   flex-shrink: 0;
 }
 
-.gb-icon-well-sm {
-  width: 22px;
-  height: 22px;
-  border-radius: 6.5px;
-}
-
 .gb-icon-well--blue {
   color: var(--icon-blue);
   background: var(--icon-blue-bg);

@@ -248,18 +248,6 @@ export interface LiveStatus {
   rssMB?: number;
 }
 
-export interface TaskRow {
-  id: string;
-  kind: string;
-  title: string;
-  state: 'running' | 'completed' | 'failed' | 'cancelled' | string;
-  done?: number;
-  total?: number;
-  message?: string;
-  error?: string;
-}
-
-
 export interface MaintenanceEntry {
   id?: string;
   name?: string;

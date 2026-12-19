@@ -44,10 +44,6 @@ export function cleanSshHostLabel(raw: string | undefined, fallback: string): st
 
 const maskedSshIndexByKey = new Map<string, number>();
 
-export function resetMaskedSshHostRegistry(): void {
-  maskedSshIndexByKey.clear();
-}
-
 export function getStableMaskedSshHostIndex(envId: string | undefined, rawHost: string | undefined): number {
   const cleanId = String(envId ?? '').trim().toLowerCase();
   const cleanHost = cleanSshHostLabel(rawHost, '').toLowerCase();

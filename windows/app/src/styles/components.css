@@ -243,12 +243,6 @@
   white-space: nowrap;
 }
 
-.gb-weekly-tiers-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px 10px;
-}
-
 /* Segmented Control */
 .gb-segmented {
   display: inline-flex;

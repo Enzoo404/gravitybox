@@ -50,31 +50,6 @@ export function addDaysToIso(iso: string, deltaDays: number, fallbackDate: Date 
   return formatIsoDay(next);
 }
 
-export function addMonthsToIso(iso: string, deltaMonths: number, fallbackDate: Date = new Date()): string {
-  const base = parseIsoDay(iso) ?? new Date(fallbackDate.getFullYear(), fallbackDate.getMonth(), fallbackDate.getDate(), 12, 0, 0, 0);
-  const targetDay = base.getDate();
-  const firstOfTargetMonth = new Date(base.getFullYear(), base.getMonth() + deltaMonths, 1, 12, 0, 0, 0);
-  const maxDayInMonth = new Date(
-    firstOfTargetMonth.getFullYear(),
-    firstOfTargetMonth.getMonth() + 1,
-    0,
-    12,
-    0,
-    0,
-    0,
-  ).getDate();
-  const clamped = new Date(
-    firstOfTargetMonth.getFullYear(),
-    firstOfTargetMonth.getMonth(),
-    Math.min(targetDay, maxDayInMonth),
-    12,
-    0,
-    0,
-    0,
-  );
-  return formatIsoDay(clamped);
-}
-
 export function countInclusiveDays(startIso: string, endIso: string): number | null {
   const s = parseIsoDay(startIso);
   const e = parseIsoDay(endIso);

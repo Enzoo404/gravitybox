@@ -198,18 +198,6 @@ export function formatShortTime(timestampSecOrMs: number | Date): string {
   return `${hh}:${min}`;
 }
 
-export function accountDisplayName(name: string | undefined | null, email: string | undefined | null, locale: ResolvedLocale): string {
-  const cleanName = (name ?? '').trim();
-  if (cleanName) return cleanName;
-  const cleanEmail = (email ?? '').trim();
-  if (cleanEmail) {
-    const at = cleanEmail.indexOf('@');
-    if (at > 0) return cleanEmail.slice(0, at);
-    return cleanEmail;
-  }
-  return translate(locale, 'accounts.unnamed');
-}
-
 export function maskLocalSegment(segment: string | undefined | null): string {
   const trimmed = (segment ?? '').trim();
   if (!trimmed) return '';

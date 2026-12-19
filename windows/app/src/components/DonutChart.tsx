@@ -24,8 +24,6 @@ export const DONUT_PALETTE_DARK = [
   '#f472b6',
 ];
 
-export const DONUT_PALETTE = DONUT_PALETTE_LIGHT;
-
 export function getDonutPalette(isDark: boolean): string[] {
   return isDark ? DONUT_PALETTE_DARK : DONUT_PALETTE_LIGHT;
 }

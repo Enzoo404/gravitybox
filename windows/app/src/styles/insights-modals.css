@@ -335,7 +335,6 @@
   background: var(--blue-soft);
 }
 
-.gb-quota-est-loading,
 .gb-quota-est-empty {
   padding: 36px 16px;
   display: flex;

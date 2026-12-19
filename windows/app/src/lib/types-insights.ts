@@ -40,36 +40,6 @@ export interface InsightTakeaway {
   detail: string;
 }
 
-export interface QuotaValuePoint {
-  snapshot_key: string;
-  cycle_id?: string;
-  pool_key: string;
-  pool_display_name: string;
-  window_kind: string;
-  subscription_tier?: string;
-  cycle_start_sec?: number;
-  cycle_reset_sec?: number;
-  peak_observed_at?: number;
-  max_used_pct?: number;
-  min_remaining_pct?: number;
-  pool_usd?: number;
-  pool_cache_saved_usd?: number;
-  pool_tokens?: number;
-  priced_token_pct?: number;
-  cache_rate_pct?: number | null;
-  implied_full_usd?: number | null;
-  implied_full_gross_usd?: number | null;
-  implied_full_tokens?: number;
-  est_error_pct?: number;
-  is_rough?: boolean;
-  is_partial_pricing?: boolean;
-  excluded_from_avg?: boolean;
-  is_ongoing?: boolean;
-  time_to_peak_minutes?: number | null;
-  hit_limit?: boolean;
-  date_label?: string;
-}
-
 export interface QuotaValueSeriesSummary {
   series_id?: string;
   pool_key?: string;
@@ -117,26 +87,6 @@ export interface ModelHandoffPair {
   share_pct?: number;
 }
 
-export interface ModelPrimaryShift {
-  from_model: string;
-  from_display_name: string;
-  to_model: string;
-  to_display_name: string;
-  pivot_bucket_key?: string;
-  pivot_bucket_label?: string;
-  bucket_label?: string;
-  delta_pp?: number;
-  share_delta_pct?: number;
-}
-
-export interface PromptSizeBucket {
-  id: 'le_32k' | '32k_100k' | '100k_200k' | 'gt_200k' | string;
-  requests: number;
-  share_pct: number;
-  tokens?: number;
-  hit_rate_pct?: number;
-}
-
 export interface CodingMomentRecord {
   date: string;
   time: string;
@@ -147,29 +97,6 @@ export interface StreakDateRange {
   start: string;
   end: string;
   days: number;
-}
-
-export interface VelocityEffortEntry {
-  group: 'standard' | 'deep' | string;
-  requests: number;
-  avg_tps: number | null;
-  median_ttft_sec: number | null;
-  p90_ttft_sec: number | null;
-  speed_sample_count: number;
-  ttft_sample_count: number;
-  avg_output_tokens: number;
-}
-
-export interface SessionDepthModelEntry {
-  model: string;
-  display_name: string;
-  short_name?: string;
-  sessions: number;
-  avg_turns: number;
-  median_turns: number;
-  p90_turns: number;
-  deep_share_pct: number;
-  avg_tokens_per_session: number;
 }
 
 export interface DevProfileModifier {
