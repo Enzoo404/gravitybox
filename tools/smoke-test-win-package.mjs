@@ -2,12 +2,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { appendFile, copyFile, lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, } from 'node:url';
 import { promisify } from 'node:util';
 import { SHA256_HEX_RE } from './lib/common.mjs';
+import { cliFlagValue, createStageRunner, sendNdjsonRequest } from './lib/smoke-helpers.mjs';
 import {
   assertPeX64,
   fileSha256,
@@ -48,23 +48,6 @@ export {
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-function cliFlagValue(args, flag) {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      const next = args[i + 1];
-      if (!next || next.startsWith('--')) throw new Error(`${flag} 缺少有效值`);
-      return next;
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      const val = arg.slice(flag.length + 1);
-      if (!val) throw new Error(`${flag} 缺少有效值`);
-      return val;
-    }
-  }
-  return null;
-}
-
 async function resolveSpaceFreeTempBase(projectRoot) {
   const sysTmp = tmpdir();
   if (!/\s/.test(sysTmp) && /^[A-Za-z]:\\/.test(sysTmp)) {
@@ -99,43 +82,6 @@ function validateIpcSessionRecord(raw, stateDir) {
   if (typeof raw.authToken !== 'string' || !SHA256_HEX_RE.test(raw.authToken)) return null;
   if (!Number.isInteger(raw.pid) || raw.pid <= 0) return null;
   return { pipeName, authToken: raw.authToken, pid: raw.pid };
-}
-
-function sendNdjsonPipeRequest(endpoint, payload, timeoutMs = 10_000) {
-  return new Promise((resolveReq, rejectReq) => {
-    const client = createConnection(endpoint);
-    let buffer = '';
-    let settled = false;
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      client.destroy();
-      if (err) rejectReq(err);
-      else resolveReq(val);
-    };
-    const timer = setTimeout(() => finish(new Error(`Named Pipe 请求超时 (${timeoutMs}ms): ${payload?.command}`)), timeoutMs);
-    client.once('error', error => finish(error));
-    client.once('connect', () => {
-      client.write(JSON.stringify(payload) + '\n');
-    });
-    client.on('data', chunk => {
-      buffer += chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl < 0) return;
-      const line = buffer.slice(0, nl).trim();
-      try {
-        finish(null, JSON.parse(line));
-      } catch (err) {
-        finish(new Error(`Named Pipe 返回非 JSON 响应: ${err?.message ?? err}`));
-      }
-    });
-    client.once('end', () => {
-      if (!settled) {
-        finish(new Error(`Named Pipe 连接提前关闭 (${payload?.command})`));
-      }
-    });
-  });
 }
 
 function formatLocalIsoDayOffset(offsetDays = 0, baseDate = new Date()) {
@@ -255,20 +201,7 @@ async function main() {
   let nodePid = null;
   let overallOk = false;
 
-  async function runStage(name, fn) {
-    process.stdout.write(`[smoke-win] 开始：${name}\n`);
-    const started = performance.now();
-    try {
-      const detail = (await fn()) ?? '通过';
-      const durationMs = performance.now() - started;
-      steps.push({ name, ok: true, durationMs, detail });
-      process.stdout.write(`[smoke-win] 通过：${name} (${(durationMs / 1000).toFixed(2)}s) - ${detail}\n`);
-    } catch (error) {
-      const durationMs = performance.now() - started;
-      steps.push({ name, ok: false, durationMs, detail: error?.message ?? String(error) });
-      throw error;
-    }
-  }
+  const runStage = createStageRunner({ prefix: 'smoke-win', steps });
 
   let desktopExeSha = null;
   let zipSha256 = null;
@@ -474,21 +407,37 @@ async function main() {
 
       // 2. Reject spoofed authToken
       const wrongToken = '0'.repeat(64) === session.authToken ? '1'.repeat(64) : '0'.repeat(64);
-      const unauthReply = await sendNdjsonPipeRequest(session.pipeName, { command: 'ping', authToken: wrongToken });
+      const unauthReply = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'ping', authToken: wrongToken },
+        { label: 'Named Pipe' },
+      );
       if (unauthReply?.ok === true) {
         throw new Error('错误 authToken 必须被 Named Pipe 服务端拒绝');
       }
 
       // 3. Verify core IPC commands
-      const pingReply = await sendNdjsonPipeRequest(session.pipeName, { command: 'ping', authToken: session.authToken });
+      const pingReply = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'ping', authToken: session.authToken },
+        { label: 'Named Pipe' },
+      );
       if (pingReply?.ok !== true || Number(pingReply?.pid) !== session.pid) {
         throw new Error(`ping 返回异常：${JSON.stringify(pingReply)}`);
       }
-      const statusReply = await sendNdjsonPipeRequest(session.pipeName, { command: 'status', authToken: session.authToken });
+      const statusReply = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'status', authToken: session.authToken },
+        { label: 'Named Pipe' },
+      );
       if (statusReply?.ok !== true) {
         throw new Error(`status 返回异常：${JSON.stringify(statusReply)}`);
       }
-      const dashReply = await sendNdjsonPipeRequest(session.pipeName, { command: 'dashboard_summary', authToken: session.authToken }, 20_000);
+      const dashReply = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'dashboard_summary', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 20_000 },
+      );
       if (dashReply?.ok !== true) {
         throw new Error(`dashboard_summary 返回异常：${JSON.stringify(dashReply)}`);
       }
@@ -496,17 +445,41 @@ async function main() {
       // 3b. Verify core 1.3.0 business IPC commands over real Named Pipe
       const customStart = formatLocalIsoDayOffset(-6);
       const customEnd = formatLocalIsoDayOffset(0);
-      const accountList = await sendNdjsonPipeRequest(session.pipeName, { command: 'account_list', authToken: session.authToken }, 15_000);
-      const usageToday = await sendNdjsonPipeRequest(session.pipeName, { command: 'usage_summary', period: 'today', authToken: session.authToken }, 20_000);
-      const usageCustom = await sendNdjsonPipeRequest(
+      const accountList = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'account_list', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 15_000 },
+      );
+      const usageToday = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'usage_summary', period: 'today', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 20_000 },
+      );
+      const usageCustom = await sendNdjsonRequest(
         session.pipeName,
         { command: 'usage_summary', period: 'custom', startDate: customStart, endDate: customEnd, authToken: session.authToken },
-        20_000,
+        { label: 'Named Pipe', timeoutMs: 20_000 },
       );
-      const proxyGet = await sendNdjsonPipeRequest(session.pipeName, { command: 'proxy_get', authToken: session.authToken }, 15_000);
-      const dictionarySyncStatus = await sendNdjsonPipeRequest(session.pipeName, { command: 'dictionary_sync_status', authToken: session.authToken }, 15_000);
-      const maintenanceScan = await sendNdjsonPipeRequest(session.pipeName, { command: 'maintenance_scan', retentionDays: 7, authToken: session.authToken }, 20_000);
-      const apiPricingGet = await sendNdjsonPipeRequest(session.pipeName, { command: 'api_pricing_get', authToken: session.authToken }, 15_000);
+      const proxyGet = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'proxy_get', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 15_000 },
+      );
+      const dictionarySyncStatus = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'dictionary_sync_status', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 15_000 },
+      );
+      const maintenanceScan = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'maintenance_scan', retentionDays: 7, authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 20_000 },
+      );
+      const apiPricingGet = await sendNdjsonRequest(
+        session.pipeName,
+        { command: 'api_pricing_get', authToken: session.authToken },
+        { label: 'Named Pipe', timeoutMs: 15_000 },
+      );
       const ipcCheck = validateWinSmokeIpcReplies(
         {
           accountList,
@@ -599,10 +572,10 @@ async function main() {
         if (!standaloneSession) {
           throw new Error(`20 秒内未生成独立验证 ipc-session.json`);
         }
-        const stopReply = await sendNdjsonPipeRequest(
+        const stopReply = await sendNdjsonRequest(
           standaloneSession.pipeName,
           { command: 'stop', authToken: standaloneSession.authToken },
-          15_000,
+          { label: 'Named Pipe', timeoutMs: 15_000 },
         );
         if (stopReply?.ok !== true) {
           throw new Error(`stop 返回异常：${JSON.stringify(stopReply)}`);

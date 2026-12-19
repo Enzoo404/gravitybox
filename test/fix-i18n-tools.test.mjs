@@ -695,14 +695,16 @@ test('IT-14: check-docs.mjs 校验 README_ZH.md 与 README_EN.md 受支持版本
 });
 
 test('IT-15 & IT-17: dev watcher 监听 metric-format、verify 跨平台提示、辅助脚本 CLI 参数校验与清理', async (t) => {
-  const [devBackendSrc, devWinSrc, stampSrc, screenshotsSwiftSrc] = await Promise.all([
+  const [devBackendSrc, devWinSrc, runtimeWatchSrc, stampSrc, screenshotsSwiftSrc] = await Promise.all([
     readFile(join(repoRoot, 'tools/dev-backend.mjs'), 'utf8'),
     readFile(join(repoRoot, 'tools/dev-win.mjs'), 'utf8'),
+    readFile(join(repoRoot, 'tools/lib/runtime-watch.mjs'), 'utf8'),
     readFile(join(repoRoot, 'tools/gate/release-stamp.mjs'), 'utf8'),
     readFile(join(repoRoot, 'tools/generate-screenshots.swift'), 'utf8'),
   ]);
-  assert.equal(devBackendSrc.includes('metric-format.ts') && devBackendSrc.includes('metric-format.js'), true);
-  assert.equal(devWinSrc.includes('metric-format.ts') && devWinSrc.includes('metric-format.js'), true);
+  assert.equal(runtimeWatchSrc.includes('metric-format.ts') && runtimeWatchSrc.includes('metric-format.js'), true);
+  assert.equal(devBackendSrc.includes('watchRuntimeSources('), true);
+  assert.equal(devWinSrc.includes('watchRuntimeSources('), true);
   assert.equal(stampSrc.includes('else if (isMac)'), true);
   const pkgVersion = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')).version;
   assert.equal(screenshotsSwiftSrc.includes(`return "${pkgVersion}"`), true);

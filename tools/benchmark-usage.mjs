@@ -1,11 +1,11 @@
 import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
+import { isDirectEntry } from './lib/common.mjs';
 
 export function parseBenchmarkArgs(argv = process.argv.slice(2)) {
   const counts = [];
@@ -249,15 +249,7 @@ async function main() {
   if (outPath) await writeFile(outPath, JSON.stringify(results, null, 2));
 }
 
-function isDirectEntry() {
-  if (typeof process.argv[1] !== 'string') return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   main().catch((error) => {
     console.error(`[benchmark-usage] ${error?.message ?? error}`);
     process.exitCode = 1;

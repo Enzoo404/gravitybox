@@ -2,13 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile, lstat, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { sourceDigest, verifySha256Sidecar } from './release-integrity.mjs';
 import { releaseDmgName } from './native-target.mjs';
+import { cliFlagValue, createStageRunner, sendNdjsonRequest } from './lib/smoke-helpers.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -79,57 +79,6 @@ export function renderMacSmokeSummaryMarkdown(report) {
   return lines.join('\n');
 }
 
-function cliFlagValue(args, flag) {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      const next = args[i + 1];
-      if (!next || next.startsWith('--')) throw new Error(`${flag} 缺少有效值`);
-      return next;
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      const val = arg.slice(flag.length + 1);
-      if (!val) throw new Error(`${flag} 缺少有效值`);
-      return val;
-    }
-  }
-  return null;
-}
-
-function sendNdjsonUnixRequest(sockPath, payload, timeoutMs = 10_000) {
-  return new Promise((resolveReq, rejectReq) => {
-    const client = createConnection(sockPath);
-    let buffer = '';
-    let settled = false;
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      client.destroy();
-      if (err) rejectReq(err);
-      else resolveReq(val);
-    };
-    const timer = setTimeout(() => finish(new Error(`Unix Socket 请求超时 (${timeoutMs}ms): ${payload?.command}`)), timeoutMs);
-    client.once('error', err => finish(err));
-    client.once('connect', () => {
-      client.write(JSON.stringify(payload) + '\n');
-    });
-    client.on('data', chunk => {
-      buffer += chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl < 0) return;
-      try {
-        finish(null, JSON.parse(buffer.slice(0, nl).trim()));
-      } catch (err) {
-        finish(new Error(`Unix Socket 返回非 JSON 响应：${err?.message ?? err}`));
-      }
-    });
-    client.once('end', () => {
-      if (!settled) finish(new Error(`Unix Socket 连接提前关闭 (${payload?.command})`));
-    });
-  });
-}
-
 async function main() {
   if (process.platform !== 'darwin') {
     throw new Error('tools/smoke-test-mac-package.mjs 仅支持在 macOS (darwin) 环境运行');
@@ -166,20 +115,7 @@ async function main() {
   let nodeStderr = '';
   let overallOk = false;
 
-  async function runStage(name, fn) {
-    process.stdout.write(`[smoke-mac] 开始：${name}\n`);
-    const started = performance.now();
-    try {
-      const detail = (await fn()) ?? '通过';
-      const durationMs = performance.now() - started;
-      steps.push({ name, ok: true, durationMs, detail });
-      process.stdout.write(`[smoke-mac] 通过：${name} (${(durationMs / 1000).toFixed(2)}s) - ${detail}\n`);
-    } catch (error) {
-      const durationMs = performance.now() - started;
-      steps.push({ name, ok: false, durationMs, detail: error?.message ?? String(error) });
-      throw error;
-    }
-  }
+  const runStage = createStageRunner({ prefix: 'smoke-mac', steps });
 
   try {
     if (!stageOnly) {
@@ -301,19 +237,23 @@ async function main() {
         throw new Error(`控制套接字权限不安全：期望 0600，实际 0${perm.toString(8)}`);
       }
 
-      const pingReply = await sendNdjsonUnixRequest(sockPath, { command: 'ping' });
+      const pingReply = await sendNdjsonRequest(sockPath, { command: 'ping' }, { label: 'Unix Socket' });
       if (pingReply?.ok !== true || Number(pingReply?.pid) !== nodeChild.pid) {
         throw new Error(`ping 返回异常：${JSON.stringify(pingReply)}`);
       }
-      const statusReply = await sendNdjsonUnixRequest(sockPath, { command: 'status' });
+      const statusReply = await sendNdjsonRequest(sockPath, { command: 'status' }, { label: 'Unix Socket' });
       if (statusReply?.ok !== true) {
         throw new Error(`status 返回异常：${JSON.stringify(statusReply)}`);
       }
-      const dashReply = await sendNdjsonUnixRequest(sockPath, { command: 'dashboard_summary' }, 20_000);
+      const dashReply = await sendNdjsonRequest(
+        sockPath,
+        { command: 'dashboard_summary' },
+        { label: 'Unix Socket', timeoutMs: 20_000 },
+      );
       if (dashReply?.ok !== true) {
         throw new Error(`dashboard_summary 返回异常：${JSON.stringify(dashReply)}`);
       }
-      const stopReply = await sendNdjsonUnixRequest(sockPath, { command: 'stop' });
+      const stopReply = await sendNdjsonRequest(sockPath, { command: 'stop' }, { label: 'Unix Socket' });
       if (stopReply?.ok !== true) {
         throw new Error(`stop 返回异常：${JSON.stringify(stopReply)}`);
       }

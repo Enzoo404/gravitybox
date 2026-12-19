@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { statSync, watch } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanDist } from './clean-dist.mjs';
 import { copyRuntime } from './copy-runtime.mjs';
+import { isDirectEntry } from './lib/common.mjs';
+import { watchRuntimeSources } from './lib/runtime-watch.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tscBin = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -19,69 +20,6 @@ function runOnce(args) {
   });
 }
 
-function watchRuntimeSources() {
-  const watchers = [];
-  let timer = null;
-  const metricFormatDist = join(root, 'dist', 'metric-format.js');
-  const readMetricSig = () => {
-    try {
-      const st = statSync(metricFormatDist);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
-  };
-  let lastMetricSig = readMetricSig();
-
-  const trigger = (delayMs = 200) => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      timer = null;
-      try {
-        lastMetricSig = readMetricSig();
-        await copyRuntime();
-        process.stdout.write('[dev:backend] runtime/i18n/metric-format 已同步重建 dist/engine.js\n');
-      } catch (error) {
-        process.stderr.write(`[dev:backend] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`);
-      }
-    }, delayMs);
-  };
-  for (const dir of [join(root, 'runtime'), join(root, 'assets', 'i18n')]) {
-    try {
-      watchers.push(watch(dir, () => trigger(200)));
-    } catch {
-      // ignore unavailable watcher
-    }
-  }
-  // 监听 src/metric-format.ts 编译产物 dist/metric-format.js，修改格式化逻辑时同步刷新内联的 dist/engine.js（避免因写入 dist/engine.js 触发死循环）
-  try {
-    watchers.push(watch(join(root, 'dist'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.js') return;
-      const nextSig = readMetricSig();
-      if (nextSig && nextSig !== lastMetricSig) {
-        lastMetricSig = nextSig;
-        trigger(150);
-      }
-    }));
-  } catch {
-    // ignore unavailable watcher
-  }
-  try {
-    watchers.push(watch(join(root, 'src'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.ts') return;
-      trigger(400);
-    }));
-  } catch {
-    // ignore unavailable watcher
-  }
-  return () => {
-    if (timer) clearTimeout(timer);
-    for (const w of watchers) {
-      try { w.close(); } catch {}
-    }
-  };
-}
-
 async function main() {
   const passthroughArgs = process.argv.slice(2);
   process.stdout.write('[dev:backend] 执行首次编译...\n');
@@ -89,7 +27,12 @@ async function main() {
   await runOnce([tscBin]);
   await copyRuntime();
 
-  const stopRuntimeWatch = watchRuntimeSources();
+  const stopRuntimeWatch = watchRuntimeSources({
+    root,
+    copyRuntime,
+    onRebuild: () => process.stdout.write('[dev:backend] runtime/i18n/metric-format 已同步重建 dist/engine.js\n'),
+    onError: (error) => process.stderr.write(`[dev:backend] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`),
+  });
   const tscWatch = spawn(process.execPath, [tscBin, '--watch', '--preserveWatchOutput'], {
     cwd: root,
     stdio: 'inherit',
@@ -133,15 +76,7 @@ async function main() {
   });
 }
 
-function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`[dev:backend] 启动失败: ${error?.message ?? error}\n`);
     process.exitCode = 1;

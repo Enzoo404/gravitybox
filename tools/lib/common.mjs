@@ -13,3 +13,16 @@ export function isDirectEntry(moduleUrl, argv1 = process.argv[1], platform = pro
   }
   return moduleUrl === pathToFileURL(argv1).href;
 }
+
+/**
+ * 读取空格分隔的 CLI 选项值（如 `--out path`），拒绝缺失、空字符串或紧跟的 `--` 参数。
+ */
+export function readCliOption(args, name, fallback) {
+  const index = args.indexOf(name);
+  if (index < 0) return fallback;
+  const val = args[index + 1];
+  if (val === undefined || val === '' || val.startsWith('--')) {
+    throw new Error(`参数 ${name} 缺少有效值`);
+  }
+  return val;
+}

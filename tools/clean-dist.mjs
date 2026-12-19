@@ -1,7 +1,8 @@
 import { readdir, rm } from 'node:fs/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
+import { isDirectEntry } from './lib/common.mjs';
 
 /**
  * dist 孤儿清理：删除 `dist/**` 中「没有同名 src/**\/*.ts 对应」且不在白名单里的 TypeScript 编译产物（.js / .js.map / .d.ts / .d.ts.map）。
@@ -53,15 +54,7 @@ export async function cleanDist(options = {}) {
   return { ...plan, removed: plan.orphans };
 }
 
-function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   const dryRun = process.argv.includes('--dry-run');
   const plan = dryRun ? await planDistCleanup() : await cleanDist();
   if (!plan.orphans.length) process.stdout.write('dist 与 src 对应，无孤儿文件\n');

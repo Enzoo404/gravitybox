@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:net';
 import { promisify } from 'node:util';
 import { buildSanitizedTestEnv, parseRunTestArgs, selectTestFiles } from '../tools/run-tests.mjs';
 import { findChromeBinary, resolveChromeBinaryOrThrow } from '../tools/lib/chrome.mjs';
-import { isDirectEntry, SHA256_HEX_RE } from '../tools/lib/common.mjs';
+import { isDirectEntry, readCliOption, SHA256_HEX_RE } from '../tools/lib/common.mjs';
+import { watchRuntimeSources } from '../tools/lib/runtime-watch.mjs';
+import { cliFlagValue, createStageRunner, sendNdjsonRequest } from '../tools/lib/smoke-helpers.mjs';
 
 const run = promisify(execFile);
 
@@ -128,4 +131,141 @@ test('tools/lib 与 run-tests: 共享 Chrome 探测、SHA256 正则、isDirectEn
   assert.throws(() => parseRunTestArgs(['--typo']), /用法/);
   assert.throws(() => parseRunTestArgs(['--fast', '--native']), /用法/);
   assert.throws(() => parseRunTestArgs(['--fast', 'test/a.test.mjs']), /用法/);
+});
+
+test('tools/lib: readCliOption、cliFlagValue 与 createStageRunner 行为与错误文案保持一致', async () => {
+  // readCliOption: 仅空格分隔，缺省返回 fallback（默认 undefined）
+  assert.equal(readCliOption(['--out', 'a.json'], '--out'), 'a.json');
+  assert.equal(readCliOption(['--other', '1'], '--out'), undefined);
+  assert.equal(readCliOption(['--other', '1'], '--out', 'default.json'), 'default.json');
+  assert.throws(() => readCliOption(['--out'], '--out'), /参数 --out 缺少有效值/);
+  assert.throws(() => readCliOption(['--out', ''], '--out'), /参数 --out 缺少有效值/);
+  assert.throws(() => readCliOption(['--out', '--gate'], '--out'), /参数 --out 缺少有效值/);
+
+  // cliFlagValue: 支持 --flag value 与 --flag=value，缺省返回 null
+  assert.equal(cliFlagValue(['--app', '/tmp/a.app'], '--app'), '/tmp/a.app');
+  assert.equal(cliFlagValue(['--app=/tmp/b.app'], '--app'), '/tmp/b.app');
+  assert.equal(cliFlagValue(['--other', '1'], '--app'), null);
+  assert.throws(() => cliFlagValue(['--app'], '--app'), /--app 缺少有效值/);
+  assert.throws(() => cliFlagValue(['--app', '--dmg'], '--app'), /--app 缺少有效值/);
+  assert.throws(() => cliFlagValue(['--app='], '--app'), /--app 缺少有效值/);
+
+  // createStageRunner: 记录成功/失败阶段并按前缀输出日志
+  const steps = [];
+  const logs = [];
+  const runStage = createStageRunner({
+    prefix: 'smoke-test',
+    steps,
+    stdout: { write: (chunk) => logs.push(chunk) },
+  });
+  await runStage('布局检查', async () => 'files=11');
+  await runStage('默认详情检查', async () => {});
+  await assert.rejects(
+    runStage('失败阶段', async () => {
+      throw new Error('boom');
+    }),
+    /boom/,
+  );
+  assert.equal(steps.length, 3);
+  assert.equal(steps[0].ok, true);
+  assert.equal(steps[0].detail, 'files=11');
+  assert.equal(steps[1].ok, true);
+  assert.equal(steps[1].detail, '通过');
+  assert.equal(steps[2].ok, false);
+  assert.equal(steps[2].detail, 'boom');
+  assert.ok(logs.some((line) => line.includes('[smoke-test] 开始：布局检查')));
+  assert.ok(logs.some((line) => line.includes('[smoke-test] 通过：布局检查') && line.includes('files=11')));
+});
+
+test('tools/lib: sendNdjsonRequest 支持本地服务器收发并保留传输标签错误文案', async (t) => {
+  const server = createServer((socket) => {
+    let buf = '';
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl));
+      if (req.command === 'ping') {
+        socket.write(`${JSON.stringify({ ok: true, echo: req.command })}\n`);
+      } else if (req.command === 'bad_json') {
+        socket.write('not-json\n');
+      } else if (req.command === 'early_close') {
+        socket.end();
+      }
+      // command === 'hang' intentionally never replies
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  t.after(() => new Promise((resolveClose) => server.close(() => resolveClose())));
+  const address = server.address();
+  const endpoint = { host: '127.0.0.1', port: address.port };
+
+  const okReply = await sendNdjsonRequest(endpoint, { command: 'ping' }, { label: 'Unix Socket', timeoutMs: 2000 });
+  assert.deepEqual(okReply, { ok: true, echo: 'ping' });
+
+  await assert.rejects(
+    sendNdjsonRequest(endpoint, { command: 'bad_json' }, { label: 'Named Pipe', timeoutMs: 2000 }),
+    /Named Pipe 返回非 JSON 响应/,
+  );
+
+  await assert.rejects(
+    sendNdjsonRequest(endpoint, { command: 'early_close' }, { label: 'Unix Socket', timeoutMs: 2000 }),
+    /Unix Socket 连接提前关闭 \(early_close\)/,
+  );
+
+  await assert.rejects(
+    sendNdjsonRequest(endpoint, { command: 'hang' }, { label: 'Named Pipe', timeoutMs: 80 }),
+    /Named Pipe 请求超时 \(80ms\): hang/,
+  );
+});
+
+test('tools/lib: watchRuntimeSources 容忍缺失目录、触发重建回调并可干净清理', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-runtime-watch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 缺失目录时不得抛出异常
+  const stopMissing = watchRuntimeSources({
+    root: join(root, 'nonexistent'),
+    copyRuntime: async () => {},
+  });
+  stopMissing();
+
+  // 创建 runtime/ 目录验证触发与清理
+  await mkdir(join(root, 'runtime'), { recursive: true });
+  let rebuildCount = 0;
+  let errorCount = 0;
+  let shouldFail = false;
+  let resolveRebuild;
+  const firstRebuild = new Promise((r) => { resolveRebuild = r; });
+
+  const stop = watchRuntimeSources({
+    root,
+    copyRuntime: async () => {
+      if (shouldFail) throw new Error('copy failed');
+    },
+    onRebuild: () => {
+      rebuildCount += 1;
+      resolveRebuild?.();
+    },
+    onError: () => {
+      errorCount += 1;
+    },
+  });
+  t.after(() => stop());
+
+  await writeFile(join(root, 'runtime', 'probe.js'), 'export const x = 1;\n', 'utf8');
+  await Promise.race([
+    firstRebuild,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('watchRuntimeSources 未在预期时间内触发重建')), 3000)),
+  ]);
+  assert.ok(rebuildCount >= 1);
+
+  // 调用清理函数后，后续修改不得再触发 copyRuntime
+  const countBeforeStop = rebuildCount;
+  shouldFail = true;
+  stop();
+  await writeFile(join(root, 'runtime', 'probe.js'), 'export const x = 2;\n', 'utf8');
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(rebuildCount, countBeforeStop);
+  assert.equal(errorCount, 0);
 });

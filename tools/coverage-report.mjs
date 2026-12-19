@@ -49,6 +49,7 @@ import { appVersion as detectInstalledAppVersion } from './extract-ui-strings.mj
 export { PROPER_NOUNS };
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readCliOption } from './lib/common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -548,26 +549,17 @@ export async function runCoverageReport({
 }
 
 export async function runCoverageReportCli(cliArgs = process.argv.slice(2)) {
-  const option = (name, fallback) => {
-    const i = cliArgs.indexOf(name);
-    if (i < 0) return fallback;
-    const val = cliArgs[i + 1];
-    if (val === undefined || val === '' || val.startsWith('--')) {
-      throw new Error(`参数 ${name} 缺少有效值`);
-    }
-    return val;
-  };
   const noVendor = cliArgs.includes('--no-vendor') || process.env.GRAVITYBOX_NO_VENDOR === '1';
   const result = await runCoverageReport({
-    version: option('--version'),
-    stringsPath: option('--strings'),
-    dictDir: option('--dict', join(root, 'dict')),
-    bundlePath: option('--bundle'),
-    expectSha256: option('--expect-bundle-sha256'),
+    version: readCliOption(cliArgs, '--version'),
+    stringsPath: readCliOption(cliArgs, '--strings'),
+    dictDir: readCliOption(cliArgs, '--dict', join(root, 'dict')),
+    bundlePath: readCliOption(cliArgs, '--bundle'),
+    expectSha256: readCliOption(cliArgs, '--expect-bundle-sha256'),
     noVendor,
     skipAdvisoryScan: cliArgs.includes('--skip-advisory-scan'),
-    out: option('--out'),
-    pendingOut: option('--pending-out'),
+    out: readCliOption(cliArgs, '--out'),
+    pendingOut: readCliOption(cliArgs, '--pending-out'),
     gate: cliArgs.includes('--gate'),
   });
   if (result.stderr) process.stderr.write(result.stderr);

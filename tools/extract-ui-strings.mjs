@@ -22,17 +22,9 @@ import { discover, allowedTarget, verifyPageService } from '../dist/discovery.js
 import { compareVersions } from './release-scope.mjs';
 import { extractUiStringsAst as extractUiStrings } from './extract-ui-ast.mjs';
 import { snapshotDigest } from './extraction-snapshot.mjs';
+import { readCliOption } from './lib/common.mjs';
 export { isEnglishSource, isFragmentLiteral, CODE_ONLY_WORDS };
 const root = fileURLToPath(new URL('../', import.meta.url)), args = process.argv.slice(2);
-const option = (name, fallback) => {
-  const i = args.indexOf(name);
-  if (i < 0) return fallback;
-  const val = args[i + 1];
-  if (val === undefined || val === '' || val.startsWith('--')) {
-    throw new Error(`参数 ${name} 缺少有效值`);
-  }
-  return val;
-};
 const DEFAULT_APP = '/Applications/Antigravity.app';
 const DEFAULT_PROFILE = join(homedir(), 'Library/Application Support/Antigravity');
 const MAX_BUNDLE_BYTES = 20_000_000; // 与 fetchBuffer 的下载上限一致
@@ -163,13 +155,13 @@ export async function extractFromRunningApp({ app = DEFAULT_APP, profile = DEFAU
 }
 
 async function main() {
-  const APP = option('--app', DEFAULT_APP);
-  const PROFILE = option('--profile', DEFAULT_PROFILE);
-  const version = option('--version') ?? await appVersion(APP);
+  const APP = readCliOption(args, '--app', DEFAULT_APP);
+  const PROFILE = readCliOption(args, '--profile', DEFAULT_PROFILE);
+  const version = readCliOption(args, '--version') ?? await appVersion(APP);
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('请明确指定目标应用版本');
-  const bundle = option('--bundle');
-  const i18nFlag = option('--i18n');
-  const i18nZhFlag = option('--i18n-zh');
+  const bundle = readCliOption(args, '--bundle');
+  const i18nFlag = readCliOption(args, '--i18n');
+  const i18nZhFlag = readCliOption(args, '--i18n-zh');
   let source, sourceName, i18nText, i18nSourceName, i18nZhText, i18nZhSourceName;
   if (bundle) {
     /* 若文件在项目根目录下则写相对路径，避免把本机用户目录绝对路径带入公开提取清单。 */
@@ -193,7 +185,7 @@ async function main() {
     if (!endpoint || endpoint.appVersion !== version) throw new Error('应用未运行或版本不匹配；离线重跑请指定 --bundle');
     const targets = await (await fetch(`http://127.0.0.1:${endpoint.port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' })).json();
     const target = targets.find(t => allowedTarget(t));
-    const origin = option('--base') ?? (target && new URL(target.url).origin);
+    const origin = readCliOption(args, '--base') ?? (target && new URL(target.url).origin);
     if (!origin || !await verifyPageService(origin + '/', APP)) throw new Error('本机界面服务身份未确认');
     source = decodeBundle(await fetchBuffer(origin + '/main.js'), '本机界面包 main.js');
     /* 记录可重算的来源：来源路径（相对 root）而不是 loopback URL，coverage-report 可据此重算字节哈希。 */
@@ -241,7 +233,7 @@ async function main() {
     strings,
   };
   if (args.includes('--stdout')) { process.stdout.write(JSON.stringify(value, null, 1) + '\n'); return; }
-  const out = option('--out', join(root, 'ui-strings', `${version}.json`)); await mkdir(dirname(out), { recursive: true }); await writeFile(out, JSON.stringify(value, null, 1) + '\n');
+  const out = readCliOption(args, '--out', join(root, 'ui-strings', `${version}.json`)); await mkdir(dirname(out), { recursive: true }); await writeFile(out, JSON.stringify(value, null, 1) + '\n');
   const shouldRegister = args.includes('--register-bundle');
   const registered = shouldRegister ? await registerSupportedBundle(version, bundleSha256, root) : false;
   if (shouldRegister) await registerExtractionSnapshot(value, root);

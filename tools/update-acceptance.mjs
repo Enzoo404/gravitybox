@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { evaluateManualAcceptanceEvidence, fileSha256 } from './release-integrity.mjs';
 import { normalizeRecordedValidationScope } from './release-scope.mjs';
 import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
+import { readCliOption } from './lib/common.mjs';
 
 /**
  * 验收摘要生成/更新工具。
@@ -316,17 +317,8 @@ export async function updateAcceptance({ root = repoRoot, out = join(root, '文�
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
-    const option = (name) => {
-      const index = args.indexOf(name);
-      if (index < 0) return undefined;
-      const val = args[index + 1];
-      if (val === undefined || val === '' || val.startsWith('--')) {
-        throw new Error(`参数 ${name} 缺少有效值`);
-      }
-      return val;
-    };
-    const root = resolve(option('--root') ?? repoRoot);
-    const out = resolve(option('--out') ?? join(root, '文档/当前版本验收摘要.json'));
+    const root = resolve(readCliOption(args, '--root') ?? repoRoot);
+    const out = resolve(readCliOption(args, '--out') ?? join(root, '文档/当前版本验收摘要.json'));
     const dryRun = args.includes('--dry-run');
     const result = await updateAcceptance({ root, out, dryRun });
     for (const warning of result.warnings) process.stderr.write(`警告：${warning}\n`);

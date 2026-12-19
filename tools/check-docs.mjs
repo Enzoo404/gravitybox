@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileSha256, sourceDigest } from './release-integrity.mjs';
 import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
 import { parseTestCounts, parseBrowserLog, parseGateLog, countFiles } from './update-acceptance.mjs';
+import { readCliOption } from './lib/common.mjs';
 
 /**
  * 文档一致性检查（只读，供最终发版前运行）：
@@ -499,19 +500,10 @@ export function formatIssues(issues) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
-    const option = (name) => {
-      const index = args.indexOf(name);
-      if (index < 0) return undefined;
-      const val = args[index + 1];
-      if (val === undefined || val === '' || val.startsWith('--')) {
-        throw new Error(`参数 ${name} 缺少有效值`);
-      }
-      return val;
-    };
-    const root = resolve(option('--root') ?? repoRoot);
+    const root = resolve(readCliOption(args, '--root') ?? repoRoot);
     const sourceOnly = args.includes('--source-only');
-    const installedOpt = option('--installed');
-    const accountsOpt = option('--accounts');
+    const installedOpt = readCliOption(args, '--installed');
+    const accountsOpt = readCliOption(args, '--accounts');
     const result = await checkDocs({
       root,
       sourceOnly,

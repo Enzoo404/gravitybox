@@ -1,7 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Script, runInNewContext } from 'node:vm';
+import { isDirectEntry } from './lib/common.mjs';
 
 /**
  * 由 runtime/ 合并生成到 dist/ 的产物（无 src/*.ts 对应）。
@@ -125,12 +124,4 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
   ]);
 }
 
-function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) await copyRuntime();
+if (isDirectEntry(import.meta.url)) await copyRuntime();

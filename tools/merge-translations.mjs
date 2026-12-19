@@ -28,6 +28,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { join, dirname, basename, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeText as normalize } from '../dist/bundle.js';
+import { readCliOption } from './lib/common.mjs';
 import { validateEntries } from '../dist/dictionary.js';
 import { atomicJson } from '../dist/files.js';
 import { preservedIdentifier, PROPER_NOUNS, GLOSSARY_RULES } from '../dist/coverage.js';
@@ -114,15 +115,6 @@ function validateWithRuntime(items, existing = {}) {
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
-const option = (name, fallback) => {
-  const i = args.indexOf(name);
-  if (i < 0) return fallback;
-  const val = args[i + 1];
-  if (val === undefined || val === '' || val.startsWith('--')) {
-    throw new Error(`参数 ${name} 缺少有效值`);
-  }
-  return val;
-};
 
 // inKeyAsWord 已前置声明并统一忽略大小写匹配
 /** 保留本工具要求的专有名词，沿用现有大小写检查规则。 */
@@ -177,9 +169,9 @@ export async function syncManifestDictionaryBaseSha256(
 }
 
 async function main() {
-  const input = option('--input');
+  const input = readCliOption(args, '--input');
   if (!input) throw new Error('需要 --input <译文文件>');
-  const version = option('--version') ?? JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
+  const version = readCliOption(args, '--version') ?? JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
   const payload = JSON.parse(await readFile(input, 'utf8'));
 
   const items = Array.isArray(payload?.entries)
@@ -188,16 +180,16 @@ async function main() {
 
   // 现有词典（用于冲突检查）
   const existing = {};
-  for (const file of [option('--base', join(root, 'dict', 'base.json'))]) {
+  for (const file of [readCliOption(args, '--base', join(root, 'dict', 'base.json'))]) {
     try { Object.assign(existing, JSON.parse(await readFile(file, 'utf8'))); } catch { /* 首次使用可无基础层 */ }
   }
 
-  const pendingPath = option('--pending');
+  const pendingPath = readCliOption(args, '--pending');
   if (!pendingPath) throw new Error('合并前必须指定 --pending <已审查清单>');
   const pending = JSON.parse(await readFile(pendingPath, 'utf8'));
   const allowed = new Set((pending.entries ?? []).map(e => normalize(e.key)));
   if (items.some(e => !allowed.has(normalize(String(e.key))))) throw new Error('译文包含待译清单之外的键');
-  const out = option('--out') ?? join(root, 'dict', 'base.json');
+  const out = readCliOption(args, '--out') ?? join(root, 'dict', 'base.json');
   let layer = {};
   try { layer = validateEntries(JSON.parse(await readFile(out, 'utf8'))); }
   catch(error) { if(error.code!=='ENOENT')throw new Error('目标词典无法读取，原文件已保留'); }

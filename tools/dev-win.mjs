@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, statSync, watch } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanDist } from './clean-dist.mjs';
 import { copyRuntime } from './copy-runtime.mjs';
+import { isDirectEntry } from './lib/common.mjs';
+import { watchRuntimeSources } from './lib/runtime-watch.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tscBin = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -69,51 +71,12 @@ async function main() {
     stdio: 'inherit',
   });
 
-  let runtimeTimer = null;
-  const runtimeWatchers = [];
-  const metricFormatDist = join(root, 'dist', 'metric-format.js');
-  const readMetricSig = () => {
-    try {
-      const st = statSync(metricFormatDist);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
-  };
-  let lastMetricSig = readMetricSig();
-
-  const triggerRuntime = (delayMs = 200) => {
-    if (runtimeTimer) clearTimeout(runtimeTimer);
-    runtimeTimer = setTimeout(async () => {
-      runtimeTimer = null;
-      try {
-        lastMetricSig = readMetricSig();
-        await copyRuntime();
-        process.stdout.write('[dev:win] 已同步重建 dist/engine.js\n');
-      } catch (error) {
-        process.stderr.write(`[dev:win] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`);
-      }
-    }, delayMs);
-  };
-  for (const dir of [join(root, 'runtime'), join(root, 'assets', 'i18n')]) {
-    try { runtimeWatchers.push(watch(dir, () => triggerRuntime(200))); } catch {}
-  }
-  try {
-    runtimeWatchers.push(watch(join(root, 'dist'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.js') return;
-      const nextSig = readMetricSig();
-      if (nextSig && nextSig !== lastMetricSig) {
-        lastMetricSig = nextSig;
-        triggerRuntime(150);
-      }
-    }));
-  } catch {}
-  try {
-    runtimeWatchers.push(watch(join(root, 'src'), (_event, filename) => {
-      if (filename && filename !== 'metric-format.ts') return;
-      triggerRuntime(400);
-    }));
-  } catch {}
+  const stopRuntimeWatch = watchRuntimeSources({
+    root,
+    copyRuntime,
+    onRebuild: () => process.stdout.write('[dev:win] 已同步重建 dist/engine.js\n'),
+    onError: (error) => process.stderr.write(`[dev:win] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`),
+  });
 
   const tauriDev = npmCommand(['run', 'tauri:dev']);
   const appProcess = spawn(tauriDev.command, tauriDev.args, {
@@ -125,8 +88,7 @@ async function main() {
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    if (runtimeTimer) clearTimeout(runtimeTimer);
-    for (const w of runtimeWatchers) { try { w.close(); } catch {} }
+    stopRuntimeWatch();
     for (const child of [appProcess, tscWatch]) {
       try { child.kill('SIGTERM'); } catch {}
     }
@@ -144,15 +106,7 @@ async function main() {
   });
 }
 
-function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`[dev:win] 启动失败: ${error?.message ?? error}\n`);
     process.exitCode = 1;
