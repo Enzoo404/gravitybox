@@ -199,8 +199,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-swift-verified-
 
-      - name: Native UI Harness Typecheck
-        run: node tools/native-build.mjs --typecheck --ui-test
+      - name: Native Swift Typecheck (UI Harness and AppEntry)
+        run: node tools/gate.mjs pr --only swift-ui-typecheck --no-cache
 
       - name: Release-Mode Swift (-O) Build Check
         if: needs.changes.outputs.native_release_opt == 'true'
