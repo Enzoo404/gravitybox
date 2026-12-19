@@ -108,11 +108,7 @@ extension AddAccountSheet {
         panel.nameFieldStringValue = defaultFileName
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        if #available(macOS 11.0, *) {
-            panel.allowedContentTypes = [.json]
-        } else {
-            panel.allowedFileTypes = ["json"]
-        }
+        panel.allowedContentTypes = [.json]
         let handleSave: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
             self.executeExportAccounts(to: url, selectedAccountIds: selectedAccountIds)

@@ -101,7 +101,6 @@ export function useAnnualReportExport({
   posterLocale,
   currentSlide,
   slideIdx,
-  previewPages,
   showFloatingToast,
   handleSnapshotExpired,
   t,

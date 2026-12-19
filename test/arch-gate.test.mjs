@@ -207,3 +207,66 @@ test('Phase 2A 门禁契约：全栈棘轮覆盖 Swift/React/Rust 超行拦截�
   assert.ok(res.errors.some((e) => e.includes('windows/app/src/pages/Demo.tsx')));
   assert.ok(res.errors.some((e) => e.includes('windows/app/src-tauri/src/mod.rs')));
 });
+
+test('check-arch: arch/i18n-unused-keys 拦截死键并放行动态前缀与 .win 平台后缀', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-i18n-unused-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await mkdir(join(dir, 'assets', 'i18n'), { recursive: true });
+
+  await writeFile(
+    join(dir, 'src', 'app.ts'),
+    "export const msg = ['live.key', 'platform.msg'];\n",
+  );
+
+  const writeBundles = async (appEntries, backendEntries) => {
+    const en = { meta: { code: 'en' }, app: appEntries, backend: backendEntries, hud: {} };
+    const zh = { meta: { code: 'zh-Hans' }, app: appEntries, backend: backendEntries, hud: {} };
+    await writeFile(join(dir, 'assets', 'i18n', 'en.json'), JSON.stringify(en, null, 2));
+    await writeFile(join(dir, 'assets', 'i18n', 'zh-Hans.json'), JSON.stringify(zh, null, 2));
+  };
+
+  // 1. 静态引用 + .win 平台后缀 + 注册动态前缀 => 通过
+  await writeBundles(
+    { 'live.key': 'Live', 'usage.custom.common.today': 'Today' },
+    { 'platform.msg': 'Base', 'platform.msg.win': 'Win', 'annual_report.month.01': 'Jan' },
+  );
+  const baseMetrics = scanArchitectureMetrics(dir);
+  const ratchet = {
+    ...buildRatchetFromMetrics(baseMetrics),
+    checkI18nUnusedKeys: true,
+    i18nDynamicPrefixes: ['usage.custom.common.', 'annual_report.month.'],
+    i18nPlatformSuffixes: ['.win'],
+    i18nAllowedKeys: [],
+  };
+  const passRes = evaluateArchitectureGate(baseMetrics, ratchet, dir);
+  assert.equal(passRes.ok, true, passRes.errors.join('\n'));
+  assert.equal(passRes.summary.i18nUnusedViolations, 0);
+
+  // 2. 注入未引用死键（含同名长键前缀 'live'，验证不会因裸子串误放行）=> 触发 arch/i18n-unused-keys
+  await writeBundles(
+    { 'live.key': 'Live', live: 'Short Prefix Dead', 'usage.custom.common.today': 'Today', 'orphan.dead.key': 'Dead' },
+    { 'platform.msg': 'Base', 'platform.msg.win': 'Win', 'annual_report.month.01': 'Jan' },
+  );
+  const deadMetrics = scanArchitectureMetrics(dir);
+  const failRes = evaluateArchitectureGate(deadMetrics, ratchet, dir);
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.summary.i18nUnusedViolations, 2);
+  assert.ok(
+    failRes.findings.some((f) => f.ruleId === 'arch/i18n-unused-keys' && f.message.includes('app.orphan.dead.key')),
+    `expected arch/i18n-unused-keys finding, got: ${JSON.stringify(failRes.findings)}`,
+  );
+  assert.ok(
+    failRes.findings.some((f) => f.ruleId === 'arch/i18n-unused-keys' && f.message.includes('app.live')),
+    `expected prefix dead key app.live to be caught, got: ${JSON.stringify(failRes.findings)}`,
+  );
+
+  // 3. 将前缀与短键加入白名单后 => 再次通过
+  const allowRes = evaluateArchitectureGate(deadMetrics, {
+    ...ratchet,
+    i18nDynamicPrefixes: [...ratchet.i18nDynamicPrefixes, 'orphan.dead.'],
+    i18nAllowedKeys: ['live'],
+  }, dir);
+  assert.equal(allowRes.ok, true, allowRes.errors.join('\n'));
+  assert.equal(allowRes.summary.i18nUnusedViolations, 0);
+});

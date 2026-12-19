@@ -441,13 +441,7 @@ extension AnnualReportSheetController {
         guard hasData, !exporting else { return }
         let menu = NSMenu()
         func addSectionHeader(_ title: String) {
-            if #available(macOS 14.0, *) {
-                menu.addItem(.sectionHeader(title: title))
-            } else {
-                let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                header.isEnabled = false
-                menu.addItem(header)
-            }
+            menu.addItem(.sectionHeader(title: title))
         }
         func addAction(_ title: String, _ action: Selector, _ symbol: String, key: String = "") {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)

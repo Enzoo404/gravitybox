@@ -260,7 +260,59 @@ export function checkI18nParity(rootDir) {
       });
     }
   }
-  return { checked: true, keyCount: enKeys.size, violations };
+  return { checked: true, keyCount: enKeys.size, enKeys: [...enKeys].sort(), violations };
+}
+
+/**
+ * 提取源码中的精确字符串字面量与对象属性名，避免裸子串匹配导致短键被同名长键前缀误判为“已引用”。
+ */
+function extractI18nTokens(sourceCorpus) {
+  const literals = new Set();
+  const propIdentifiers = new Set();
+  for (const m of sourceCorpus.matchAll(/['"`]([A-Za-z0-9_.-]+)['"`]/g)) {
+    literals.add(m[1]);
+  }
+  for (const m of sourceCorpus.matchAll(/(?:\.|[?]\.|[\s,{(\[])([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+    propIdentifiers.add(m[1]);
+  }
+  return { literals, propIdentifiers };
+}
+
+/**
+ * 校验 `assets/i18n/en.json` 中的叶子键是否被源码引用或命中显式动态前缀 / 平台后缀白名单。
+ */
+export function checkI18nUnusedKeys(enKeys, sourceCorpus, options = {}) {
+  const dynamicPrefixes = options.dynamicPrefixes ?? [];
+  const platformSuffixes = options.platformSuffixes ?? ['.win'];
+  const allowedKeys = new Set(options.allowedKeys ?? []);
+  const { literals, propIdentifiers } = extractI18nTokens(sourceCorpus ?? '');
+  const violations = [];
+
+  const isKeyReferenced = (ns, key) => {
+    if (literals.has(key)) return true;
+    if (ns === 'hud' && propIdentifiers.has(key)) return true;
+    return false;
+  };
+
+  for (const fullPath of enKeys ?? []) {
+    const dotIdx = fullPath.indexOf('.');
+    const ns = dotIdx >= 0 ? fullPath.slice(0, dotIdx) : '';
+    const key = dotIdx >= 0 ? fullPath.slice(dotIdx + 1) : fullPath;
+    if (allowedKeys.has(key) || allowedKeys.has(fullPath)) continue;
+    if (dynamicPrefixes.some((prefix) => key.startsWith(prefix) || fullPath.startsWith(prefix))) continue;
+    if (isKeyReferenced(ns, key)) continue;
+    const matchedSuffix = platformSuffixes.some(
+      (suffix) => suffix && key.endsWith(suffix) && isKeyReferenced(ns, key.slice(0, -suffix.length)),
+    );
+    if (matchedSuffix) continue;
+    violations.push({
+      file: 'assets/i18n/en.json',
+      line: 1,
+      key: fullPath,
+      message: `i18n 未使用死键：${fullPath}（未在源码中引用，也未命中 i18nDynamicPrefixes/i18nAllowedKeys 白名单）`,
+    });
+  }
+  return violations;
 }
 
 /**
@@ -285,10 +337,12 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
   const explicitAnyByFile = {};
   const rawImportsByFile = new Map();
   const crossLayerViolations = [];
+  const sourceChunks = [];
   let totalExplicitAny = 0;
 
   for (const file of srcFiles) {
     const content = readFileSync(file.abs, 'utf8');
+    sourceChunks.push(content);
     const info = analyzeTypeScriptFile(file.rel, content, srcRelSet);
     graph.set(file.rel, info.imports);
     fileLineCounts[file.rel] = info.lines;
@@ -310,6 +364,7 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
 
   for (const file of winAppTsFiles) {
     const content = readFileSync(file.abs, 'utf8');
+    sourceChunks.push(content);
     const info = analyzeTypeScriptFile(file.rel, content, winAppRelSet);
     winAppGraph.set(file.rel, info.imports);
     fileLineCounts[file.rel] = info.lines;
@@ -321,6 +376,7 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
 
   for (const file of runtimeFiles) {
     const content = readFileSync(file.abs, 'utf8');
+    sourceChunks.push(content);
     fileLineCounts[file.rel] = countLines(content);
     const info = analyzeTypeScriptFile(file.rel, content, new Set());
     for (const spec of info.allSpecifiers) {
@@ -335,7 +391,12 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
   }
 
   const winAppCssFiles = winAppFiles.filter((f) => f.rel.endsWith('.css'));
-  for (const file of [...nativeFiles, ...winAppCssFiles, ...winTauriFiles, ...winHelperFiles, ...toolFiles]) {
+  for (const file of [...nativeFiles, ...winTauriFiles, ...winHelperFiles]) {
+    const content = readFileSync(file.abs, 'utf8');
+    sourceChunks.push(content);
+    fileLineCounts[file.rel] = countLines(content);
+  }
+  for (const file of [...winAppCssFiles, ...toolFiles]) {
     const content = readFileSync(file.abs, 'utf8');
     fileLineCounts[file.rel] = countLines(content);
   }
@@ -359,6 +420,7 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
     rawImportsByFile,
     crossLayerViolations,
     i18nParity,
+    i18nSourceCorpus: sourceChunks.join('\n'),
   };
 }
 
@@ -413,6 +475,10 @@ export function buildRatchetFromMetrics(metrics, existingRatchet = null) {
     checkRuntimeJs: existingRatchet?.checkRuntimeJs ?? false,
     checkCrossLayer: existingRatchet?.checkCrossLayer ?? true,
     checkI18nParity: existingRatchet?.checkI18nParity ?? true,
+    checkI18nUnusedKeys: existingRatchet?.checkI18nUnusedKeys ?? false,
+    ...(existingRatchet?.i18nDynamicPrefixes ? { i18nDynamicPrefixes: existingRatchet.i18nDynamicPrefixes } : {}),
+    ...(existingRatchet?.i18nPlatformSuffixes ? { i18nPlatformSuffixes: existingRatchet.i18nPlatformSuffixes } : {}),
+    ...(existingRatchet?.i18nAllowedKeys ? { i18nAllowedKeys: existingRatchet.i18nAllowedKeys } : {}),
     fileLineLimits,
     explicitAnyLimits,
   };
@@ -531,6 +597,19 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
     }
   }
 
+  // 6b. assets/i18n 未使用死键检查
+  let i18nUnusedViolations = [];
+  if (ratchet.checkI18nUnusedKeys === true && metrics.i18nParity?.checked) {
+    i18nUnusedViolations = checkI18nUnusedKeys(metrics.i18nParity.enKeys ?? [], metrics.i18nSourceCorpus ?? '', {
+      dynamicPrefixes: ratchet.i18nDynamicPrefixes ?? [],
+      platformSuffixes: ratchet.i18nPlatformSuffixes ?? ['.win'],
+      allowedKeys: ratchet.i18nAllowedKeys ?? [],
+    });
+    for (const v of i18nUnusedViolations) {
+      addError('arch/i18n-unused-keys', v.file, v.line, v.message);
+    }
+  }
+
   // 7. runtime/ checkJs 门禁
   if (ratchet.checkRuntimeJs === true) {
     const res = runRuntimeCheckJs(rootDir);
@@ -560,6 +639,7 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
       barrelViolations: barrelViolations.length,
       crossLayerViolations: (metrics.crossLayerViolations ?? []).length,
       i18nViolations: (metrics.i18nParity?.violations ?? []).length,
+      i18nUnusedViolations: i18nUnusedViolations.length,
       checkRuntimeJs: Boolean(ratchet.checkRuntimeJs),
     },
   };
@@ -655,7 +735,7 @@ function main() {
 
   const s = result.summary;
   process.stdout.write(
-    `✅ [arch-gate] 架构门禁通过（v2: src=${s.srcFiles}, runtime=${s.runtimeFiles}, native=${s.nativeFiles}, winApp=${s.winAppFiles}, winRust=${s.winRustFiles}, tools=${s.toolFiles}, cycles=${s.cycles}/${s.maxCycles}, >${currentRatchet.maxFileLines}行=${s.oversizedFiles}, any=${s.explicitAny}/${s.maxExplicitAny}, barrel域=[${s.barrelDomains.join(',')}], crossLayer=${s.crossLayerViolations}, i18n=${s.i18nViolations}）\n`,
+    `✅ [arch-gate] 架构门禁通过（v2: src=${s.srcFiles}, runtime=${s.runtimeFiles}, native=${s.nativeFiles}, winApp=${s.winAppFiles}, winRust=${s.winRustFiles}, tools=${s.toolFiles}, cycles=${s.cycles}/${s.maxCycles}, >${currentRatchet.maxFileLines}行=${s.oversizedFiles}, any=${s.explicitAny}/${s.maxExplicitAny}, barrel域=[${s.barrelDomains.join(',')}], crossLayer=${s.crossLayerViolations}, i18n=${s.i18nViolations}, i18nUnused=${s.i18nUnusedViolations}）\n`,
   );
   if (result.tightenHints.length > 0) {
     process.stdout.write(

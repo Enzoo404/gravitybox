@@ -27,7 +27,6 @@ export interface UseBackendQueriesParams {
 }
 
 export function useBackendQueries({
-  windowRole,
   mountedRef,
   quotaRefreshMinutesRef,
   remoteSyncRevisionRef,

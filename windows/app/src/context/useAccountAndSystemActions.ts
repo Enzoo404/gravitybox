@@ -77,12 +77,10 @@ export function useAccountAndSystemActions({
   status,
   dashboard,
   proxyInfo,
-  accounts,
   sshEnvironments,
   configRef,
   mountedRef,
   statusFingerprintRef,
-  remoteSyncRevisionRef,
   t,
   showToast,
   askConfirm,
@@ -96,7 +94,6 @@ export function useAccountAndSystemActions({
   fetchDashboard,
   fetchAccounts,
   fetchAutoSwitch,
-  fetchUsage,
   fetchProxy,
 }: UseAccountAndSystemActionsParams) {
   const [remoteSyncing, setRemoteSyncing] = useState(false);

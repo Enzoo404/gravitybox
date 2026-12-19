@@ -19,7 +19,7 @@ import {
 import type { ResolvedLocale } from '../lib/i18n';
 import type { FixedUsagePeriodKey } from '../lib/types';
 import type { UsageQuotaCycleOption } from '../lib/usage-cycles';
-import { CalendarMonthGrid, computeFixedPopoverPosition, type CalendarPickerMode } from './DatePicker';
+import { CalendarMonthGrid, computeFixedPopoverPosition, type CalendarPickerMode } from './CalendarMonthGrid';
 
 const MAX_CUSTOM_DATE_RANGE_DAYS = 3660;
 const POPOVER_WIDTH = 550;
@@ -571,7 +571,7 @@ export function UsageCustomRangePopover({
           </div>
         )}
 
-        {/* Shared DatePicker connected-pill calendar */}
+        {/* Shared CalendarMonthGrid connected-pill calendar */}
         <div className="gb-custom-range-calendar-box" style={{ flexShrink: 0 }}>
           <CalendarMonthGrid
             viewYear={viewYM.year}

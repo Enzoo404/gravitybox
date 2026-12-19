@@ -77,9 +77,9 @@ final class DesignMotion: NSObject {
     }
 
     static func defaultMakeDisplayLink(for view: NSView?, target: Any, selector: Selector) -> CADisplayLink? {
-        if #available(macOS 14.0, *), let v = view {
+        if let v = view {
             return v.displayLink(target: target, selector: selector)
-        } else if #available(macOS 14.0, *), let screen = NSScreen.main {
+        } else if let screen = NSScreen.main {
             return screen.displayLink(target: target, selector: selector)
         }
         return nil
@@ -160,9 +160,7 @@ final class DesignMotion: NSObject {
 
         let proxy = DisplayLinkTarget(owner: self)
         if let link = makeDisplayLink(view, proxy, #selector(DisplayLinkTarget.step(_:))) {
-            if #available(macOS 14.0, *) {
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            }
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             self.displayLinkTarget = proxy
             self.displayLink = link

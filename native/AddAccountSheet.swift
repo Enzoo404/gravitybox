@@ -471,11 +471,7 @@ final class AddAccountSheet: NSObject {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = false
-        if #available(macOS 11.0, *) {
-            panel.allowedContentTypes = [.json, .folder]
-        } else {
-            panel.allowedFileTypes = ["json"]
-        }
+        panel.allowedContentTypes = [.json, .folder]
         let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard let self, resp == .OK, !panel.urls.isEmpty else { return }
             self.performJsonImport(urls: panel.urls)

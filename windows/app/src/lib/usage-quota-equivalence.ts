@@ -72,10 +72,6 @@ export interface QuotaPoolEstimate {
   readonly matchedModelCount: number;
 }
 
-const _FIVE_HOUR_SEC = 5 * 3600;
-const _WEEKLY_SEC = 7 * 86_400;
-
-
 function matchesWordBoundedToken(token: string, haystack: string): boolean {
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(haystack);

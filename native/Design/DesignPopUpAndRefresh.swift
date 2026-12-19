@@ -681,9 +681,7 @@ final class InlineRefreshButton: DesignButton {
         spinLastTime = CACurrentMediaTime()
         let proxy = SpinLinkTarget(owner: self)
         if let link = DesignMotion.defaultMakeDisplayLink(for: self, target: proxy, selector: #selector(SpinLinkTarget.step(_:))) {
-            if #available(macOS 14.0, *) {
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            }
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             spinDisplayLinkTarget = proxy
             spinDisplayLink = link
