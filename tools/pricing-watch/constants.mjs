@@ -94,6 +94,7 @@ export const CATALOG_TO_UPSTREAM_ALIASES = {
   'gemini-4-argon': ['gemini-4-argon', 'gemini-4.0-argon'],
   'gemini-4-neon': ['gemini-4-neon', 'gemini-4.0-neon'],
   'gemini-4-hydrogen': ['gemini-4-hydrogen', 'gemini-4.0-hydrogen'],
+  'gemini-helium': ['gemini-helium', 'gemini-4-helium'],
   'gemini-3.8-flash': ['gemini-3.8-flash'],
   'gemini-3.1-pro': ['gemini-3.1-pro', 'gemini-3.1-pro-preview'],
   'gemini-2.5-flash': ['gemini-2.5-flash'],

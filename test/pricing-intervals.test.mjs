@@ -448,11 +448,29 @@ test('Gemini Helium 定价、全档位/Orchestrator 别名映射、2027-01-12 �
     'gemini-helium-high',
     'gemini-helium-xhigh',
     'Gemini Helium (High)',
+    'gemini-4-helium',
+    'gemini-4-helium-low',
+    'gemini-4-helium-medium',
+    'gemini-4-helium-high',
+    'gemini-4-helium-xhigh',
+    'gemini-4-helium-tiered-high',
+    'MODEL_PLACEHOLDER_M556',
     'gemini-pro-orchestrator-helium',
     'Orchestrator (Helium)',
   ]) {
     assert.equal(matchPricingKeys(variant), 'gemini-helium', `${variant} 应归并至 gemini-helium`);
   }
+  // P1 泛化匹配：无需显式别名，受控实现 Gemini 版本号 ↔ 无版本号独立代号唯一归并
+  assert.equal(matchPricingKeys('gemini-4-krypton', ['gemini-krypton']), 'gemini-krypton');
+  assert.equal(matchPricingKeys('gemini-4-krypton-high', ['gemini-krypton']), 'gemini-krypton');
+  assert.equal(matchPricingKeys('gemini-4-krypton-tiered-xhigh', ['gemini-krypton']), 'gemini-krypton');
+  assert.equal(matchPricingKeys('gemini-xenon-high', ['gemini-5-xenon']), 'gemini-5-xenon');
+  // 安全负例：多候选冲突拒绝模糊归并；泛用系列词与未知后缀拒绝兜底
+  assert.equal(matchPricingKeys('gemini-flux', ['gemini-4-flux', 'gemini-5-flux']), 'gemini-flux');
+  assert.equal(matchPricingKeys('gemini-flux-high', ['gemini-4-flux', 'gemini-5-flux']), 'gemini-flux-high');
+  assert.equal(matchPricingKeys('gemini-4-flash', ['gemini-flash']), 'gemini-4-flash');
+  assert.equal(matchPricingKeys('gemini-4-pro', ['gemini-pro']), 'gemini-4-pro');
+  assert.equal(matchPricingKeys('gemini-4-krypton-custom', ['gemini-krypton']), 'gemini-4-krypton-custom');
   assert.equal(resolveDatabaseModelFullName('gemini-pro-orchestrator-helium', 'Orchestrator (Helium)'), 'gemini-helium');
   assert.equal(
     resolveDatabaseModelFullName('gemini-pro-orchestrator-krypton', '', undefined, {

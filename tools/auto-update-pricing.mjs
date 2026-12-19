@@ -466,8 +466,8 @@ export async function runAutoUpdatePricing(options = {}) {
       ...Object.keys(catalog.prices ?? {}).map((k) => normalizeUpstreamModelKey(k)),
       ...Object.keys(catalog.aliases ?? {}).map((k) => normalizeUpstreamModelKey(k)),
       ...Object.values(catalog.names ?? {}).map((v) => normalizeUpstreamModelKey(v)),
-      ...Object.values(CATALOG_TO_UPSTREAM_ALIASES).flatMap((arr) =>
-        arr.map((alias) => normalizeUpstreamModelKey(alias))
+      ...Object.keys(catalog.prices ?? {}).flatMap((k) =>
+        (CATALOG_TO_UPSTREAM_ALIASES[k] ?? []).map((alias) => normalizeUpstreamModelKey(alias))
       ),
     ].filter(Boolean)
   );
