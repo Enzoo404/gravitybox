@@ -27,6 +27,13 @@ import {
   renderAnnualSummaryPosterSvg,
   renderInsightCardPosterSvg,
 } from '../dist/insights-poster.js';
+import { readQuotaCycleSnapshotsForInsights } from '../dist/usage/worker-quota-reader.js';
+import {
+  V3_EVENTS_TABLE_SQL,
+  V3_INDEXES_AND_TRIGGERS_SQL,
+  V3_SECONDARY_TABLES_SQL,
+} from '../dist/usage/ledger-schema-v3.js';
+import { ensureEventIndexSchema } from '../dist/usage/aggregate-index-query.js';
 
 function makeSample(overrides = {}) {
   return {
@@ -2286,4 +2293,180 @@ test('E12: macOS InsightDetailSheet model_mix evolution slices suffix(16), respe
   assert.match(swiftSrc, /\.suffix\(16\)/);
   assert.match(swiftSrc, /has_other_trend_series/);
   assert.match(swiftSrc, /max\(100\.0,\s*tot\)/);
+});
+
+test('readQuotaCycleSnapshotsForInsights parity: dual-identity, legacy empty-account_id, emailConflict, anonymous, useIndex=false, truncation, and v2 event_index', () => {
+  const nowSec = 1780000000;
+  const baseStart = nowSec - 20 * 86400;
+
+  const insertSnapRow = (db, {
+    key,
+    aid = '',
+    email = '',
+    start,
+    reset = start + 5 * 3600,
+    peak = reset - 60,
+    maxUsed = 60,
+  }) => {
+    db.prepare(`
+      INSERT INTO quota_cycle_snapshots(
+        snapshot_key, account_id, account_email, account_email_lower,
+        subscription_tier, environment_kind, environment_id,
+        pool_key, pool_display_name, is_standalone,
+        included_subfamilies, excluded_subfamilies, window_kind,
+        cycle_start_sec, cycle_reset_sec, cycle_bucket_sec,
+        min_remaining_pct, latest_remaining_pct, max_used_pct,
+        first_observed_at, last_observed_at, peak_observed_at,
+        observation_count, source
+      ) VALUES (?, ?, ?, ?, 'PRO', 'local', 'local', 'claude', 'Claude', 0, '[]', '[]', '5h', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'live')
+    `).run(key, aid, email, email.toLowerCase(), start, reset, reset, 100 - maxUsed, 100 - maxUsed, maxUsed, start + 60, peak, peak);
+  };
+
+  // 1) v3 ledger parity across identity modes, emailConflict, anonymous, winEnd < winStart, and maxMatchedRows
+  const v3Db = new DatabaseSync(':memory:');
+  try {
+    v3Db.exec(V3_EVENTS_TABLE_SQL);
+    for (const sql of V3_SECONDARY_TABLES_SQL) v3Db.exec(sql);
+    for (const sql of V3_INDEXES_AND_TRIGGERS_SQL) v3Db.exec(sql);
+    v3Db.exec('PRAGMA user_version = 3;');
+
+    const insertEv = v3Db.prepare(`
+      INSERT INTO events(
+        event_key, timestamp, account_id, account_email, account_email_lower,
+        model, total_tokens, is_synthetic, is_superseded
+      ) VALUES (?, ?, ?, ?, ?, 'claude-opus-4-6', 1000, ?, 0)
+    `);
+    const s1 = baseStart + 1 * 86400;
+    const s2 = baseStart + 2 * 86400;
+    const s3 = baseStart + 3 * 86400;
+    const s4 = baseStart + 4 * 86400;
+    const s5 = baseStart + 5 * 86400;
+    const s6 = baseStart + 6 * 86400;
+    const s7 = baseStart + 7 * 86400;
+    const s8 = baseStart + 8 * 86400;
+
+    // Dual-identity direct ID match
+    insertEv.run('ev_1', s1 + 1800, 'acc_a', 'a@example.invalid', 'a@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_dual_id', aid: 'acc_a', email: 'a@example.invalid', start: s1 });
+
+    // Dual-identity legacy empty-account_id fallback match
+    insertEv.run('ev_2', s2 + 1800, '', 'b@example.invalid', 'b@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_dual_legacy', aid: 'acc_b', email: 'b@example.invalid', start: s2 });
+
+    // Conflicting email (shared by acc_c1 & acc_c2): must NOT match legacy empty-ID event
+    insertEv.run('ev_3_legacy', s3 + 1800, '', 'shared@example.invalid', 'shared@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_conflict_miss', aid: 'acc_c1', email: 'shared@example.invalid', start: s3 });
+
+    // Conflicting email with matching account_id MUST match
+    insertEv.run('ev_4_id', s4 + 1800, 'acc_c1', 'shared@example.invalid', 'shared@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_conflict_hit', aid: 'acc_c1', email: 'shared@example.invalid', start: s4 });
+
+    // Anonymous snapshot matching anonymous event
+    insertEv.run('ev_5_anon', s5 + 1800, '', '', '', 0);
+    insertSnapRow(v3Db, { key: 'snap_anon_hit', aid: '', email: '', start: s5 });
+
+    // Synthetic-only event must NOT match
+    insertEv.run('ev_6_synth', s6 + 1800, 'acc_synth', 'synth@example.invalid', 'synth@example.invalid', 1);
+    insertSnapRow(v3Db, { key: 'snap_synth_miss', aid: 'acc_synth', email: 'synth@example.invalid', start: s6 });
+
+    // Invalid window (winEnd < winStart) must be skipped even if an event exists
+    insertEv.run('ev_7', s7 + 1800, 'acc_a', 'a@example.invalid', 'a@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_invalid_win', aid: 'acc_a', email: 'a@example.invalid', start: s7, peak: s7 - 300 });
+
+    // Snapshot with event only for a different account: misses in useIndex=true, matches in useIndex=false
+    insertEv.run('ev_8_other', s8 + 1800, 'acc_other', 'other@example.invalid', 'other@example.invalid', 0);
+    insertSnapRow(v3Db, { key: 'snap_other_acc', aid: 'acc_a', email: 'a@example.invalid', start: s8 });
+
+    const identityPairs = [
+      ['acc_a', 'a@example.invalid'],
+      ['acc_b', 'b@example.invalid'],
+      ['acc_c1', 'shared@example.invalid'],
+      ['acc_c2', 'shared@example.invalid'],
+    ];
+
+    const matchedV3 = readQuotaCycleSnapshotsForInsights(
+      v3Db,
+      { sinceResetExclusiveSec: baseStart, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 5000 },
+      nowSec + 1,
+      true,
+      identityPairs,
+    );
+    assert.deepEqual(
+      matchedV3.map((r) => r.snapshot_key),
+      ['snap_dual_id', 'snap_dual_legacy', 'snap_conflict_hit', 'snap_anon_hit'],
+    );
+
+    // maxMatchedRows truncation preserves newest snapshots in descending order before final ascending sort
+    const truncated = readQuotaCycleSnapshotsForInsights(
+      v3Db,
+      { sinceResetExclusiveSec: baseStart, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 2 },
+      nowSec + 1,
+      true,
+      identityPairs,
+    );
+    assert.deepEqual(
+      truncated.map((r) => r.snapshot_key),
+      ['snap_conflict_hit', 'snap_anon_hit'],
+    );
+
+    // useIndex = false fallback time-only mode matches snap_other_acc and snap_conflict_miss too
+    const fallbackMatched = readQuotaCycleSnapshotsForInsights(
+      v3Db,
+      { sinceResetExclusiveSec: baseStart, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 5000 },
+      nowSec + 1,
+      false,
+      identityPairs,
+    );
+    assert.deepEqual(
+      fallbackMatched.map((r) => r.snapshot_key),
+      ['snap_dual_id', 'snap_dual_legacy', 'snap_conflict_miss', 'snap_conflict_hit', 'snap_anon_hit', 'snap_synth_miss', 'snap_other_acc'],
+    );
+  } finally {
+    v3Db.close();
+  }
+
+  // 2) v2 event_index ledger compatibility (no v3 events table)
+  const v2Db = new DatabaseSync(':memory:');
+  try {
+    ensureEventIndexSchema(v2Db);
+    v2Db.exec(
+      "CREATE TABLE IF NOT EXISTS quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');",
+    );
+    v2Db.exec('PRAGMA user_version = 2;');
+
+    const insertIdx = v2Db.prepare(`
+      INSERT INTO event_index(
+        event_key, timestamp, account_id, account_email, account_email_lower,
+        model, total_tokens, is_synthetic
+      ) VALUES (?, ?, ?, ?, ?, 'claude-opus-4-6', 1000, ?)
+    `);
+    const v2s1 = baseStart + 1 * 86400;
+    const v2s2 = baseStart + 2 * 86400;
+    const v2s3 = baseStart + 3 * 86400;
+
+    insertIdx.run('v2_ev_1', v2s1 + 1800, 'acc_v2', 'v2@example.invalid', 'v2@example.invalid', 0);
+    insertIdx.run('v2_ev_legacy', v2s2 + 1800, '', 'v2legacy@example.invalid', 'v2legacy@example.invalid', 0);
+    insertIdx.run('v2_ev_synth', v2s3 + 1800, 'acc_v2', 'v2@example.invalid', 'v2@example.invalid', 1);
+
+    insertSnapRow(v2Db, { key: 'v2_snap_id', aid: 'acc_v2', email: 'v2@example.invalid', start: v2s1 });
+    insertSnapRow(v2Db, { key: 'v2_snap_legacy', aid: 'acc_v2_leg', email: 'v2legacy@example.invalid', start: v2s2 });
+    insertSnapRow(v2Db, { key: 'v2_snap_synth_only', aid: 'acc_v2', email: 'v2@example.invalid', start: v2s3 });
+
+    const matchedV2 = readQuotaCycleSnapshotsForInsights(
+      v2Db,
+      { sinceResetExclusiveSec: baseStart, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 5000 },
+      nowSec + 1,
+      true,
+      [
+        ['acc_v2', 'v2@example.invalid'],
+        ['acc_v2_leg', 'v2legacy@example.invalid'],
+      ],
+    );
+    assert.deepEqual(
+      matchedV2.map((r) => r.snapshot_key),
+      ['v2_snap_id', 'v2_snap_legacy'],
+    );
+  } finally {
+    v2Db.close();
+  }
 });

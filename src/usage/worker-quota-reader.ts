@@ -428,63 +428,50 @@ export function readQuotaCycleSnapshotsForInsights(
 
     const evSrc = resolveActiveEventsSource(conn);
     const evBaseCond = evSrc.nonSyntheticActiveCond();
-    const probeIndexByIdAndEmail = useIndex
+    const evBaseCondE = evSrc.nonSyntheticActiveCond('e');
+    const hasEmptyAccountIdEvents = useIndex
+        ? Boolean(
+            conn.prepare(
+                `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND account_id = '' AND timestamp < ? LIMIT 1`
+            ).get(asOfExclusiveSec)?.ok
+        )
+        : false;
+    const batchProbeById = useIndex
         ? conn.prepare(
-            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND (account_id = ? OR (account_id = '' AND account_email_lower = ?)) LIMIT 1`
+            `SELECT CAST(json_extract(c.value, '$[0]') AS INTEGER) AS idx FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM ${evSrc.table} e WHERE ${evBaseCondE} AND e.account_id = json_extract(c.value, '$[3]') AND e.timestamp >= json_extract(c.value, '$[1]') AND e.timestamp <= json_extract(c.value, '$[2]') AND e.timestamp < ?)`
         )
         : null;
-    const probeIndexByIdOnly = useIndex
+    const batchProbeLegacyEmptyIdByEmail = useIndex && hasEmptyAccountIdEvents
         ? conn.prepare(
-            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = ? LIMIT 1`
+            `SELECT CAST(json_extract(c.value, '$[0]') AS INTEGER) AS idx FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM ${evSrc.table} e WHERE ${evBaseCondE} AND e.account_id = '' AND e.account_email_lower = json_extract(c.value, '$[3]') AND e.timestamp >= json_extract(c.value, '$[1]') AND e.timestamp <= json_extract(c.value, '$[2]') AND e.timestamp < ?)`
         )
         : null;
-    const probeIndexByEmailOnly = useIndex
+    const batchProbeByEmail = useIndex
         ? conn.prepare(
-            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_email_lower = ? LIMIT 1`
+            `SELECT CAST(json_extract(c.value, '$[0]') AS INTEGER) AS idx FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM ${evSrc.table} e WHERE ${evBaseCondE} AND e.account_email_lower = json_extract(c.value, '$[3]') AND e.timestamp >= json_extract(c.value, '$[1]') AND e.timestamp <= json_extract(c.value, '$[2]') AND e.timestamp < ?)`
         )
         : null;
-    const probeIndexAnon = useIndex
+    const batchProbeAnon = useIndex && hasEmptyAccountIdEvents
         ? conn.prepare(
-            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = '' AND account_email_lower = '' LIMIT 1`
+            `SELECT CAST(json_extract(c.value, '$[0]') AS INTEGER) AS idx FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM ${evSrc.table} e WHERE ${evBaseCondE} AND e.account_id = '' AND e.account_email_lower = '' AND e.timestamp >= json_extract(c.value, '$[1]') AND e.timestamp <= json_extract(c.value, '$[2]') AND e.timestamp < ?)`
         )
         : null;
-    const probeFallbackEventsTime = !useIndex
+    const batchProbeFallbackTime = !useIndex
         ? conn.prepare(
-            'SELECT 1 AS ok FROM events WHERE timestamp >= ? AND timestamp <= ? AND timestamp < ? LIMIT 1'
+            `SELECT CAST(json_extract(c.value, '$[0]') AS INTEGER) AS idx FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM events e WHERE e.timestamp >= json_extract(c.value, '$[1]') AND e.timestamp <= json_extract(c.value, '$[2]') AND e.timestamp < ?)`
         )
         : null;
 
-    const hasPotentialMatchingEvent = (snap: QuotaCycleSnapshotRow): boolean => {
-        const winStart = snap.cycle_start_sec - 60;
-        const winEnd = Math.min(snap.cycle_reset_sec, snap.peak_observed_at + 120);
-        if (winEnd < winStart) return false;
-        if (!useIndex) {
-            return Boolean(probeFallbackEventsTime!.get(winStart, winEnd, asOfExclusiveSec)?.ok);
+    const collectBatchMatches = (
+        stmt: ReturnType<DatabaseSync['prepare']> | null,
+        batch: unknown[],
+        matchedIdx: Set<number>,
+    ): void => {
+        if (!stmt || batch.length === 0) return;
+        const hitRows = stmt.all(JSON.stringify(batch), asOfExclusiveSec) as Array<{ idx?: unknown }>;
+        for (const row of hitRows) {
+            matchedIdx.add(Number(row.idx));
         }
-        let aid = snap.account_id.trim();
-        let aem = snap.account_email_lower.trim().toLowerCase();
-        const emailConflict = Boolean(aem && (emailToIds.get(aem)?.size ?? 0) > 1);
-        if (!aid && aem && !emailConflict) {
-            const ids = emailToIds.get(aem);
-            if (ids && ids.size === 1) aid = [...ids][0]!;
-        }
-        if (aid && !aem) {
-            const ems = idToEmails.get(aid);
-            if (ems && ems.size === 1) {
-                const onlyEm = [...ems][0]!;
-                if ((emailToIds.get(onlyEm)?.size ?? 0) <= 1) aem = onlyEm;
-            }
-        }
-        if (aid && aem && !emailConflict) {
-            return Boolean(probeIndexByIdAndEmail!.get(winStart, winEnd, asOfExclusiveSec, aid, aem)?.ok);
-        }
-        if (aid) {
-            return Boolean(probeIndexByIdOnly!.get(winStart, winEnd, asOfExclusiveSec, aid)?.ok);
-        }
-        if (aem) {
-            return Boolean(probeIndexByEmailOnly!.get(winStart, winEnd, asOfExclusiveSec, aem)?.ok);
-        }
-        return Boolean(probeIndexAnon!.get(winStart, winEnd, asOfExclusiveSec)?.ok);
     };
 
     const matched: QuotaCycleSnapshotRow[] = [];
@@ -495,17 +482,77 @@ export function readQuotaCycleSnapshotsForInsights(
             : nextStmt.all(...params, cursor.reset, cursor.reset, cursor.pool, cursor.pool, cursor.key, pageSize)
         ) as Array<Record<string, unknown>>;
         if (rawPage.length === 0) break;
+
+        const candidates: QuotaCycleSnapshotRow[] = [];
+        const idBatch: Array<[number, number, number, string]> = [];
+        const dualFallbackCandidates: Array<[number, number, number, string]> = [];
+        const emailBatch: Array<[number, number, number, string]> = [];
+        const anonBatch: Array<[number, number, number]> = [];
+        const fallbackBatch: Array<[number, number, number]> = [];
+
         for (const rawRow of rawPage) {
             const mapped = mapQuotaCycleSnapshotRow(rawRow);
             const snap = reconstructSnapshotAsOf(conn, mapped, cutoff, obsStmt);
             if (!snap) continue;
             if (minUsed > 0 && snap.max_used_pct < minUsed) continue;
-            if (hasPotentialMatchingEvent(snap)) {
-                matched.push(snap);
-                if (matched.length >= maxMatchedRows) break;
+            const winStart = snap.cycle_start_sec - 60;
+            const winEnd = Math.min(snap.cycle_reset_sec, snap.peak_observed_at + 120);
+            if (winEnd < winStart) continue;
+            const idx = candidates.length;
+            candidates.push(snap);
+            if (!useIndex) {
+                fallbackBatch.push([idx, winStart, winEnd]);
+                continue;
+            }
+            let aid = snap.account_id.trim();
+            let aem = snap.account_email_lower.trim().toLowerCase();
+            const emailConflict = Boolean(aem && (emailToIds.get(aem)?.size ?? 0) > 1);
+            if (!aid && aem && !emailConflict) {
+                const ids = emailToIds.get(aem);
+                if (ids && ids.size === 1) aid = [...ids][0]!;
+            }
+            if (aid && !aem) {
+                const ems = idToEmails.get(aid);
+                if (ems && ems.size === 1) {
+                    const onlyEm = [...ems][0]!;
+                    if ((emailToIds.get(onlyEm)?.size ?? 0) <= 1) aem = onlyEm;
+                }
+            }
+            if (aid && aem && !emailConflict) {
+                idBatch.push([idx, winStart, winEnd, aid]);
+                if (hasEmptyAccountIdEvents) {
+                    dualFallbackCandidates.push([idx, winStart, winEnd, aem]);
+                }
+            } else if (aid) {
+                idBatch.push([idx, winStart, winEnd, aid]);
+            } else if (aem) {
+                emailBatch.push([idx, winStart, winEnd, aem]);
+            } else if (hasEmptyAccountIdEvents) {
+                anonBatch.push([idx, winStart, winEnd]);
             }
         }
-        if (rawPage.length < pageSize) break;
+
+        const matchedIdx = new Set<number>();
+        if (!useIndex) {
+            collectBatchMatches(batchProbeFallbackTime, fallbackBatch, matchedIdx);
+        } else {
+            collectBatchMatches(batchProbeById, idBatch, matchedIdx);
+            if (hasEmptyAccountIdEvents && dualFallbackCandidates.length > 0) {
+                const missedDual = dualFallbackCandidates.filter(([idx]) => !matchedIdx.has(idx));
+                collectBatchMatches(batchProbeLegacyEmptyIdByEmail, missedDual, matchedIdx);
+            }
+            collectBatchMatches(batchProbeByEmail, emailBatch, matchedIdx);
+            if (hasEmptyAccountIdEvents) {
+                collectBatchMatches(batchProbeAnon, anonBatch, matchedIdx);
+            }
+        }
+
+        for (let i = 0; i < candidates.length; i++) {
+            if (!matchedIdx.has(i)) continue;
+            matched.push(candidates[i]!);
+            if (matched.length >= maxMatchedRows) break;
+        }
+        if (matched.length >= maxMatchedRows || rawPage.length < pageSize) break;
         const last = rawPage[rawPage.length - 1]!;
         cursor = {
             reset: Number(last.cycle_reset_sec ?? 0),

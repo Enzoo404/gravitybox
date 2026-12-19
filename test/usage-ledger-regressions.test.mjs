@@ -21,6 +21,12 @@ import { IdempotencyStore } from '../dist/ipc-idempotency.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { handleUsageWriteCommand } from '../dist/ipc/handlers/write-usage.js';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
+import { readQuotaCycleSnapshotsForInsights } from '../dist/usage/worker-quota-reader.js';
+import {
+  V3_EVENTS_TABLE_SQL,
+  V3_INDEXES_AND_TRIGGERS_SQL,
+  V3_SECONDARY_TABLES_SQL,
+} from '../dist/usage/ledger-schema-v3.js';
 import { rmRetry } from './helpers/sandbox.mjs';
 
 const createdTempDirs = [];
@@ -2400,4 +2406,182 @@ test('R6-P1: zero-change selective revaluation apply/restore preserves rate_chan
   });
   assert.equal(page2.total, 2);
   assert.equal(page2.rows.length, 1);
+});
+
+test('readQuotaCycleSnapshotsForInsights batched probes use covering account/email indexes without events_active_order fallback', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(V3_EVENTS_TABLE_SQL);
+    for (const sql of V3_SECONDARY_TABLES_SQL) db.exec(sql);
+    for (const sql of V3_INDEXES_AND_TRIGGERS_SQL) db.exec(sql);
+    db.exec('PRAGMA user_version = 3;');
+
+    const nowSec = 1780000000;
+    const baseStart = nowSec - 7 * 86400;
+    const insertEv = db.prepare(`
+      INSERT INTO events(
+        event_key, timestamp, account_id, account_email, account_email_lower,
+        model, total_tokens, is_synthetic, is_superseded
+      ) VALUES (?, ?, ?, ?, ?, 'claude-opus-4-6', 1000, 0, 0)
+    `);
+    insertEv.run('ev_dual_id', baseStart + 3600, 'acc_1', 'u1@example.invalid', 'u1@example.invalid');
+    insertEv.run('ev_legacy_email', baseStart + 86400 + 3600, '', 'u2@example.invalid', 'u2@example.invalid');
+    insertEv.run('ev_email_only', baseStart + 2 * 86400 + 3600, 'acc_3', 'u3@example.invalid', 'u3@example.invalid');
+    insertEv.run('ev_anon', baseStart + 3 * 86400 + 3600, '', '', '');
+
+    const insertSnap = db.prepare(`
+      INSERT INTO quota_cycle_snapshots(
+        snapshot_key, account_id, account_email, account_email_lower,
+        subscription_tier, environment_kind, environment_id,
+        pool_key, pool_display_name, is_standalone,
+        included_subfamilies, excluded_subfamilies, window_kind,
+        cycle_start_sec, cycle_reset_sec, cycle_bucket_sec,
+        min_remaining_pct, latest_remaining_pct, max_used_pct,
+        first_observed_at, last_observed_at, peak_observed_at,
+        observation_count, source
+      ) VALUES (?, ?, ?, ?, 'PRO', 'local', 'local', 'claude', 'Claude', 0, '[]', '[]', '5h', ?, ?, ?, 40, 40, 60, ?, ?, ?, 1, 'live')
+    `);
+    const addSnap = (key, aid, email, start) => {
+      const reset = start + 5 * 3600;
+      insertSnap.run(key, aid, email, email, start, reset, reset, start + 60, reset - 60, reset - 60);
+    };
+    addSnap('snap_dual_id', 'acc_1', 'u1@example.invalid', baseStart);
+    addSnap('snap_dual_legacy', 'acc_2', 'u2@example.invalid', baseStart + 86400);
+    addSnap('snap_email_only', '', 'u3@example.invalid', baseStart + 2 * 86400);
+    addSnap('snap_anon', '', '', baseStart + 3 * 86400);
+
+    const capturedBatchedProbes = [];
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      const stmt = origPrepare(sql);
+      if (sql.includes('json_each(?)')) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = (...args) => {
+          capturedBatchedProbes.push({ sql, args });
+          return origAll(...args);
+        };
+      }
+      return stmt;
+    };
+
+    const matched = readQuotaCycleSnapshotsForInsights(
+      db,
+      { sinceResetExclusiveSec: baseStart - 3600, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 5000 },
+      nowSec + 1,
+      true,
+      [
+        ['acc_1', 'u1@example.invalid'],
+        ['acc_2', 'u2@example.invalid'],
+      ],
+    );
+    db.prepare = origPrepare;
+
+    assert.deepEqual(
+      matched.map((r) => r.snapshot_key),
+      ['snap_dual_id', 'snap_dual_legacy', 'snap_email_only', 'snap_anon'],
+    );
+    assert.ok(
+      capturedBatchedProbes.some((p) => p.sql.includes('e.account_id = json_extract')),
+      'must run batched account_id probe',
+    );
+    assert.ok(
+      capturedBatchedProbes.some((p) => p.sql.includes("e.account_id = '' AND e.account_email_lower = json_extract")),
+      'must run batched legacy empty-account_id email probe',
+    );
+
+    for (const { sql, args } of capturedBatchedProbes) {
+      const planRows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args);
+      const planText = planRows.map((r) => String(r.detail ?? '')).join('\n');
+      assert.match(
+        planText,
+        /events_active_(?:acc|email)_time/,
+        `expected events_active_acc_time or events_active_email_time in query plan:\n${planText}`,
+      );
+      assert.doesNotMatch(
+        planText,
+        /events_active_order/,
+        `batched probe must not fall back to events_active_order:\n${planText}`,
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('readQuotaCycleSnapshotsForInsights query count stays O(pages) on 2,500 snapshots instead of scaling linearly', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(V3_EVENTS_TABLE_SQL);
+    for (const sql of V3_SECONDARY_TABLES_SQL) db.exec(sql);
+    for (const sql of V3_INDEXES_AND_TRIGGERS_SQL) db.exec(sql);
+    db.exec('PRAGMA user_version = 3;');
+
+    const nowSec = 1780000000;
+    const startSec = nowSec - 90 * 86400;
+    db.exec('BEGIN IMMEDIATE');
+    const insertEv = db.prepare(`
+      INSERT INTO events(
+        event_key, timestamp, account_id, account_email, account_email_lower,
+        model, total_tokens, is_synthetic, is_superseded
+      ) VALUES (?, ?, ?, ?, ?, 'claude-opus-4-6', 1000, 0, 0)
+    `);
+    const insertSnap = db.prepare(`
+      INSERT INTO quota_cycle_snapshots(
+        snapshot_key, account_id, account_email, account_email_lower,
+        subscription_tier, environment_kind, environment_id,
+        pool_key, pool_display_name, is_standalone,
+        included_subfamilies, excluded_subfamilies, window_kind,
+        cycle_start_sec, cycle_reset_sec, cycle_bucket_sec,
+        min_remaining_pct, latest_remaining_pct, max_used_pct,
+        first_observed_at, last_observed_at, peak_observed_at,
+        observation_count, source
+      ) VALUES (?, ?, ?, ?, 'PRO', 'local', 'local', 'claude', 'Claude', 0, '[]', '[]', '5h', ?, ?, ?, 40, 40, 60, ?, ?, ?, 1, 'live')
+    `);
+    for (let i = 0; i < 2500; i++) {
+      const aid = `acc_${i % 4}`;
+      const email = `u${i % 4}@example.invalid`;
+      const s = startSec + i * 2400;
+      const r = s + 5 * 3600;
+      insertEv.run(`ev_${i}`, s + 1200, aid, email, email);
+      insertSnap.run(`snap_${i}`, aid, email, email, s, r, r, s + 60, r - 60, r - 60);
+    }
+    db.exec('COMMIT');
+
+    let totalExecCount = 0;
+    let probeExecCount = 0;
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      const stmt = origPrepare(sql);
+      const isProbe = sql.includes('FROM events');
+      for (const fn of ['get', 'all']) {
+        const orig = stmt[fn].bind(stmt);
+        stmt[fn] = (...args) => {
+          totalExecCount++;
+          if (isProbe) probeExecCount++;
+          return orig(...args);
+        };
+      }
+      return stmt;
+    };
+
+    const matched = readQuotaCycleSnapshotsForInsights(
+      db,
+      { sinceResetExclusiveSec: startSec, maxCycleStartSec: nowSec + 1, maxObservedAtSec: nowSec + 1, minUsedPct: 10, limit: 5000 },
+      nowSec + 1,
+      true,
+      [
+        ['acc_0', 'u0@example.invalid'],
+        ['acc_1', 'u1@example.invalid'],
+        ['acc_2', 'u2@example.invalid'],
+        ['acc_3', 'u3@example.invalid'],
+      ],
+    );
+    db.prepare = origPrepare;
+
+    assert.equal(matched.length, 2500);
+    assert.ok(probeExecCount < 10, `expected O(pages) probe queries (<10), got ${probeExecCount}`);
+    assert.ok(totalExecCount < 20, `expected bounded total SQLite queries (<20), got ${totalExecCount}`);
+  } finally {
+    db.close();
+  }
 });
