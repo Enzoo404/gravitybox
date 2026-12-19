@@ -39,7 +39,6 @@ export function useReleaseUpdater({
   appInfo,
   mountedRef,
   t,
-  showToast,
 }: UseReleaseUpdaterParams) {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({ status: 'idle' });
   const updateCheckRef = useRef<UpdateCheckState>(updateCheck);

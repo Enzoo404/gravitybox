@@ -73,9 +73,6 @@ export function MainWindow() {
         updateCheck.status,
       ),
   );
-  const _latestTag = updateCheck.latestVersion
-    ? (updateCheck.latestVersion.startsWith('v') ? updateCheck.latestVersion : `v${updateCheck.latestVersion}`)
-    : '';
 
   const isConnectedByState =
     status.connectionState === 'connected' ||

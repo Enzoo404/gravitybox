@@ -76,7 +76,6 @@ export interface UseAppLifecycleParams {
 export function useAppLifecycle({
   windowRole,
   config,
-  configLoaded,
   reachable,
   accounts,
   switchingAccount,

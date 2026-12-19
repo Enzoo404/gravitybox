@@ -78,7 +78,6 @@ export interface UsageMetricsAndModelsProps {
 export function UsageMetricsAndModels({
   period,
   report,
-  summary,
   isUnavailable,
   isCustomInvalid,
   isAllUnpriced,
@@ -97,7 +96,6 @@ export function UsageMetricsAndModels({
   requestFullText,
   requestSuffix,
   requestsSubcardTooltip,
-  avgOutputTps,
   avgOutputTpsValue,
   speedSampleCount,
   speedSubcardTooltip,
