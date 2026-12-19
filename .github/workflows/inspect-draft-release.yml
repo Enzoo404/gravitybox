@@ -1,0 +1,52 @@
+name: Inspect Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的草稿版本标签（如 v1.3.0）；从 main 运行只读检查，不构建、不上传、不公开'
+        required: true
+        type: string
+
+env:
+  CI: true
+  TZ: UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inspect-draft-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  inspect-draft:
+    name: Inspect Existing Draft (Read Only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # GitHub only lists drafts for identities with push access. This job performs GETs only.
+    permissions:
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Require Main Controller
+        shell: bash
+        run: '[[ "$GITHUB_REF" == refs/heads/main ]] || { echo "请从 main 运行只读检查" >&2; exit 1; }'
+
+      - name: Checkout Controller & Tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Inspect Uploaded Draft Metadata & Provenance
+        run: node tools/release-control.mjs inspect --require-all-platforms

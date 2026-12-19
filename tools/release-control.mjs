@@ -410,6 +410,52 @@ export async function publishAcceptedDraft({
   return { url: published.html_url, sha256: hash, attestations, ci };
 }
 
+export async function inspectDraftRelease({
+  api,
+  context,
+  repository = '',
+  requireAllPlatforms = false,
+  root = '',
+  downloadDraftAssets = async (tag, repo, directory) => {
+    await run('gh', ['release', 'download', tag, '--repo', repo, '--dir', directory]);
+  },
+  computeSourceDigests = async (repoRoot, commit) => computeTagSourceDigests(repoRoot, commit),
+}) {
+  const draft = validateDraft(await findReleaseByTag(api, context.tag), context.tag, { requireAllPlatforms });
+  let attestations = null;
+  if (requireAllPlatforms) {
+    const expectedSourceDigests = await computeSourceDigests(root, context.commit);
+    const directory = await mkdtemp(join(tmpdir(), 'gravitybox-inspect-'));
+    try {
+      await downloadDraftAssets(context.tag, repository, directory);
+      const [dmgName, sidecarName] = releaseAssetNames(context.version);
+      const sidecar = parseSha256Sidecar(await readFile(join(directory, sidecarName), 'utf8'), dmgName);
+      await verifyAcceptedFiles(directory, context, sidecar.hash, {
+        expectedSourceDigests,
+        requireWindowsSmoke: true,
+      });
+      await verifyDraftAssetDigests(draft, directory);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    const shas = extractDraftPackageShas(draft, context.version);
+    attestations = await verifyArtifactProvenanceAttestations({
+      api,
+      context,
+      expectedShas: shas,
+      repository,
+    });
+  }
+  return {
+    releaseId: draft.id,
+    tag: context.tag,
+    commit: context.commit,
+    draft: true,
+    assets: draft.assets.map((a) => ({ name: a.name, digest: a.digest })),
+    ...(attestations ? { attestations } : {}),
+  };
+}
+
 async function main() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const mode = process.argv[2], tag = process.env.RELEASE_TAG ?? '';
@@ -433,24 +479,13 @@ async function main() {
   } else if (mode === 'manifest') {
     console.log(JSON.stringify(await writeReleaseManifest(root, context)));
   } else if (mode === 'inspect') {
-    const draft = validateDraft(await findReleaseByTag(api, tag), tag, { requireAllPlatforms });
-    if (requireAllPlatforms) {
-      const expectedSourceDigests = await computeTagSourceDigests(root, context.commit);
-      const directory = await mkdtemp(join(tmpdir(), 'gravitybox-inspect-'));
-      try {
-        await run('gh', ['release', 'download', tag, '--repo', repository, '--dir', directory]);
-        const [dmgName, sidecarName] = releaseAssetNames(context.version);
-        const sidecar = parseSha256Sidecar(await readFile(join(directory, sidecarName), 'utf8'), dmgName);
-        await verifyAcceptedFiles(directory, context, sidecar.hash, {
-          expectedSourceDigests,
-          requireWindowsSmoke: true,
-        });
-        await verifyDraftAssetDigests(draft, directory);
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    }
-    console.log(JSON.stringify({ releaseId: draft.id, tag, commit: context.commit, draft: true, assets: draft.assets.map(a => ({ name: a.name, digest: a.digest })) }));
+    console.log(JSON.stringify(await inspectDraftRelease({
+      api,
+      context,
+      repository,
+      requireAllPlatforms,
+      root,
+    })));
   } else if (mode === 'prepublish') {
     const readiness = await verifyPrepublishReadiness({
       api,

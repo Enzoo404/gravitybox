@@ -4,17 +4,6 @@ on:
   push:
     tags:
       - 'v*.*.*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: '已存在的版本标签（如 v1.3.0）；仅构建草稿，不公开发布'
-        required: true
-        type: string
-      inspect_only:
-        description: '只读检查现有草稿（从 main 运行，不构建、不上传、不公开）'
-        required: true
-        default: false
-        type: boolean
 
 env:
   CI: true
@@ -24,48 +13,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  inspect-draft:
-    name: Inspect Existing Draft (Read Only)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.inspect_only }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # GitHub only lists drafts for identities with push access. This job performs GETs only.
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: ${{ inputs.tag }}
-    steps:
-      - name: Require Main Controller
-        shell: bash
-        run: '[[ "$GITHUB_REF" == refs/heads/main ]] || { echo "请从 main 运行只读检查" >&2; exit 1; }'
-      - name: Checkout Controller & Tags
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Setup Node.js 22
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - name: Inspect Uploaded Draft Metadata
-        run: node tools/release-control.mjs inspect --require-all-platforms
-
   build-draft:
     name: Verify & Package macOS DMG
-    if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
     runs-on: macos-15
     timeout-minutes: 25
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - name: Validate Tag Format
         shell: bash
@@ -75,7 +35,7 @@ jobs:
       - name: Checkout Tagged Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.ref_name }}
           persist-credentials: false
 
       - name: Setup Node.js 22
@@ -130,10 +90,9 @@ jobs:
 
   build-windows:
     name: Verify & Package Windows x64
-    if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
     uses: ./.github/workflows/package-windows.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      ref: ${{ github.ref_name }}
       include_installer: true
       run_smoke_test: true
       enable_cache: false
@@ -141,7 +100,6 @@ jobs:
   assemble-draft:
     name: Assemble Dual-Platform Draft Release
     needs: [build-draft, build-windows]
-    if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -151,12 +109,12 @@ jobs:
       attestations: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - name: Checkout Tagged Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.ref_name }}
           fetch-depth: 0
           persist-credentials: false
 

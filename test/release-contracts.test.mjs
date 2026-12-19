@@ -297,6 +297,31 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
 
     const releaseYml = contentsByFile.get('release.yml') ?? '';
     assert.match(releaseYml, /node tools\/smoke-test-mac-package\.mjs/);
+    assert.match(releaseYml, /^on:\s*\r?\n\s+push:\s*\r?\n\s+tags:\s*\r?\n\s+-\s*'v\*\.\*\.\*'\s*\r?\n\r?\nenv:/m, 'release.yml 必须仅由 v*.*.* 标签 push 触发');
+    assert.equal(/\bworkflow_dispatch\b/.test(releaseYml), false, 'release.yml 不得暴露 workflow_dispatch，避免签出分支 ref 的无效 SLSA 证明');
+    assert.equal(/\binspect_only\b/.test(releaseYml), false, 'release.yml 不得保留 inspect_only 输入');
+    assert.equal(/^\s*inspect-draft:/m.test(releaseYml), false, 'release.yml 不得保留 inspect-draft 作业');
+    assert.equal(/\binputs\.tag\b/.test(releaseYml), false, 'release.yml 应直接使用 github.ref_name');
+    assert.match(releaseYml, /group:\s*release-\$\{\{\s*github\.ref_name\s*\}\}/);
+    assert.match(releaseYml, /node tools\/release-control\.mjs inspect --require-all-platforms/);
+    const assembleIdx = releaseYml.indexOf('  assemble-draft:');
+    assert.ok(assembleIdx > 0, 'release.yml 必须包含 assemble-draft 作业');
+    assert.equal(/id-token:\s*write/.test(releaseYml.slice(0, assembleIdx)), false, 'id-token: write 仅允许授予 assemble-draft');
+    assert.equal(/attestations:\s*write/.test(releaseYml.slice(0, assembleIdx)), false, 'attestations: write 仅允许授予 assemble-draft');
+    assert.match(releaseYml.slice(assembleIdx), /id-token:\s*write/);
+    assert.match(releaseYml.slice(assembleIdx), /attestations:\s*write/);
+
+    const inspectDraftYml = contentsByFile.get('inspect-draft-release.yml') ?? '';
+    assert.ok(inspectDraftYml.length > 0, '必须提供独立的 .github/workflows/inspect-draft-release.yml 工作流');
+    assert.match(inspectDraftYml, /^on:\s*\r?\n\s+workflow_dispatch:\s*\r?\n\s+inputs:\s*\r?\n\s+tag:/m);
+    assert.match(inspectDraftYml, /tag:[\s\S]*?required:\s*true/);
+    assert.equal(/^\s*push:/m.test(inspectDraftYml), false, 'inspect-draft-release.yml 仅允许 workflow_dispatch 触发');
+    assert.match(inspectDraftYml, /refs\/heads\/main/, 'inspect-draft-release.yml 必须校验从 main 运行');
+    assert.match(inspectDraftYml, /contents:\s*write/);
+    assert.match(inspectDraftYml, /attestations:\s*read/);
+    assert.equal(/id-token:\s*write/.test(inspectDraftYml), false, '只读检查工作流不得申请 id-token: write');
+    assert.equal(/attestations:\s*write/.test(inspectDraftYml), false, '只读检查工作流不得申请 attestations: write');
+    assert.match(inspectDraftYml, /node tools\/release-control\.mjs inspect --require-all-platforms/);
 
     assert.match(changeScopeSrc, /\$\{baseSha\}\.\.\.HEAD/, 'PR 变更路由必须使用三点 diff 防主分支推进误触发');
     assert.equal(ciWinYml.includes("'tools/native-target.mjs'"), false, 'ci-windows.yml 不得忽略 release-integrity 静态依赖的 tools/native-target.mjs');
