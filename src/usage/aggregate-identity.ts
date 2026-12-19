@@ -4,7 +4,7 @@ import {
     normalizeEventEnvironment,
     type LedgerEvent,
 } from '../usage-types.js';
-import { buildPinnedRevisionCte } from './ledger-storage.js';
+import { buildPinnedRevisionCte, hasEventSeqColumns } from './ledger-storage.js';
 import { hasV3EventsTable, resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 const SESSION_UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
@@ -278,7 +278,18 @@ export function isEmailSharedAcrossMultipleIds(
     const maxRev = typeof options?.maxRevision === 'number' && Number.isSafeInteger(options.maxRevision) && options.maxRevision >= 0
         ? options.maxRevision
         : null;
-    if (maxRev !== null) {
+    if (maxRev !== null && options?.useIndex && hasV3EventsTable(conn) && hasEventSeqColumns(conn)) {
+        const src = resolveActiveEventsSource(conn);
+        const baseCond = src.nonSyntheticActiveCond();
+        const sql = asOf !== null
+            ? `SELECT DISTINCT account_id FROM ${src.table} WHERE ${baseCond} AND updated_seq <= ? AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower = ? LIMIT 2`
+            : `SELECT DISTINCT account_id FROM ${src.table} WHERE ${baseCond} AND updated_seq <= ? AND account_id <> '' AND account_email_lower = ? LIMIT 2`;
+        const rows = (asOf !== null
+            ? conn.prepare(sql).all(maxRev, asOf, cleanEmail)
+            : conn.prepare(sql).all(maxRev, cleanEmail)) as Array<{ account_id?: unknown }>;
+        for (const row of rows) addId(row.account_id);
+        if (distinctIds.size > 1) return true;
+    } else if (maxRev !== null) {
         // When evaluating against a pinned historical revision, derive event identity conflicts strictly from that revision
         // AND still combine with pinned/as-of quota snapshot identities below so pre- and post-append drill-downs stay identical.
         const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);

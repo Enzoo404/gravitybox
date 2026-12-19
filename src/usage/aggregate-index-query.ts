@@ -104,16 +104,25 @@ export interface EventIndexFilter {
  * P1-03: 亚毫秒探查 `event_index` 中是否存在指定邮箱的无 `account_id` 历史行。
  * 当不存在时，账号筛选可直接下推纯 `account_id = ?`，避免 `OR` 导致 SQLite 放弃 `event_index_synth_acc_time` 复合索引。
  */
-export function hasLegacyEmailOnlyIndexRows(conn: DatabaseSync, emailLower: string): boolean {
+export function hasLegacyEmailOnlyIndexRows(
+    conn: DatabaseSync,
+    emailLower: string,
+    maxUpdatedSeq?: number | null,
+): boolean {
     const clean = typeof emailLower === 'string' ? emailLower.trim().toLowerCase() : '';
     if (!clean) return false;
     try {
         const src = resolveActiveEventsSource(conn);
-        return Boolean(
-            conn.prepare(
-                `SELECT 1 AS ok FROM ${src.table} WHERE ${src.nonSyntheticActiveCond()} AND account_id = '' AND account_email_lower = ? LIMIT 1`
-            ).get(clean)?.ok
+        const hasSeqCap =
+            src.isV3 &&
+            typeof maxUpdatedSeq === 'number' &&
+            Number.isSafeInteger(maxUpdatedSeq) &&
+            maxUpdatedSeq >= 0;
+        const seqCond = hasSeqCap ? ' AND updated_seq <= ?' : '';
+        const stmt = conn.prepare(
+            `SELECT 1 AS ok FROM ${src.table} WHERE ${src.nonSyntheticActiveCond()}${seqCond} AND account_id = '' AND account_email_lower = ? LIMIT 1`
         );
+        return Boolean((hasSeqCap ? stmt.get(maxUpdatedSeq, clean) : stmt.get(clean))?.ok);
     } catch {
         return true;
     }

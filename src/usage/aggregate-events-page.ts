@@ -38,7 +38,9 @@ import {
 } from './aggregate-index-query.js';
 import {
     buildPinnedRevisionCte,
+    hasEventSeqColumns,
     hasRateProfilesTable,
+    hasTable,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
@@ -175,6 +177,40 @@ function decodeEventPageCursor(raw: string): EncodedEventPageCursor {
     throw Error(bt('usage.err.snapshot_expired'));
 }
 
+function isAppendOnlySinceRevision(db: DatabaseSync, revision: number): boolean {
+    if (revision <= 0) return false;
+    try {
+        const hasNonAppendRevision = Boolean(
+            db.prepare(
+                `SELECT 1 AS ok
+                 FROM event_revisions r
+                 LEFT JOIN events e ON e.event_key = r.event_key
+                 WHERE r.seq > ?
+                   AND (
+                       e.event_key IS NULL
+                       OR e.created_seq <= ?
+                       OR EXISTS(SELECT 1 FROM event_revisions p WHERE p.event_key = r.event_key AND p.seq <= ?)
+                   )
+                 LIMIT 1`
+            ).get(revision, revision, revision)?.ok
+        );
+        if (hasNonAppendRevision) return false;
+        if (hasTable(db, 'event_aliases')) {
+            const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
+            if (hasAnyAliases) {
+                if (!hasTable(db, 'event_alias_sequences')) return false;
+                const hasPostSnapshotAlias = Boolean(
+                    db.prepare('SELECT 1 AS ok FROM event_alias_sequences WHERE created_seq > ? LIMIT 1').get(revision)?.ok
+                );
+                if (hasPostSnapshotAlias) return false;
+            }
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export function ledgerEventPage(db: DatabaseSync, options: {
     snapshot: LedgerSnapshot;
     period: string;
@@ -224,11 +260,24 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     const decodedCursor = typeof options.cursor === 'string' && options.cursor.trim().length > 0
         ? decodeEventPageCursor(options.cursor.trim())
         : null;
+    const colSrc = resolveActiveEventsSource(db);
     const currentRevision = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    const canUseColumnarIndex = snapshot.revision === currentRevision && isEventIndexCurrent(db, currentRevision);
+    const isExactRevision = snapshot.revision === currentRevision;
+    const canUseAppendOnlyColumnar =
+        !isExactRevision &&
+        snapshot.revision > 0 &&
+        snapshot.revision < currentRevision &&
+        colSrc.isV3 &&
+        hasEventSeqColumns(db) &&
+        (!decodedCursor || decodedCursor.k === 'idx') &&
+        isAppendOnlySinceRevision(db, snapshot.revision);
+    const canUseColumnarIndex =
+        (isExactRevision && isEventIndexCurrent(db, currentRevision)) ||
+        canUseAppendOnlyColumnar;
     const useColumnarIndex = decodedCursor
         ? (decodedCursor.k === 'idx' && canUseColumnarIndex)
         : canUseColumnarIndex;
+    const pinnedMaxSeq = useColumnarIndex && canUseAppendOnlyColumnar ? snapshot.revision : null;
     const pinnedCte = useColumnarIndex ? null : buildPinnedRevisionCte(db, snapshot.revision);
     const hasProfiles = hasRateProfilesTable(db);
     const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
@@ -256,9 +305,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 aliasMatchSet.add('unknown model');
             }
         }
-        const colSrc = resolveActiveEventsSource(db);
         const distinctModelRows = useColumnarIndex
-            ? db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()}`).all()
+            ? (pinnedMaxSeq !== null
+                ? db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()} AND updated_seq <= ?`).all(pinnedMaxSeq)
+                : db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()}`).all())
             : db.prepare(
                 `${pinnedCte!.cteSql}
                  SELECT DISTINCT json_extract(r.payload,'$.model') AS m, COALESCE(json_extract(r.payload,'$.thinking_effort'), '') AS eff
@@ -311,7 +361,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             const conflicting = isEmailSharedAcrossMultipleIds(db, rawEffectiveEmail, {
                 requestedAccountId: effectiveAccountId,
                 useIndex: useColumnarIndex,
-                maxRevision: useColumnarIndex ? undefined : snapshot.revision,
+                maxRevision: useColumnarIndex ? (pinnedMaxSeq ?? undefined) : snapshot.revision,
                 knownAccounts: snapshot.pinnedKnownAccounts,
                 pinnedQuotaIdentityPairs: snapshot.pinnedQuotaIdentityPairs,
             });
@@ -386,9 +436,12 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 modelClause = `(${parts.join(' OR ')})`;
             }
         }
-        const colSrc = resolveActiveEventsSource(db);
         const conditions = [colSrc.nonSyntheticActiveCond('ei'), modelClause];
         const params: Array<string | number> = [...modelClauseParams];
+        if (pinnedMaxSeq !== null) {
+            conditions.push('ei.updated_seq <= ?');
+            params.push(pinnedMaxSeq);
+        }
         if (effectiveLiveFiles.length > 0) {
             conditions.push(`(ei.source_id<>'' OR ei.db_file NOT IN (${effectiveLiveFiles.map(() => '?').join(',')}))`);
             params.push(...effectiveLiveFiles);
@@ -406,7 +459,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             if (effectiveIsEmailForm) {
                 conditions.push('(ei.account_id=? OR ei.account_email_lower=?)');
                 params.push(effectiveAccountId, effectiveTargetEmail || effectiveAccountId.toLowerCase());
-            } else if (effectiveTargetEmail && hasLegacyEmailOnlyIndexRows(db, effectiveTargetEmail)) {
+            } else if (effectiveTargetEmail && hasLegacyEmailOnlyIndexRows(db, effectiveTargetEmail, pinnedMaxSeq)) {
                 conditions.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
                 params.push(effectiveAccountId, effectiveTargetEmail);
             } else {

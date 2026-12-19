@@ -15,6 +15,10 @@ import {
   isLedgerStorageCompacted,
 } from '../dist/usage/ledger-compact.js';
 import { ensureLedgerSchemaInitialized } from '../dist/usage/worker-validation.js';
+import {
+  hasLegacyEmailOnlyIndexRows,
+  isEmailSharedAcrossMultipleIds,
+} from '../dist/usage-aggregate.js';
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -701,4 +705,364 @@ test('Ledger compaction: compactLedgerFileWithRollback classifies pre-backup ope
       return true;
     },
   );
+});
+
+function decodeCursorKind(rawCursor) {
+  assert.ok(typeof rawCursor === 'string' && rawCursor.length > 0, 'cursor must be non-empty');
+  return JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8')).k;
+}
+
+test('Pinned stale append-only pagination stays on v3 columnar index across unfiltered, search, drill-down, and idx cursors', async (t) => {
+  const dir = makeTempDir('gb-stale-append-only-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const prices = {
+    'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15),
+    'claude-sonnet-4-6': makeLongPrice('claude-sonnet-4-6', 3, 15, 0.3),
+  };
+
+  const initialEvents = [
+    {
+      event_key: 'ao_1',
+      source_id: 's1',
+      model: 'gemini-4-neon',
+      thinking_effort: 'high',
+      input_tokens: 101,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 111,
+      timestamp_seconds: now - 600,
+      account_id: 'acc_a',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_2',
+      source_id: 's1',
+      model: 'gemini-4-neon',
+      thinking_effort: 'high',
+      input_tokens: 102,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 112,
+      timestamp_seconds: now - 500,
+      account_id: 'acc_a',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_3',
+      source_id: 's1',
+      model: 'claude-sonnet-4-6',
+      input_tokens: 103,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 113,
+      timestamp_seconds: now - 400,
+      account_id: 'acc_a',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_solo_1',
+      source_id: 's2',
+      model: 'gemini-4-neon',
+      input_tokens: 201,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 211,
+      timestamp_seconds: now - 300,
+      account_id: 'acc_solo',
+      account_email: 'solo@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_solo_2',
+      source_id: 's2',
+      model: 'claude-sonnet-4-6',
+      input_tokens: 202,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 212,
+      timestamp_seconds: now - 200,
+      account_id: 'acc_solo',
+      account_email: 'solo@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_solo_legacy_email',
+      source_id: 's2',
+      model: 'gemini-4-neon',
+      thinking_effort: 'high',
+      input_tokens: 203,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 213,
+      timestamp_seconds: now - 100,
+      account_id: '',
+      account_email: 'solo@example.invalid',
+      account_confidence: 'legacy',
+    },
+  ];
+  await ledger.save(initialEvents, { billingPrices: prices });
+
+  const agg = await ledger.aggregate({ prices, accounts: [], accountId: 'all', now });
+  const pinSnap = agg.ledger_snapshot;
+  assert.equal(pinSnap.revision, 6);
+
+  // Page 1 while fresh -> idx cursor
+  const freshP1 = await ledger.events({ snapshot: pinSnap, period: 'all', query: '', offset: 0, limit: 2 });
+  assert.equal(freshP1.total, 6);
+  assert.equal(decodeCursorKind(freshP1.next_cursor), 'idx');
+
+  // Append-only writes after pin:
+  // 1) New model + thinking_effort
+  // 2) Conflicting explicit account_id for solo@example.invalid (must NOT poison pinned drill-down)
+  // 3) New email-only row for a@example.invalid (must NOT poison pinned hasLegacyEmailOnlyIndexRows)
+  await ledger.save([
+    {
+      event_key: 'ao_post_1',
+      source_id: 's3',
+      model: 'gemini-post-append-only',
+      thinking_effort: 'low',
+      input_tokens: 901,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 911,
+      timestamp_seconds: now - 50,
+      account_id: 'acc_other',
+      account_email: 'other@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_post_conflict',
+      source_id: 's3',
+      model: 'gemini-4-neon',
+      input_tokens: 902,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 912,
+      timestamp_seconds: now - 40,
+      account_id: 'acc_solo_conflict',
+      account_email: 'solo@example.invalid',
+      account_confidence: 'observed',
+    },
+    {
+      event_key: 'ao_post_email_only_a',
+      source_id: 's3',
+      model: 'gemini-4-neon',
+      input_tokens: 903,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 913,
+      timestamp_seconds: now - 30,
+      account_id: '',
+      account_email: 'a@example.invalid',
+      account_confidence: 'legacy',
+    },
+  ]);
+
+  // 1) Unfiltered stale pagination stays on columnar index (k='idx') and excludes post-append rows
+  const staleP1 = await ledger.events({ snapshot: pinSnap, period: 'all', query: '', offset: 0, limit: 2 });
+  assert.equal(staleP1.total, 6);
+  assert.equal(decodeCursorKind(staleP1.next_cursor), 'idx', 'stale append-only page must keep idx cursor');
+
+  // 2) Continue from freshP1's idx cursor across all remaining pages
+  const collectedTokens = [...freshP1.rows.map((r) => Number(r.input_tokens))];
+  let cur = freshP1.next_cursor;
+  while (cur) {
+    const next = await ledger.events({ snapshot: pinSnap, period: 'all', query: '', offset: 0, limit: 2, cursor: cur });
+    assert.equal(next.total, 6);
+    for (const row of next.rows) collectedTokens.push(Number(row.input_tokens));
+    if (next.next_cursor) {
+      assert.equal(decodeCursorKind(next.next_cursor), 'idx', 'continued cursor must remain idx');
+    }
+    cur = next.next_cursor;
+  }
+  assert.deepEqual(collectedTokens.sort((a, b) => a - b), [101, 102, 103, 201, 202, 203]);
+
+  // 3) Search-filtered stale pagination (post-append model must not appear; thinking effort query stays on idx)
+  const postModelSearch = await ledger.events({
+    snapshot: pinSnap,
+    period: 'all',
+    query: 'gemini-post-append-only',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(postModelSearch.total, 0);
+  assert.equal(postModelSearch.rows.length, 0);
+
+  const highEffortP1 = await ledger.events({
+    snapshot: pinSnap,
+    period: 'all',
+    query: 'high',
+    offset: 0,
+    limit: 2,
+  });
+  assert.equal(highEffortP1.total, 3);
+  assert.equal(highEffortP1.rows.length, 2);
+  assert.equal(decodeCursorKind(highEffortP1.next_cursor), 'idx');
+
+  // 4) Account drill-down on acc_solo: post-append conflicting account must NOT hide pre-pin email-only row
+  const soloDrill = await ledger.events({
+    snapshot: pinSnap,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 2,
+    accountId: 'acc_solo',
+    targetEmail: 'solo@example.invalid',
+  });
+  assert.equal(soloDrill.total, 3, 'pinned acc_solo drill-down must still include pre-pin email-only row');
+  assert.equal(decodeCursorKind(soloDrill.next_cursor), 'idx');
+
+  // 5) Direct helper checks for updated_seq scoping on v3 events table
+  const roDb = new DatabaseSync(ledger.path, { readOnly: true });
+  try {
+    assert.equal(
+      isEmailSharedAcrossMultipleIds(roDb, 'solo@example.invalid', { useIndex: true, maxRevision: pinSnap.revision }),
+      false,
+      'pinned maxRevision must ignore post-pin conflicting account_id',
+    );
+    assert.equal(
+      isEmailSharedAcrossMultipleIds(roDb, 'solo@example.invalid', { useIndex: true }),
+      true,
+      'unpinned check must see post-pin conflicting account_id',
+    );
+    assert.equal(
+      hasLegacyEmailOnlyIndexRows(roDb, 'a@example.invalid', pinSnap.revision),
+      false,
+      'pinned maxUpdatedSeq must ignore post-pin email-only row',
+    );
+    assert.equal(
+      hasLegacyEmailOnlyIndexRows(roDb, 'a@example.invalid'),
+      true,
+      'unpinned check must see post-pin email-only row',
+    );
+  } finally {
+    roDb.close();
+  }
+});
+
+test('Pinned stale pagination falls back to _pinned_revs on mid-pin overwrite and post-pin alias binding', async (t) => {
+  const dir = makeTempDir('gb-stale-fallback-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const prices = { 'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15) };
+
+  await ledger.save([
+    {
+      event_key: 'fb_legacy',
+      source_id: '',
+      db_file: 'alias-fb.db',
+      model: 'gemini-4-neon',
+      input_tokens: 111,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 121,
+      timestamp_seconds: now - 500,
+      source_observed_at: 1000,
+    },
+    {
+      event_key: 'fb_2',
+      source_id: 's1',
+      db_file: 'other.db',
+      model: 'gemini-4-neon',
+      input_tokens: 222,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 232,
+      timestamp_seconds: now - 400,
+      source_observed_at: 1000,
+    },
+    {
+      event_key: 'fb_3',
+      source_id: 's1',
+      db_file: 'other.db',
+      model: 'gemini-4-neon',
+      input_tokens: 333,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 343,
+      timestamp_seconds: now - 300,
+      source_observed_at: 1000,
+    },
+  ], { billingPrices: prices });
+
+  const agg1 = await ledger.aggregate({ prices, accounts: [], now });
+  const pin1 = agg1.ledger_snapshot;
+  assert.equal(pin1.revision, 3);
+
+  // Post-pin alias binding: canon_fb supersedes fb_legacy (sets events.is_superseded=1 & writes event_alias_sequences)
+  await ledger.save([
+    {
+      event_key: 'canon_fb',
+      legacy_event_key: 'fb_legacy',
+      source_id: 's_canon',
+      db_file: 'alias-fb.db',
+      model: 'gemini-4-neon',
+      input_tokens: 888,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 898,
+      timestamp_seconds: now - 500,
+      source_observed_at: 2000,
+    },
+  ]);
+
+  const aliasPage1 = await ledger.events({ snapshot: pin1, period: 'all', query: '', offset: 0, limit: 2 });
+  assert.equal(aliasPage1.total, 3, 'post-pin alias must not hide pre-pin legacy event');
+  assert.equal(decodeCursorKind(aliasPage1.next_cursor), 'rev', 'post-pin alias must fall back to _pinned_revs');
+  const aliasPage2 = await ledger.events({
+    snapshot: pin1,
+    period: 'all',
+    query: '',
+    offset: 2,
+    limit: 2,
+    cursor: aliasPage1.next_cursor,
+  });
+  const aliasInputs = [...aliasPage1.rows, ...aliasPage2.rows].map((r) => Number(r.input_tokens)).sort((a, b) => a - b);
+  assert.deepEqual(aliasInputs, [111, 222, 333], 'pinned snapshot must return pre-alias legacy row (111, not 888)');
+
+  // Now pin at current revision and perform a mid-pin overwrite of fb_2
+  const agg2 = await ledger.aggregate({ prices, accounts: [], now });
+  const pin2 = agg2.ledger_snapshot;
+  await ledger.save([
+    {
+      event_key: 'fb_2',
+      source_id: 's1',
+      db_file: 'other.db',
+      model: 'gemini-4-neon',
+      input_tokens: 777,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 787,
+      timestamp_seconds: now - 400,
+      source_observed_at: 3000,
+    },
+  ]);
+
+  const owPage1 = await ledger.events({ snapshot: pin2, period: 'all', query: '', offset: 0, limit: 2 });
+  assert.equal(owPage1.total, 3);
+  assert.equal(decodeCursorKind(owPage1.next_cursor), 'rev', 'mid-pin overwrite must fall back to _pinned_revs');
+  const owPage2 = await ledger.events({
+    snapshot: pin2,
+    period: 'all',
+    query: '',
+    offset: 2,
+    limit: 2,
+    cursor: owPage1.next_cursor,
+  });
+  const owInputs = [...owPage1.rows, ...owPage2.rows].map((r) => Number(r.input_tokens)).sort((a, b) => a - b);
+  assert.deepEqual(owInputs, [222, 333, 888], 'pinned snapshot must return pre-overwrite fb_2 (222, not 777)');
 });
