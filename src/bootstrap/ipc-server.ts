@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import { sanitizeError } from '../files.js';
 import { bt } from '../i18n.js';
 import type { IpcHandlerContext } from '../ipc/context.js';
@@ -106,7 +105,7 @@ export function createIpcServer(deps: {
     });
     client.on('close', abortConnection);
 
-    let input = '';
+    const chunks: Buffer[] = [];
     let received = 0;
     let handled = false;
     let parsed: IpcCommandPayload | undefined;
@@ -137,17 +136,24 @@ export function createIpcServer(deps: {
     };
 
     client.on('error', abortConnection);
-    const decoder = new StringDecoder('utf8');
-    client.on('data', chunk => {
+    client.on('data', rawChunk => {
       if (handled) return;
+      const chunk = typeof rawChunk === 'string' ? Buffer.from(rawChunk, 'utf8') : rawChunk;
       received += chunk.length;
       if (received > 4_000_000) {
+        chunks.length = 0;
         handled = true;
         reply({ ok: false, error: bt('main.request_too_large') });
         return;
       }
-      input += decoder.write(chunk);
-      if (!input.includes('\n')) return;
+      const nlIndex = chunk.indexOf(0x0a);
+      if (nlIndex === -1) {
+        chunks.push(chunk);
+        return;
+      }
+      if (nlIndex > 0) chunks.push(chunk.subarray(0, nlIndex));
+      const line = Buffer.concat(chunks).toString('utf8');
+      chunks.length = 0;
       handled = true;
       client.setTimeout(120_000, () => {
         abortConnection();
@@ -155,7 +161,7 @@ export function createIpcServer(deps: {
       });
       let rawParsed: unknown;
       try {
-        rawParsed = JSON.parse(input.split('\n')[0]!);
+        rawParsed = JSON.parse(line);
       } catch {
         reply({ ok: false, error: bt('main.request_invalid_format') });
         return;
