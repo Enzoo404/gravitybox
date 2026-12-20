@@ -401,4 +401,78 @@ export async function runInlineAndCatalogChecks(ctx) {
     const rows=await until(async()=>{const list=await collectUntranslatedFull(main,ctx.executionContextId);if(list.some(r=>r.key==='Inspect dynamic widget'))return list;},8000,'ctx Inspect dynamic widget');const row=rows.find(r=>r.key==='Inspect dynamic widget');assert.equal(row.kind,'button');assert.equal(row.route,'/fixture');assert.equal(row.source,'runtime-ui');assert.equal(JSON.stringify(rows).includes('Hidden private'),false);assert.equal(JSON.stringify(rows).includes('Private account'),false);
     await main.evaluate('document.querySelector("#context-test").remove()');await override({});
   });
+
+  await check('P-R2-2: 普通节点移除零全量对账，对话框与组合框移除照常触发对账', async () => {
+    const tree = await main.send('Page.getFrameTree');
+    const context = await main.send('Page.createIsolatedWorld', {
+      frameId: tree.frameTree.frame.id,
+      worldName: 'GRAVITYBOX-localization-v1',
+    });
+
+    // 1. 普通未翻译节点反复移除不得触发 reconcilePasses 增长
+    await main.evaluate(`(() => {
+      const host = document.createElement('div');
+      host.id = 'pr22-churn-host';
+      for (let i = 0; i < 30; i++) {
+        const span = document.createElement('span');
+        span.textContent = 'ephemeral-chunk-' + i;
+        host.appendChild(span);
+      }
+      document.body.appendChild(host);
+    })()`);
+    await new Promise((r) => setTimeout(r, 120));
+    const beforeChurn = await main.evaluate(
+      'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+      context.executionContextId,
+    );
+    await main.evaluate(`(() => {
+      const host = document.getElementById('pr22-churn-host');
+      while (host?.firstChild) host.firstChild.remove();
+      host?.remove();
+    })()`);
+    await new Promise((r) => setTimeout(r, 180));
+    const afterChurn = await main.evaluate(
+      'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+      context.executionContextId,
+    );
+    assert.equal(afterChurn, beforeChurn, '普通非上下文敏感 DOM 移除不得触发全量 reconcilePasses');
+
+    // 2. 对话框上下文移除仍触发全量对账
+    await main.evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="pr22-dialog" role="dialog"><p id="pr22-dialog-child">temp</p></div>')`);
+    await new Promise((r) => setTimeout(r, 80));
+    const beforeDialog = await main.evaluate(
+      'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+      context.executionContextId,
+    );
+    await main.evaluate('document.getElementById("pr22-dialog-child")?.remove()');
+    await until(
+      async () =>
+        (await main.evaluate(
+          'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+          context.executionContextId,
+        )) > beforeDialog,
+      4000,
+      'dialog removal should trigger reconcilePasses',
+    );
+    await main.evaluate('document.getElementById("pr22-dialog")?.remove()');
+
+    // 3. 移除含 [contenteditable="true"][role="combobox"] 的节点仍触发全量对账
+    await main.evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="pr22-combo-wrap"><div id="pr22-combo" contenteditable="true" role="combobox"></div><p>hint</p></div>')`);
+    await new Promise((r) => setTimeout(r, 80));
+    const beforeCombo = await main.evaluate(
+      'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+      context.executionContextId,
+    );
+    await main.evaluate('document.getElementById("pr22-combo")?.remove()');
+    await until(
+      async () =>
+        (await main.evaluate(
+          'globalThis.__GRAVITYBOX_ENGINE_V1__.state().reconcilePasses',
+          context.executionContextId,
+        )) > beforeCombo,
+      4000,
+      'combobox removal should trigger reconcilePasses',
+    );
+    await main.evaluate('document.getElementById("pr22-combo-wrap")?.remove()');
+  });
 }
