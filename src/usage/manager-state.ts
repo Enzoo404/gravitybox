@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { USAGE_DATA_DIRECTORY_NAMES, type UsageDataDirectoryName } from '../application-target.js';
 import { bt, getActiveLocale } from '../i18n.js';
@@ -24,47 +24,53 @@ import { formatLocalDate, isUnpricedZeroSentinel } from '../usage-aggregate.js';
 import { computeUsageEventsDigest } from '../usage-events-query.js';
 import { UsageLedger, type LedgerEvent } from '../usage-ledger.js';
 import {
-  getCachedPricingTableDigest,
   resolvePricingTableFromRaw as resolveRawPricingTable,
   type PricingSyncMutableState,
 } from '../usage-pricing.js';
 import type { DiscoveredDbStat } from '../usage-scanner.js';
 import { formatCustomRangeCacheKey } from '../usage-speed.js';
-import {
-  hasUnresolvedModelName,
-  isFileCacheEntryReusable,
-  resolveDatabaseModelFullName,
-  type CustomDateRange,
-  type FileCacheEntry,
-  type GenerationEvent,
-  type KnownEnvironmentContext,
-  type LocalSourceReceipt,
-  type SyncReceipt,
-  type TokenUsageSummary,
+import type {
+  CustomDateRange,
+  FileCacheEntry,
+  GenerationEvent,
+  KnownEnvironmentContext,
+  LocalSourceReceipt,
+  SyncReceipt,
+  TokenUsageSummary,
 } from '../usage-types.js';
 import {
-  MAX_CUSTOM_SUMMARY_CACHE_ENTRIES,
-  type AccountContextInput,
-  type AnnualReportWithScope,
-  type AnnualSnapshotCacheEntry,
-  type ArchivedDbEntry,
-  type InFlightSummaryEntry,
-  type InsightsReportWithScope,
-  type InsightsSnapshotCacheEntry,
-  type KnownAccountItem,
-  type LargeLedgerScanMeta,
-  type LocalSourceFingerprint,
-  type ObservationTimelineEntry,
-  type PricingSyncResult,
-  type QuotaSnapshotDedupEntry,
-  type RateLockValue,
-  type ReportCacheEntry,
-  type ReportInFlightEntry,
-  type SharedInFlightHandle,
-  type SmallScanCacheEntry,
-  type SummaryCacheEntry,
-  type UsageManagerOptions,
-  type UsageSnapshotEntry,
+  buildLargeLedgerAggregationKeyForState,
+  compactFileCacheForLargeLedgerOnState,
+  invalidateUnresolvedModelCacheOnState,
+  normalizeArchivedDbKeyPath,
+  pruneSnapshotsOnState,
+  releaseSnapshotOnState,
+  setFileCacheEntryOnState,
+  setSummaryCacheEntryOnState,
+  touchCustomSummaryCacheOrderOnState,
+} from './manager-state-caches.js';
+import type {
+  AccountContextInput,
+  AnnualReportWithScope,
+  AnnualSnapshotCacheEntry,
+  ArchivedDbEntry,
+  InFlightSummaryEntry,
+  InsightsReportWithScope,
+  InsightsSnapshotCacheEntry,
+  KnownAccountItem,
+  LargeLedgerScanMeta,
+  LocalSourceFingerprint,
+  ObservationTimelineEntry,
+  PricingSyncResult,
+  QuotaSnapshotDedupEntry,
+  RateLockValue,
+  ReportCacheEntry,
+  ReportInFlightEntry,
+  SharedInFlightHandle,
+  SmallScanCacheEntry,
+  SummaryCacheEntry,
+  UsageManagerOptions,
+  UsageSnapshotEntry,
 } from './manager-types.js';
 
 export class UsageManagerStateBase {
@@ -348,36 +354,11 @@ export class UsageManagerStateBase {
     customRange?: CustomDateRange,
     meta?: { diskFingerprint?: string; pinnedAtMs?: number },
   ): void {
-    this.cachedSummariesByAccount.set(cacheKey, {
-      data,
-      expiresAt,
-      ...(meta?.diskFingerprint ? { diskFingerprint: meta.diskFingerprint } : {}),
-      ...(meta?.pinnedAtMs ? { pinnedAtMs: meta.pinnedAtMs } : {}),
-    });
-    if (customRange || cacheKey.includes('|custom:')) {
-      this.customSummaryKeysOrder = this.customSummaryKeysOrder.filter(k => k !== cacheKey);
-      this.customSummaryKeysOrder.push(cacheKey);
-      while (this.customSummaryKeysOrder.length > MAX_CUSTOM_SUMMARY_CACHE_ENTRIES) {
-        const evictedKey = this.customSummaryKeysOrder.shift();
-        if (!evictedKey) break;
-        const evicted = this.cachedSummariesByAccount.get(evictedKey);
-        this.cachedSummariesByAccount.delete(evictedKey);
-        this.lastAggregationKeysByAccount.delete(evictedKey);
-        const snapId = evicted?.data.snapshot_id;
-        if (snapId) {
-          const snap = this.snapshots.get(snapId);
-          if (snap && snap.pins === 0) {
-            this.snapshots.delete(snapId);
-          }
-        }
-      }
-    }
+    setSummaryCacheEntryOnState(this, cacheKey, data, expiresAt, customRange, meta);
   }
 
   touchCustomSummaryCacheOrder(cacheKey: string): void {
-    if (!cacheKey.includes('|custom:')) return;
-    this.customSummaryKeysOrder = this.customSummaryKeysOrder.filter(k => k !== cacheKey);
-    this.customSummaryKeysOrder.push(cacheKey);
+    touchCustomSummaryCacheOrderOnState(this, cacheKey);
   }
 
   buildLargeLedgerAggregationKey(
@@ -390,21 +371,17 @@ export class UsageManagerStateBase {
     customKey: string,
     liveFiles: string[] = [],
   ): string {
-    const sortedLiveFiles = [...new Set(liveFiles.filter(f => typeof f === 'string' && f.trim().length > 0))].sort();
-    return JSON.stringify([
+    return buildLargeLedgerAggregationKeyForState(
+      this,
       revision,
-      this.calendarKey(),
       pricingWindowSig,
-      getCachedPricingTableDigest(rawPricing),
+      rawPricing,
       accKey,
       envKey,
-      this.knownAccounts,
-      this.remoteSyncRevision,
-      this.onlineRemoteEnvSig,
       skippedLargeRecords,
       customKey,
-      sortedLiveFiles,
-    ]);
+      liveFiles,
+    );
   }
 
   setDataDirectoryName(name?: UsageDataDirectoryName): void {
@@ -426,51 +403,7 @@ export class UsageManagerStateBase {
   }
 
   setFileCacheEntry(dbPath: string, entry: FileCacheEntry): void {
-    const existing = this.fileCache.get(dbPath);
-    if (existing) {
-      this.totalCachedEvents -= existing.events.length;
-    } else if (this.fileCache.size >= 2000) {
-      const oldestKey = this.fileCache.keys().next().value;
-      if (oldestKey) {
-        const evicted = this.fileCache.get(oldestKey);
-        if (evicted) this.totalCachedEvents -= evicted.events.length;
-        this.fileCache.delete(oldestKey);
-      }
-    }
-    if (this.totalCachedEvents > 50_000) {
-      const canCompactToFingerprint = Boolean(this.largeLedger && !this.ledgerUnavailable && this.largeLedgerBaselinePresent);
-      for (const [key, value] of this.fileCache) {
-        if (this.totalCachedEvents <= 50_000) break;
-        if (key === dbPath || value.events.length === 0) continue;
-        const resolvedSourceId = value.sourceId || value.events[0]?.source_id;
-        const isCommitted = Boolean(
-          resolvedSourceId &&
-          this.isLocalSourceFingerprintCommitted({
-            sourceId: resolvedSourceId,
-            mtimeMs: value.mtimeMs,
-            size: value.size,
-            walMtimeMs: value.walMtimeMs,
-            walSize: value.walSize,
-            projectionVersion: value.projectionVersion ?? 0,
-          }),
-        );
-        if (canCompactToFingerprint && resolvedSourceId && isCommitted && (value.skippedLargeRecords ?? 0) === 0 && isFileCacheEntryReusable(value)) {
-          this.totalCachedEvents -= value.events.length;
-          this.fileCache.set(key, {
-            ...value,
-            events: [],
-            sourceId: resolvedSourceId,
-            ledgerFlushed: true,
-          });
-          this.fileCacheDirty = true;
-        } else {
-          this.fileCache.delete(key);
-          this.totalCachedEvents -= value.events.length;
-        }
-      }
-    }
-    this.fileCache.set(dbPath, entry);
-    this.totalCachedEvents += entry.events.length;
+    setFileCacheEntryOnState(this, dbPath, entry);
   }
 
   isLocalSourceFingerprintCommitted(fp: LocalSourceFingerprint): boolean {
@@ -526,55 +459,11 @@ export class UsageManagerStateBase {
 
   /** In largeLedger mode, once events and source receipts are durably persisted to SQLite, compact bulky event arrays into lightweight file fingerprints. */
   compactFileCacheForLargeLedger(): void {
-    if (!this.largeLedger || this.ledgerUnavailable || !this.largeLedgerBaselinePresent) return;
-    let compacted = false;
-    for (const [key, value] of this.fileCache.entries()) {
-      if (value.ledgerFlushed || value.events.length === 0) continue;
-      if ((value.skippedLargeRecords ?? 0) > 0 || !isFileCacheEntryReusable(value)) continue;
-      const resolvedSourceId = value.sourceId || value.events[0]?.source_id;
-      if (!resolvedSourceId) continue;
-      if (!this.isLocalSourceFingerprintCommitted({
-        sourceId: resolvedSourceId,
-        mtimeMs: value.mtimeMs,
-        size: value.size,
-        walMtimeMs: value.walMtimeMs,
-        walSize: value.walSize,
-        projectionVersion: value.projectionVersion ?? 0,
-      })) {
-        continue;
-      }
-      this.totalCachedEvents = Math.max(0, this.totalCachedEvents - value.events.length);
-      this.fileCache.set(key, {
-        ...value,
-        events: [],
-        sourceId: resolvedSourceId,
-        ledgerFlushed: true,
-      });
-      compacted = true;
-    }
-    if (compacted) {
-      this.fileCacheDirty = true;
-    }
+    compactFileCacheForLargeLedgerOnState(this);
   }
 
   normalizeArchivedDbKey(dbPath: string): { key: string; dirName: string } {
-    const normalized = dbPath.replace(/\\/g, '/');
-    const parts = normalized.split('/').filter(Boolean);
-    const base = basename(normalized);
-    // 选取路径中最靠近文件名的合法目录段，避免外层目录偶然同名导致误归类
-    let matchedDir: UsageDataDirectoryName | null = null;
-    let matchedIdx = -1;
-    for (const allowed of USAGE_DATA_DIRECTORY_NAMES) {
-      const idx = parts.lastIndexOf(allowed);
-      if (idx > matchedIdx) {
-        matchedIdx = idx;
-        matchedDir = allowed;
-      }
-    }
-    if (matchedDir) {
-      return { key: `${matchedDir}/${base}`, dirName: matchedDir };
-    }
-    return { key: `antigravity/${base}`, dirName: 'antigravity' };
+    return normalizeArchivedDbKeyPath(dbPath);
   }
 
   setKnownAccounts(accounts: KnownAccountItem[]): void {
@@ -677,22 +566,7 @@ export class UsageManagerStateBase {
    * newly observed IDE or remote model mappings re-resolve historical sessions without restarting.
    */
   invalidateUnresolvedModelCache(): number {
-    let invalidated = 0;
-    for (const [dbPath, entry] of [...this.fileCache.entries()]) {
-      const hasStaleModel = entry.events.some(
-        ev => hasUnresolvedModelName(ev.model) || resolveDatabaseModelFullName(ev.model, null) !== ev.model,
-      );
-      if (!hasStaleModel) continue;
-      this.fileCache.delete(dbPath);
-      this.totalCachedEvents = Math.max(0, this.totalCachedEvents - entry.events.length);
-      invalidated++;
-    }
-    if (invalidated > 0) {
-      this.fileCacheDirty = true;
-      this.clearSummaryCache();
-      this.invalidateScanBaselines();
-    }
-    return invalidated;
+    return invalidateUnresolvedModelCacheOnState(this);
   }
 
   resolvePricing(
@@ -761,30 +635,11 @@ export class UsageManagerStateBase {
   }
 
   releaseSnapshot(id: string): void {
-    const snapshot = this.snapshots.get(id);
-    if (snapshot) {
-      snapshot.pins = Math.max(0, snapshot.pins - 1);
-      snapshot.expires = Date.now() + 600000;
-    }
-    this.pruneSnapshots();
+    releaseSnapshotOnState(this, id);
   }
 
   pruneSnapshots(): void {
-    const now = Date.now();
-    const activeSummarySnapshotIds = new Set<string>();
-    for (const entry of this.cachedSummariesByAccount.values()) {
-      if (entry.expiresAt > now && entry.data.snapshot_id) {
-        activeSummarySnapshotIds.add(entry.data.snapshot_id);
-      }
-    }
-    const maxUnpinned = Math.max(16, MAX_CUSTOM_SUMMARY_CACHE_ENTRIES + 8);
-    for (const [id, snapshot] of this.snapshots) {
-      if (snapshot.expires < now) {
-        this.snapshots.delete(id);
-      } else if (snapshot.pins === 0 && !activeSummarySnapshotIds.has(id) && this.snapshots.size > maxUnpinned) {
-        this.snapshots.delete(id);
-      }
-    }
+    pruneSnapshotsOnState(this);
   }
 
   computeEventsDigest(events: readonly GenerationEvent[]): string {

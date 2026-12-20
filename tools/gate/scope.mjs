@@ -37,7 +37,7 @@ const SKIP_BROWSER_E2E_RE =
   /^(?:native\/|test\/native-.*\.test\.mjs$|test\/native-ui(?:\/|\.)|tools\/(?:native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|generate-screenshots\.swift|package-mac\.mjs|smoke-test-mac-package\.mjs|release-control\.mjs|release-bump\.mjs|homebrew\/|update-homebrew-cask\.mjs)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml)$)/;
 
 const SKIP_NATIVE_SWIFT_RE =
-  /^(?:dict\/|ui-strings\/|assets\/ui-extraction-manifest\.json$|runtime\/|src\/(?:poster|insights|pricing|model-catalog|hud|usage)\/|tools\/(?:coverage-report\.mjs|extract-.*|merge-translations\.mjs|scan-ui\.mjs|setup-test-browser\.mjs|check-docs\.mjs|check-privacy\.mjs|check-arch\.mjs|release-bump\.mjs|release-prepare\.mjs|release-control\.mjs|sync-pricing-feed\.mjs|clean-artifacts\.mjs|benchmark-.*|poster-void-audit\.mjs|capture-hud-screenshots\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|dictionary|l10n|poster|usage|pricing|insights|release-bump|change-scope|quota|turn-task)-.*\.test\.mjs$|\.github\/(?:dependabot\.yml|security-allowlist\.json)$)/;
+  /^(?:dict\/|ui-strings\/|assets\/ui-extraction-manifest\.json$|runtime\/|src\/(?:poster|insights|pricing|model-catalog|hud|usage)\/|tools\/(?:privacy\/|coverage-report\.mjs|extract-.*|merge-translations\.mjs|scan-ui\.mjs|setup-test-browser\.mjs|check-docs\.mjs|check-privacy\.mjs|check-arch\.mjs|release-bump\.mjs|release-prepare\.mjs|release-control\.mjs|sync-pricing-feed\.mjs|clean-artifacts\.mjs|benchmark-.*|poster-void-audit\.mjs|capture-hud-screenshots\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|dictionary|l10n|poster|usage|pricing|insights|release-bump|change-scope|quota|turn-task)-.*\.test\.mjs$|\.github\/(?:dependabot\.yml|security-allowlist\.json)$)/;
 
 const NATIVE_RELEASE_OPT_RE = /^(?:native\/|tools\/(?:native-build\.mjs|native-target\.mjs|swift-incremental\.mjs)$)/;
 
@@ -51,7 +51,7 @@ const DEP_AUDIT_RE =
   /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|dep-audit\.mjs))$/;
 
 const BROAD_FOUNDATION_RE =
-  /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
+  /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:privacy\/|gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
 
 const MAX_TARGETED_TESTS = 24;
 

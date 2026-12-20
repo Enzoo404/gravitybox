@@ -174,3 +174,11 @@ test('change-scope: detectLocalChangedFiles 在 CI 下优先按 BASE_SHA 计算�
     /CI base commit resolution failed/,
   );
 });
+
+test('tools/privacy/ 规则或扫描器变更路由到 broad foundation 且跳过 native-swift', () => {
+  const scope = classifyChangedFiles(['tools/privacy/rules.mjs']);
+  assert.equal(scope.ci.unit_dict, true);
+  assert.equal(scope.ci.native_swift, false);
+  const impacted = resolveImpactedTestFiles(root, ['tools/privacy/rules.mjs']);
+  assert.equal(impacted.fallbackToAll, true);
+});

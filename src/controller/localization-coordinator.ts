@@ -1,64 +1,36 @@
-import { readFile, mkdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { BundleCache } from '../bundle-cache.js';
-import { resolveBaseExtractedStrings } from './bundle-extract-cache.js';
 import { UpstreamI18nOverlayStore } from './upstream-i18n-overlay.js';
-import { scopedKey, describeContext, type PendingItem } from '../candidates.js';
-import { atomicJson, atomicText } from '../files.js';
-import { pruneReportsDirectory } from '../state-dir-retention.js';
-import {
-  nativeSources,
-  createCoverage,
-  classifyCoverage,
-  recountCoverage,
-  coverageScopes,
-  coverageTranslationLookup,
-  resolveCoverageTranslation,
-  type CoverageReport,
-} from '../coverage.js';
-import { readPluginCatalog } from '../plugin-catalog.js';
-import { sanitizeNativeMenus, deepMarkdown, type DeepReport } from '../deep-scan.js';
+import type { PendingItem } from '../candidates.js';
+import type { CoverageReport } from '../coverage.js';
 import { isValidExecutionContextId, type CDP } from '../cdp.js';
-import { discover, type Endpoint } from '../discovery.js';
+import type { Endpoint } from '../discovery.js';
 import { compareLayers, type Dictionary } from '../dictionary.js';
 import {
-  isEnglishSource,
   listAllSupportedBundleVersions,
   isSupportedBundleHash,
   isAnySupportedBundleHash,
-  fetchBundleFromOrigin,
   fetchRemoteBundleHashViaCdp,
-  computeBundleSha256,
-  hasChromeI18nCatalog,
-  fetchI18nCatalogFromOrigin,
-  extractUiStringsFromI18nCatalog,
-  mergeExtractedUiStrings,
-  extractedKind,
-  createPendingList,
   computeBundleDictionaryCoverage,
   ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE,
   ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS,
   type ExtractedString,
 } from '../bundle.js';
+import { runBackgroundBundleInspection } from './localization-bundle-inspector.js';
+import {
+  isCoverageEntryEditable,
+  loadOrRefreshCoverageReport,
+  prepareCoverageEditTarget,
+  prepareDeepScanPayload,
+  runMetadataScanReport,
+} from './localization-diagnostics.js';
 import {
   StaleExecutionContextError,
   type AssistantStatus,
   type PageSession,
   type TranslateFn,
 } from './types.js';
-
-function isSafeCandidate(key: unknown): key is string {
-  return (
-    typeof key === 'string' &&
-    isEnglishSource(key) &&
-    key.length <= 400 &&
-    !/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:^|\s)(?:\/|~\/|[A-Za-z]:\\)|\b(?:sk-|AIza)[A-Za-z0-9_-]{12,})/.test(
-      key
-    )
-  );
-}
 
 export interface LocalizationCoordinatorDeps {
   getPages: () => Map<string, PageSession>;
@@ -415,120 +387,27 @@ export class LocalizationCoordinator {
 
   /** 后台异步对比界面包指纹，提取界面串并检测未译新词，不阻塞前台窗口注入与翻译。 */
   public async inspectBundleInBackground(origin: string, appVersion: string, initialSource?: string): Promise<void> {
-    if (this.inspectingBundle || this.deps.isStopped()) return;
-    this.inspectingBundle = true;
-    try {
-      const status = this.deps.getStatus();
-      const dictionary = this.deps.getDictionary();
-      const source = initialSource ?? await fetchBundleFromOrigin(origin, 8000);
-      const sha = computeBundleSha256(source);
-      status.bundleSha256 = sha;
-      this.lastInspectedAppVersion = appVersion;
-      if (this.lastInspectedSha === sha && this.lastInspectedDictVersion === dictionary.version) return;
-      this.lastInspectedSha = sha;
-
-      let extracted: ExtractedString[];
-      if (this.lastInspectedBundle?.sha === sha) {
-        extracted = this.lastInspectedBundle.extracted;
-      } else {
-        const baseExtracted = await resolveBaseExtractedStrings(this.deps.getStateDir(), sha, source);
-        if (hasChromeI18nCatalog(source)) {
-          const i18nCatalogText = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
-          extracted = i18nCatalogText
-            ? mergeExtractedUiStrings(baseExtracted, extractUiStringsFromI18nCatalog(i18nCatalogText))
-            : baseExtracted;
-        } else {
-          extracted = baseExtracted;
-        }
-      }
-      this.lastInspectedBundle = { sha, extracted };
-      this.lastInspectedDictVersion = dictionary.version;
-      if (hasChromeI18nCatalog(source) && !this.deps.isPaused() && this.deps.getLocale() === 'zh-Hans') {
-        const updated = await this.upstreamI18n.ensureForOrigin(origin, sha, { bundleSource: source, appVersion });
-        if (updated) {
-          this.clearBootCache();
-          this.deps.clearSharedBootCache();
-          // 后台补拉官中叠层成功后，向已挂载且匹配该 bundleSha 的活跃会话热推更新，避免需重启才生效。
-          for (const session of this.deps.getPages().values()) {
-            if (session.detaching || session.upstreamNativeLocalized) continue;
-            if (session.bundleSha256 && session.bundleSha256 !== sha) continue;
-            void this.deps.refreshRegistration(session)
-              .then(() => this.deps.queueBootstrap(session, false))
-              .catch(() => {});
-          }
-        }
-      }
-      const effectiveDict = this.effectiveDictionary(undefined, sha);
-      const bundleCoverage = computeBundleDictionaryCoverage(extracted, effectiveDict);
-      const missing = bundleCoverage.missing;
-      const highConfidenceAdaptive =
-        bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
-        bundleCoverage.coverage >= ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE;
-      this.adaptiveFullTranslationByBundle.set(`${sha}:${dictionary.version}`, highConfidenceAdaptive);
-    const kindsByText = new Map(extracted.map(e => [e.text.replace(/\s+/g, ' ').trim(), e.kinds] as const));
-    this.trustedCandidates = missing
-      .filter(isSafeCandidate)
-      .map(key => ({ key, kind: extractedKind(kindsByText.get(key)), source: 'static' }));
-      status.newStringsCount = this.trustedCandidates.length;
-
-      const stateDir = this.deps.getStateDir();
-      if (stateDir) {
-        const reportsDir = join(stateDir, 'reports');
-        await mkdir(reportsDir, { recursive: true });
-        if (!this.verifiedBundle()) {
-          const byKind: Record<string, number> = {};
-          for (const entry of extracted) for (const kind of entry.kinds) byKind[kind] = (byKind[kind] ?? 0) + 1;
-          await atomicJson(join(reportsDir, `ui-strings-${appVersion}.json`), {
-            schema: 1,
-            appVersion,
-            source: 'runtime-loopback',
-            bundleSha256: sha,
-            bundleBytes: Buffer.byteLength(source),
-            extractedAt: new Date().toISOString(),
-            counts: { total: extracted.length, ...byKind },
-            strings: extracted,
-          }, undefined, { compact: true }).catch(() => {});
-        }
-        if (this.trustedCandidates.length > 0) {
-          const pendingPath = join(reportsDir, `pending-${appVersion}.json`);
-          const pendingPayload = createPendingList(appVersion, sha, this.trustedCandidates.map(e => e.key));
-          await atomicJson(pendingPath, pendingPayload);
-          status.pendingListPath = pendingPath;
-        }
-        await pruneReportsDirectory(reportsDir, { currentVersion: appVersion }).catch(() => {});
-      }
-
-      if (this.deps.isStopped() || this.deps.isPaused()) return;
-      const isVerified = this.verifiedBundle();
-      if (!isVerified && highConfidenceAdaptive && !this.deps.isDormant()) {
-        const upgradeTargets = [...this.deps.getPages().values()].filter(
-          s => !s.detaching && s.sourceKind !== 'remote' && s.bundleSha256 === sha && s.domContractPassed && s.bootedConservative === true
-        );
-        if (upgradeTargets.length > 0) {
-          this.clearBootCache();
-          this.deps.clearSharedBootCache();
-          await Promise.allSettled(
-            upgradeTargets.map(async session => {
-              await this.deps.refreshRegistration(session);
-              await this.deps.queueBootstrap(session, false);
-            })
-          );
-        }
-      }
-      const candidateCount = this.trustedCandidates.length;
-      if (!isVerified) {
-        const msg = candidateCount > 0
-          ? this.deps.t('status.adaptive_candidates', { version: appVersion, count: candidateCount })
-          : this.deps.t('status.adaptive_matched', { version: appVersion });
-        this.deps.publish('adaptive', msg);
-      } else if (candidateCount > 0) {
-        this.deps.publish('connected', this.deps.t('status.connected_candidates', { count: candidateCount }));
-      }
-    } catch {
-      // 后台探测异常不影响前台窗口注入与翻译
-    } finally {
-      this.inspectingBundle = false;
-    }
+    const self = this;
+    const state = {
+      upstreamI18n: this.upstreamI18n,
+      get lastInspectedSha() { return self.lastInspectedSha; },
+      set lastInspectedSha(v: string | undefined) { self.lastInspectedSha = v; },
+      get lastInspectedAppVersion() { return self.lastInspectedAppVersion; },
+      set lastInspectedAppVersion(v: string | undefined) { self.lastInspectedAppVersion = v; },
+      get lastInspectedDictVersion() { return self.lastInspectedDictVersion; },
+      set lastInspectedDictVersion(v: string | undefined) { self.lastInspectedDictVersion = v; },
+      get lastInspectedBundle() { return self.lastInspectedBundle; },
+      set lastInspectedBundle(v: { sha: string; extracted: ExtractedString[] } | undefined) { self.lastInspectedBundle = v; },
+      get inspectingBundle() { return self.inspectingBundle; },
+      set inspectingBundle(v: boolean) { self.inspectingBundle = v; },
+      adaptiveFullTranslationByBundle: this.adaptiveFullTranslationByBundle,
+      get trustedCandidates() { return self.trustedCandidates; },
+      set trustedCandidates(v: PendingItem[]) { self.trustedCandidates = v; },
+      clearBootCache: () => this.clearBootCache(),
+      verifiedBundle: (session?: PageSession) => this.verifiedBundle(session),
+      effectiveDictionary: (session?: PageSession, bundleSha?: string) => this.effectiveDictionary(session, bundleSha),
+    };
+    await runBackgroundBundleInspection(this.deps, state, origin, appVersion, initialSource);
   }
 
   public recomputeSessionVerifications(): void {
@@ -661,137 +540,34 @@ export class LocalizationCoordinator {
     );
   }
 
+  private diagnosticsState() {
+    const self = this;
+    return {
+      get coverage() { return self.coverage; },
+      set coverage(v: CoverageReport | undefined) { self.coverage = v; },
+      get coverageMissingForKey() { return self.coverageMissingForKey; },
+      set coverageMissingForKey(v: string | undefined) { self.coverageMissingForKey = v; },
+      effectiveDictionary: () => this.effectiveDictionary(),
+    };
+  }
+
   public async coverageReport(): Promise<CoverageReport | undefined> {
-    const status = this.deps.getStatus();
-    const stateDir = this.deps.getStateDir();
-    const dictionary = this.effectiveDictionary();
-    if (this.coverage && (this.coverage.appVersion !== status.appVersion || this.coverage.bundleSha256 !== status.bundleSha256)) {
-      this.coverage = undefined;
-    }
-    const versionKey = `${status.appVersion ?? ''}:${status.bundleSha256 ?? ''}`;
-    if (!this.coverage && stateDir && this.coverageMissingForKey !== versionKey) {
-      try {
-        const saved = JSON.parse(await readFile(join(stateDir, 'reports/coverage.json'), 'utf8'));
-        if (saved.schema === 1 && saved.appVersion === status.appVersion && saved.bundleSha256 === status.bundleSha256) {
-          this.coverage = saved;
-          this.coverageMissingForKey = undefined;
-        } else {
-          this.coverageMissingForKey = versionKey;
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') this.coverageMissingForKey = versionKey;
-      }
-    }
-    if (this.coverage && (!this.coverage.statusCounts || !this.coverage.observedCounts)) recountCoverage(this.coverage);
-    if (this.coverage && this.coverage.dictionaryVersion !== dictionary.version) {
-      const lookup = coverageTranslationLookup(dictionary);
-      for (const entry of this.coverage.entries) {
-        if (entry.status === 'native') continue;
-        /* 先按已知场景精确命中 @ui:<route>|<kind>|<原文>，再退回普通键/任意场景译文。 */
-        const resolved = resolveCoverageTranslation(entry.key, lookup, coverageScopes(entry));
-        const next = resolved.translation;
-        if (next !== entry.translation) {
-          delete entry.observed;
-          delete entry.observations;
-        }
-        entry.translation = next;
-        entry.scoped = resolved.scoped;
-        entry.status = resolved.ambiguous ? 'review' : classifyCoverage(entry.key, next, entry.status === 'dynamic');
-        if (entry.confidence === 'literal' && entry.status === 'missing') entry.status = 'review';
-      }
-      this.coverage.dictionaryVersion = dictionary.version;
-      recountCoverage(this.coverage);
-    }
-    return this.coverage;
+    return loadOrRefreshCoverageReport(this.deps, this.diagnosticsState());
   }
 
   public coverageEditable(entry: CoverageReport['entries'][number]): boolean {
-    return entry.confidence === 'ui' && !['native', 'review', 'dynamic'].includes(entry.status) && coverageScopes(entry).length <= 1;
+    return isCoverageEntryEditable(entry);
   }
 
   public async prepareCoverageEdit(key: unknown) {
-    if (typeof key !== 'string') throw new Error(this.deps.t('controller.coverage.select_entry'));
-    const report = await this.coverageReport();
-    const entry = report?.entries.find(e => e.key === key);
-    if (!entry || !this.coverageEditable(entry)) throw new Error(this.deps.t('controller.coverage.not_editable'));
-    const scope = coverageScopes(entry)[0];
-    const normalized = key.replace(/\s+/g, ' ').trim();
-    const target = scope ? scopedKey(normalized, scope.kind, scope.route) : normalized;
-    const dictionary = this.effectiveDictionary();
-    return {
-      key: target,
-      displayKey: key,
-      context: scope ? describeContext(scope) : this.deps.t('controller.coverage.general_context'),
-      value: dictionary.entries[target] ?? entry.translation ?? '',
-      version: dictionary.version,
-    };
+    return prepareCoverageEditTarget(this.deps, this.diagnosticsState(), key);
   }
 
   public async prepareDeepScan() {
-    if (this.deps.getFixture()) throw new Error(this.deps.t('controller.scan.fixture_unsupported'));
-    const endpoint = await discover(this.deps.getAppPath(), this.deps.getProfile());
-    const currentEndpoint = this.deps.getEndpoint();
-    const status = this.deps.getStatus();
-    if (!endpoint || endpoint.pid !== currentEndpoint?.pid || endpoint.appVersion !== status.appVersion) {
-      throw new Error(this.deps.t('controller.scan.connect_app_first'));
-    }
-    const dictionary = this.effectiveDictionary();
-    const sources = await nativeSources(endpoint.appPath ?? this.deps.activeAppPath());
-    const report = createCoverage(sources, dictionary, endpoint.appVersion, status.bundleSha256 ?? '');
-    const defaults = [
-      'Antigravity', 'File', 'Edit', 'View', 'Window', 'Help', 'Services',
-      'Hide Antigravity', 'Hide Others', 'Show All', 'Quit Antigravity', 'About Antigravity',
-      'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Paste and Match Style', 'Delete', 'Select All',
-      'Minimize', 'Zoom', 'Bring All to Front', 'Open Recent', 'Clear Menu',
-    ];
-    const names = [...defaults, ...report.entries.map(e => e.key)];
-    return {
-      pid: endpoint.pid,
-      nativeKeys: [
-        ...new Set([...names, ...names.map(k => dictionary.entries[k]).filter((v): v is string => typeof v === 'string')]),
-      ]
-        .filter(k => k.length <= 200)
-        .slice(0, 1200),
-    };
+    return prepareDeepScanPayload(this.deps, this.diagnosticsState());
   }
 
   public async metadataScan(signal: AbortSignal, nativeInput?: unknown, onCommit?: () => void) {
-    const prepared = await this.prepareDeepScan();
-    signal.throwIfAborted();
-    const status = this.deps.getStatus();
-    const dictionary = this.deps.getDictionary();
-    const report =
-      (await this.coverageReport()) ??
-      createCoverage([], dictionary, status.appVersion ?? 'unknown', status.bundleSha256 ?? '', []);
-    const deep: DeepReport = {
-      schema: 1,
-      scope: 'metadata',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      state: 'partial',
-      steps: [],
-      plugins: await readPluginCatalog(join(homedir(), '.gemini/config/plugins'), signal),
-      nativeMenus: sanitizeNativeMenus(nativeInput, new Set(prepared.nativeKeys)),
-      notes: [this.deps.t('controller.scan.note_metadata_only'), this.deps.t('controller.scan.note_local_only')],
-    };
-    const reportFilename = this.deps.t('deep_scan.report_filename');
-    deep.state = deep.nativeMenus.state === 'read' && !deep.plugins.limited ? 'complete' : 'partial';
-    report.deep = deep;
-    signal.throwIfAborted();
-    onCommit?.();
-    const directory = join(this.deps.getStateDir()!, 'reports');
-    await atomicJson(join(directory, 'coverage.json'), report, signal);
-    await atomicJson(join(directory, 'deep-scan.json'), deep, signal);
-    await atomicText(join(directory, reportFilename), deepMarkdown(deep), signal);
-    this.coverage = report;
-    this.deps.publish();
-    return {
-      ok: deep.state === 'complete',
-      partial: true,
-      message: this.deps.t('controller.scan.summary', {
-        count: deep.plugins.entries.length,
-        menuMessage: deep.nativeMenus.message,
-      }),
-    };
+    return runMetadataScanReport(this.deps, this.diagnosticsState(), signal, nativeInput, onCommit);
   }
 }
