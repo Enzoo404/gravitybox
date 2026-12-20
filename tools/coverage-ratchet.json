@@ -73,13 +73,39 @@
     },
     "release-integrity": {
       "label": "发布与范围完整性",
-      "minLinePct": 84,
-      "minBranchPct": 76
+      "minLinePct": 89,
+      "minBranchPct": 76,
+      "minFuncPct": 95,
+      "files": {
+        "tools/release-integrity.mjs": {
+          "minLinePct": 89,
+          "minBranchPct": 75,
+          "minFuncPct": 98
+        },
+        "tools/release-scope.mjs": {
+          "minLinePct": 89,
+          "minBranchPct": 79,
+          "minFuncPct": 92
+        }
+      }
     },
     "usage-ledger": {
       "label": "SQLite 统一账本协议与调度",
       "minLinePct": 90,
-      "minBranchPct": 88
+      "minBranchPct": 88,
+      "minFuncPct": 86,
+      "files": {
+        "dist/usage-ledger-protocol.js": {
+          "minLinePct": 98,
+          "minBranchPct": 98,
+          "minFuncPct": 98
+        },
+        "dist/usage-ledger.js": {
+          "minLinePct": 89,
+          "minBranchPct": 88,
+          "minFuncPct": 86
+        }
+      }
     },
     "ledger-v3-migration": {
       "label": "账本 v2→v3 原子迁移、指纹核验与恢复",

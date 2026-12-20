@@ -9,7 +9,11 @@ import { buildRatchetFromMetrics, evaluateArchitectureGate, scanArchitectureMetr
 import { scanContentForPrivacy, shannonEntropy } from '../tools/check-privacy.mjs';
 import { auditPackagedArtifact } from '../tools/gate/artifact-forensics.mjs';
 import { computeGateInputHash, readGateCache, writeGateCache } from '../tools/gate/cache.mjs';
-import { evaluateCoverageRatchet } from '../tools/gate/coverage-gate.mjs';
+import {
+  buildRatchetPayload,
+  evaluateCoverageRatchet,
+  tightenRatchetPayload,
+} from '../tools/gate/coverage-gate.mjs';
 import { validateSecurityAllowlist } from '../tools/gate/dep-audit.mjs';
 import { evaluateSecurityInvariants } from '../tools/gate/invariants.mjs';
 import { buildSarifLog } from '../tools/gate/reporter.mjs';
@@ -636,32 +640,45 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
       },
     },
   });
-  const makeRatchet = (domainOverrides = {}) => ({
+  const makeRatchet = (domainOverrides = {}, rootOverrides = {}) => ({
     schemaVersion: 1,
     tolerancePct: 1,
+    ...rootOverrides,
     domains: {
       core: {
         label: 'Core',
         minLinePct: 80,
         minBranchPct: 70,
-        minFuncPct: 80,
+        minFuncPct: 84,
         files: {
-          'dist/a.js': { minLinePct: 75, minBranchPct: 65, minFuncPct: 80 },
+          'dist/a.js': { minLinePct: 80, minBranchPct: 70, minFuncPct: 84 },
         },
         ...domainOverrides,
       },
     },
   });
 
-  // 1) Valid per-file floors pass with no tightenHints when slack < 2
+  // 1) Valid per-file & domain floors pass with no tightenHints when slack < 2
   const baseline = evaluateCoverageRatchet(makeMeasured(81.5, 71.5, 85), makeRatchet(), suites);
   assert.equal(baseline.ok, true);
   assert.deepEqual(baseline.errors, []);
   assert.deepEqual(baseline.tightenHints, []);
 
-  // 2) Fail-closed on malformed per-file floor values across all three metrics
+  // 2) Fail-closed on non-numeric tolerancePct and domain floors (null, '', false, [], string)
+  for (const badTol of [null, '', false, [], '1', -1, 25, Number.NaN]) {
+    const res = evaluateCoverageRatchet(makeMeasured(90, 90, 90), makeRatchet({}, { tolerancePct: badTol }), suites);
+    assert.equal(res.ok, false, `tolerancePct=${String(badTol)} should fail closed`);
+  }
   for (const field of ['minLinePct', 'minBranchPct', 'minFuncPct']) {
-    for (const badValue of ['55%', Number.NaN, -5, 105, null]) {
+    for (const badValue of [null, '', false, [], '80', Number.NaN, -5, 105]) {
+      const res = evaluateCoverageRatchet(makeMeasured(1, 1, 1), makeRatchet({ [field]: badValue }), suites);
+      assert.equal(res.ok, false, `domain.${field}=${String(badValue)} should fail closed`);
+    }
+  }
+
+  // 3) Fail-closed on malformed per-file floor values across all three metrics
+  for (const field of ['minLinePct', 'minBranchPct', 'minFuncPct']) {
+    for (const badValue of ['55%', Number.NaN, -5, 105, null, '', false]) {
       const ratchet = makeRatchet({
         files: {
           'dist/a.js': {
@@ -681,7 +698,7 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
     }
   }
 
-  // 3) Fail-closed on non-object files or fileFloor entries
+  // 4) Fail-closed on non-object files or fileFloor entries
   const badFilesMap = evaluateCoverageRatchet(makeMeasured(90, 90, 90), makeRatchet({ files: [] }), suites);
   assert.equal(badFilesMap.ok, false);
   assert.ok(badFilesMap.errors.some((e) => e.includes('files 非法')));
@@ -694,20 +711,36 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
   assert.equal(badFileEntry.ok, false);
   assert.ok(badFileEntry.errors.some((e) => e.includes('dist/a.js') && e.includes('基线配置非法')));
 
-  // 4) tightenHints for line-only, branch-only, and combined slack
-  const lineOnly = evaluateCoverageRatchet(makeMeasured(82, 71.9, 85), makeRatchet(), suites);
+  // 5) tightenHints for line-only, branch-only, func-only, and per-file floors
+  const lineOnly = evaluateCoverageRatchet(makeMeasured(82, 71.9, 85), makeRatchet({ files: undefined }), suites);
   assert.equal(lineOnly.ok, true);
   assert.equal(lineOnly.tightenHints.length, 1);
   assert.ok(lineOnly.tightenHints[0].includes('行覆盖率'));
 
-  const branchOnly = evaluateCoverageRatchet(makeMeasured(81.9, 72, 85), makeRatchet(), suites);
+  const branchOnly = evaluateCoverageRatchet(makeMeasured(81.9, 72, 85), makeRatchet({ files: undefined }), suites);
   assert.equal(branchOnly.ok, true);
   assert.equal(branchOnly.tightenHints.length, 1);
   assert.ok(branchOnly.tightenHints[0].includes('分支覆盖率'));
 
-  const bothSlack = evaluateCoverageRatchet(makeMeasured(90.24, 86.16, 90), makeRatchet(), suites);
-  assert.equal(bothSlack.ok, true);
-  assert.equal(bothSlack.tightenHints.length, 2);
-  assert.ok(bothSlack.tightenHints.some((h) => h.includes('行覆盖率')));
-  assert.ok(bothSlack.tightenHints.some((h) => h.includes('分支覆盖率')));
+  const funcOnly = evaluateCoverageRatchet(makeMeasured(81.5, 71.5, 86.2), makeRatchet({ files: undefined }), suites);
+  assert.equal(funcOnly.ok, true);
+  assert.equal(funcOnly.tightenHints.length, 1);
+  assert.ok(funcOnly.tightenHints[0].includes('函数覆盖率'));
+
+  const withFileSlack = evaluateCoverageRatchet(makeMeasured(90.24, 86.16, 90), makeRatchet(), suites);
+  assert.equal(withFileSlack.ok, true);
+  assert.ok(withFileSlack.tightenHints.some((h) => h.includes('文件 dist/a.js 行覆盖率')));
+  assert.ok(withFileSlack.tightenHints.some((h) => h.includes('文件 dist/a.js 分支覆盖率')));
+  assert.ok(withFileSlack.tightenHints.some((h) => h.includes('文件 dist/a.js 函数覆盖率')));
+
+  // 6) buildRatchetPayload and tightenRatchetPayload track minFuncPct and per-file floors
+  const built = buildRatchetPayload(makeMeasured(91.7, 83.4, 95.8));
+  assert.equal(built.domains.core.minFuncPct, 95);
+  assert.deepEqual(built.domains.core.files['dist/a.js'], { minLinePct: 91, minBranchPct: 83, minFuncPct: 95 });
+
+  const tightened = tightenRatchetPayload(makeMeasured(94.9, 85.2, 97.1), makeRatchet());
+  assert.equal(tightened.domains.core.minLinePct, 94);
+  assert.equal(tightened.domains.core.minBranchPct, 85);
+  assert.equal(tightened.domains.core.minFuncPct, 97);
+  assert.deepEqual(tightened.domains.core.files['dist/a.js'], { minLinePct: 94, minBranchPct: 85, minFuncPct: 97 });
 });

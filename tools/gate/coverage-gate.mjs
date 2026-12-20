@@ -267,11 +267,12 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
     errors.push('覆盖率棘轮基线 domains 为空，拒绝放行');
     return { ok: false, errors, tightenHints, measured };
   }
-  const tolerance = Number(ratchet.tolerancePct ?? 1.0);
-  if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 20) {
+  const rawTolerance = ratchet.tolerancePct === undefined ? 1.0 : ratchet.tolerancePct;
+  if (typeof rawTolerance !== 'number' || !Number.isFinite(rawTolerance) || rawTolerance < 0 || rawTolerance > 20) {
     errors.push(`覆盖率棘轮容差 tolerancePct 非法：${String(ratchet.tolerancePct)}`);
     return { ok: false, errors, tightenHints, measured };
   }
+  const tolerance = rawTolerance;
 
   const suiteById = new Map();
   if (Array.isArray(suites)) {
@@ -374,6 +375,10 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
                 errors.push(
                   `核心域 [${id}] 文件 ${norm} 行覆盖率退化：当前 ${f.linePct.toFixed(1)}% < 下限 ${fileFloor.minLinePct.toFixed(1)}%（容差 ${tolerance}%）`,
                 );
+              } else if (f.linePct >= fileFloor.minLinePct + 2) {
+                tightenHints.push(
+                  `[${id}] 文件 ${norm} 行覆盖率已升至 ${f.linePct.toFixed(1)}%（基线 ${fileFloor.minLinePct}%），可收紧`,
+                );
               }
             }
             if (fileFloor.minBranchPct !== undefined) {
@@ -382,6 +387,10 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
               } else if (f.branchPct + tolerance < fileFloor.minBranchPct) {
                 errors.push(
                   `核心域 [${id}] 文件 ${norm} 分支覆盖率退化：当前 ${f.branchPct.toFixed(1)}% < 下限 ${fileFloor.minBranchPct.toFixed(1)}%（容差 ${tolerance}%）`,
+                );
+              } else if (f.branchPct >= fileFloor.minBranchPct + 2) {
+                tightenHints.push(
+                  `[${id}] 文件 ${norm} 分支覆盖率已升至 ${f.branchPct.toFixed(1)}%（基线 ${fileFloor.minBranchPct}%），可收紧`,
                 );
               }
             }
@@ -392,6 +401,10 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
                 errors.push(
                   `核心域 [${id}] 文件 ${norm} 函数覆盖率退化：当前 ${f.funcPct.toFixed(1)}% < 下限 ${fileFloor.minFuncPct.toFixed(1)}%（容差 ${tolerance}%）`,
                 );
+              } else if (f.funcPct >= fileFloor.minFuncPct + 2) {
+                tightenHints.push(
+                  `[${id}] 文件 ${norm} 函数覆盖率已升至 ${f.funcPct.toFixed(1)}%（基线 ${fileFloor.minFuncPct}%），可收紧`,
+                );
               }
             }
           }
@@ -399,12 +412,12 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
       }
     }
 
-    const minLine = Number(floor.minLinePct);
-    const minBranch = Number(floor.minBranchPct);
-    if (!isValidPct(minLine) || !isValidPct(minBranch)) {
+    if (!isValidPct(floor.minLinePct) || !isValidPct(floor.minBranchPct)) {
       errors.push(`核心域 [${id}] 棘轮基线下限数值非法`);
       continue;
     }
+    const minLine = floor.minLinePct;
+    const minBranch = floor.minBranchPct;
 
     if (actual.linePct + tolerance < minLine) {
       errors.push(
@@ -417,13 +430,17 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
       );
     }
     if (floor.minFuncPct !== undefined) {
-      const minFunc = Number(floor.minFuncPct);
-      if (!isValidPct(minFunc) || !isValidPct(actual.funcPct)) {
+      if (!isValidPct(floor.minFuncPct) || !isValidPct(actual.funcPct)) {
         errors.push(`核心域 [${id}] 函数覆盖率数值或下限非法`);
-      } else if (actual.funcPct + tolerance < minFunc) {
-        errors.push(
-          `核心域 [${id}] 函数覆盖率退化：当前 ${actual.funcPct.toFixed(1)}% < 棘轮下限 ${minFunc.toFixed(1)}%（容差 ${tolerance}%）`,
-        );
+      } else {
+        const minFunc = floor.minFuncPct;
+        if (actual.funcPct + tolerance < minFunc) {
+          errors.push(
+            `核心域 [${id}] 函数覆盖率退化：当前 ${actual.funcPct.toFixed(1)}% < 棘轮下限 ${minFunc.toFixed(1)}%（容差 ${tolerance}%）`,
+          );
+        } else if (actual.funcPct >= minFunc + 2) {
+          tightenHints.push(`[${id}] 函数覆盖率已升至 ${actual.funcPct.toFixed(1)}%（基线 ${minFunc}%），可收紧`);
+        }
       }
     }
     if (actual.linePct >= minLine + 2) {
@@ -437,16 +454,63 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
   return { ok: errors.length === 0, errors, tightenHints, measured };
 }
 
-function buildRatchetPayload(measured) {
+function buildFileFloors(actualFiles, prevFiles = undefined) {
+  if (!actualFiles || typeof actualFiles !== 'object' || Array.isArray(actualFiles)) return undefined;
+  const files = {};
+  for (const [relPath, metrics] of Object.entries(actualFiles).sort((a, b) => a[0].localeCompare(b[0]))) {
+    const norm = normalizeRelPath(relPath);
+    const prev = prevFiles && typeof prevFiles === 'object' ? prevFiles[norm] : undefined;
+    const prevLine = isValidPct(prev?.minLinePct) ? prev.minLinePct : 0;
+    const prevBranch = isValidPct(prev?.minBranchPct) ? prev.minBranchPct : 0;
+    const prevFunc = isValidPct(prev?.minFuncPct) ? prev.minFuncPct : 0;
+    files[norm] = {
+      minLinePct: Math.max(prevLine, Math.floor(metrics.linePct)),
+      minBranchPct: Math.max(prevBranch, Math.floor(metrics.branchPct)),
+      minFuncPct: Math.max(prevFunc, Math.floor(metrics.funcPct)),
+    };
+  }
+  return Object.keys(files).length > 0 ? files : undefined;
+}
+
+export function buildRatchetPayload(measured) {
   const domains = {};
   for (const [id, actual] of Object.entries(measured).sort((a, b) => a[0].localeCompare(b[0]))) {
-    domains[id] = {
+    const entry = {
       label: actual.label,
       minLinePct: Math.floor(actual.linePct),
       minBranchPct: Math.floor(actual.branchPct),
     };
+    if (isValidPct(actual.funcPct)) {
+      entry.minFuncPct = Math.floor(actual.funcPct);
+    }
+    const files = buildFileFloors(actual.files);
+    if (files) entry.files = files;
+    domains[id] = entry;
   }
   return { schemaVersion: 1, tolerancePct: 1.0, domains };
+}
+
+export function tightenRatchetPayload(measured, current) {
+  const next = { ...current, domains: { ...current.domains } };
+  for (const [id, actual] of Object.entries(measured)) {
+    const prev = current.domains?.[id];
+    const prevLine = isValidPct(prev?.minLinePct) ? prev.minLinePct : 0;
+    const prevBranch = isValidPct(prev?.minBranchPct) ? prev.minBranchPct : 0;
+    const updated = {
+      ...prev,
+      label: actual.label,
+      minLinePct: Math.max(prevLine, Math.floor(actual.linePct)),
+      minBranchPct: Math.max(prevBranch, Math.floor(actual.branchPct)),
+    };
+    if (isValidPct(actual.funcPct)) {
+      const prevFunc = isValidPct(prev?.minFuncPct) ? prev.minFuncPct : 0;
+      updated.minFuncPct = Math.max(prevFunc, Math.floor(actual.funcPct));
+    }
+    const files = buildFileFloors(actual.files, prev?.files);
+    if (files) updated.files = files;
+    next.domains[id] = updated;
+  }
+  return next;
 }
 
 function main() {
@@ -475,16 +539,7 @@ function main() {
 
   const current = JSON.parse(readFileSync(ratchetPath, 'utf8'));
   if (argv.includes('--tighten-ratchet')) {
-    const next = { ...current, domains: { ...current.domains } };
-    for (const [id, actual] of Object.entries(measured)) {
-      const prev = current.domains?.[id];
-      next.domains[id] = {
-        ...prev,
-        label: actual.label,
-        minLinePct: Math.max(Number(prev?.minLinePct ?? 0), Math.floor(actual.linePct)),
-        minBranchPct: Math.max(Number(prev?.minBranchPct ?? 0), Math.floor(actual.branchPct)),
-      };
-    }
+    const next = tightenRatchetPayload(measured, current);
     writeFileSync(ratchetPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
     process.stdout.write(`✅ [coverage-gate] 已收紧高风险核心域覆盖率棘轮 ${DEFAULT_RATCHET_REL}\n`);
     return;
