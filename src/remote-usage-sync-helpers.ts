@@ -23,7 +23,7 @@ import { cleanHostLabel } from './ssh-context.js';
 import {
   areSameKeyEventsCompatible,
   buildRemoteEnvironmentId,
-  isGenericRemoteHostLabel,
+  resolveSessionRemoteEnvironmentId,
 } from './remote-observation-store.js';
 import {
   mergeConfirmedAliasEnvironments,
@@ -543,11 +543,11 @@ export function deduplicateRoundTargets(rawTargets: readonly RemoteRpcTargetLike
       Boolean(cleanMachineId) || target.identityVerified === true || (Boolean(explicitEnvId) && target.identityVerified !== false);
     const rawEnvId =
       explicitEnvId ||
-      (cleanMachineId
-        ? buildRemoteEnvironmentId(hostLabel, cleanMachineId)
-        : isGenericRemoteHostLabel(target.hostLabel) && target.remoteKey
-          ? buildRemoteEnvironmentId(hostLabel, `conn:${target.remoteKey}`)
-          : buildRemoteEnvironmentId(hostLabel));
+      resolveSessionRemoteEnvironmentId({
+        hostLabel,
+        machineId: cleanMachineId,
+        remoteKey: target.remoteKey,
+      });
     const targetKey =
       target.identityVerified === false && !cleanMachineId
         ? (target.remoteKey?.trim() || target.origin?.trim() || rawEnvId)

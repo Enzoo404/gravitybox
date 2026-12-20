@@ -5,6 +5,9 @@ import { basename, join } from 'node:path';
 import { releaseDmgName } from './native-target.mjs';
 import { normalizeRecordedValidationScope } from './release-scope.mjs';
 import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
+import { evaluateManualAcceptanceEvidence } from './lib/manual-acceptance.mjs';
+
+export { evaluateManualAcceptanceEvidence };
 
 /** Dictionary maintenance files are neither release inputs nor packaged resources. */
 export function includeDictionaryPath(path) {
@@ -217,117 +220,6 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 function isPlainRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-const MANUAL_EVIDENCE_SLOTS = ['liveAcceptance', 'preservation', 'rollback'];
-const MANUAL_FAILING_STATUSES = new Set([
-  'failed',
-  'fail',
-  'rejected',
-  'error',
-  'pending',
-  'skipped',
-  'skip',
-  'unverified',
-  'incomplete',
-  'blocked',
-  'cancelled',
-  'canceled',
-  'stale',
-  'unknown',
-  'todo',
-]);
-const MANUAL_PASSING_STATUSES = new Set(['passed', 'pass', 'verified', 'ok', 'completed', 'succeeded', 'accepted']);
-const MANUAL_PASS_BOOL_KEYS = ['passed', 'ok', 'verified', 'accepted', 'success'];
-const MANUAL_STATUS_KEYS = ['status', 'result', 'outcome'];
-
-function isNonEmptyEvidenceValue(value) {
-  if (value === null || value === undefined) return false;
-  if (typeof value === 'string') return value.trim().length > 0;
-  if (typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'object') return Object.keys(value).length > 0;
-  return false;
-}
-
-function collectManualEvidenceContradictions(node, path, out, seen, depth = 0) {
-  if (depth > 16 || node === null || node === undefined) return;
-  if (Array.isArray(node)) {
-    if (seen.has(node)) return;
-    seen.add(node);
-    for (let i = 0; i < node.length; i += 1) {
-      collectManualEvidenceContradictions(node[i], `${path}[${i}]`, out, seen, depth + 1);
-    }
-    return;
-  }
-  if (!isPlainRecord(node)) return;
-  if (seen.has(node)) return;
-  seen.add(node);
-
-  for (const key of MANUAL_PASS_BOOL_KEYS) {
-    if (node[key] === false) {
-      out.push(`${path}.${key}=false`);
-    }
-  }
-  for (const key of MANUAL_STATUS_KEYS) {
-    if (typeof node[key] !== 'string') continue;
-    const normalized = node[key].trim().toLowerCase();
-    if (!normalized) continue;
-    if (MANUAL_FAILING_STATUSES.has(normalized)) {
-      out.push(`${path}.${key}=${normalized}`);
-    } else if (depth === 0 && !MANUAL_PASSING_STATUSES.has(normalized)) {
-      out.push(`${path}.${key}=${normalized}`);
-    }
-  }
-  for (const [k, v] of Object.entries(node)) {
-    if (MANUAL_PASS_BOOL_KEYS.includes(k) || MANUAL_STATUS_KEYS.includes(k)) continue;
-    if (v && typeof v === 'object') {
-      collectManualEvidenceContradictions(v, `${path}.${k}`, out, seen, depth + 1);
-    }
-  }
-}
-
-/**
- * 校验人工实机验收证据块（liveAcceptance / preservation / rollback）：
- * - 空对象 `{}` 或仅含 `notes` 不计为有效证据；
- * - 顶层或任意嵌套对象/步骤数组中出现 `passed/ok/verified/accepted/success: false`，
- *   或 `status/result/outcome` 为未通过/待定/跳过/未知值（顶层须属明确通过集合），即判失败，绝不得提升或通过。
- */
-export function evaluateManualAcceptanceEvidence(record) {
-  if (!isPlainRecord(record)) {
-    return { hasEvidence: false, failed: false, validSlots: [], failedReasons: [] };
-  }
-  const validSlots = [];
-  const failedReasons = [];
-  for (const slot of MANUAL_EVIDENCE_SLOTS) {
-    const block = record[slot];
-    if (block === undefined || block === null) continue;
-    if (!isPlainRecord(block)) {
-      failedReasons.push(`${slot} 必须为非空对象`);
-      continue;
-    }
-    const entries = Object.entries(block);
-    if (entries.length === 0) {
-      continue;
-    }
-    const contradictions = [];
-    collectManualEvidenceContradictions(block, slot, contradictions, new WeakSet(), 0);
-    if (contradictions.length > 0) {
-      failedReasons.push(...contradictions);
-      continue;
-    }
-    const hasSubstantiveField = entries.some(([k, v]) => k !== 'notes' && isNonEmptyEvidenceValue(v));
-    if (hasSubstantiveField) {
-      validSlots.push(slot);
-    }
-  }
-  return {
-    hasEvidence: validSlots.length > 0,
-    failed: failedReasons.length > 0,
-    validSlots,
-    failedReasons,
-  };
 }
 
 /**

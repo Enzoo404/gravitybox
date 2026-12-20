@@ -312,9 +312,14 @@ export function buildGateRegistry() {
           requireExternal: Boolean(ctx.options?.requireExternal),
         });
         const sarifRun = { toolName: 'GravityBox Dependency Audit', findings: res.findings };
-        if (!res.ok) {
-          const err = new Error(`依赖安全审计未通过（${res.findings.length} 项）`);
-          err.detail = res.findings.map((f) => `[${f.ruleId}] ${f.file} — ${f.message}`).join('\n');
+        if (!res.ok || (ctx.options?.strict && !res.complete)) {
+          const reason = !res.ok
+            ? `依赖安全审计未通过（${res.findings.length} 项）`
+            : `严格依赖安全审计未完整执行（跳过：${res.skippedChecks.join(', ')}）`;
+          const err = new Error(reason);
+          err.detail = res.findings.length
+            ? res.findings.map((f) => `[${f.ruleId}] ${f.file} — ${f.message}`).join('\n')
+            : `skippedChecks=${res.skippedChecks.join(', ')}`;
           err.sarifRun = sarifRun;
           throw err;
         }
@@ -337,6 +342,7 @@ export function buildGateRegistry() {
         files: [
           'test/release-contracts.test.mjs',
           'tools/release-integrity.mjs',
+          'tools/lib/manual-acceptance.mjs',
           'tools/release-scope.mjs',
           'tools/check-docs.mjs',
           'tools/package-mac.mjs',

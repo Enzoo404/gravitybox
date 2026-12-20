@@ -33,19 +33,49 @@ export const KNOWN_V2_LEDGER_TABLES = new Set<string>([
   'quota_cycle_snapshot_legacy_bounds',
 ]);
 
+export const KNOWN_V2_TABLE_COLUMNS: Record<string, ReadonlySet<string>> = {
+  events: new Set(['event_key', 'timestamp', 'account_id', 'model', 'payload', 'observed_at', 'created_seq', 'updated_seq']),
+  event_revisions: new Set(['seq', 'event_key', 'timestamp', 'payload']),
+  rate_profiles: new Set(['ref', 'unit_price']),
+  rate_locks: new Set(['event_key', 'unit_price', 'usd']),
+  event_aliases: new Set(['legacy_key', 'event_key', 'created_seq']),
+  event_alias_sequences: new Set(['legacy_key', 'created_seq']),
+  rate_changes: new Set(['version', 'min_event_seq']),
+  snapshot_pins: new Set(['snapshot_id', 'revision', 'expires']),
+  ledger_maintenance: new Set(['key', 'last_run']),
+  ledger_meta: new Set(['key', 'value']),
+  sync_receipts: new Set(['source_id', 'environment_id', 'cursor_offset', 'step_offset', 'last_modified_sec', 'step_count', 'committed_at', 'incomplete', 'unresolved_ts_offset']),
+  sync_receipts_by_env: new Set(['environment_id', 'source_id', 'cursor_offset', 'step_offset', 'last_modified_sec', 'step_count', 'committed_at', 'incomplete', 'unresolved_ts_offset']),
+  local_source_receipts: new Set(['source_id', 'mtime_ms', 'size', 'wal_mtime_ms', 'wal_size', 'projection_version', 'committed_at']),
+  quota_cycle_snapshots: new Set(['snapshot_key', 'account_id', 'account_email', 'account_email_lower', 'subscription_tier', 'environment_kind', 'environment_id', 'pool_key', 'pool_display_name', 'is_standalone', 'included_subfamilies', 'excluded_subfamilies', 'window_kind', 'cycle_start_sec', 'cycle_reset_sec', 'cycle_bucket_sec', 'min_remaining_pct', 'latest_remaining_pct', 'max_used_pct', 'first_observed_at', 'last_observed_at', 'peak_observed_at', 'observation_count', 'source']),
+  quota_cycle_snapshot_observations: new Set(['snapshot_key', 'observed_at', 'remaining_pct', 'subscription_tier', 'environment_kind', 'environment_id', 'pool_display_name', 'is_standalone', 'included_subfamilies', 'excluded_subfamilies', 'cycle_start_sec', 'cycle_reset_sec', 'has_meta']),
+  quota_cycle_snapshot_legacy_bounds: new Set(['snapshot_key', 'legacy_first_observed_at', 'legacy_last_observed_at']),
+};
+
 /**
- * Rejects non-standard v2 inputs before migration or swap so unknown tables or malformed JSON
- * event payloads (arrays, primitives, corrupt strings) are never silently dropped or zeroed out.
+ * Rejects non-standard v2 inputs before migration or swap so unknown tables, unexpected columns,
+ * or malformed JSON event payloads are never silently dropped or zeroed out.
+ * Returns non-fatal diagnostic notices (e.g. corrupt historical revision JSON preserved verbatim).
  */
-export function validateV2SourceForMigration(db: DatabaseSync): void {
+export function validateV2SourceForMigration(db: DatabaseSync): string[] {
+  const diagnostics: string[] = [];
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name ASC")
     .all() as Array<{ name?: unknown }>;
-  const unexpectedTables = tables
-    .map((row) => String(row.name ?? ''))
-    .filter((name) => name && !name.startsWith('sqlite_') && !KNOWN_V2_LEDGER_TABLES.has(name));
+  const tableNames = tables.map((row) => String(row.name ?? '')).filter((name) => name && !name.startsWith('sqlite_'));
+  const unexpectedTables = tableNames.filter((name) => !KNOWN_V2_LEDGER_TABLES.has(name));
   if (unexpectedTables.length > 0) {
     throw new Error(`Unsupported v2 ledger contains unexpected tables: ${unexpectedTables.join(', ')}`);
+  }
+
+  for (const tableName of tableNames) {
+    const allowedCols = KNOWN_V2_TABLE_COLUMNS[tableName];
+    if (!allowedCols) continue;
+    const actualCols = getColumnSet(db, tableName);
+    const unexpectedCols = [...actualCols].filter((col) => !allowedCols.has(col)).sort();
+    if (unexpectedCols.length > 0) {
+      throw new Error(`Unsupported v2 ledger table "${tableName}" contains unexpected columns: ${unexpectedCols.join(', ')}`);
+    }
   }
 
   if (hasTable(db, 'events')) {
@@ -68,6 +98,29 @@ export function validateV2SourceForMigration(db: DatabaseSync): void {
       }
     }
   }
+
+  if (hasTable(db, 'event_revisions')) {
+    let invalidRevisionCount = 0;
+    for (const row of db.prepare('SELECT payload FROM event_revisions').iterate() as Iterable<{ payload?: unknown }>) {
+      if (typeof row.payload !== 'string') {
+        invalidRevisionCount += 1;
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(row.payload) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) invalidRevisionCount += 1;
+      } catch {
+        invalidRevisionCount += 1;
+      }
+    }
+    if (invalidRevisionCount > 0) {
+      diagnostics.push(
+        `event_revisions contains ${invalidRevisionCount} non-JSON-object payload row(s); preserved verbatim during v2->v3 migration`,
+      );
+    }
+  }
+
+  return diagnostics;
 }
 
 export const SECONDARY_COUNT_TABLES = [

@@ -1131,3 +1131,62 @@ test('F02b: stream-download covers ENOENT cleanup, EACCES retry + cleanupError a
     assert.ok(caughtRo.cleanupError instanceof Error, 'failed unlink must attach cleanupError');
   }
 });
+
+test('F02c: ReleaseUpdateDownloader preserves foreign destination files on EEXIST/ETIMEDOUT/ABORT_ERR while still cleaning owned tempPart on verification failure', async (t) => {
+  const { ReleaseUpdateDownloader } = await import('../dist/release-update-downloader.js');
+  const { buildWindowsInstallerAssetNames } = await import('../dist/release-update-checker.js');
+
+  const version = '1.5.0';
+  const { setup } = buildWindowsInstallerAssetNames(version);
+
+  // 1) Stream failures (EEXIST / ETIMEDOUT / ABORT_ERR) where another writer created destinationPath:
+  // outer downloader never received ownership and must NOT unlink the foreign file.
+  for (const code of ['EEXIST', 'ETIMEDOUT', 'ABORT_ERR']) {
+    const cacheDir = makeTempDir(`gb-f02c-${code.toLowerCase()}-`);
+    t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+    let seenDest = '';
+    const d = new ReleaseUpdateDownloader({
+      currentVersion: '1.4.0',
+      cacheDir,
+      fetchImpl: async () => new Response(`${'a'.repeat(64)}  ${setup}\n`),
+      streamDownloadImpl: async (opts) => {
+        seenDest = opts.destinationPath;
+        writeFileSync(seenDest, `foreign-owner-${code}`, { flag: 'wx' });
+        throw Object.assign(new Error(code), { code });
+      },
+    });
+    d.startDownload({ version, silent: true });
+    await d.waitForIdle();
+    assert.equal(d.getStatus().phase, 'failed');
+    assert.equal(existsSync(seenDest), true, `${code}: outer downloader must not delete unowned file`);
+    assert.equal(readFileSync(seenDest, 'utf8'), `foreign-owner-${code}`);
+  }
+
+  // 2) Once streamDownloadImpl returns successfully (transferring ownership), SHA mismatch must clean up owned tempPart
+  const verifyFailDir = makeTempDir('gb-f02c-sha-cleanup-');
+  t.after(() => rmSync(verifyFailDir, { recursive: true, force: true }));
+  let ownedDest = '';
+  const dVerifyFail = new ReleaseUpdateDownloader({
+    currentVersion: '1.4.0',
+    cacheDir: verifyFailDir,
+    minInstallerBytes: 8,
+    requirePeHeader: false,
+    fetchImpl: async () => new Response(`${'b'.repeat(64)}  ${setup}\n`),
+    streamDownloadImpl: async (opts) => {
+      ownedDest = opts.destinationPath;
+      const buf = Buffer.from('owned-payload-bytes');
+      writeFileSync(ownedDest, buf, { flag: 'wx' });
+      return {
+        finalUrl: opts.url,
+        bytesWritten: buf.length,
+        sha256: 'c'.repeat(64),
+        fileOwned: true,
+      };
+    },
+  });
+  dVerifyFail.startDownload({ version, silent: true });
+  await dVerifyFail.waitForIdle();
+  assert.equal(dVerifyFail.getStatus().phase, 'failed');
+  assert.equal(dVerifyFail.getStatus().errorCode, 'sha_mismatch');
+  assert.equal(existsSync(ownedDest), false, 'owned tempPart must be cleaned up after post-download SHA failure');
+});

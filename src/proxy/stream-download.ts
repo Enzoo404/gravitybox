@@ -376,6 +376,7 @@ export async function downloadFileWithProxy(
                   finalUrl: targetUrl.href,
                   bytesWritten,
                   sha256: hash.digest('hex'),
+                  fileOwned: true,
                 },
               });
             });

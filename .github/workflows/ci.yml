@@ -65,6 +65,28 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Cache Pinned External Security CLIs
+        id: static-sec-cli-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] (v6.1.0) read-only CI (contents: read), publishes no release artifacts
+        with:
+          path: ${{ runner.temp }}/sec-bin
+          key: ${{ runner.os }}-${{ runner.arch }}-sec-clis-${{ hashFiles('tools/gate/tool-versions.json') }}
+
+      - name: Install & Verify Pinned External Security CLIs
+        if: steps.static-sec-cli-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
+
+      - name: Add Security CLIs to PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
       - name: Static Docs, Privacy, Architecture, Invariants & Security Gates
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}

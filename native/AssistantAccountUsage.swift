@@ -3,9 +3,83 @@ import Cocoa
 extension Assistant {
     static let uiBootstrapCacheSchemaVersion = 2
 
+    private func insightsInvalidationDefaultsPrefix() -> String {
+        let canonicalPath = state.standardizedFileURL.resolvingSymlinksInPath().path
+        var hash: UInt64 = 14695981039346656037
+        for byte in canonicalPath.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return String(format: "gb.uiBootstrap.insights.%016llx.", hash)
+    }
+
+    private func readPersistedInsightsInvalidation() -> (pendingClear: Bool, minValidEpoch: Int) {
+        let defaults = UserDefaults.standard
+        let prefix = insightsInvalidationDefaultsPrefix()
+        return (
+            pendingClear: defaults.bool(forKey: prefix + "pendingClear"),
+            minValidEpoch: max(0, defaults.integer(forKey: prefix + "minValidEpoch"))
+        )
+    }
+
+    private func persistInsightsInvalidation(pendingClear: Bool, minValidEpoch: Int) {
+        let defaults = UserDefaults.standard
+        let prefix = insightsInvalidationDefaultsPrefix()
+        defaults.set(pendingClear, forKey: prefix + "pendingClear")
+        defaults.set(max(0, minValidEpoch), forKey: prefix + "minValidEpoch")
+        defaults.synchronize()
+    }
+
+    private enum DiskAccountContextState {
+        case verifiedActive(String)
+        case confirmedAnonymous
+        case missing
+        case unreadableOrCorrupt
+    }
+
+    private func readPersistedAccountContextFromDisk() -> DiskAccountContextState {
+        let indexURL = state.appendingPathComponent("accounts.json")
+        guard FileManager.default.fileExists(atPath: indexURL.path) else {
+            return .missing
+        }
+        guard let data = try? Data(contentsOf: indexURL),
+              let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .unreadableOrCorrupt
+        }
+        if let currentId = raw["current_account_id"] as? String {
+            let trimmed = currentId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return .verifiedActive(trimmed)
+            }
+            return .confirmedAnonymous
+        }
+        if raw["current_account_id"] == nil || raw["current_account_id"] is NSNull {
+            return .confirmedAnonymous
+        }
+        return .unreadableOrCorrupt
+    }
+
+    private func resolveInsightsCacheAccountContext(accountsPayload: [String: Any]?) -> String {
+        let memActive = activeAccountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !memActive.isEmpty { return memActive }
+        if case .verifiedActive(let diskActive) = readPersistedAccountContextFromDisk() {
+            return diskActive
+        }
+        if let payloadActive = (accountsPayload?["activeId"] as? String ?? accountsPayload?["currentAccountId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !payloadActive.isEmpty {
+            return payloadActive
+        }
+        return ""
+    }
+
     func loadUIBootstrapSnapshot() {
         #if !NATIVE_UI_TEST
         let url = state.appendingPathComponent("ui-bootstrap-cache-v1.json")
+        let persistedInvalidation = readPersistedInsightsInvalidation()
+        if persistedInvalidation.pendingClear {
+            pendingClearInsightsOnDisk = true
+        }
         guard let data = try? Data(contentsOf: url),
               let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               (raw["schema"] as? Int) == Self.uiBootstrapCacheSchemaVersion else { return }
@@ -40,9 +114,56 @@ extension Assistant {
                 bootstrappedUsagePeriods.insert(p)
             }
         }
-        if let insightsByKey = raw["insightsByKey"] as? [String: [String: Any]] {
-            for (k, report) in insightsByKey where report["cards"] is [String: Any] {
-                cachedInsightsBootstrapReports[k] = report
+        if let insightsByKey = raw["insightsByKey"] as? [String: [String: Any]], !insightsByKey.isEmpty {
+            let diskEpoch = raw["insightsEpoch"] as? Int
+            let diskAccountId = (raw["insightsAccountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let diskAccountState = readPersistedAccountContextFromDisk()
+            let epochValid: Bool = {
+                if persistedInvalidation.pendingClear { return false }
+                if persistedInvalidation.minValidEpoch > 0 {
+                    guard let diskEpoch else { return false }
+                    return diskEpoch >= persistedInvalidation.minValidEpoch
+                }
+                return true
+            }()
+            // Verify cached insights exclusively against independent disk account state (accounts.json);
+            // never allow an old bootstrap snapshot's own accountsPayload/activeAccountId to self-certify.
+            let accountContextValid: Bool
+            let shouldScrubStaleDiskCache: Bool
+            if !diskAccountId.isEmpty {
+                switch diskAccountState {
+                case .verifiedActive(let liveId):
+                    accountContextValid = (liveId == diskAccountId)
+                    shouldScrubStaleDiskCache = !accountContextValid
+                case .confirmedAnonymous:
+                    accountContextValid = false
+                    shouldScrubStaleDiskCache = true
+                case .missing, .unreadableOrCorrupt:
+                    accountContextValid = false
+                    shouldScrubStaleDiskCache = false
+                }
+            } else {
+                switch diskAccountState {
+                case .confirmedAnonymous, .missing:
+                    accountContextValid = true
+                    shouldScrubStaleDiskCache = false
+                case .verifiedActive:
+                    accountContextValid = false
+                    shouldScrubStaleDiskCache = true
+                case .unreadableOrCorrupt:
+                    accountContextValid = false
+                    shouldScrubStaleDiskCache = false
+                }
+            }
+            if epochValid && accountContextValid {
+                for (k, report) in insightsByKey where report["cards"] is [String: Any] {
+                    cachedInsightsBootstrapReports[k] = report
+                }
+            } else if !epochValid || shouldScrubStaleDiskCache {
+                // Disk snapshot predates a failed clear or is confirmed mismatched with accounts.json;
+                // withhold stale insights on startup and schedule a deferred disk scrub.
+                pendingClearInsightsOnDisk = true
+                scheduleUIBootstrapSave(clearInsightsOnDisk: false)
             }
         }
         #endif
@@ -150,26 +271,39 @@ extension Assistant {
     }
 
     func scheduleUIBootstrapSave(clearInsightsOnDisk: Bool = false) {
+        let currentPersisted = readPersistedInsightsInvalidation()
+        var targetInsightsEpoch = currentPersisted.minValidEpoch
         if clearInsightsOnDisk {
             pendingClearInsightsOnDisk = true
             insightsDiskClearGeneration &+= 1
             insightsDiskClearRetryCount = 0
+            targetInsightsEpoch = currentPersisted.minValidEpoch + 1
+            persistInsightsInvalidation(pendingClear: true, minValidEpoch: targetInsightsEpoch)
+        } else if currentPersisted.pendingClear {
+            pendingClearInsightsOnDisk = true
         }
         #if !NATIVE_UI_TEST
         uiBootstrapSaveWorkItem?.cancel()
         let shouldClearInsightsOnDisk = pendingClearInsightsOnDisk
         let clearGeneration = insightsDiskClearGeneration
+        let writeInsightsEpoch = targetInsightsEpoch
         let dashSnap = cachedDashboardBootstrapSummary
         let accSnap = cachedAccountsBootstrapPayload
         let usageSnap = cachedUsageReportsByPeriod
         let insightsSnap = cachedInsightsBootstrapReports
+        let insightsAccountContext = resolveInsightsCacheAccountContext(accountsPayload: accSnap)
         let activeLocale = L10n.shared.currentLocale
         let activeInsightsKey = activeInsightsBootstrapCacheKey(locale: activeLocale)
         let defaultInsightsKey = defaultInsightsBootstrapCacheKey(locale: activeLocale)
         let targetURL = state.appendingPathComponent("ui-bootstrap-cache-v1.json")
         let work = DispatchWorkItem { [weak self] in
             guard self != nil else { return }
-            var doc: [String: Any] = ["schema": Self.uiBootstrapCacheSchemaVersion, "savedAt": Date().timeIntervalSince1970]
+            var doc: [String: Any] = [
+                "schema": Self.uiBootstrapCacheSchemaVersion,
+                "savedAt": Date().timeIntervalSince1970,
+                "insightsEpoch": writeInsightsEpoch,
+                "insightsAccountId": insightsAccountContext,
+            ]
             if let dashSnap, JSONSerialization.isValidJSONObject(dashSnap) {
                 doc["dashboardSummary"] = dashSnap
             }
@@ -188,7 +322,12 @@ extension Assistant {
                let existingData = try? Data(contentsOf: targetURL),
                let existingRaw = (try? JSONSerialization.jsonObject(with: existingData)) as? [String: Any],
                (existingRaw["schema"] as? Int) == Self.uiBootstrapCacheSchemaVersion {
-                existingDiskInsights = existingRaw["insightsByKey"] as? [String: [String: Any]]
+                let existingEpoch = existingRaw["insightsEpoch"] as? Int ?? 0
+                let existingAccId = (existingRaw["insightsAccountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let accountMatches = insightsAccountContext.isEmpty || existingAccId.isEmpty || existingAccId == insightsAccountContext
+                if existingEpoch >= writeInsightsEpoch && accountMatches {
+                    existingDiskInsights = existingRaw["insightsByKey"] as? [String: [String: Any]]
+                }
             }
             let validInsights = Self.mergeInsightsBootstrapEntriesForSave(
                 memory: insightsSnap,
@@ -212,6 +351,10 @@ extension Assistant {
                         guard let self, self.insightsDiskClearGeneration == clearGeneration else { return }
                         self.pendingClearInsightsOnDisk = false
                         self.insightsDiskClearRetryCount = 0
+                        let latestPersisted = self.readPersistedInsightsInvalidation()
+                        if latestPersisted.minValidEpoch <= writeInsightsEpoch {
+                            self.persistInsightsInvalidation(pendingClear: false, minValidEpoch: writeInsightsEpoch)
+                        }
                     }
                 }
             } catch {

@@ -12,6 +12,7 @@ import {
   RemoteAccountObservationStore,
   RemoteUsageSyncCoordinator,
   buildRemoteEnvironmentId,
+  resolveSessionRemoteEnvironmentId,
   buildRemoteEventKey,
   buildRemoteTrajectorySourceId,
   syncRemoteSessionUsage,
@@ -572,10 +573,11 @@ test('auth_expired 立即中止会话同步且安全保留前次 SyncReceipt 不
   const dir = await mkdtemp(join(tmpdir(), 'gb-remote-auth-'));
   try {
     const sourceId1 = buildRemoteTrajectorySourceId('traj-auth-1');
+    const expectedEnvId = resolveSessionRemoteEnvironmentId({ hostLabel: 'demo-ssh-host', remoteKey: 'rk-auth' });
     const savedReceipts = {
       [sourceId1]: {
         source_id: sourceId1,
-        environment_id: buildRemoteEnvironmentId('demo-ssh-host'),
+        environment_id: expectedEnvId,
         cursor_offset: 3,
         step_offset: 6,
         last_modified_sec: 1_795_000_000,
@@ -638,7 +640,7 @@ test('auth_expired 立即中止会话同步且安全保留前次 SyncReceipt 不
 
     const round = await coordinator.syncNow({ nowMs: Date.UTC(2026, 10, 20, 7, 0, 5) });
     assert.equal(round.ok, false);
-    assert.deepEqual(round.authExpiredTargets, [buildRemoteEnvironmentId('demo-ssh-host')]);
+    assert.deepEqual(round.authExpiredTargets, [expectedEnvId]);
     assert.equal(round.eventsSaved, 0);
     assert.equal(round.receiptsUpdated, 0);
     assert.equal(saveCalls, 0);
@@ -917,10 +919,11 @@ test('Controller.getConnectedRemoteRpcTargets 只读导出目标并驱动 Coordi
     });
 
     const targets = controller.getConnectedRemoteRpcTargets();
+    const expectedRemoteEnvId = resolveSessionRemoteEnvironmentId({ hostLabel: 'demo-ssh-host', remoteKey });
     assert.equal(targets.length, 1);
     assert.equal(targets[0].remoteKey, remoteKey);
     assert.equal(targets[0].hostLabel, 'demo-ssh-host');
-    assert.equal(targets[0].environmentId, buildRemoteEnvironmentId('demo-ssh-host'));
+    assert.equal(targets[0].environmentId, expectedRemoteEnvId);
     assert.equal(targets[0].origin, 'https://127.0.0.1:44139');
     assert.equal(targets[0].email, 'remote-ssh@example.invalid');
     assert.equal(targets[0].matchedLocalAccountId, 'local-matched-1');
@@ -952,7 +955,7 @@ test('Controller.getConnectedRemoteRpcTargets 只读导出目标并驱动 Coordi
     assert.equal(round.ok, true);
     assert.equal(round.eventsSaved, 1);
     assert.equal(capturedEvents.length, 1);
-    assert.equal(capturedEvents[0].environment_id, buildRemoteEnvironmentId('demo-ssh-host'));
+    assert.equal(capturedEvents[0].environment_id, expectedRemoteEnvId);
     assert.equal(capturedEvents[0].environment_label, 'demo-ssh-host');
     assert.equal(capturedEvents[0].account_id, 'local-matched-1');
     assert.equal(capturedEvents[0].account_email, 'remote-ssh@example.invalid');
@@ -1455,7 +1458,7 @@ test('P0-5: 远端无 forkStepIndex 时，SIDE_QUESTION(22) 降级按父会话 e
     receipts: {
       [parentSourceId]: {
         source_id: parentSourceId,
-        environment_id: buildRemoteEnvironmentId('ssh-btw-lazy'),
+        environment_id: resolveSessionRemoteEnvironmentId({ hostLabel: 'ssh-btw-lazy', remoteKey: 'rk-btw-lazy-parent' }),
         cursor_offset: 2,
         step_offset: 3,
         last_modified_sec: Math.floor(Date.parse('2026-11-22T10:55:00Z') / 1000),
@@ -1953,6 +1956,7 @@ test('[7-01] SSH 轨迹缩短后自动从 0 重扫并更新水位（防永久漏
   const target = {
     remoteKey: 'rk-shorten-701',
     hostLabel: 'ssh-shorten-host',
+    environmentId: envId,
     email: 'shorten@example.invalid',
     accountType: 'consumer',
     lastIdentityVerifiedAt: (baseSec + 30) * 1000,

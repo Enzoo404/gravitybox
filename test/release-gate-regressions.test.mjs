@@ -1060,22 +1060,52 @@ test('F03: strict release consistency and evaluateManualAcceptanceEvidence rejec
   await writeFile(join(dir, '成品', dmgName), 'abc', 'utf8');
   await writeFile(join(dir, '成品', `${dmgName}.sha256`), `${dmgSha}  ${dmgName}\n`, 'utf8');
 
+  const deepObj = {};
+  let cur = deepObj;
+  for (let i = 0; i < 18; i += 1) {
+    cur.nested = {};
+    cur = cur.nested;
+  }
+  cur.passed = true;
+
   const negativeEvidence = [
-    { passed: false },
-    { status: 'failed' },
-    { status: 'pending' },
-    { status: 'skipped' },
-    { status: 'custom_unknown' },
-    { verified: false },
-    { accepted: false },
-    { success: false },
-    { result: 'skipped' },
-    { outcome: 'unverified' },
-    { steps: [{ name: 'install', passed: true }, { name: 'switch', passed: false }] },
-    { steps: [{ name: 'rollback', status: 'pending' }] },
+    [{ passed: false }, 'liveAcceptance.passed=false'],
+    [{ status: 'failed' }, 'liveAcceptance.status=failed'],
+    [{ status: 'pending' }, 'liveAcceptance.status=pending'],
+    [{ status: 'skipped' }, 'liveAcceptance.status=skipped'],
+    [{ status: 'custom_unknown' }, 'liveAcceptance.status=custom_unknown'],
+    [{ verified: false }, 'liveAcceptance.verified=false'],
+    [{ accepted: false }, 'liveAcceptance.accepted=false'],
+    [{ success: false }, 'liveAcceptance.success=false'],
+    [{ result: 'skipped' }, 'liveAcceptance.result=skipped'],
+    [{ outcome: 'unverified' }, 'liveAcceptance.outcome=unverified'],
+    [{ result: { passed: false } }, 'liveAcceptance.result.passed=false'],
+    [{ status: 'passed', steps: [{ result: { ok: false } }] }, 'liveAcceptance.steps[0].result.ok=false'],
+    [{ passed: 'false' }, 'liveAcceptance.passed'],
+    [{ passed: 'true' }, 'liveAcceptance.passed'],
+    [{ failed: true }, 'liveAcceptance.failed=true'],
+    [{ aborted: true }, 'liveAcceptance.aborted=true'],
+    [{ steps: [{ status: 'aborted' }] }, 'liveAcceptance.steps[0].status=aborted'],
+    [{ steps: [{ status: 'mystery' }] }, 'liveAcceptance.steps[0].status=mystery'],
+    [{ steps: [] }, 'liveAcceptance.steps'],
+    [{ error: 'upgrade crashed' }, 'liveAcceptance.error'],
+    [{ result: {} }, 'liveAcceptance.result'],
+    [{ steps: [{ name: 'install' }] }, 'liveAcceptance.steps[0]'],
+    [{ steps: [{ name: 'install', completed: true }] }, 'liveAcceptance.steps[0]'],
+    [{ steps: [{ name: 'install', completed: true, exitCode: 1 }] }, 'liveAcceptance.steps[0].exitCode=1'],
+    [{ steps: [{ passed: true, exitCode: 1 }] }, 'liveAcceptance.steps[0].exitCode=1'],
+    [{ result: { passed: true, exitCode: 1 } }, 'liveAcceptance.result.exitCode=1'],
+    [{ status: 'passed', code: 1 }, 'liveAcceptance.code=1'],
+    [{ checks: [{ notes: 'pending' }] }, 'liveAcceptance.checks[0]'],
+    [{ status: { value: 'failed' } }, 'liveAcceptance.status.value=failed'],
+    [{ result: { code: 1, message: 'failed' } }, 'liveAcceptance.result.code=1'],
+    [{ result: { detail: 'opaque-only' } }, 'liveAcceptance.result'],
+    [deepObj, '嵌套深度超过上限'],
+    [{ steps: [{ name: 'install', passed: true }, { name: 'switch', passed: false }] }, 'liveAcceptance.steps[1].passed=false'],
+    [{ steps: [{ name: 'rollback', status: 'pending' }] }, 'liveAcceptance.steps[0].status=pending'],
   ];
 
-  for (const liveAcceptance of negativeEvidence) {
+  for (const [liveAcceptance, expectedPathFragment] of negativeEvidence) {
     await writeJson('文档/当前版本验收摘要.json', {
       at: '2026-12-20T12:00:00.000+08:00',
       acceptanceStage: 'final_manual_verified',
@@ -1097,33 +1127,98 @@ test('F03: strict release consistency and evaluateManualAcceptanceEvidence rejec
       stagingApp: join(dir, 'staged'),
     });
     assert.equal(res.ok, false, `contradictory evidence must fail strict gate: ${JSON.stringify(liveAcceptance)}`);
+    const failWarning = res.warnings.find((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_FAILED');
     assert.ok(
-      res.warnings.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_FAILED'),
+      failWarning,
       `expected SUMMARY_MANUAL_ACCEPTANCE_FAILED for ${JSON.stringify(liveAcceptance)}, got ${res.warnings.map((w) => w.code).join(',')}`,
+    );
+    assert.ok(
+      failWarning.message.includes(expectedPathFragment),
+      `expected failure message to mention "${expectedPathFragment}", got: ${failWarning.message}`,
     );
   }
 
-  // Positive control with nested passing steps must succeed
-  await writeJson('文档/当前版本验收摘要.json', {
-    at: '2026-12-20T12:00:00.000+08:00',
-    acceptanceStage: 'final_manual_verified',
-    version: v,
-    revision: digest.slice(0, 8),
-    sourceDigest: digest,
-    dmgSHA256: dmgSha,
-    validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
-    buildInfo: { installed: buildInfo, staging: buildInfo },
-    liveAcceptance: { passed: true, status: 'verified', steps: [{ name: 'upgrade', passed: true, status: 'passed' }] },
-    manualAcceptanceDmgSHA256: dmgSha,
-    manualAcceptanceStatus: 'verified',
-  });
-  const okRes = await checkReleaseConsistency({
-    root: dir,
-    digest,
-    strict: true,
-    installedApp: join(dir, 'old'),
-    stagingApp: join(dir, 'staged'),
-  });
-  assert.equal(okRes.ok, true);
-  assert.deepEqual(okRes.warnings, []);
+  // Summary generator & stamp finalizer must share the same rejection semantics for missing-conclusion steps
+  {
+    const { buildSummary } = await import('../tools/update-acceptance.mjs');
+    const summaryWithIncompleteStep = buildSummary(
+      {
+        dmgSHA256: dmgSha,
+        manualAcceptanceDmgSHA256: dmgSha,
+        manualAcceptanceStatus: 'verified',
+        liveAcceptance: { steps: [{ name: 'install' }] },
+      },
+      {
+        at: '2026-12-20T12:00:00.000+08:00',
+        version: v,
+        verifiedAt: null,
+        digest,
+        dmg: join(dir, '成品', dmgName),
+        dmgSHA256: dmgSha,
+        installed: join(dir, 'old'),
+        installedFilesVerified: 1,
+        validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+        automated: {},
+        signatures: {},
+        buildInfo: { installed: buildInfo, staging: buildInfo },
+      },
+    );
+    assert.equal(summaryWithIncompleteStep.manualAcceptanceStatus, 'failed');
+    assert.equal(summaryWithIncompleteStep.acceptanceStage, 'manual_failed');
+  }
+
+  // Negative-only or opaque non-proof blocks must NOT count as valid manual evidence
+  for (const nonProof of [{ failed: false }, { foo: 'bar' }, { notes: 'looks ok' }]) {
+    await writeJson('文档/当前版本验收摘要.json', {
+      at: '2026-12-20T12:00:00.000+08:00',
+      acceptanceStage: 'final_manual_verified',
+      version: v,
+      revision: digest.slice(0, 8),
+      sourceDigest: digest,
+      dmgSHA256: dmgSha,
+      validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+      buildInfo: { installed: buildInfo, staging: buildInfo },
+      liveAcceptance: nonProof,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'verified',
+    });
+    const nonProofRes = await checkReleaseConsistency({
+      root: dir,
+      digest,
+      strict: true,
+      installedApp: join(dir, 'old'),
+      stagingApp: join(dir, 'staged'),
+    });
+    assert.equal(nonProofRes.ok, false, `non-proof block must not pass: ${JSON.stringify(nonProof)}`);
+    assert.ok(nonProofRes.warnings.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_MISSING'));
+  }
+
+  // Positive controls: legacy explicit format + structured nested passing steps must succeed
+  for (const liveAcceptance of [
+    { verifiedBy: 'human', screenshots: ['ok.png'] },
+    { passed: true, status: 'verified', steps: [{ name: 'upgrade', passed: true, status: 'passed', result: { ok: true } }] },
+  ]) {
+    await writeJson('文档/当前版本验收摘要.json', {
+      at: '2026-12-20T12:00:00.000+08:00',
+      acceptanceStage: 'final_manual_verified',
+      version: v,
+      revision: digest.slice(0, 8),
+      sourceDigest: digest,
+      dmgSHA256: dmgSha,
+      validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+      buildInfo: { installed: buildInfo, staging: buildInfo },
+      liveAcceptance,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'verified',
+    });
+    const okRes = await checkReleaseConsistency({
+      root: dir,
+      digest,
+      strict: true,
+      installedApp: join(dir, 'old'),
+      stagingApp: join(dir, 'staged'),
+    });
+    assert.equal(okRes.ok, true, `valid evidence must pass: ${JSON.stringify(liveAcceptance)}`);
+    assert.deepEqual(okRes.warnings, []);
+  }
 });

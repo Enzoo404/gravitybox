@@ -13,6 +13,7 @@ export interface RemoteSessionState {
   remoteKey: string;
   environmentId: string;
   machineId?: string;
+  identityVerified?: boolean;
   hostLabel: string;
   targetId: string;
   origin: string;

@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { warnThrottled } from '../diag-log.js';
 import {
   type LedgerVerificationSnapshot,
   removeFileQuietly,
@@ -48,6 +49,7 @@ export interface LedgerV3MigrationResult {
   durationMs: number;
   before: LedgerVerificationSnapshot | null;
   after: LedgerVerificationSnapshot | null;
+  diagnostics?: string[];
 }
 
 export interface LedgerV3MigrationOptions {
@@ -460,6 +462,7 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
   let srcDb: DatabaseSync | null = new DatabaseSync(dbPath);
   let stageDb: DatabaseSync | null = null;
   let beforeFp: ParityFingerprint;
+  let diagnostics: string[] = [];
 
   try {
     srcDb.exec('PRAGMA busy_timeout=5000;');
@@ -491,7 +494,10 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
 
     // Acquire write lock on source while validating non-standard shapes, capturing parity fingerprint, and staging v3
     srcDb.exec('BEGIN IMMEDIATE;');
-    validateV2SourceForMigration(srcDb);
+    diagnostics = validateV2SourceForMigration(srcDb);
+    for (const notice of diagnostics) {
+      warnThrottled('ledger-migrate', notice, undefined);
+    }
     beforeFp = captureParityFingerprint(srcDb);
 
     removeDbWithSidecars(stagePath);
@@ -649,6 +655,7 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
       durationMs: Date.now() - startedAt,
       before: beforeFp.snapshot,
       after: reopenedFp.snapshot,
+      ...(diagnostics.length > 0 ? { diagnostics } : {}),
     };
   } catch (swapError) {
     // Roll back to untouched original v2 backup on any swap/reopen failure
