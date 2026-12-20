@@ -7,7 +7,9 @@ const LEADING_WS_RE = /^[\s\u00A0\uFEFF]+/;
 
 const EMAIL_PATTERN_SRC = String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
 const EMAIL_ONLY_RE = new RegExp(EMAIL_PATTERN_SRC, 'gi');
+const EMAIL_TEST_RE = new RegExp(EMAIL_PATTERN_SRC, 'i');
 const PATH_OR_PRIVATE_HOST_RE = /(?:https?:\/\/\S+|file:\/\/\S+|(?:~|\/)[A-Za-z0-9._@/-]{2,}|[A-Za-z]:\\[^\s]+|\bssh:[^\s]+|(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9._-]*|\b[A-Za-z0-9.-]+\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b|(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.]))/gi;
+const PATH_OR_PRIVATE_HOST_TEST_RE = new RegExp(PATH_OR_PRIVATE_HOST_RE.source, 'i');
 const PUBLIC_EXPORT_MODEL_RE = /^(?:gemini|claude|gpt|o1|o3|o4|deepseek|qwen|llama|mistral|mixtral|codestral|grok|command|sonnet|opus|haiku|imagen|veo|palm|bison|unicorn|text-embedding|embedding|whisper|tts|dall-e|sora|model_placeholder_m\d+|unknown|total|custom\s+model(?:\s+\d+)?|custom-model-\d+)(?:[-_\s.][a-z0-9.]+)*(?:\s*[（(]\s*(?:low|medium|high|minimal|xhigh|max)\s*[)）])?$/i;
 const PRIVATE_ACCOUNT_FIELDS = new Set([
   'accountId', 'account_id', 'selectedAccountId', 'selected_account_id', 'matchedLocalAccountId',
@@ -90,8 +92,8 @@ function isSafePublicExportModel(raw: string): boolean {
   if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('~') || trimmed.includes(':') || trimmed.includes('@')) {
     return false;
   }
-  if (new RegExp(EMAIL_PATTERN_SRC, 'i').test(trimmed)) return false;
-  if (new RegExp(PATH_OR_PRIVATE_HOST_RE.source, 'i').test(trimmed)) return false;
+  if (EMAIL_TEST_RE.test(trimmed)) return false;
+  if (PATH_OR_PRIVATE_HOST_TEST_RE.test(trimmed)) return false;
   return PUBLIC_EXPORT_MODEL_RE.test(trimmed);
 }
 
@@ -490,10 +492,8 @@ export function formatUsageEventCsvRow(params: {
 }): string {
   const { period, accountId, maskAccountText, redactionState, startSec, endExclusiveSec, cycleWindow } = params;
   const aliasState = maskAccountText ? (redactionState ?? createUsageExportRedactionState()) : undefined;
-  const row = redactUsageExport(params.row, maskAccountText, aliasState);
-  const environmentId = aliasState ? redactExportEnvironmentId(params.environmentId, aliasState) : params.environmentId;
   const effectivePeriod = formatExactPeriodCsvCell({ period, startSec, endExclusiveSec, cycleWindow });
-  const rec = row as unknown as Record<string, unknown>;
+  const rec = params.row as unknown as Record<string, unknown>;
   let ts = strField(rec, ['timestamp', 'createdAt', 'created_at', 'timeLabel']);
   if (!ts) {
     const rawTs = numFieldOpt(rec, ['timestamp', 'timestamp_seconds', 'timestampMs', 'timestamp_ms', 'createdAtMs', 'created_at_ms', 'time']);
@@ -502,10 +502,14 @@ export function formatUsageEventCsvRow(params: {
       ts = new Date(epochMs).toISOString();
     }
   }
+  if (ts && maskAccountText) {
+    ts = ts.replace(EMAIL_ONLY_RE, REDACTED);
+  }
   const rawRowEnv = strField(rec, ['environmentId', 'environment_id']);
-  const rowEnv = rawRowEnv ? (aliasState ? redactExportEnvironmentId(rawRowEnv, aliasState) : rawRowEnv) : environmentId;
+  const effectiveRawEnv = rawRowEnv || params.environmentId;
+  const rowEnv = aliasState ? redactExportEnvironmentId(effectiveRawEnv, aliasState) : effectiveRawEnv;
   const rawEnvLabel = strField(rec, ['environmentLabel', 'environment_label', 'hostLabel', 'host_label', 'remoteHostLabel', 'remote_host_label']);
-  const rowEnvLabel = rawEnvLabel && aliasState ? redactExportEnvironmentLabel(rawEnvLabel, aliasState, rowEnv) : rawEnvLabel;
+  const rowEnvLabel = rawEnvLabel && aliasState ? redactExportEnvironmentLabel(rawEnvLabel, aliasState, effectiveRawEnv) : rawEnvLabel;
   const rawAcc = strField(rec, ['accountEmail', 'account_email', 'accountId', 'account_id']) || accountId;
   const safeAcc = maskAccountText ? redactAccount(rawAcc) : rawAcc;
   const rawModelId = strField(rec, ['modelId', 'model_id', 'model', 'rawModel', 'raw_model']);
@@ -514,7 +518,8 @@ export function formatUsageEventCsvRow(params: {
   const modelName = rawModelName
     ? (maskAccountText && aliasState ? redactExportModelDisplayName(rawModelName, maskAccountText, aliasState) : rawModelName)
     : modelId;
-  const effort = strField(rec, ['thinkingEffort', 'thinking_effort']);
+  const rawEffort = strField(rec, ['thinkingEffort', 'thinking_effort']);
+  const effort = rawEffort && maskAccountText ? rawEffort.replace(EMAIL_ONLY_RE, REDACTED) : rawEffort;
   const inputTokens = intField(rec, ['inputTokens', 'input_tokens', 'promptTokens']);
   const cacheRead = intField(rec, ['cachedTokens', 'cached_tokens', 'cacheReadTokens', 'cache_read_tokens']);
   const cacheWrite = intField(rec, ['cacheWriteTokens', 'cache_write_tokens']);
@@ -526,6 +531,9 @@ export function formatUsageEventCsvRow(params: {
   if (!pricingStatus) {
     if (rec.priced === false) pricingStatus = 'unpriced';
     else if (rec.priced === true) pricingStatus = 'priced';
+  }
+  if (pricingStatus && maskAccountText) {
+    pricingStatus = scrubScopeOrPathText(pricingStatus, maskAccountText);
   }
   const rawTrajectoryId = strField(rec, ['trajectoryId', 'trajectory_id', 'conversationId', 'conversation_id', 'id']);
   const trajectoryId = rawTrajectoryId && maskAccountText ? scrubScopeOrPathText(rawTrajectoryId, maskAccountText) : rawTrajectoryId;

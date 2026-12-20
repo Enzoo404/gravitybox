@@ -1083,18 +1083,26 @@ test('B07-02: 未登记离线无点 user@host SSH 历史明细在遮挡 JSON/CSV
   assert.equal(parsedJson.rows.length, 1);
   assert.equal(parsedJson.rows[0].total_tokens, 1750);
 
+  const syntheticSecondHostRow = {
+    ...syntheticUnregisteredRow,
+    environment_id: 'ssh:offline888888',
+    environment_label: 'ops@cluster2',
+  };
   const csvBytes = buildUsageEventsCsv({
-    rows: [syntheticUnregisteredRow],
+    rows: [syntheticUnregisteredRow, syntheticUnregisteredRow, syntheticSecondHostRow],
     period: '30d',
-    environmentId: 'ssh:offline999999',
+    environmentId: 'all',
     accountId: 'acc-offline-9',
     maskAccountText: maskText,
   });
-  for (const forbidden of ['sshdeploy', 'gpuhost', 'hidden-remote@example.invalid', 'offline999999', 'acc-offline-9']) {
+  for (const forbidden of ['sshdeploy', 'gpuhost', 'ops@cluster2', 'hidden-remote@example.invalid', 'offline999999', 'offline888888', 'acc-offline-9']) {
     assert.ok(!csvBytes.includes(forbidden), `CSV 导出字节泄露敏感标识 ${forbidden}: ${csvBytes}`);
   }
   const csvLines = csvBytes.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
-  assert.equal(csvLines.length, 2, 'CSV 必须包含表头与 1 条数据行');
+  assert.equal(csvLines.length, 4, 'CSV 必须包含表头与 3 条数据行');
+  assert.ok(csvLines[1].includes(',ssh-1,SSH Remote 1,'), `首台 SSH 主机应稳定映射为 ssh-1 / SSH Remote 1（无二次别名错位）: ${csvLines[1]}`);
+  assert.ok(csvLines[2].includes(',ssh-1,SSH Remote 1,'), `同主机后续行应复用 ssh-1 / SSH Remote 1: ${csvLines[2]}`);
+  assert.ok(csvLines[3].includes(',ssh-2,SSH Remote 2,'), `第二台 SSH 主机应连续编号为 ssh-2 / SSH Remote 2（无跳号）: ${csvLines[3]}`);
   assert.ok(csvLines[1].includes(',1000,400,100,250,1750,'), `CSV Token 计数应保持精确: ${csvLines[1]}`);
 
   const swiftUsageLogSrc =
