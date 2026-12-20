@@ -377,33 +377,258 @@ export function createEngineTemplateRulesCore({
   ];
 }
 
-// 按 inlineOnly 与锚定首词 / 数字开头建索引，同时保留原始规则索引以严格保序归并遍历，
-// 将单次未命中正则测试从 ~408 条降至平均 10–30 条，结果与全量线性扫描 100% 等价。
+/**
+ * 在尊重转义字符、字符类 `[...]` 与圆括号嵌套的前提下，按顶层 `|` 拆分正则源码。
+ * @param {string} str
+ * @returns {string[]}
+ */
+function splitTopLevelAlternatives(str) {
+  const parts = [];
+  let depth = 0;
+  let inClass = false;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      if (depth > 0) depth--;
+    } else if (ch === '|' && depth === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+/**
+ * 找到位于 `openIdx` 处的 `(` 对应的闭合 `)` 下标，若不匹配返回 -1。
+ * @param {string} str
+ * @param {number} openIdx
+ * @returns {number}
+ */
+function findMatchingParen(str, openIdx) {
+  let depth = 0;
+  let inClass = false;
+  for (let i = openIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+const LEADING_WORD_BOUNDARY_RE = /^([A-Za-z]+)(?:\\s|[\s:,\-!.'’"(]|\[['’]+\]|\\b|\(\?:\\s|$)/;
+const LEADING_OPT_PLURAL_RE = /^([A-Za-z]{2,})\?(?:\\s|[\s:,\-!.'’"(]|\\b|$)/;
+const LEADING_WORD_ALT_RE = /^([A-Za-z]+)\((?:\?:)?([A-Za-z|]+)\)(?:\\s|[\s:,\-!.'’"(]|\\b|$)/;
+const OPTIONAL_DIGIT_PREFIX_RE = /^(?:\(\?:\\d[^()]*\)\?)+/;
+const REGEX_META_CHARS = new Set(['\\', '(', ')', '[', ']', '{', '}', '.', '^', '$', '|', '*', '+', '?']);
+
+/**
+ * 从已去掉前导 `^` 的单条锚定分支中保守提取前导索引目标（数字、首词集合或首字符集合）。
+ * 只要无法严格证明必走该分桶，即返回 null 交给后缀索引或兜底桶，保证与线性扫描 100% 等价。
+ * @param {string} body
+ * @param {number} depth
+ * @returns {{ digits: boolean, words: Set<string>, chars: Set<string> } | null}
+ */
+function extractBranchLeadingTargets(body, depth) {
+  if (!body || depth > 4) return null;
+  const digitsOnly = body.replace(OPTIONAL_DIGIT_PREFIX_RE, '');
+  if (/^\(?\\d/.test(digitsOnly)) {
+    return { digits: true, words: new Set(), chars: new Set() };
+  }
+  if (body.startsWith('(')) {
+    const closeIdx = findMatchingParen(body, 0);
+    if (closeIdx < 0) return null;
+    const afterChar = body[closeIdx + 1];
+    if (afterChar === '?' || afterChar === '*') return null;
+    let inner = body.slice(1, closeIdx);
+    if (inner.startsWith('?:')) {
+      inner = inner.slice(2);
+    } else if (inner.startsWith('?')) {
+      return null;
+    }
+    const alts = splitTopLevelAlternatives(inner);
+    if (alts.length === 0) return null;
+    let digits = false;
+    const words = new Set();
+    const chars = new Set();
+    for (const alt of alts) {
+      const sub = extractBranchLeadingTargets(alt, depth + 1);
+      if (!sub) return null;
+      if (sub.digits) digits = true;
+      for (const w of sub.words) words.add(w);
+      for (const c of sub.chars) chars.add(c);
+    }
+    return { digits, words, chars };
+  }
+  const altMatch = LEADING_WORD_ALT_RE.exec(body);
+  if (altMatch) {
+    const prefix = altMatch[1].toLowerCase();
+    const suffixes = altMatch[2].split('|');
+    if (suffixes.every((s) => s.length > 0)) {
+      const words = new Set();
+      for (const s of suffixes) words.add(prefix + s.toLowerCase());
+      return { digits: false, words, chars: new Set() };
+    }
+  }
+  const optPlural = LEADING_OPT_PLURAL_RE.exec(body);
+  if (optPlural) {
+    const full = optPlural[1].toLowerCase();
+    return { digits: false, words: new Set([full, full.slice(0, -1)]), chars: new Set() };
+  }
+  const wordMatch = LEADING_WORD_BOUNDARY_RE.exec(body);
+  if (wordMatch) {
+    return { digits: false, words: new Set([wordMatch[1].toLowerCase()]), chars: new Set() };
+  }
+  if (body.startsWith('\\(') && body[2] !== '?' && body[2] !== '*') {
+    return { digits: false, words: new Set(), chars: new Set(['(']) };
+  }
+  const first = body[0];
+  if (
+    first &&
+    !REGEX_META_CHARS.has(first) &&
+    !/[A-Za-z0-9]/.test(first) &&
+    body[1] !== '?' &&
+    body[1] !== '*'
+  ) {
+    return { digits: false, words: new Set(), chars: new Set([first]) };
+  }
+  return null;
+}
+
+/**
+ * 针对完整正则源码提取前导分桶目标；若存在顶层 `|`，所有分支均须以 `^` 锚定且可证明。
+ * @param {string} src
+ */
+function extractLeadingTargets(src) {
+  if (!src || !src.startsWith('^')) return null;
+  const alts = splitTopLevelAlternatives(src);
+  let digits = false;
+  const words = new Set();
+  const chars = new Set();
+  for (const alt of alts) {
+    if (!alt.startsWith('^')) return null;
+    const sub = extractBranchLeadingTargets(alt.slice(1), 0);
+    if (!sub) return null;
+    if (sub.digits) digits = true;
+    for (const w of sub.words) words.add(w);
+    for (const c of sub.chars) chars.add(c);
+  }
+  if (!digits && words.size === 0 && chars.size === 0) return null;
+  return { digits, words, chars };
+}
+
+/**
+ * 对无法按前导词/符号分桶的通配前缀规则，保守提取尾字符分桶集合（大小写折叠）。
+ * @param {string} src
+ * @returns {Set<string> | null}
+ */
+function extractTrailingChars(src) {
+  if (!src || !src.endsWith('$')) return null;
+  if (splitTopLevelAlternatives(src).length !== 1) return null;
+  let core = src.slice(0, -1);
+  const chars = new Set();
+  if (core.endsWith('\\.?' )) {
+    chars.add('.');
+    core = core.slice(0, -3);
+  }
+  if (core.endsWith('\\)')) {
+    chars.add(')');
+    return chars;
+  }
+  if (core.endsWith('\\]')) {
+    chars.add(']');
+    return chars;
+  }
+  const optChar = /([A-Za-z])([A-Za-z])\?$/.exec(core);
+  if (optChar && core[optChar.index - 1] !== '\\') {
+    chars.add(optChar[1].toLowerCase());
+    chars.add(optChar[2].toLowerCase());
+    return chars;
+  }
+  if (/(?:\(\\d\+\)|\\d\+)$/.test(core)) {
+    for (let d = 0; d <= 9; d++) chars.add(String(d));
+    return chars;
+  }
+  const last = core[core.length - 1];
+  const prev = core[core.length - 2];
+  if (last && /[A-Za-z]/.test(last) && prev !== '\\') {
+    chars.add(last.toLowerCase());
+    return chars;
+  }
+  return null;
+}
+
+/**
+ * @param {Map<string, Array<{ idx: number, rule: any }>>} map
+ * @param {string} key
+ * @param {{ idx: number, rule: any }} entry
+ */
+function pushBucketEntry(map, key, entry) {
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(entry);
+}
+
+// 按 inlineOnly 与锚定首词 / 数字 / 首字符 / 尾字符建多路保序索引，同时保留原始规则索引以严格保序归并遍历，
+// 将单次未命中正则测试从 ~445 条（含 52+ 条兜底扫描）降至极低候选数，结果与全量线性扫描 100% 等价。
 export function buildTemplateIndex(rules) {
-  const createIndex = () => ({ wordBuckets: new Map(), digitRules: [], fallbackRules: [] });
+  const createIndex = () => ({
+    wordBuckets: new Map(),
+    digitRules: [],
+    charBuckets: new Map(),
+    suffixCharBuckets: new Map(),
+    fallbackRules: [],
+  });
   const nonInline = createIndex();
   const inline = createIndex();
-  const ANCHORED_WORD_RE = /^\^([A-Za-z]{2,})(?:\\s|[ :,\-!.'"])/;
-  const ANCHORED_DIGIT_RE = /^\^\(?\\d/;
   for (let i = 0; i < rules.length; i++) {
     const rule = rules[i];
     const bucket = rule.inlineOnly ? inline : nonInline;
     const src = rule.pattern?.source || '';
     const entry = { idx: i, rule };
-    const wordMatch = ANCHORED_WORD_RE.exec(src);
-    if (wordMatch) {
-      const w = wordMatch[1].toLowerCase();
-      let list = bucket.wordBuckets.get(w);
-      if (!list) {
-        list = [];
-        bucket.wordBuckets.set(w, list);
-      }
-      list.push(entry);
-    } else if (ANCHORED_DIGIT_RE.test(src)) {
-      bucket.digitRules.push(entry);
-    } else {
-      bucket.fallbackRules.push(entry);
+    const leading = extractLeadingTargets(src);
+    if (leading) {
+      if (leading.digits) bucket.digitRules.push(entry);
+      for (const w of leading.words) pushBucketEntry(bucket.wordBuckets, w, entry);
+      for (const c of leading.chars) pushBucketEntry(bucket.charBuckets, c, entry);
+      continue;
     }
+    const trailing = extractTrailingChars(src);
+    if (trailing && trailing.size > 0) {
+      for (const c of trailing) pushBucketEntry(bucket.suffixCharBuckets, c, entry);
+      continue;
+    }
+    bucket.fallbackRules.push(entry);
   }
   return { nonInline, inline };
 }

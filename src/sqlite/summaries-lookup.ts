@@ -5,6 +5,59 @@ const NON_RUNNING_SUMMARY_STATUS_RE =
   /^(?:CASCADE_RUN_STATUS_)?(?:IDLE|UNSPECIFIED|DONE|COMPLETED|CLEARED|ERROR|CANCELL?ED|INTERRUPTED|KILLED|WAITING|PAUSED|BLOCKED|STANDING[_ -]?BY)$/i;
 const RUNNING_SUMMARY_STATUS_RE =
   /^(?:CASCADE_RUN_STATUS_)?(?:RUNNING|IN_PROGRESS|ACTIVE)$/i;
+const SQLITE_IN_CHUNK_SIZE = 400;
+
+function chunkIds(ids: readonly string[], size = SQLITE_IN_CHUNK_SIZE): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function placeholders(count: number): string {
+  return Array.from({ length: count }, () => '?').join(', ');
+}
+
+function querySummariesByChildId(
+  db: DatabaseSync,
+  childCol: string,
+  selectStatusSql: string,
+  ids: readonly string[],
+  onRow: (cid: string, status: unknown) => boolean | void,
+): void {
+  const matched = new Set<string>();
+  let stopEarly = false;
+  // Exact match first so SQLite uses the primary key / index on childCol directly.
+  for (const chunk of chunkIds(ids)) {
+    const stmt = db.prepare(
+      `SELECT ${childCol} AS cid${selectStatusSql} FROM conversation_summaries WHERE ${childCol} IN (${placeholders(chunk.length)})`,
+    );
+    for (const r of stmt.all(...chunk) as Array<{ cid?: unknown; status?: unknown }>) {
+      const cid = String(r.cid ?? '').trim().toLowerCase();
+      if (!cid) continue;
+      matched.add(cid);
+      if (onRow(cid, r.status) === true) {
+        stopEarly = true;
+        break;
+      }
+    }
+    if (stopEarly) return;
+  }
+  // Fallback to case-insensitive scan only for IDs not matched by exact lookup (e.g. uppercase UUIDs).
+  const remaining = ids.filter(id => !matched.has(id));
+  if (remaining.length === 0) return;
+  for (const chunk of chunkIds(remaining)) {
+    const stmt = db.prepare(
+      `SELECT ${childCol} AS cid${selectStatusSql} FROM conversation_summaries WHERE lower(${childCol}) IN (${placeholders(chunk.length)})`,
+    );
+    for (const r of stmt.all(...chunk) as Array<{ cid?: unknown; status?: unknown }>) {
+      const cid = String(r.cid ?? '').trim().toLowerCase();
+      if (!cid) continue;
+      if (onRow(cid, r.status) === true) return;
+    }
+  }
+}
 
 export function executeSummariesLookup(req: SummariesLookupRequest): SummariesLookupResult {
   const cleanParents = [...new Set((req.parentIds ?? []).map(p => String(p ?? '').trim().toLowerCase()).filter(Boolean))];
@@ -34,9 +87,11 @@ export function executeSummariesLookup(req: SummariesLookupRequest): SummariesLo
       const childCol = pCols.has('conversation_id') ? 'conversation_id' : pCols.has('child_id') ? 'child_id' : '';
       const parentCol = pCols.has('parent_id') ? 'parent_id' : pCols.has('parent_conversation_id') ? 'parent_conversation_id' : '';
       if (childCol && parentCol) {
-        const stmt = db.prepare(`SELECT ${childCol} AS cid FROM conversation_parents WHERE lower(${parentCol}) = ?`);
-        for (const pid of cleanParents) {
-          for (const r of stmt.all(pid) as Array<{ cid?: unknown }>) {
+        for (const chunk of chunkIds(cleanParents)) {
+          const stmt = db.prepare(
+            `SELECT ${childCol} AS cid FROM conversation_parents WHERE lower(${parentCol}) IN (${placeholders(chunk.length)})`,
+          );
+          for (const r of stmt.all(...chunk) as Array<{ cid?: unknown }>) {
             const cid = String(r.cid ?? '').trim().toLowerCase();
             if (EXACT_UUID_RE.test(cid)) {
               parentTableChildIds.add(cid);
@@ -67,9 +122,11 @@ export function executeSummariesLookup(req: SummariesLookupRequest): SummariesLo
         }
       };
       if (cleanParents.length > 0 && childCol && parentCol) {
-        const stmt = db.prepare(`SELECT ${childCol} AS cid${selectStatusSql} FROM conversation_summaries WHERE lower(${parentCol}) = ?`);
-        for (const pid of cleanParents) {
-          for (const r of stmt.all(pid) as Array<{ cid?: unknown; status?: unknown }>) {
+        for (const chunk of chunkIds(cleanParents)) {
+          const stmt = db.prepare(
+            `SELECT ${childCol} AS cid${selectStatusSql} FROM conversation_summaries WHERE lower(${parentCol}) IN (${placeholders(chunk.length)})`,
+          );
+          for (const r of stmt.all(...chunk) as Array<{ cid?: unknown; status?: unknown }>) {
             const cid = String(r.cid ?? '').trim().toLowerCase();
             if (EXACT_UUID_RE.test(cid)) {
               childIds.add(cid);
@@ -79,31 +136,34 @@ export function executeSummariesLookup(req: SummariesLookupRequest): SummariesLo
         }
       }
       if (cleanParents.length > 0 && childCol && parentTableChildIds.size > 0) {
-        const selectExpr = hasStatus ? 'status' : '1 AS found';
-        const byIdStmt = db.prepare(`SELECT ${selectExpr} FROM conversation_summaries WHERE lower(${childCol}) = ?`);
-        for (const cid of parentTableChildIds) {
-          const row = byIdStmt.get(cid) as { status?: unknown } | undefined;
-          if (row) {
+        querySummariesByChildId(
+          db,
+          childCol,
+          selectStatusSql,
+          [...parentTableChildIds],
+          (cid, status) => {
             childIds.add(cid);
-            if (hasStatus) classifySummaryStatus(cid, row.status);
-          }
-        }
+            if (hasStatus) classifySummaryStatus(cid, status);
+          },
+        );
       }
       if (cleanSelfIds.length > 0 && childCol && hasStatus) {
-        const selfStmt = db.prepare(`SELECT status FROM conversation_summaries WHERE lower(${childCol}) = ?`);
-        for (const sid of cleanSelfIds) {
-          const rows = selfStmt.all(sid) as Array<{ status?: unknown }>;
-          for (const row of rows) {
-            if (row && row.status !== null && row.status !== undefined) {
-              const rawSt = String(row.status).trim();
+        querySummariesByChildId(
+          db,
+          childCol,
+          ', status',
+          cleanSelfIds,
+          (_cid, rawStatus) => {
+            if (rawStatus !== null && rawStatus !== undefined) {
+              const rawSt = String(rawStatus).trim();
               if (RUNNING_SUMMARY_STATUS_RE.test(rawSt) || rawSt === '2') {
                 selfRunning = true;
-                break;
+                return true;
               }
             }
-          }
-          if (selfRunning) break;
-        }
+            return false;
+          },
+        );
       }
     }
     return {

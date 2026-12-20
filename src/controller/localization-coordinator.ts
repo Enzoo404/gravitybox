@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BundleCache } from '../bundle-cache.js';
+import { resolveBaseExtractedStrings } from './bundle-extract-cache.js';
 import { UpstreamI18nOverlayStore } from './upstream-i18n-overlay.js';
 import { scopedKey, describeContext, type PendingItem } from '../candidates.js';
 import { atomicJson, atomicText } from '../files.js';
@@ -30,7 +31,6 @@ import {
   fetchBundleFromOrigin,
   fetchRemoteBundleHashViaCdp,
   computeBundleSha256,
-  extractUiStrings,
   hasChromeI18nCatalog,
   fetchI18nCatalogFromOrigin,
   extractUiStringsFromI18nCatalog,
@@ -431,7 +431,7 @@ export class LocalizationCoordinator {
       if (this.lastInspectedBundle?.sha === sha) {
         extracted = this.lastInspectedBundle.extracted;
       } else {
-        const baseExtracted = extractUiStrings(source, { includeJsxRuntime: true });
+        const baseExtracted = await resolveBaseExtractedStrings(this.deps.getStateDir(), sha, source);
         if (hasChromeI18nCatalog(source)) {
           const i18nCatalogText = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
           extracted = i18nCatalogText

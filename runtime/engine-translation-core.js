@@ -194,7 +194,20 @@ export function createEngineTranslationCore({
     isElapsedDurationNode,
   });
   const TEMPLATE_INDEX = buildTemplateIndex(TEMPLATE_RULES);
-  const LEADING_ASCII_WORD_RE = /^([A-Za-z]{2,})(?=[\s:,\-!.'"]|$)/;
+  const LEADING_ASCII_WORD_RE = /^([A-Za-z]+)(?=[^A-Za-z]|$)/;
+
+  function applyTemplateReplacement(key, rule, match) {
+    if (
+      typeof rule.replace === 'function' &&
+      match.index === 0 &&
+      match[0].length === key.length
+    ) {
+      return match.groups !== undefined
+        ? rule.replace(...match, 0, key, match.groups)
+        : rule.replace(...match, 0, key);
+    }
+    return key.replace(rule.pattern, rule.replace);
+  }
 
   function matchTemplate(key, el) {
     if (isElapsedDurationNode(el) && /^\d+\s*(?:d|h|m|s|ms)(?:\s+\d+\s*(?:h|m|s|ms))*$/i.test(key)) {
@@ -205,8 +218,9 @@ export function createEngineTranslationCore({
     for (let i = 0; i < customTemplateRules.length; i++) {
       const rule = customTemplateRules[i];
       if (Boolean(rule.inlineOnly) !== hasInlineSlot) continue;
-      if (!rule.pattern.test(key)) continue;
-      const replaced = key.replace(rule.pattern, rule.replace);
+      const customMatch = rule.pattern.exec(key);
+      if (!customMatch) continue;
+      const replaced = applyTemplateReplacement(key, rule, customMatch);
       if (!hasInlineSlot && /\{\d+\}/.test(replaced)) continue;
       lastMatchedKeys = [rule.key];
       return replaced;
@@ -220,25 +234,36 @@ export function createEngineTranslationCore({
       const wm = LEADING_ASCII_WORD_RE.exec(key);
       if (wm) {
         primary = bucket.wordBuckets.get(wm[1].toLowerCase()) || null;
+      } else if (key.length > 0) {
+        primary = bucket.charBuckets.get(key[0]) || null;
       }
     }
+    const lastChar = key.length > 0 ? key[key.length - 1].toLowerCase() : '';
+    const secondary = lastChar ? bucket.suffixCharBuckets.get(lastChar) || null : null;
     const fallback = bucket.fallbackRules;
     let pi = 0;
+    let si = 0;
     let fi = 0;
     const plen = primary ? primary.length : 0;
+    const slen = secondary ? secondary.length : 0;
     const flen = fallback.length;
-    while (pi < plen || fi < flen) {
+    while (pi < plen || si < slen || fi < flen) {
+      const pIdx = pi < plen ? primary[pi].idx : Infinity;
+      const sIdx = si < slen ? secondary[si].idx : Infinity;
+      const fIdx = fi < flen ? fallback[fi].idx : Infinity;
       let entry;
-      if (pi < plen && (fi >= flen || primary[pi].idx < fallback[fi].idx)) {
+      if (pIdx <= sIdx && pIdx <= fIdx) {
         entry = primary[pi++];
+      } else if (sIdx <= fIdx) {
+        entry = secondary[si++];
       } else {
         entry = fallback[fi++];
       }
       const rule = entry.rule;
-      const match = key.match(rule.pattern);
+      const match = rule.pattern.exec(key);
       if (!match) continue;
       if (rule.guard && !rule.guard(el, match)) continue;
-      const replaced = key.replace(rule.pattern, rule.replace);
+      const replaced = applyTemplateReplacement(key, rule, match);
       if (!hasInlineSlot && /\{\d+\}/.test(replaced)) continue;
       lastMatchedKeys = [rule.key];
       return replaced;
