@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { bt } from '../dist/i18n.js';
 import { request, sendIpcRequestToEndpoint } from '../dist/ipc/client.js';
-import { resolveIpcEndpoint, Win32HelperError } from '../dist/platform/index.js';
+import { isNamedPipe, resolveIpcEndpoint, Win32HelperError } from '../dist/platform/index.js';
 
 async function withMockIpcServer(t, onConnection) {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-client-'));
@@ -209,29 +209,59 @@ test('request maps missing target, Named Pipe errors, invalid JSON, and command 
     { message: bt('main.response_invalid_format') },
   );
 
-  // 5) Timeout tiers & UDS delegation (8s short command vs 120s long command)
-  const udsMock = await withMockIpcServer(t, () => {});
+  // 5) Timeout tiers & transport delegation (8s short command vs 120s long command)
   const seenCalls = [];
-  const udsResShort = await request('ping', {
-    stateDir: dir,
-    platform: 'darwin',
-    resolveClientIpcTargetImpl: async () => ({ endpoint: udsMock.endpoint }),
-    sendIpcRequestToEndpointImpl: async (ep, payload, timeoutMs) => {
-      seenCalls.push({ ep, payload, timeoutMs });
-      return { ok: true, pong: true };
-    },
-  });
-  const udsResLong = await request('usage_summary', {
-    stateDir: dir,
-    platform: 'darwin',
-    resolveClientIpcTargetImpl: async () => ({ endpoint: udsMock.endpoint, authToken: 't2' }),
-    sendIpcRequestToEndpointImpl: async (ep, payload, timeoutMs) => {
-      seenCalls.push({ ep, payload, timeoutMs });
-      return { ok: true };
-    },
-  });
-  assert.deepEqual(udsResShort, { ok: true, pong: true });
-  assert.deepEqual(udsResLong, { ok: true });
+  if (isNamedPipe(resolveIpcEndpoint(dir))) {
+    const shortRes = await request('ping', {
+      stateDir: dir,
+      platform: 'win32',
+      resolveClientIpcTargetImpl: async () => ({
+        endpoint: pipeName,
+        session: { pid: 1234, pipeName, authToken: 't2' },
+      }),
+      sendAuthenticatedPipeRequestImpl: async (opts) => {
+        seenCalls.push({ payload: opts.requestPayload, timeoutMs: opts.timeoutMs });
+        return JSON.stringify({ ok: true, pong: true });
+      },
+    });
+    const longRes = await request('usage_summary', {
+      stateDir: dir,
+      platform: 'win32',
+      resolveClientIpcTargetImpl: async () => ({
+        endpoint: pipeName,
+        authToken: 't2',
+        session: { pid: 1234, pipeName, authToken: 't2' },
+      }),
+      sendAuthenticatedPipeRequestImpl: async (opts) => {
+        seenCalls.push({ payload: opts.requestPayload, timeoutMs: opts.timeoutMs });
+        return JSON.stringify({ ok: true });
+      },
+    });
+    assert.deepEqual(shortRes, { ok: true, pong: true });
+    assert.deepEqual(longRes, { ok: true });
+  } else {
+    const udsMock = await withMockIpcServer(t, () => {});
+    const udsResShort = await request('ping', {
+      stateDir: dir,
+      platform: 'darwin',
+      resolveClientIpcTargetImpl: async () => ({ endpoint: udsMock.endpoint }),
+      sendIpcRequestToEndpointImpl: async (ep, payload, timeoutMs) => {
+        seenCalls.push({ ep, payload, timeoutMs });
+        return { ok: true, pong: true };
+      },
+    });
+    const udsResLong = await request('usage_summary', {
+      stateDir: dir,
+      platform: 'darwin',
+      resolveClientIpcTargetImpl: async () => ({ endpoint: udsMock.endpoint, authToken: 't2' }),
+      sendIpcRequestToEndpointImpl: async (ep, payload, timeoutMs) => {
+        seenCalls.push({ ep, payload, timeoutMs });
+        return { ok: true };
+      },
+    });
+    assert.deepEqual(udsResShort, { ok: true, pong: true });
+    assert.deepEqual(udsResLong, { ok: true });
+  }
   assert.equal(seenCalls[0].timeoutMs, 8000);
   assert.deepEqual(seenCalls[0].payload, { command: 'ping' });
   assert.equal(seenCalls[1].timeoutMs, 120000);
