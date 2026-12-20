@@ -13,7 +13,7 @@ import {
     safeRollback,
     type IndexedLedgerRow,
 } from './aggregate-env-pricing.js';
-import type { AggLocalDateParts } from './aggregate-cache.js';
+import type { LocalDateParts } from '../usage-summary-builder.js';
 import {
     EVENT_INDEX_SCHEMA_VERSION,
     UPSERT_EVENT_INDEX_SQL,
@@ -377,7 +377,7 @@ export function hydrateIndexRowFromColumnar(
     selectLock: ReturnType<DatabaseSync['prepare']> | null,
     legacyLockVerifier: LegacyRateLockVerifier | null,
     parseUnitPrice: (raw: string) => ApiPricing | null,
-    resolveLocalDateParts: (ts: number) => AggLocalDateParts,
+    resolveLocalDateParts: (ts: number) => LocalDateParts,
     dryRunLocks?: Map<string, { unit_price: string; usd: number }>,
 ): IndexedLedgerRow {
     const rawModel = String(row.model ?? '');
@@ -461,7 +461,7 @@ export function hydrateIndexRowFromColumnar(
         }
     }
     const lockedPrice = lockPriceStr ? parseUnitPrice(lockPriceStr) : null;
-    const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(ts);
+    const { dateStr: localDate, hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } = resolveLocalDateParts(ts);
     return {
         event,
         evEnv,
@@ -484,7 +484,7 @@ export function hydrateIndexRowFromPayload(
     legacyLockVerifier: LegacyRateLockVerifier | null,
     dryRunLocks: Map<string, { unit_price: string; usd: number }> | undefined,
     parseUnitPrice: (raw: string) => ApiPricing | null,
-    resolveLocalDateParts: (ts: number) => AggLocalDateParts
+    resolveLocalDateParts: (ts: number) => LocalDateParts
 ): IndexedLedgerRow {
     const event = JSON.parse(String(row.payload)) as LedgerEvent;
     hydrateIndexedLedgerEvent(event);
@@ -520,7 +520,7 @@ export function hydrateIndexRowFromPayload(
         }
     }
     const lockedPrice = lockPriceStr ? parseUnitPrice(lockPriceStr) : null;
-    const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(event.timestamp_seconds);
+    const { dateStr: localDate, hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } = resolveLocalDateParts(event.timestamp_seconds);
     const accountEmailLower = event.account_email ? event.account_email.toLowerCase() : '';
     return { event, evEnv, isSynthetic, lockedPrice, lockedUsd, hasRawLock, accountEmailLower, localDate, localHour, localHourStartSec, localOffsetSuffix };
 }

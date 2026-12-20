@@ -722,7 +722,6 @@
     maintenanceState() { return engineComputeMaintenanceState(); },
     collectUntranslated(opts = {}) { return auditAndCollector.collectUntranslated(opts); },
     pluginCatalog() { return pluginCatalog(); },
-    ruleCatalog() { return translationCore.getRuleCatalog(); },
     capabilities() { return ENGINE_TEMPLATE_CAPABILITIES; },
     startAudit(knownKeys = []) { return auditAndCollector.startAudit(knownKeys); },
     stopAudit() { return auditAndCollector.stopAudit(); },

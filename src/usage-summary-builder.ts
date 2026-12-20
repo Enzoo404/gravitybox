@@ -1,3 +1,4 @@
+import { resolveLocalHourBucket } from './usage-speed.js';
 import type { CustomDateRange, DailyTokenUsage, HourlyTokenUsage } from './usage-types.js';
 
 export interface HourlyTrendSlotEntry {
@@ -11,6 +12,18 @@ export interface LocalHourParts {
   hourStr: string;
   hourStartSec: number;
   offsetSuffix: string;
+}
+
+export interface LocalDateParts extends LocalHourParts {
+  dateStr: string;
+}
+
+export interface TrendTokenEvent {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cache_write_tokens?: number;
+  total_tokens: number;
 }
 
 export function compareAsciiDateKey(a: string, b: string): number {
@@ -39,6 +52,73 @@ export function createZeroHourlyUsage(hour: string): HourlyTokenUsage {
     total_tokens: 0,
     request_count: 0,
   };
+}
+
+export function createLocalDatePartsResolver(): (tsSec: number) => LocalDateParts {
+  // 15-minute buckets (900s) align cleanly with every IANA timezone offset and DST shift
+  // (including UTC+5:30 Kolkata, UTC+9:30 Darwin, UTC+5:45 Kathmandu, and 30m Lord Howe DST).
+  const quarterCache = new Map<number, LocalDateParts>();
+  return (tsSec: number): LocalDateParts => {
+    if (tsSec <= 0) return { dateStr: '', hourStr: '', hourStartSec: 0, offsetSuffix: '' };
+    const quarterBucket = Math.floor(tsSec / 900);
+    const hit = quarterCache.get(quarterBucket);
+    if (hit) return hit;
+    const resolved = resolveLocalHourBucket(tsSec);
+    const parts: LocalDateParts = {
+      dateStr: resolved.dateStr,
+      hourStr: resolved.baseHourStr,
+      hourStartSec: resolved.hourStartSec,
+      offsetSuffix: resolved.offsetSuffix,
+    };
+    if (quarterCache.size >= 32_768) {
+      const oldest = quarterCache.keys().next().value;
+      if (oldest !== undefined) quarterCache.delete(oldest);
+    }
+    quarterCache.set(quarterBucket, parts);
+    return parts;
+  };
+}
+
+export function addDailyTrendEvent(
+  map: Map<string, DailyTokenUsage>,
+  dateKey: string,
+  event: TrendTokenEvent,
+): void {
+  let value = map.get(dateKey);
+  if (!value) {
+    value = createZeroDailyUsage(dateKey);
+    map.set(dateKey, value);
+  }
+  value.input_tokens += event.input_tokens;
+  value.output_tokens += event.output_tokens;
+  value.cached_tokens += event.cached_tokens;
+  value.cache_write_tokens = (value.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
+  value.total_tokens += event.total_tokens;
+  value.request_count++;
+}
+
+export function addHourlyTrendEvent(
+  map: Map<number, HourlyTrendSlotEntry>,
+  parts: LocalHourParts,
+  event: TrendTokenEvent,
+): void {
+  let entry = map.get(parts.hourStartSec);
+  if (!entry) {
+    entry = {
+      hourStartSec: parts.hourStartSec,
+      baseHourStr: parts.hourStr,
+      offsetSuffix: parts.offsetSuffix,
+      bucket: createZeroHourlyUsage(parts.hourStr),
+    };
+    map.set(parts.hourStartSec, entry);
+  }
+  const value = entry.bucket;
+  value.input_tokens += event.input_tokens;
+  value.output_tokens += event.output_tokens;
+  value.cached_tokens += event.cached_tokens;
+  value.cache_write_tokens = (value.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
+  value.total_tokens += event.total_tokens;
+  value.request_count++;
 }
 
 export function fillDailyUsageGaps(

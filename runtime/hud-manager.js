@@ -6,23 +6,17 @@ import { resolveHudBootContext, createHudStandaloneGuards } from './hud-bootstra
 import {
   ANTIGRAVITY_DOM_SELECTORS,
   RESTRICTED_HUD_ROUTE,
-  isSubpaneVisibleInDom,
   isNodeVisibleInDom,
   findVisibleOrFirstInDom,
-  isInsideNestedSubpaneInDom,
-  isInsideFloatingComposerInDom,
   pickNonNestedInDom,
 } from './hud-dom-selectors.js';
 import {
   discoverPaneViewsInDocument,
   inferPaneContextFromDom,
   collectDomSubagentIdsFromDom,
-  pickComposerCandidateFromDom,
   resolveComposerElementFromDom,
   resolveConversationIdFromDom,
   parseContextWindowTokensValue,
-  findGlobalNonSubpaneModelTriggerInDom,
-  findModelSelectorTriggerFromDom,
   resolveActiveModelCapacityFromDom,
   resolveActiveModelFromDom,
   resolveSubagentStateFromDom,
@@ -407,24 +401,12 @@ export class AntigravityHudManager {
     }
   }
 
-  isSubpaneVisible(subpane) {
-    return isSubpaneVisibleInDom(subpane);
-  }
-
   isNodeVisibleInDom(el, stopAt = null) {
     return isNodeVisibleInDom(el, stopAt);
   }
 
   findVisibleOrFirst(root, selector) {
     return findVisibleOrFirstInDom(root, selector);
-  }
-
-  isInsideNestedSubpane(view, node) {
-    return isInsideNestedSubpaneInDom(view, node);
-  }
-
-  isInsideFloatingComposer(node) {
-    return isInsideFloatingComposerInDom(node);
   }
 
   inferPaneContext(view, options = {}) {
@@ -439,10 +421,6 @@ export class AntigravityHudManager {
     return collectDomSubagentIdsFromDom(scopedView, mainPaneCount);
   }
 
-  pickComposerCandidate(view, selector) {
-    return pickComposerCandidateFromDom(view, selector);
-  }
-
   resolveComposerElement(view) {
     return resolveComposerElementFromDom(view);
   }
@@ -453,14 +431,6 @@ export class AntigravityHudManager {
 
   parseContextWindowTokens(raw) {
     return parseContextWindowTokensValue(raw);
-  }
-
-  findGlobalNonSubpaneModelTrigger() {
-    return findGlobalNonSubpaneModelTriggerInDom();
-  }
-
-  findModelSelectorTrigger(view, totalViews = 1) {
-    return findModelSelectorTriggerFromDom(view, totalViews);
   }
 
   resolveActiveModelCapacity(view, totalViews = 1) {

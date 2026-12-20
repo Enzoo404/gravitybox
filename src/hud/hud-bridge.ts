@@ -121,10 +121,6 @@ export class CdpHudBridge implements ICdpHudBridge {
     return ++this.sequenceCounter;
   }
 
-  public getPrivacyMaskAccounts(): boolean {
-    return this.privacyMaskAccounts;
-  }
-
   public async setPrivacyMaskAccounts(masked: boolean): Promise<void> {
     const next = Boolean(masked);
     if (this.privacyMaskAccounts === next) return;
@@ -667,10 +663,6 @@ export class CdpHudBridge implements ICdpHudBridge {
 
   public onClientEvent(handler: (event: HudClientEvent) => void): void {
     this.clientEventHandlers.add(handler);
-  }
-
-  public getEngine(): ConversationMetricsEngine {
-    return this.engine;
   }
 
   public getActivePanes(): ActivePaneSession[] {

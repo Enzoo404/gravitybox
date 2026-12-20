@@ -133,12 +133,6 @@ export class UpstreamI18nOverlayStore {
     return merged;
   }
 
-  public getOverlayCount(bundleSha?: string): number {
-    if (!bundleSha) return 0;
-    const overlay = this.overlayBySha.get(bundleSha);
-    return overlay ? Object.keys(overlay.entries).length : 0;
-  }
-
   public clear(): void {
     this.overlayBySha.clear();
     this.mergedByKey.clear();

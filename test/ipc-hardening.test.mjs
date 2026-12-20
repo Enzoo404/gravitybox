@@ -243,13 +243,17 @@ test('IPC v2：只读命令 dashboard_summary 支持立即应答且异常信息�
     assert.ok(!badRep.error.includes('/Users/private'), '异常文案中不得泄漏系统物理路径');
 
     const rawSensitiveErr = new Error(
-      'ENOENT: open /Users/demo/Library/Application Support/secret.json and C:\\Users\\demo\\AppData\\token.json failed for alice@example.invalid Authorization: Bearer ya29.synthetic-secret-token',
+      'ENOENT:\n  open /Users/demo/Library/Application Support/secret.json, (C:\\Users\\demo\\AppData\\token.json) failed for alice@example.invalid Authorization: Bearer ya29.synthetic-secret-token',
     );
     const sanitized = sanitizeErrorMessage(rawSensitiveErr);
-    assert.ok(sanitized.length > 0 && sanitized.includes('ENOENT'), '脱敏后仍应保留可诊断的错误类别');
+    assert.ok(sanitized.length > 0 && sanitized.includes('ENOENT:'), '脱敏后仍应保留可诊断的错误类别');
     assert.ok(!sanitized.includes('/Users/demo'), 'sanitizeErrorMessage 必须擦除 POSIX 用户目录路径');
     assert.ok(!sanitized.includes('C:\\Users\\demo'), 'sanitizeErrorMessage 必须擦除 Windows 用户目录路径');
+    assert.ok(!sanitized.includes('alice@example.invalid'), 'sanitizeErrorMessage 必须擦除裸邮箱地址');
+    assert.ok(sanitized.includes('[REDACTED_EMAIL]'), 'sanitizeErrorMessage 应使用统一邮箱占位符');
     assert.ok(!sanitized.includes('ya29.synthetic-secret-token'), 'sanitizeErrorMessage 必须擦除 Bearer Token');
+    assert.ok(!/\n/.test(sanitized) && !/\s{2,}/.test(sanitized), 'sanitizeErrorMessage 必须归一化换行与多余空白');
+    assert.ok(sanitized.includes(', (') && sanitized.includes(') failed'), 'sanitizeErrorMessage 路径脱敏不得吞掉尾部标点');
 
     // 通过真实文件系统异常（ENOTDIR，Node 错误原文明确含输入路径）验证 IPC catch 链路的端到端脱敏
     const exportFailRaw = await exchange(backend.directory, [

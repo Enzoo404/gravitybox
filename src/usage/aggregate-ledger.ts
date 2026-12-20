@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import {
+    addDailyTrendEvent,
+    addHourlyTrendEvent,
+    createLocalDatePartsResolver,
     fillDailyUsageGaps,
     sortDailyUsageTrends,
 } from '../usage-summary-builder.js';
@@ -43,7 +46,6 @@ import {
 } from './aggregate-env-pricing.js';
 import {
     MAX_BASE_SUMMARY_CACHE_ENTRIES,
-    createLocalDatePartsResolver,
     deleteAggregateIndexCacheKey,
     getOrCreateLedgerCacheMeta,
     resolveAggregateIndexCacheKey,
@@ -66,8 +68,6 @@ import {
     hydrateIndexRowFromPayload,
 } from './aggregate-index-backfill.js';
 import {
-    addDailyTrendEvent,
-    addHourlyBucketEvent,
     addToAggModelMap,
     applyPeriodSpeedSummary,
     fillCustomRangeTrendGaps,
@@ -570,7 +570,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             if (inCustomRange && customDaily) {
                 addDailyTrendEvent(customDaily, rowItem.localDate, event);
                 if (customHourly) {
-                    addHourlyBucketEvent(customHourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
+                    addHourlyTrendEvent(customHourly, { hourStartSec: rowItem.localHourStartSec, hourStr: rowItem.localHour, offsetSuffix: rowItem.localOffsetSuffix }, event);
                 }
             }
             // 次日零点之后的轻微未来时钟偏移事件仍保留在 all_time 中，但不写入 daily_trends，防止 7/30 天趋势切片右移一天
@@ -578,7 +578,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 if (ts < minPositiveTs) minPositiveTs = ts;
                 addDailyTrendEvent(daily, rowItem.localDate, event);
                 if (inToday)
-                    addHourlyBucketEvent(hourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
+                    addHourlyTrendEvent(hourly, { hourStartSec: rowItem.localHourStartSec, hourStr: rowItem.localHour, offsetSuffix: rowItem.localOffsetSuffix }, event);
             }
         }
         if (writeTxOpened) {

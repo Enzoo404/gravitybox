@@ -22,10 +22,14 @@ import {
   startOfLocalDayOffset,
 } from '../usage-speed.js';
 import {
+  addDailyTrendEvent,
+  addHourlyTrendEvent,
+  createLocalDatePartsResolver,
   fillCustomDailyUsageGaps,
   fillCustomHourlyUsageGaps,
   fillDailyUsageGaps,
   sortDailyUsageTrends,
+  type HourlyTrendSlotEntry,
 } from '../usage-summary-builder.js';
 import {
   normalizeEventEnvironment,
@@ -36,15 +40,11 @@ import {
   type TokenUsageSummary,
 } from '../usage-types.js';
 import {
-  addDailyTrendEvent,
-  addHourlyTrendEvent,
   buildPricingWarningCodes,
-  createLocalDatePartsResolver,
   createPeriodFinalizer,
   makePeriodBucket,
   recordToBucket,
   type BuildUsageReportInput,
-  type HourlyBucketEntry,
 } from './report-buckets.js';
 
 export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsageSummary {
@@ -147,11 +147,11 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
   const thirtyDaysBucket = makePeriodBucket();
   const customBucket = customRange ? makePeriodBucket() : null;
 
-  const hourlyMap = new Map<number, HourlyBucketEntry>();
+  const hourlyMap = new Map<number, HourlyTrendSlotEntry>();
   const dailyMap = new Map<string, DailyTokenUsage>();
   const customDailyMap = customRange ? new Map<string, DailyTokenUsage>() : null;
   const customHourlyEnabled = Boolean(customRange && (customRange.isSingleDay || customRange.useHourly));
-  const customHourlyMap = customHourlyEnabled ? new Map<number, HourlyBucketEntry>() : null;
+  const customHourlyMap = customHourlyEnabled ? new Map<number, HourlyTrendSlotEntry>() : null;
   let earliestStartDate = new Date(thirtyDaysDate);
   const maxBackfillDate = startOfLocalDayOffset(anchorMs, -365);
   let capturedEarliestPositive = false;

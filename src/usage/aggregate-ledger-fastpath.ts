@@ -1,9 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import {
+    addDailyTrendEvent,
+    addHourlyTrendEvent,
     fillCustomDailyUsageGaps,
     fillCustomHourlyUsageGaps,
     sortDailyUsageTrends,
+    type LocalDateParts,
 } from '../usage-summary-builder.js';
 import {
     resolveDatabaseModelFullName,
@@ -44,7 +47,6 @@ import {
 } from './aggregate-env-pricing.js';
 import {
     deleteAggregateIndexCacheKey,
-    type AggLocalDateParts,
     type CachedBaseSummary,
     type CachedLedgerIndex,
 } from './aggregate-cache.js';
@@ -129,60 +131,17 @@ export function addToAggModelMap(
     bucket.speedTracker.add(event);
 }
 
-export function addDailyTrendEvent(map: Map<string, DailyTokenUsage>, dateKey: string, event: LedgerEvent): void {
-    let value = map.get(dateKey);
-    if (!value) {
-        value = { date: dateKey, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 };
-        map.set(dateKey, value);
-    }
-    value.input_tokens += event.input_tokens;
-    value.output_tokens += event.output_tokens;
-    value.cached_tokens += event.cached_tokens;
-    value.cache_write_tokens = (value.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
-    value.total_tokens += event.total_tokens;
-    value.request_count++;
-}
-
-export function addHourlyBucketEvent(
-    map: Map<number, AggHourlyBucketEntry>,
-    hourStartSec: number,
-    baseHourStr: string,
-    offsetSuffix: string,
-    event: LedgerEvent
-): void {
-    let entry = map.get(hourStartSec);
-    if (!entry) {
-        entry = {
-            hourStartSec,
-            baseHourStr,
-            offsetSuffix,
-            bucket: { hour: baseHourStr, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 },
-        };
-        map.set(hourStartSec, entry);
-    }
-    const value = entry.bucket;
-    value.input_tokens += event.input_tokens;
-    value.output_tokens += event.output_tokens;
-    value.cached_tokens += event.cached_tokens;
-    value.cache_write_tokens = (value.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
-    value.total_tokens += event.total_tokens;
-    value.request_count++;
-}
-
 export function fillCustomRangeTrendGaps(
     customRange: CustomDateRange | undefined,
     customDaily: Map<string, DailyTokenUsage> | null,
     customHourly: Map<number, AggHourlyBucketEntry> | null,
-    resolveLocalDateParts: (ts: number) => AggLocalDateParts
+    resolveLocalDateParts: (ts: number) => LocalDateParts
 ): void {
     if (customRange && customDaily) {
         fillCustomDailyUsageGaps(customDaily, customRange, formatLocalDate);
     }
     if (customRange && customHourly) {
-        fillCustomHourlyUsageGaps(customHourly, customRange, (ts) => {
-            const { localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(ts);
-            return localHour ? { hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } : null;
-        });
+        fillCustomHourlyUsageGaps(customHourly, customRange, resolveLocalDateParts);
     }
 }
 
@@ -269,7 +228,7 @@ export interface CustomRangeFastPathParams {
     customDaily: Map<string, DailyTokenUsage> | null;
     customHourly: Map<number, AggHourlyBucketEntry> | null;
     customHourlyEnabled: boolean;
-    resolveLocalDateParts: (ts: number) => AggLocalDateParts;
+    resolveLocalDateParts: (ts: number) => LocalDateParts;
     streamLedgerRows: (range?: { startSec: number; endExclusiveSec: number }) => Generator<IndexedLedgerRow>;
     resolveIndexedCost: (rowItem: IndexedLedgerRow, allowWriteLock: boolean) => number | null;
     getWriteTxState: () => { writeTxOpened: boolean; changedRateMinSeq: number; healedUnpricedCount: number };
@@ -516,7 +475,7 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
                 };
                 for (const qb of quarterBuckets) {
                     const tsSample = Number(qb.q_bucket ?? 0) * 900;
-                    const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(tsSample);
+                    const { dateStr: localDate, hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } = resolveLocalDateParts(tsSample);
                     if (!localDate) continue;
                     addAggDailyTrend(customDaily, localDate, qb);
                     if (customHourly) {
@@ -580,7 +539,7 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
                 if (customDaily) {
                     addDailyTrendEvent(customDaily, rowItem.localDate, event);
                     if (customHourly) {
-                        addHourlyBucketEvent(customHourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
+                        addHourlyTrendEvent(customHourly, { hourStartSec: rowItem.localHourStartSec, hourStr: rowItem.localHour, offsetSuffix: rowItem.localOffsetSuffix }, event);
                     }
                 }
             }

@@ -397,6 +397,5 @@ export function createEngineTranslationCore({
     getTemplateRules: () => TEMPLATE_RULES,
     getLastMatchedKeys: () => lastMatchedKeys,
     setLastMatchedKeys: (keys) => { lastMatchedKeys = keys; },
-    getRuleCatalog: () => [...new Set([...customTemplateRules.map(r => r.key), ...TEMPLATE_RULES.map(r => r.key)])],
   };
 }

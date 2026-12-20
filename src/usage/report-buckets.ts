@@ -1,16 +1,11 @@
 import { buildPeriodEnvironmentBreakdown } from '../usage-aggregate.js';
 import { matchPricingKeys, priceStatus, type ApiPricing, type ApiPricingEntry } from '../pricing.js';
 import type { ThinkingEffortLevel } from '../model-identity.js';
-import {
-  WeightedSpeedTracker,
-  resolveLocalHourBucket,
-} from '../usage-speed.js';
+import { WeightedSpeedTracker } from '../usage-speed.js';
 import type {
   AvailableAccountUsageOption,
   CustomDateRange,
-  DailyTokenUsage,
   GenerationEvent,
-  HourlyTokenUsage,
   KnownEnvironmentContext,
   ModelTokenUsage,
   TokenUsagePeriod,
@@ -90,20 +85,6 @@ export interface PeriodBucket {
   sshRequests: number;
   localUsd: number;
   sshUsd: number;
-}
-
-export interface HourlyBucketEntry {
-  hourStartSec: number;
-  baseHourStr: string;
-  offsetSuffix: string;
-  bucket: HourlyTokenUsage;
-}
-
-export interface LocalDateParts {
-  dateStr: string;
-  hourStr: string;
-  hourStartSec: number;
-  offsetSuffix: string;
 }
 
 export function classifyUsageWarningCode(message: string): string {
@@ -219,80 +200,6 @@ export function recordToBucket(
     evCost,
     effort
   );
-}
-
-export function addDailyTrendEvent(map: Map<string, DailyTokenUsage>, dateStr: string, ev: GenerationEvent): void {
-  let dEntry = map.get(dateStr);
-  if (!dEntry) {
-    dEntry = {
-      date: dateStr,
-      input_tokens: 0,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 0,
-      request_count: 0,
-    };
-    map.set(dateStr, dEntry);
-  }
-  dEntry.input_tokens += ev.input_tokens;
-  dEntry.output_tokens += ev.output_tokens;
-  dEntry.cached_tokens += ev.cached_tokens;
-  if (ev.cache_write_tokens) dEntry.cache_write_tokens = (dEntry.cache_write_tokens ?? 0) + ev.cache_write_tokens;
-  dEntry.total_tokens += ev.total_tokens;
-  dEntry.request_count++;
-}
-
-export function addHourlyTrendEvent(
-  map: Map<number, HourlyBucketEntry>,
-  parts: LocalDateParts,
-  ev: GenerationEvent
-): void {
-  let entry = map.get(parts.hourStartSec);
-  if (!entry) {
-    entry = {
-      hourStartSec: parts.hourStartSec,
-      baseHourStr: parts.hourStr,
-      offsetSuffix: parts.offsetSuffix,
-      bucket: {
-        hour: parts.hourStr,
-        input_tokens: 0,
-        output_tokens: 0,
-        cached_tokens: 0,
-        total_tokens: 0,
-        request_count: 0,
-      },
-    };
-    map.set(parts.hourStartSec, entry);
-  }
-  const hEntry = entry.bucket;
-  hEntry.input_tokens += ev.input_tokens;
-  hEntry.output_tokens += ev.output_tokens;
-  hEntry.cached_tokens += ev.cached_tokens;
-  if (ev.cache_write_tokens) hEntry.cache_write_tokens = (hEntry.cache_write_tokens ?? 0) + ev.cache_write_tokens;
-  hEntry.total_tokens += ev.total_tokens;
-  hEntry.request_count++;
-}
-
-export function createLocalDatePartsResolver(): (tsSec: number) => LocalDateParts {
-  const quarterDateCache = new Map<number, LocalDateParts>();
-  return (tsSec: number): LocalDateParts => {
-    const bucket = Math.floor(tsSec / 900);
-    const hit = quarterDateCache.get(bucket);
-    if (hit) return hit;
-    const parts = resolveLocalHourBucket(tsSec);
-    const next: LocalDateParts = {
-      dateStr: parts.dateStr,
-      hourStr: parts.baseHourStr,
-      hourStartSec: parts.hourStartSec,
-      offsetSuffix: parts.offsetSuffix,
-    };
-    if (quarterDateCache.size >= 32_768) {
-      const oldest = quarterDateCache.keys().next().value;
-      if (oldest !== undefined) quarterDateCache.delete(oldest);
-    }
-    quarterDateCache.set(bucket, next);
-    return next;
-  };
 }
 
 export function createPeriodFinalizer(options: {

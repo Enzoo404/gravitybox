@@ -457,7 +457,39 @@ test('semver: parseAppVersionRank 与 compareAppVersions 保持日期戳与 semv
 
 test('errors: sanitizeErrorMessage 迁出独立模块并在 ipc/utils 兼容再导出', () => {
   assert.equal(sanitizeErrorFromErrors, sanitizeErrorFromIpcUtils);
-  const raw = new Error('proxy failed http://alice:SuperSecret@127.0.0.1:8080');
+  const raw = new Error('proxy failed http://alice:SuperSecret@127.0.0.1:8080 for user@example.test');
   const out = sanitizeErrorFromErrors(raw);
   assert.ok(!out.includes('SuperSecret'), '必须擦除代理密码');
+  assert.ok(!out.includes('user@example.test'), '必须擦除裸邮箱');
+});
+
+test('usage-summary-builder: 统一趋势分桶始终初始化 cache_write_tokens 并守卫非正时间戳', async () => {
+  const {
+    addDailyTrendEvent,
+    addHourlyTrendEvent,
+    createLocalDatePartsResolver,
+  } = await import('../dist/usage-summary-builder.js');
+  const resolveParts = createLocalDatePartsResolver();
+  assert.deepEqual(resolveParts(0), { dateStr: '', hourStr: '', hourStartSec: 0, offsetSuffix: '' });
+  assert.deepEqual(resolveParts(-120), { dateStr: '', hourStr: '', hourStartSec: 0, offsetSuffix: '' });
+
+  const parts = resolveParts(1_760_000_000);
+  assert.ok(parts.dateStr.length === 10 && parts.hourStr.length > 0);
+
+  const daily = new Map();
+  const hourly = new Map();
+  addDailyTrendEvent(daily, parts.dateStr, {
+    input_tokens: 10,
+    output_tokens: 5,
+    cached_tokens: 2,
+    total_tokens: 17,
+  });
+  addHourlyTrendEvent(hourly, parts, {
+    input_tokens: 10,
+    output_tokens: 5,
+    cached_tokens: 2,
+    total_tokens: 17,
+  });
+  assert.equal(daily.get(parts.dateStr)?.cache_write_tokens, 0);
+  assert.equal(hourly.get(parts.hourStartSec)?.bucket.cache_write_tokens, 0);
 });

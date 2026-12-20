@@ -7,7 +7,6 @@ import type {
     HourlyTokenUsage,
     TokenUsagePeriod,
 } from '../usage-types.js';
-import { resolveLocalHourBucket } from '../usage-speed.js';
 import { getActiveLocale } from '../i18n.js';
 
 export interface CachedBaseSummary {
@@ -39,38 +38,6 @@ export interface CachedLedgerIndex {
 const MAX_AGGREGATE_INDEX_CACHE_ENTRIES = 2;
 export const MAX_BASE_SUMMARY_CACHE_ENTRIES = 8;
 const aggregateIndexCache = new Map<string, CachedLedgerIndex>();
-
-export interface AggLocalDateParts {
-    localDate: string;
-    localHour: string;
-    localHourStartSec: number;
-    localOffsetSuffix: string;
-}
-
-export function createLocalDatePartsResolver(): (ts: number) => AggLocalDateParts {
-    // 15-minute buckets (900s) align cleanly with every IANA timezone offset and DST shift
-    // (including UTC+5:30 Kolkata, UTC+9:30 Darwin, UTC+5:45 Kathmandu, and 30m Lord Howe DST).
-    const quarterCache = new Map<number, AggLocalDateParts>();
-    return (ts: number): AggLocalDateParts => {
-        if (ts <= 0) return { localDate: '', localHour: '', localHourStartSec: 0, localOffsetSuffix: '' };
-        const quarterBucket = Math.floor(ts / 900);
-        const hit = quarterCache.get(quarterBucket);
-        if (hit) return hit;
-        const resolved = resolveLocalHourBucket(ts);
-        const parts: AggLocalDateParts = {
-            localDate: resolved.dateStr,
-            localHour: resolved.baseHourStr,
-            localHourStartSec: resolved.hourStartSec,
-            localOffsetSuffix: resolved.offsetSuffix,
-        };
-        if (quarterCache.size >= 32_768) {
-            const oldest = quarterCache.keys().next().value;
-            if (oldest !== undefined) quarterCache.delete(oldest);
-        }
-        quarterCache.set(quarterBucket, parts);
-        return parts;
-    };
-}
 
 const memoryDbCacheIds = new WeakMap<DatabaseSync, number>();
 let nextMemoryDbCacheId = 1;

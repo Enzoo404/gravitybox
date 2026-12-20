@@ -1,4 +1,4 @@
-import { sanitizeError } from './files.js';
+import { redactLocalErrorText } from './errors.js';
 
 export interface WarnThrottledOptions {
   /** 同一 (scope, detail, code) 的节流时间窗（毫秒），默认 60 秒。 */
@@ -18,9 +18,6 @@ interface ThrottleBucket {
 
 const DEFAULT_WINDOW_MS = 60_000;
 const MAX_THROTTLE_BUCKETS = 256;
-const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-const POSIX_USER_PATH_PATTERN = /\/(?:Users|home|private|var|tmp|Volumes)\/[^\s'"`,;)]+/g;
-const WIN_USER_PATH_PATTERN = /[A-Za-z]:\\(?:Users|ProgramData|Windows\\Temp)\\[^\s'"`,;)]+/gi;
 
 const throttleBuckets = new Map<string, ThrottleBucket>();
 
@@ -54,13 +51,13 @@ export function formatSanitizedDiagError(
       : typeof error === 'string'
         ? error
         : 'unknown error';
-  const cleaned = sanitizeError(raw, secrets)
-    .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
-    .replace(POSIX_USER_PATH_PATTERN, '<path>')
-    .replace(WIN_USER_PATH_PATTERN, '<path>')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const message = cleaned.length > 200 ? `${cleaned.slice(0, 200)}...` : cleaned || 'unknown error';
+  const message = redactLocalErrorText(raw, {
+    secrets,
+    pathToken: '<path>',
+    maxLength: 200,
+    ellipsis: true,
+    fallback: 'unknown error',
+  });
   return { code, message };
 }
 
