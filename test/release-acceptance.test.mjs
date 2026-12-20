@@ -101,7 +101,31 @@ test('解析 node --test 计数与浏览器/门禁日志', () => {
 
   assert.deepEqual(parseCodesignIdentity('Identifier=x\nCDHash=abc123\nTeamIdentifier=EQHXZ8M8AV\n'), ['CDHash=abc123', 'TeamIdentifier=EQHXZ8M8AV']);
   assert.deepEqual(parseCodesignIdentity('Identifier=x\n'), ['TeamIdentifier=not set']);
-  assert.match(isoLocal(new Date('2026-10-21T12:00:00Z')), /^2026-10-21T\d{2}:00:00\.000[+-]\d{2}:\d{2}$/);
+  const sampleDate = new Date('2026-10-21T12:00:00Z');
+  const formattedLocal = isoLocal(sampleDate);
+  assert.match(formattedLocal, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000[+-]\d{2}:\d{2}$/);
+  assert.equal(Date.parse(formattedLocal), sampleDate.getTime());
+  const localOffsetMin = -sampleDate.getTimezoneOffset();
+  const expectedSign = localOffsetMin >= 0 ? '+' : '-';
+  const expectedAbs = Math.abs(localOffsetMin);
+  const expectedSuffix = `${expectedSign}${String(Math.floor(expectedAbs / 60)).padStart(2, '0')}:${String(expectedAbs % 60).padStart(2, '0')}`;
+  assert.ok(formattedLocal.endsWith(expectedSuffix), `expected ${formattedLocal} to end with ${expectedSuffix}`);
+
+  const makeSyntheticLocalDate = (year, month, day, hour, minute, second, ms, timezoneOffsetMin) => ({
+    getFullYear: () => year,
+    getMonth: () => month - 1,
+    getDate: () => day,
+    getHours: () => hour,
+    getMinutes: () => minute,
+    getSeconds: () => second,
+    getMilliseconds: () => ms,
+    getTimezoneOffset: () => timezoneOffsetMin,
+  });
+  assert.equal(isoLocal(makeSyntheticLocalDate(2026, 10, 21, 17, 30, 0, 0, -330)), '2026-10-21T17:30:00.000+05:30');
+  assert.equal(isoLocal(makeSyntheticLocalDate(2026, 10, 21, 8, 30, 0, 0, 210)), '2026-10-21T08:30:00.000-03:30');
+  assert.equal(isoLocal(makeSyntheticLocalDate(2026, 10, 22, 1, 0, 0, 0, -780)), '2026-10-22T01:00:00.000+13:00');
+  assert.equal(isoLocal(makeSyntheticLocalDate(2026, 10, 22, 2, 0, 0, 0, -840)), '2026-10-22T02:00:00.000+14:00');
+  assert.equal(isoLocal(makeSyntheticLocalDate(2026, 10, 21, 12, 0, 0, 0, 0)), '2026-10-21T12:00:00.000+00:00');
 });
 
 // ---------------- update-acceptance ----------------

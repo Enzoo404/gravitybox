@@ -58,6 +58,8 @@ export interface RemoteRpcSessionCacheEntry {
   lastMetrics: ConversationHudMetrics;
   lastSuccessAt: number;
   isStale: boolean;
+  idleMetricsContextKey?: string;
+  idlePricingTableRef?: Record<string, ApiPricingEntry>;
 }
 
 export interface ActivePaneSession {
@@ -102,6 +104,15 @@ export interface RemoteHudBridgeHost {
 
 export function buildRemoteCacheKey(remoteKey: string, origin: string, conversationId: string): string {
   return `${remoteKey}::${origin}::${conversationId}`;
+}
+
+function buildIdleMetricsContextKey(
+  session: ActivePaneSession,
+  host: RemoteHudBridgeHost,
+  target: AttachedTargetEntry,
+): string {
+  const hostLabel = host.privacyMaskAccounts ? '' : (target.hostLabel ?? '');
+  return `${session.paneSlotId}|${session.sessionRevision}|${session.modelId}|${session.modelCapacity ?? ''}|${host.privacyMaskAccounts ? '1' : '0'}|${hostLabel}`;
 }
 
 export function setRemoteCacheEntry(
@@ -385,36 +396,56 @@ export async function refreshRemotePaneMetricsForHost(
           });
         if (childrenUnchanged) {
           const nextSeq = host.nextSequence();
-          cached.lastSuccessAt = Date.now();
-          const recomputed = computeRemoteConversationHudMetrics({
-            conversationId: session.conversationId,
-            paneSlotId: session.paneSlotId,
-            sessionRevision: session.sessionRevision,
-            metricsSequence: nextSeq,
-            availability: 'ready',
-            observedAt: cached.lastSuccessAt,
-            lastSuccessAt: cached.lastSuccessAt,
-            allowDbActiveStepInference: false,
-            isStreaming: false,
-            activityPhase: 'idle',
-            isSubagentRunning: false,
-            runningSubagentCount: 0,
-            modelId: session.modelId,
-            modelCapacity: session.modelCapacity,
-            pricingTable,
-            summary: nextMain,
-            steps: cached.steps,
-            generatorMetadata: cached.generatorMetadata,
-            executorMetadata: cached.executorMetadata,
-            childTrajectories: cached.childTrajectories,
-            failedChildCount: 0,
-            remoteHostLabel: host.privacyMaskAccounts ? undefined : target.hostLabel,
-          });
-          applyRemoteHostPrivacyFields(host, recomputed, target);
+          const nowMs = Date.now();
+          cached.lastSuccessAt = nowMs;
+          const idleContextKey = buildIdleMetricsContextKey(session, host, target);
+          const prev = cached.lastMetrics;
+          const canReuseIdleMetrics =
+            prev.availability === 'ready' &&
+            !prev.isStreaming &&
+            prev.activityPhase === 'idle' &&
+            !prev.isSubagentRunning &&
+            (prev.runningSubagentCount ?? 0) === 0 &&
+            (prev.failedChildCount ?? 0) === 0 &&
+            cached.idleMetricsContextKey === idleContextKey &&
+            cached.idlePricingTableRef === pricingTable;
+          const nextMetrics: ConversationHudMetrics = canReuseIdleMetrics
+            ? {
+                ...prev,
+                metricsSequence: nextSeq,
+                lastSuccessAt: nowMs,
+              }
+            : computeRemoteConversationHudMetrics({
+                conversationId: session.conversationId,
+                paneSlotId: session.paneSlotId,
+                sessionRevision: session.sessionRevision,
+                metricsSequence: nextSeq,
+                availability: 'ready',
+                observedAt: nowMs,
+                lastSuccessAt: nowMs,
+                allowDbActiveStepInference: false,
+                isStreaming: false,
+                activityPhase: 'idle',
+                isSubagentRunning: false,
+                runningSubagentCount: 0,
+                modelId: session.modelId,
+                modelCapacity: session.modelCapacity,
+                pricingTable,
+                summary: nextMain,
+                steps: cached.steps,
+                generatorMetadata: cached.generatorMetadata,
+                executorMetadata: cached.executorMetadata,
+                childTrajectories: cached.childTrajectories,
+                failedChildCount: 0,
+                remoteHostLabel: host.privacyMaskAccounts ? undefined : target.hostLabel,
+              });
+          applyRemoteHostPrivacyFields(host, nextMetrics, target);
           cached.summary = nextMain;
-          cached.lastMetrics = recomputed;
+          cached.lastMetrics = nextMetrics;
+          cached.idleMetricsContextKey = idleContextKey;
+          cached.idlePricingTableRef = pricingTable;
           setRemoteCacheEntry(host.remoteSessionCache, cached);
-          await host.commitMetricsIfChanged(paneKey, session, recomputed, nextSeq, false);
+          await host.commitMetricsIfChanged(paneKey, session, nextMetrics, nextSeq, false);
           return;
         }
       }
@@ -664,6 +695,8 @@ export async function refreshRemotePaneMetricsForHost(
       lastMetrics: metrics,
       lastSuccessAt: nowMs,
       isStale: false,
+      idleMetricsContextKey: buildIdleMetricsContextKey(session, host, target),
+      idlePricingTableRef: pricingTable,
     });
   }
 

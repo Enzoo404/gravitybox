@@ -79,6 +79,7 @@ export class UsageManagerStateBase {
   public rateLocksUnavailable = false;
   public rateLocksFileFatal = false;
   public priceRefMap = new Map<string, ApiPricing>();
+  private frozenPriceRefCache = new WeakMap<ApiPricing, ApiPricing>();
   public geminiDir: string;
   public dataDirectoryNames: readonly UsageDataDirectoryName[];
   public pricingCachePath: string;
@@ -290,11 +291,19 @@ export class UsageManagerStateBase {
   }
 
   cachedPriceRef(price: ApiPricing): ApiPricing {
+    const isFrozen = Object.isFrozen(price);
+    if (isFrozen) {
+      const hit = this.frozenPriceRefCache.get(price);
+      if (hit) return hit;
+    }
     const key = JSON.stringify(price);
     let ref = this.priceRefMap.get(key);
     if (!ref) {
       ref = Object.freeze(structuredClone(price));
       this.priceRefMap.set(key, ref);
+    }
+    if (isFrozen) {
+      this.frozenPriceRefCache.set(price, ref);
     }
     return ref;
   }

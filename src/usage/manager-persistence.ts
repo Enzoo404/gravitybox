@@ -180,8 +180,9 @@ async function loadRateLocksOnce(host: UsageManagerHost): Promise<void> {
   }
 
   const dbEntries = Object.entries(indexed);
+  const internCache = new Map<ApiPricing, ApiPricing>();
   for (const [key, value] of dbEntries) {
-    host.rateLocks[key] = { usd: value.usd, price: host.cachedPriceRef(value.price) };
+    host.rateLocks[key] = { usd: value.usd, price: internRateLockPrice(host, value.price, internCache) };
     host.pendingRemovedLockKeys.delete(key);
   }
   // If SQLite already holds authoritative locks, a corrupt legacy mirror file must NOT block reads
@@ -190,11 +191,26 @@ async function loadRateLocksOnce(host: UsageManagerHost): Promise<void> {
   host.rateLocksLoaded = true;
 }
 
+export function internRateLockPrice(
+  host: UsageManagerHost,
+  price: ApiPricing,
+  batchCache: Map<ApiPricing, ApiPricing>,
+): ApiPricing {
+  const cached = batchCache.get(price);
+  if (cached) return cached;
+  const interned = host.cachedPriceRef(price);
+  batchCache.set(price, interned);
+  return interned;
+}
+
 export async function saveRateLocks(host: UsageManagerHost): Promise<void> {
   if (host.largeLedger) return;
   const profiles: ApiPricing[] = [];
   const profileMap = new Map<string, number>();
+  const refToIdx = new Map<ApiPricing, number>();
   const getProfileIndex = (price: ApiPricing): number => {
+    const byRef = refToIdx.get(price);
+    if (byRef !== undefined) return byRef;
     const { intervals: _intervals, ...compactPrice } = price as ApiPricing & { intervals?: unknown };
     const key = JSON.stringify(compactPrice);
     let idx = profileMap.get(key);
@@ -203,6 +219,7 @@ export async function saveRateLocks(host: UsageManagerHost): Promise<void> {
       profileMap.set(key, idx);
       profiles.push(compactPrice);
     }
+    refToIdx.set(price, idx);
     return idx;
   };
   const slimEntries: Record<string, { usd: number; p: number }> = Object.create(null);

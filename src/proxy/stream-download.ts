@@ -146,14 +146,21 @@ export async function downloadFileWithProxy(
         } catch {}
         const ws = writeStream;
         writeStream = null;
+        const shouldCleanup = cleanupFile;
+        cleanupFile = false;
+        const removeLeftover = () => {
+          void unlink(destinationPath).catch(() => {});
+        };
         if (ws) {
+          if (shouldCleanup) {
+            if (ws.closed) removeLeftover();
+            else ws.once('close', removeLeftover);
+          }
           try {
             ws.destroy();
           } catch {}
-        }
-        if (cleanupFile) {
-          cleanupFile = false;
-          void unlink(destinationPath).catch(() => {});
+        } else if (shouldCleanup) {
+          removeLeftover();
         }
         rejectHop(err);
       };

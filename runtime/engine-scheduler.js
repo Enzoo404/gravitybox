@@ -57,6 +57,9 @@ export function createEngineScheduler({
   const DEFAULT_FLUSH_BUDGET_MS = 8;
   const SETTINGS_FLUSH_BUDGET_MS = 24;
   const SETTINGS_CANDIDATE_SELECTOR = '[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"],[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]';
+  const PLUGIN_CATALOG_ROUTE_RE = /^\/customizations(?:\/installed)?$/;
+  const DIALOG_OR_ALERT_SELECTOR = '[role="dialog"],[role="alertdialog"]';
+  const COMBOBOX_SIBLING_SELECTOR = '[contenteditable="true"][role="combobox"]';
   const INLINE_LEAF_TAGS = new Set(['SPAN', 'P', 'A', 'CODE', 'PRE', 'LI', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'SVG', 'PATH', 'BR', 'HR']);
 
   let timer = null;
@@ -65,6 +68,7 @@ export function createEngineScheduler({
   let dictionaryToastPending = false;
   let dictionaryToastLastAt = -Infinity;
   let reconcileRequested = false;
+  let pruneRequested = false;
   let queueTrimmed = false;
   let droppedBatches = 0;
   let reconcileQueue = null;
@@ -266,9 +270,16 @@ export function createEngineScheduler({
       if (timer === null) timer = setTimeout(flush, 0);
     } else {
       requeueDocument = false;
-      if (reconcileQueue || reconcileRequested) { reconcileRequested = false; reconcileRecords(); }
+      if (reconcileQueue || reconcileRequested) {
+        reconcileRequested = false;
+        pruneRequested = false;
+        reconcileRecords();
+      }
       cleanup();
-      if (performance.now() - lastPruneAt > 2000) pruneActiveNodes();
+      if (pruneRequested || performance.now() - lastPruneAt > 2000) {
+        pruneRequested = false;
+        pruneActiveNodes();
+      }
       if (dictionaryToastPending) {
         dictionaryToastPending = false;
         if (getLanguageMode() === 'zh' && document.visibilityState === 'visible' && performance.now() - dictionaryToastLastAt > 2500) {
@@ -279,6 +290,34 @@ export function createEngineScheduler({
       }
     }
     recordMaxSliceMs(performance.now() - flushStarted);
+  }
+
+  function removedMatchesCombobox(removed) {
+    for (let i = 0; i < removed.length; i++) {
+      const n = removed[i];
+      if (n.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = /** @type {Element} */ (n);
+      if (matches(el, COMBOBOX_SIBLING_SELECTOR)) return true;
+      if (el.childElementCount > 0 && el.querySelector?.(COMBOBOX_SIBLING_SELECTOR)) return true;
+    }
+    return false;
+  }
+
+  function removedContainsTracked(removed) {
+    for (let i = 0; i < removed.length; i++) {
+      const n = removed[i];
+      if (activeNodes.has(n) || inlineGroupContainers.has(n)) return true;
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        const el = /** @type {Element} */ (n);
+        if (
+          el.hasAttribute('data-gravitybox-loc') ||
+          (el.childElementCount > 0 && el.querySelector?.('[data-gravitybox-loc="1"]'))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   const observer = new MutationObserver(mutations => {
@@ -334,9 +373,26 @@ export function createEngineScheduler({
         }
         for (const node of mutation.addedNodes) { pending.add(node); hasAdded = true; }
         if (mutation.removedNodes.length) {
-          reconcileRequested = true;
           const spCache = uiHelpers?.getSettingsPaneCache?.();
-          if (spCache && (!spCache.root.isConnected || !spCache.pane.isConnected)) uiHelpers?.markSettingsLookupDirty();
+          const settingsDisconnected = Boolean(spCache && (!spCache.root.isConnected || !spCache.pane.isConnected));
+          if (settingsDisconnected) uiHelpers?.markSettingsLookupDirty();
+          if (activeNodes.size > 0 || inlineGroupContainers.size > 0) {
+            if (!reconcileRequested) {
+              const needsFullReconcile =
+                settingsDisconnected ||
+                spCache !== null ||
+                Boolean(targetEl?.closest?.(SETTINGS_CANDIDATE_SELECTOR)) ||
+                PLUGIN_CATALOG_ROUTE_RE.test(location.pathname) ||
+                Boolean(targetEl?.closest?.(DIALOG_OR_ALERT_SELECTOR)) ||
+                inlineGroups.has(mTarget) ||
+                removedMatchesCombobox(mutation.removedNodes);
+              if (needsFullReconcile) {
+                reconcileRequested = true;
+              } else if (!pruneRequested && removedContainsTracked(mutation.removedNodes)) {
+                pruneRequested = true;
+              }
+            }
+          }
         }
         if (inlineGroups.has(mTarget)) inlineGroupEngine.refreshInlineGroup(mTarget, nextScanCount());
         if (!isProjectSearchDirty() && mTarget.nodeType === Node.ELEMENT_NODE && (matches(mTarget, '[data-testid="project-header"],[data-testid*="project-selector"]') || mTarget.closest('[data-testid="project-header"],[data-testid*="project-selector"]'))) {
@@ -403,7 +459,7 @@ export function createEngineScheduler({
     }
     if ((settingsChanged || ((hasAdded || (pending.size > 0 && !reconcileRequested)) && pending.size <= 32)) && !scanning) {
       flush();
-    } else if ((pending.size || reconcileRequested) && timer === null && !scanning) {
+    } else if ((pending.size || reconcileRequested || pruneRequested) && timer === null && !scanning) {
       timer = setTimeout(flush, 0);
     }
   });
@@ -423,6 +479,7 @@ export function createEngineScheduler({
     settingsWaiting.clear();
     requeueDocument = false;
     reconcileRequested = false;
+    pruneRequested = false;
     reconcileQueue = null;
   }
 

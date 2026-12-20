@@ -73,6 +73,46 @@ ${engine}`,ctx.executionContextId);
       await cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.dispose()',ctx.executionContextId);
     }finally{cdp?.close();if(target?.targetId)await browserCommand('Target.closeTarget',{targetId:target.targetId}).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });}
   });
+  await check('P-R2-5: 多卡片插件目录线性扫描、外层双链接容器排除与 O(depth) 描述查表', async () => {
+    let target, cdp;
+    try {
+      ({ target, cdp } = await openIsolatedPage('/customizations'));
+      await cdp.evaluate(`(() => {
+        const cards = Array.from({ length: 24 }, (_, idx) =>
+          '<article class="p-card"><a href="/customizations/plugins/demo-plugin-' + idx + '">Demo Plugin ' + idx + '</a><p id="p-desc-' + idx + '">Shared catalog description.</p><button>Install</button></article>'
+        ).join('');
+        document.body.innerHTML = '<div class="outer-multi">' + cards + '</div><div class="noise"><a href="/other/a">A</a><a href="https://example.invalid/b">B</a><p id="outside-desc">Shared catalog description.</p></div>';
+      })()`);
+      const tree = await cdp.send('Page.getFrameTree');
+      const ctx = await cdp.send('Page.createIsolatedWorld', {
+        frameId: tree.frameTree.frame.id,
+        worldName: 'GRAVITYBOX-plugin-pr25',
+      });
+      const engine = await readFile(join(root, 'dist/engine.js'), 'utf8');
+      const entries = {
+        '@ui:/customizations|description|Shared catalog description.': '共享目录插件描述。',
+      };
+      await cdp.evaluate(
+        `globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin, path: '/customizations', dictionary: { schema: 1, version: 'pr25', entries } })};\n${engine}`,
+        ctx.executionContextId,
+      );
+      await until(async () => (await text(cdp, '#p-desc-0')) === '共享目录插件描述。');
+      assert.equal(await text(cdp, '#p-desc-23'), '共享目录插件描述。');
+      assert.equal(await text(cdp, '#outside-desc'), 'Shared catalog description.');
+      const catalog = await cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.pluginCatalog()', ctx.executionContextId);
+      assert.equal(catalog.length, 24);
+      assert.equal(catalog[0].id, 'demo-plugin-0');
+      assert.equal(catalog[23].id, 'demo-plugin-23');
+      await cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.dispose()', ctx.executionContextId);
+    } finally {
+      cdp?.close();
+      if (target?.targetId) {
+        await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch((error) => {
+          chromeErrors += `\nTarget cleanup: ${error.message}`;
+        });
+      }
+    }
+  });
   await check('独立设置壳可保守汉化提示与占位符，引导页仍拒绝注入',async()=>{
     let target,cdp;
     try{

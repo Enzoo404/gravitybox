@@ -15,6 +15,11 @@ import {
   parseConnectDurationSeconds,
   parseConnectTimestampSeconds,
 } from '../dist/ssh-remote-rpc.js';
+import {
+  buildPaginatedRpcLoopScript,
+  extractRemoteProjectId,
+  normalizeExecutorMetadataPayload,
+} from '../dist/ssh-remote-rpc-normalizers.js';
 import { HudInstance } from '../runtime/hud-instance.js';
 import { HUD_I18N } from '../runtime/hud-i18n.js';
 
@@ -1227,4 +1232,147 @@ test('A2-01: SSH getGeneratorMetadata 与 getTrajectorySteps 拒绝矛盾分页�
   assert.equal(partialGen.complete, false);
   assert.equal(partialGen.partialReason, 'schema_mismatch');
   assert.equal(partialGen.nextOffset, 1);
+});
+
+test('ssh-remote-rpc-normalizers: extractRemoteProjectId, normalizeExecutorMetadataPayload, and default loop options', () => {
+  assert.equal(extractRemoteProjectId(undefined), null);
+  assert.equal(extractRemoteProjectId({}), null);
+  assert.equal(extractRemoteProjectId({ projectId: '  proj-direct  ' }), 'proj-direct');
+  assert.equal(extractRemoteProjectId({ projectId: '   ', cloudaicompanionProject: '  proj-str  ' }), 'proj-str');
+  assert.equal(
+    extractRemoteProjectId({ cloudaicompanionProject: { id: '  proj-obj  ' } }),
+    'proj-obj',
+  );
+  assert.equal(extractRemoteProjectId({ cloudaicompanionProject: { id: '   ' } }), null);
+  assert.equal(extractRemoteProjectId({ cloudaicompanionProject: 42 }), null);
+
+  assert.equal(normalizeExecutorMetadataPayload(null), null);
+  assert.equal(normalizeExecutorMetadataPayload({ plannerModelName: '   ' }), null);
+  assert.deepEqual(
+    normalizeExecutorMetadataPayload({
+      planModel: 'MODEL_PLACEHOLDER_M37',
+      executionModel: 'MODEL_PLACEHOLDER_M36',
+      plannerModelName: '  Gemini 3.1 Pro  ',
+      maxContextTokens: '1000000',
+      checkpointMaxTokenLimit: 500000,
+    }),
+    {
+      planModelEnum: 1037,
+      executionModelEnum: 1036,
+      plannerModelName: 'Gemini 3.1 Pro',
+      maxContextTokens: 1000000,
+      checkpointMaxTokenLimit: 500000,
+    },
+  );
+  assert.deepEqual(normalizeExecutorMetadataPayload({ plannerModelName: 'Custom Model' }), {
+    plannerModelName: 'Custom Model',
+  });
+  assert.deepEqual(normalizeExecutorMetadataPayload({ maxContextTokens: 256000 }), {
+    maxContextTokens: 256000,
+  });
+
+  const minimalLoop = buildPaginatedRpcLoopScript({
+    rpcMethod: 'TestMethod',
+    safeOffset: 0,
+    maxPages: 1,
+    pageThreshold: 50,
+    effectiveEvalBudgetMs: 1000,
+    requestBodyExpr: '{}',
+    listField: 'items',
+    allowedEmptyKeys: ['items'],
+    totalCountKeys: ['total'],
+    nextOffsetKeys: ['nextOffset'],
+    processPageBody: 'allOut.push(...pageList);',
+  });
+  assert.ok(minimalLoop.includes('invoke("TestMethod"'));
+  assert.ok(minimalLoop.includes('|| 0'));
+});
+
+test('SshRemoteRpcClient: evaluateInWorld error classification, includeQuota=false, missing email, and executor error passthrough', async () => {
+  const noCtxClient = new SshRemoteRpcClient({
+    cdp: { evaluate: async () => ({ ok: true, data: [] }) },
+    getContextId: () => undefined,
+  });
+  assert.deepEqual(await noCtxClient.getAllCascadeTrajectories(), {
+    ok: false,
+    reason: 'context_unavailable',
+    authExpired: false,
+  });
+
+  const nonObjClient = new SshRemoteRpcClient({
+    cdp: { evaluate: async () => null },
+    getContextId: () => 9,
+  });
+  assert.deepEqual(await nonObjClient.getAllCascadeTrajectories(), {
+    ok: false,
+    reason: 'rpc_error',
+    authExpired: false,
+  });
+
+  for (const [thrown, expectedReason] of [
+    [new Error('CDP request timeout'), 'timeout'],
+    [new Error('调用超时'), 'timeout'],
+    [new Error('Protocol error -32000: Execution context was destroyed'), 'context_unavailable'],
+    [new Error('Cannot find context with specified id'), 'context_unavailable'],
+    [new Error('unexpected socket reset'), 'rpc_error'],
+    ['raw non-error failure', 'rpc_error'],
+  ]) {
+    const errClient = new SshRemoteRpcClient({
+      cdp: {
+        evaluate: async () => {
+          throw thrown;
+        },
+      },
+      getContextId: () => 9,
+    });
+    const res = await errClient.getExecutorMetadata('conv-err');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, expectedReason);
+    assert.equal(res.authExpired, false);
+    assert.ok(typeof res.error === 'string' && res.error.length > 0);
+  }
+
+  const { cdp: cdpNoQuota, calls: noQuotaCalls } = createInPageHarness({
+    routes: {
+      GetUserStatus: {
+        status: 200,
+        body: {
+          userStatus: {
+            email: 'user@example.test',
+            name: 'Synthetic User',
+            cloudaicompanionProject: { id: 'proj-remote-9' },
+          },
+        },
+      },
+    },
+  });
+  const noQuotaClient = new SshRemoteRpcClient({ cdp: cdpNoQuota, getContextId: () => 42, timeoutMs: 2000 });
+  const noQuotaRes = await noQuotaClient.probeUserAndQuota({ includeQuota: false, budgetMs: 1200 });
+  assert.equal(noQuotaRes.ok, true);
+  assert.equal(noQuotaRes.data.quota.refresh_state?.projectId, 'proj-remote-9');
+  assert.deepEqual(
+    noQuotaCalls.map((c) => c.method),
+    ['GetUserStatus'],
+  );
+
+  const { cdp: cdpNoEmail } = createInPageHarness({
+    routes: {
+      GetUserStatus: { status: 200, body: { userStatus: { name: 'Missing Email' } } },
+    },
+  });
+  const noEmailClient = new SshRemoteRpcClient({ cdp: cdpNoEmail, getContextId: () => 42, timeoutMs: 2000 });
+  const noEmailRes = await noEmailClient.probeUserAndQuota({ includeQuota: false });
+  assert.equal(noEmailRes.ok, false);
+  assert.equal(noEmailRes.reason, 'rpc_error');
+  assert.equal(noEmailRes.error, 'missing_user_email');
+
+  const { cdp: cdpExecAuthErr } = createInPageHarness({
+    routes: {
+      GetCascadeTrajectoryExecutorMetadatas: { status: 401, body: {} },
+    },
+  });
+  const execErrClient = new SshRemoteRpcClient({ cdp: cdpExecAuthErr, getContextId: () => 42, timeoutMs: 2000 });
+  const execErrRes = await execErrClient.getExecutorMetadata('conv-unauth');
+  assert.equal(execErrRes.ok, false);
+  assert.equal(execErrRes.authExpired, true);
 });

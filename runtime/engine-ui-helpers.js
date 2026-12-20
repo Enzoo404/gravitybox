@@ -225,6 +225,10 @@ export function createEngineSettingsAndPluginHelpers({
   let settingsHeadingsCache = null;
   let pluginCardsAt = -1;
   let pluginCards = [];
+  let pluginCardSet = new Set();
+  const PLUGIN_HREF_HINT_RE = /\/customizations\/(?:plugins|marketplaces)\//;
+  const PLUGIN_PATH_RE = /^\/customizations\/(?:plugins\/[\w.-]+|marketplaces\/[\w.-]+\/plugins\/[\w.-]+)$/;
+  const PLUGIN_BADGE_LABELS = new Set(['Official', '官方', 'Installed', '已安装', 'New', '新', 'Notice', '说明', 'Preview', '预览', 'Beta']);
 
   /* Entity names are never translated, but a build that translated them before this guard existed
      can still hold Chinese slots; report the recorded original so plugin metadata stays stable. */
@@ -421,19 +425,46 @@ export function createEngineSettingsAndPluginHelpers({
     return !next || !!(button.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
 
+  function isPluginLink(a) {
+    const rawHref = a.getAttribute('href') || '';
+    if (!PLUGIN_HREF_HINT_RE.test(rawHref)) return false;
+    try {
+      const u = new URL(a.href, location.href);
+      return u.origin === location.origin && PLUGIN_PATH_RE.test(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+
   function pluginCardRoots() {
-    if (!/^\/customizations(?:\/installed)?$/.test(location.pathname)) { pluginCards = []; pluginCardsAt = -1; return []; }
+    if (!/^\/customizations(?:\/installed)?$/.test(location.pathname)) {
+      pluginCards = [];
+      pluginCardSet.clear();
+      pluginCardsAt = -1;
+      return [];
+    }
     const scanCount = getScanCount();
     if (pluginCardsAt === scanCount) return pluginCards;
     pluginCardsAt = scanCount;
     pluginCards = [];
-    const pluginLink = a => { try { const u = new URL(a.href, location.href); return u.origin === location.origin && /^\/customizations\/(?:plugins\/[\w.-]+|marketplaces\/[\w.-]+\/plugins\/[\w.-]+)$/.test(u.pathname); } catch { return false; } };
-    for (const anchor of [...document.querySelectorAll('a[href]')].filter(pluginLink)) {
+    pluginCardSet = new Set();
+    const pluginAnchors = [];
+    for (const anchor of document.querySelectorAll('a[href]')) {
+      if (isPluginLink(anchor)) pluginAnchors.push(anchor);
+    }
+    if (!pluginAnchors.length) return pluginCards;
+    const anchorCount = new Map();
+    for (const anchor of pluginAnchors) {
+      for (let ancestor = anchor.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor.tagName === 'BODY' || ancestor.tagName === 'HTML' || ancestor.tagName === 'MAIN') break;
+        anchorCount.set(ancestor, (anchorCount.get(ancestor) ?? 0) + 1);
+      }
+    }
+    for (const anchor of pluginAnchors) {
       let card = anchor.parentElement;
       for (let i = 0; i < 7 && card; i++, card = card.parentElement) {
-        if (['BODY', 'HTML', 'MAIN'].includes(card.tagName)) break;
-        const links = [...card.querySelectorAll('a[href]')].filter(pluginLink);
-        if (links.length !== 1) break;
+        if (card.tagName === 'BODY' || card.tagName === 'HTML' || card.tagName === 'MAIN') break;
+        if (anchorCount.get(card) !== 1) break;
         if (card.querySelector('input,textarea,[contenteditable="true"],pre,code')) break;
         if (!card.querySelector('button,[role="button"]')) continue;
         const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -442,16 +473,26 @@ export function createEngineSettingsAndPluginHelpers({
           const n = walker.currentNode;
           if (n.parentElement.closest('a,button,[role="button"],svg,script,style')) continue;
           const text = normalize(n.nodeValue);
-          if (text && !['Official', '官方', 'Installed', '已安装', 'New', '新', 'Notice', '说明', 'Preview', '预览', 'Beta'].includes(text)) { description = true; break; }
+          if (text && !PLUGIN_BADGE_LABELS.has(text)) { description = true; break; }
         }
-        if (description) { pluginCards.push({ card, anchor }); break; }
+        if (description) {
+          pluginCards.push({ card, anchor });
+          pluginCardSet.add(card);
+          break;
+        }
       }
     }
     return pluginCards;
   }
 
   function pluginDescription(el) {
-    return !!el && !el.closest('a,button,[role="button"]') && pluginCardRoots().some(({ card }) => card.contains(el));
+    if (!el || el.closest('a,button,[role="button"]')) return false;
+    pluginCardRoots();
+    if (!pluginCardSet.size) return false;
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (pluginCardSet.has(cur)) return true;
+    }
+    return false;
   }
 
   function pluginCatalog() {
@@ -498,7 +539,7 @@ export function createEngineSettingsAndPluginHelpers({
     pluginCatalog,
     getSettingsPaneCache: () => settingsPaneCache,
     markSettingsLookupDirty: () => { settingsLookupDirty = true; },
-    clearPluginCards: () => { pluginCards = []; pluginCardsAt = -1; },
+    clearPluginCards: () => { pluginCards = []; pluginCardSet.clear(); pluginCardsAt = -1; },
     pruneSettingsAndPlugins: () => {
       if (settingsPaneCache && !settingsPaneCache.root.isConnected) {
         settingsPaneCache = null;
@@ -508,11 +549,13 @@ export function createEngineSettingsAndPluginHelpers({
       }
       if (!/^\/customizations(?:\/installed)?$/.test(location.pathname)) {
         pluginCards = [];
+        pluginCardSet.clear();
         pluginCardsAt = -1;
       }
     },
     resetAll: () => {
       pluginCards = [];
+      pluginCardSet.clear();
       pluginCardsAt = -1;
       settingsPaneCache = null;
       settingsScope = null;

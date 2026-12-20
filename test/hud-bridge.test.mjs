@@ -751,9 +751,16 @@ test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite Wal
     getGeneratorMetadata: async () => ({ ok: true, complete: true, latencyMs: 1, data: [] }),
     getExecutorMetadata: async () => ({ ok: true, latencyMs: 1, data: null }),
   };
+  let remoteCdpEvaluateCalls = 0;
   const bridgeRemote = new CdpHudBridge({ pollIntervalMs: 0 });
   try {
-    await bridgeRemote.attachToTarget('remote-idle', { send: async () => ({}), evaluate: async () => true }, () => 1, 'GRAVITYBOX-localization-v1', {
+    await bridgeRemote.attachToTarget('remote-idle', {
+      send: async () => ({}),
+      evaluate: async () => {
+        remoteCdpEvaluateCalls++;
+        return true;
+      },
+    }, () => 1, 'GRAVITYBOX-localization-v1', {
       sourceKind: 'remote',
       remoteKey: 'rk-idle',
       hostLabel: 'host-idle',
@@ -771,12 +778,14 @@ test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite Wal
     }));
     await new Promise(r => setTimeout(r, 40));
     assert.equal(remoteStepsCalls, 1);
+    const evalsBeforeIdlePoll = remoteCdpEvaluateCalls;
 
     const rPane = bridgeRemote.getActivePanes()[0];
     rPane.lastActivityAt = Date.now() - 30_000;
     await bridgeRemote.refreshPaneMetrics('remote-idle::main', false);
     assert.equal(remoteTrajCalls, 2, '空闲快速巡检仅请求摘要');
     assert.equal(remoteStepsCalls, 1, '远端摘要未变且处于空闲态时必须跳过全量 steps RPC');
+    assert.equal(remoteCdpEvaluateCalls, evalsBeforeIdlePoll, '远端空闲无变更复用缓存指标，不得触发冗余 CDP 推送');
   } finally {
     bridgeRemote.dispose();
   }
@@ -943,4 +952,79 @@ test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续
   walWatcher2.trigger('rename', null);
   assert.equal(ctrl2.isActive(), false, '目录 watcher 失效且文件 watcher 残缺时应退回快速轮询');
   ctrl2.close();
+});
+
+test('P-R2-6: linkGenerationsToConversationSteps indexed executionId fallback preserves exact alignment and order', async () => {
+  const { linkGenerationsToConversationSteps } = await import('../dist/upstream/generation-step-linker.js');
+  const buildFixture = (count) => {
+    const baseSteps = [];
+    const sortedGenerations = [];
+    for (let i = 0; i < count; i++) {
+      const execId = `exec-${i}`;
+      baseSteps.push({
+        idx: i * 2,
+        stepType: 10,
+        status: 3,
+        executionId: execId,
+        createdAtSeconds: 1_700_000_000 + i * 10,
+        hasUsage: false,
+        rawInputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        candidateTokens: 0,
+      });
+      baseSteps.push({
+        idx: i * 2 + 1,
+        stepType: 15,
+        status: 3,
+        executionId: execId,
+        startTimeSeconds: 1_700_000_001 + i * 10,
+        hasUsage: false,
+        rawInputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        candidateTokens: 0,
+      });
+      sortedGenerations.push([
+        i,
+        {
+          executionId: execId,
+          stepIndices: [],
+          model: 'gemini-3.1-pro',
+          usage: {
+            rawInputTokens: 100 + i,
+            outputTokens: 20 + i,
+            cachedReadTokens: 10,
+            cacheWriteTokens: 0,
+            reasoningTokens: 5,
+            candidateTokens: 20 + i,
+          },
+        },
+      ]);
+    }
+    return { baseSteps, sortedGenerations };
+  };
+
+  for (const mode of ['local', 'remote']) {
+    const { baseSteps, sortedGenerations } = buildFixture(400);
+    const result = linkGenerationsToConversationSteps({
+      baseSteps,
+      sortedGenerations,
+      mode,
+      summaryLastModifiedSeconds: 1_700_099_999,
+    });
+    assert.equal(result.unmatchedUsageGenerations.length, 0);
+    assert.equal(result.genMetadata?.executionId, 'exec-399');
+    const lastStep15 = baseSteps[baseSteps.length - 1];
+    assert.equal(lastStep15.hasUsage, true);
+    assert.equal(lastStep15.rawInputTokens, 499);
+    assert.equal(lastStep15.outputTokens, 419);
+    if (mode === 'remote') {
+      assert.equal(sortedGenerations[0][1].startedAtSeconds, 1_700_000_000);
+    }
+  }
 });

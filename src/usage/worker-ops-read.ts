@@ -276,9 +276,19 @@ export function handleLocksOp(db: DatabaseSync, version: number) {
     if (lockRows.length > 50000) {
         throw Error('RATE_LOCKS_EXCEED_MEMORY_LIMIT');
     }
+    const parsedByRaw = new Map<string, Record<string, unknown>>();
     return Object.fromEntries(lockRows.map(row => {
-        const price = JSON.parse(String(row.unit_price)) as Record<string, unknown>;
-        if (!Number.isFinite(row.usd) || Number(row.usd) < 0 || !['input', 'output', 'cached'].every(key => typeof price[key] === 'number' && Number.isFinite(price[key]) && (price[key] as number) >= 0)) {
+        const rawPrice = String(row.unit_price);
+        let price = parsedByRaw.get(rawPrice);
+        if (!price) {
+            const parsed = JSON.parse(rawPrice) as Record<string, unknown>;
+            if (!['input', 'output', 'cached'].every(key => typeof parsed[key] === 'number' && Number.isFinite(parsed[key]) && (parsed[key] as number) >= 0)) {
+                throw Error(bt('ledger.err.rate_index_corrupt'));
+            }
+            price = Object.freeze(parsed);
+            parsedByRaw.set(rawPrice, price);
+        }
+        if (!Number.isFinite(row.usd) || Number(row.usd) < 0) {
             throw Error(bt('ledger.err.rate_index_corrupt'));
         }
         return [String(row.event_key), { usd: Number(row.usd), price }];
