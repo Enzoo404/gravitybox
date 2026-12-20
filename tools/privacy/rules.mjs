@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 
 /** 测试与文档允许使用的邮箱域名白名单（禁止真实私人域名邮箱入库）。 */
@@ -321,36 +320,6 @@ export const TIMESTAMP_CONTEXT_BEFORE_RE =
 export const ASCII_TOKEN_RE = /[A-Za-z0-9]+/g;
 export const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g;
 export const QUOTED_LITERAL_RE = /(["'`])([^"'`\r\n]{1,64})\1/g;
-
-function sha256Hex(text) {
-  return createHash('sha256').update(text).digest('hex');
-}
-
-const MAX_SAFE_CACHE_SIZE = 250_000;
-const SAFE_HASH_CACHES = new WeakMap();
-
-export function getSafeHashCache(hashSet, slot = 'default') {
-  let slots = SAFE_HASH_CACHES.get(hashSet);
-  if (!slots) {
-    slots = Object.create(null);
-    SAFE_HASH_CACHES.set(hashSet, slots);
-  }
-  let cache = slots[slot];
-  if (!cache) {
-    cache = new Set();
-    slots[slot] = cache;
-  }
-  return cache;
-}
-
-export function matchesBannedHash(value, hashSet, safeCache) {
-  if (safeCache.has(value)) return false;
-  if (hashSet.has(sha256Hex(value))) return true;
-  if (safeCache.size < MAX_SAFE_CACHE_SIZE) {
-    safeCache.add(value);
-  }
-  return false;
-}
 
 export function isExcludedPrivacyPath(filePath, { includeBuildOutputs = false } = {}) {
   const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');

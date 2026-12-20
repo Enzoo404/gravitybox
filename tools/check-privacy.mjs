@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { cpus } from 'node:os';
@@ -16,7 +17,13 @@ import {
   isExcludedPrivacyPath,
   shannonEntropy,
 } from './privacy/rules.mjs';
-import { scanContentForPrivacy } from './privacy/scanner.mjs';
+import { createPrivacyContentScanner } from './privacy/scanner.mjs';
+
+function sha256Hex(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+export const scanContentForPrivacy = createPrivacyContentScanner(sha256Hex);
 
 export {
   ALLOWED_EMAIL_DOMAINS,
@@ -26,7 +33,6 @@ export {
   BANNED_QUOTED_ALIAS_HASHES,
   BANNED_TOKEN_HASHES,
   isExcludedPrivacyPath,
-  scanContentForPrivacy,
   shannonEntropy,
 };
 
