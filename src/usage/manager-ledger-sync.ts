@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { warnThrottled } from '../diag-log.js';
 import { bt } from '../i18n.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
-import type { ApiPricingEntry } from '../pricing.js';
+import type { ApiPricing, ApiPricingEntry } from '../pricing.js';
 import {
   areSameKeyEventsCompatible,
   buildConflictScopedEventKey,
@@ -24,6 +24,7 @@ import { ledgerEventsEqual, resolveDatabaseModelFullName } from '../usage-types.
 import type { RateLockValue, UsageManagerHost } from './manager-types.js';
 import {
   canSkipArchivedEventsParse,
+  internRateLockPrice,
   persistCommittedArchivedFileStamp,
 } from './manager-persistence.js';
 
@@ -300,12 +301,13 @@ export async function syncInMemoryRateLocks(host: UsageManagerHost): Promise<voi
   if (!host.rateLocksLoaded || host.rateLocksUnavailable || host.largeLedger) return;
   try {
     const indexed = await host.ledger.locks();
+    const internCache = new Map<ApiPricing, ApiPricing>();
     let changed = false;
     for (const [key, value] of Object.entries(indexed)) {
       if (host.pendingRemovedLockKeys.has(key)) continue;
       if (host.dirtyRateLockKeys.has(key)) continue;
       if (host.rateLocksFullSyncNeeded && host.rateLocks[key]) continue;
-      const nextPrice = host.cachedPriceRef(value.price);
+      const nextPrice = internRateLockPrice(host, value.price, internCache);
       const prev = host.rateLocks[key];
       if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
         host.rateLocks[key] = { usd: value.usd, price: nextPrice };
@@ -333,12 +335,13 @@ export function applyIncrementalWrittenLocks(
   host: UsageManagerHost,
   writtenLocks: Record<string, RateLockValue>,
 ): void {
+  const internCache = new Map<ApiPricing, ApiPricing>();
   let changed = false;
   for (const [key, value] of Object.entries(writtenLocks)) {
     if (host.pendingRemovedLockKeys.has(key)) continue;
     if (host.dirtyRateLockKeys.has(key)) continue;
     if (host.rateLocksFullSyncNeeded && host.rateLocks[key]) continue;
-    const nextPrice = host.cachedPriceRef(value.price);
+    const nextPrice = internRateLockPrice(host, value.price, internCache);
     const prev = host.rateLocks[key];
     if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
       host.rateLocks[key] = { usd: value.usd, price: nextPrice };

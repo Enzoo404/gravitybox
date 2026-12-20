@@ -230,16 +230,25 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
   };
 }
 
+const EVENTS_DIGEST_BATCH_SIZE = 64;
+
 export function computeUsageEventsDigest(
   events: readonly GenerationEvent[],
   rateLocks: Record<string, { usd: number; price: ApiPricing }>,
 ): string {
   const hash = createHash('sha256');
+  const lines: string[] = [];
   for (const ev of events) {
-    hash.update(
-      `${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\n`,
+    lines.push(
+      `${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\nlocked-cost:${ev.event_key ? rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`,
     );
-    hash.update(`locked-cost:${ev.event_key ? rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`);
+    if (lines.length >= EVENTS_DIGEST_BATCH_SIZE) {
+      hash.update(lines.join(''));
+      lines.length = 0;
+    }
+  }
+  if (lines.length > 0) {
+    hash.update(lines.join(''));
   }
   return hash.digest('hex');
 }

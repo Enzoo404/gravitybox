@@ -53,6 +53,10 @@ export interface BuildUsageReportInput {
   customRange?: CustomDateRange;
   /** Optional precomputed digest over allEvents + rateLocks to avoid O(N) SHA-256 recomputation on date/scope switches. */
   precomputedEventsDigest?: string;
+  /** Optional predicate evaluated after lockedCost side effects to confirm precomputedEventsDigest is still fresh. */
+  canReusePrecomputedDigest?: () => boolean;
+  /** Optional callback receiving the events digest computed during report building so callers can reuse it for caching. */
+  onEventsDigest?: (digest: string) => void;
 }
 
 export interface ModelStatsBucket {

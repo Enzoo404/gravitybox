@@ -435,6 +435,7 @@ export async function collectUsage(
   }
 
   const rateLocksRevBeforeReport = host.rateLocksRevision;
+  let computedEventsDigest: string | undefined;
   const summary = buildUsageSummaryReport({
     allEvents,
     effectiveEvents,
@@ -471,7 +472,11 @@ export async function collectUsage(
     storageWarnings: host.storageWarnings,
     pricingWarnings: host.pricingWarnings,
     ...(customRange ? { customRange } : {}),
-    ...(precomputedEventsDigest && host.rateLocksRevision === rateLocksRevBeforeReport ? { precomputedEventsDigest } : {}),
+    ...(precomputedEventsDigest ? { precomputedEventsDigest } : {}),
+    canReusePrecomputedDigest: () => host.rateLocksRevision === rateLocksRevBeforeReport,
+    onEventsDigest: (digest) => {
+      computedEventsDigest = digest;
+    },
   });
 
   if (incompleteLargeFallback) {
@@ -499,7 +504,7 @@ export async function collectUsage(
       host.lastSmallScanCache.rateLocksRevision !== host.rateLocksRevision ||
       host.lastSmallScanCache.pricingRevision !== host.getPricingRevision()
     ) {
-      const freshDigest = host.computeEventsDigest(allEvents);
+      const freshDigest = computedEventsDigest ?? host.computeEventsDigest(allEvents);
       host.lastSmallScanCache = {
         scannedAtMs: reusedSmallScan && host.lastSmallScanCache ? host.lastSmallScanCache.scannedAtMs : Date.now(),
         allEvents,

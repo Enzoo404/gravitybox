@@ -2052,4 +2052,119 @@ test('UsageManagerState: sourceGenIndex tracks inserts, slot moves, deletes, and
   assert.equal(mgr.sourceGenIndex.size, 0);
 });
 
+test('P-R2-1 & P-R2-4: batched computeUsageEventsDigest parity, unified cold/warm snapshot_id, and rate-lock price sharing', async t => {
+  const { createHash } = await import('node:crypto');
+  const { computeUsageEventsDigest } = await import('../dist/usage-events-query.js');
+  const { buildUsageSummaryReport } = await import('../dist/usage/report-builder.js');
+  const { saveRateLocks } = await import('../dist/usage/manager-persistence.js');
+
+  const priceA = Object.freeze({ input: 1.25, output: 10, cached: 0.125 });
+  const priceB = Object.freeze({ input: 0.3, output: 2.5, cached: 0.03 });
+  const events = [];
+  const rateLocks = Object.create(null);
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+  for (let i = 0; i < 135; i++) {
+    const key = `ev-batch-${i}`;
+    events.push({
+      event_key: key,
+      model: i % 2 === 0 ? 'gemini-3.1-pro' : 'gemini-3-flash',
+      timestamp_seconds: nowSec + (i % 30),
+      input_tokens: 100 + i,
+      output_tokens: 20 + i,
+      cached_tokens: 5,
+      cache_write_tokens: 0,
+      total_tokens: 125 + i * 2,
+      db_file: 'conv-1.db',
+      source_id: 'conv-1',
+      generation_index: i,
+    });
+    rateLocks[key] = { usd: (i + 1) * 0.001, price: i % 2 === 0 ? priceA : priceB };
+  }
+
+  const expectedHash = createHash('sha256');
+  for (const ev of events) {
+    expectedHash.update(
+      `${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\n`,
+    );
+    expectedHash.update(`locked-cost:${ev.event_key ? rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`);
+  }
+  const actualDigest = computeUsageEventsDigest(events, rateLocks);
+  assert.equal(actualDigest, expectedHash.digest('hex'));
+
+  let emittedColdDigest = '';
+  const baseReportInput = {
+    allEvents: events,
+    effectiveEvents: events,
+    knownReceiptKeys: new Set(),
+    unattributedRequests: 0,
+    unattributedTokens: 0,
+    accountMap: new Map(),
+    accountId: undefined,
+    accKey: 'all',
+    now: Date.now(),
+    rawPricing: {},
+    pricing: {},
+    calKey: '2026-12-20',
+    rateLocks,
+    resolvePricing: () => null,
+    lockedCost: (ev) => rateLocks[ev.event_key]?.usd ?? null,
+    dbPathsCount: 1,
+    archivedDbCount: 0,
+    lastDiscoveredDatabaseCount: 1,
+    cachedDatabasesCount: 0,
+    liveEventsCount: events.length,
+    generationsScanned: events.length,
+    skippedLargeRecords: 0,
+    failedDatabasesCount: 0,
+    diagnostics: [],
+    ledgerCorrupt: false,
+    archivedUnavailable: false,
+    storageWarnings: new Set(),
+    pricingWarnings: [],
+  };
+  const coldReport = buildUsageSummaryReport({
+    ...baseReportInput,
+    onEventsDigest: (d) => { emittedColdDigest = d; },
+  });
+  assert.equal(emittedColdDigest, actualDigest);
+  const warmReport = buildUsageSummaryReport({
+    ...baseReportInput,
+    precomputedEventsDigest: emittedColdDigest,
+    canReusePrecomputedDigest: () => true,
+  });
+  assert.equal(coldReport.snapshot_id, warmReport.snapshot_id);
+
+  let emittedRefreshedDigest = '';
+  const staleInvalidatedReport = buildUsageSummaryReport({
+    ...baseReportInput,
+    precomputedEventsDigest: 'stale-digest-must-not-be-used',
+    canReusePrecomputedDigest: () => false,
+    onEventsDigest: (d) => { emittedRefreshedDigest = d; },
+  });
+  assert.equal(emittedRefreshedDigest, actualDigest);
+  assert.equal(staleInvalidatedReport.snapshot_id, coldReport.snapshot_id);
+
+  const sandbox = await createSandbox(t, 'gb-ratelock-dedup-');
+  const ledger = new UsageLedger(sandbox.dir);
+  sandbox.register(() => ledger.close());
+  await ledger.saveLocks(rateLocks);
+  const loadedLocks = await ledger.locks();
+  assert.equal(Object.keys(loadedLocks).length, 135);
+  assert.equal(loadedLocks['ev-batch-0'].price, loadedLocks['ev-batch-2'].price);
+  assert.notEqual(loadedLocks['ev-batch-0'].price, loadedLocks['ev-batch-1'].price);
+
+  const mgr = new UsageStatsManager({
+    stateDir: sandbox.dir,
+    geminiDir: join(sandbox.dir, 'gemini'),
+  });
+  sandbox.register(() => mgr.close?.());
+  mgr.rateLocks = { ...rateLocks };
+  mgr.rateLocksFullSyncNeeded = true;
+  await saveRateLocks(mgr);
+  const { readFile } = await import('node:fs/promises');
+  const mirrorRaw = JSON.parse(await readFile(mgr.rateLocksPath, 'utf8'));
+  assert.equal(mirrorRaw.profiles.length, 2);
+  assert.equal(Object.keys(mirrorRaw.entries).length, 135);
+});
+
 

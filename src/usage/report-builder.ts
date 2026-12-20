@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { computeUsageEventsDigest } from '../usage-events-query.js';
 import {
   buildAvailableEnvironments,
   calculateLockedEventUsd,
@@ -82,6 +83,8 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     receiptSyncTimes,
     customRange,
     precomputedEventsDigest,
+    canReusePrecomputedDigest,
+    onEventsDigest,
   } = input;
 
   // 局部浅拷贝防止本次计算的临时告警（如 receipts_unmatched）永久污染调用方的持久 storageWarnings 集合
@@ -437,14 +440,12 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       hash.update(`account:${accKey}\n`);
       if (selectedEnvId !== 'all') hash.update(`env:${selectedEnvId}\n`);
       if (customRange) hash.update(`${formatCustomRangeCacheKey(customRange)}\n`);
-      if (precomputedEventsDigest) {
-        hash.update(`events-digest:${precomputedEventsDigest}\n`);
-      } else {
-        for (const ev of allEvents) {
-          hash.update(`${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\n`);
-          hash.update(`locked-cost:${ev.event_key ? rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`);
-        }
-      }
+      const eventsDigest =
+        precomputedEventsDigest && (!canReusePrecomputedDigest || canReusePrecomputedDigest())
+          ? precomputedEventsDigest
+          : computeUsageEventsDigest(allEvents, rateLocks);
+      onEventsDigest?.(eventsDigest);
+      hash.update(`events-digest:${eventsDigest}\n`);
       hash.update(JSON.stringify([pricing, calKey]));
       return hash.digest('hex').slice(0, 20);
     })(),
