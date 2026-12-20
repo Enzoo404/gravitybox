@@ -466,19 +466,11 @@ enum UsageFilterSupport {
         popup.needsDisplay = true
     }
 
-    static func resolvedEnvironmentPillItems(
-        app: Assistant,
-        environments: [[String: Any]],
-        breakdown: [String: Any]?,
-        selectedEnvironmentId: String
-    ) -> [EnvironmentContextPill.Item] {
-        var baseItems = app.buildContextPillItems(
-            includeAll: true,
-            includeHistorical: true,
-            includeSharePct: true
-        )
-        var seenIds = Set(baseItems.map(\.id))
-
+    static func appendRemoteEnvironmentItems(
+        to items: inout [EnvironmentContextPill.Item],
+        seenIds: inout Set<String>,
+        environments: [[String: Any]]
+    ) {
         for env in environments {
             let id = ((env["environmentId"] as? String) ?? (env["id"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -505,28 +497,56 @@ enum UsageFilterSupport {
                 state = .historicalOnly
             }
             let winCount = state.isOfflineLike ? 0 : ((env["windowCount"] as? Int) ?? (env["window_count"] as? Int) ?? 1)
-            baseItems.append(EnvironmentContextPill.Item(
+            items.append(EnvironmentContextPill.Item(
                 scope: .remote(environmentId: id),
                 hostLabel: hostLabel,
                 state: state,
                 windowCount: winCount
             ))
         }
+    }
 
+    static func appendFallbackSelectedRemoteItem(
+        to items: inout [EnvironmentContextPill.Item],
+        seenIds: inout Set<String>,
+        selectedEnvironmentId: String
+    ) {
         let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
         if case .remote(let remoteEnvId) = currentScope, !seenIds.contains(currentScope.rawEnvironmentId) {
+            seenIds.insert(currentScope.rawEnvironmentId)
             let fallbackHost = SshEnvironmentResolver.displayHostLabel(
                 remoteEnvId,
                 environmentId: remoteEnvId,
                 masked: AccountIdentity.isPrivacyMaskEnabled
             )
-            baseItems.append(EnvironmentContextPill.Item(
+            items.append(EnvironmentContextPill.Item(
                 scope: currentScope,
                 hostLabel: fallbackHost,
                 state: .historicalOnly,
                 windowCount: 0
             ))
         }
+    }
+
+    static func resolvedEnvironmentPillItems(
+        app: Assistant,
+        environments: [[String: Any]],
+        breakdown: [String: Any]?,
+        selectedEnvironmentId: String
+    ) -> [EnvironmentContextPill.Item] {
+        var baseItems = app.buildContextPillItems(
+            includeAll: true,
+            includeHistorical: true,
+            includeSharePct: true
+        )
+        var seenIds = Set(baseItems.map(\.id))
+
+        appendRemoteEnvironmentItems(to: &baseItems, seenIds: &seenIds, environments: environments)
+        appendFallbackSelectedRemoteItem(
+            to: &baseItems,
+            seenIds: &seenIds,
+            selectedEnvironmentId: selectedEnvironmentId
+        )
 
         let sshItemsCount = max(
             baseItems.filter { $0.kind == .ssh }.count,

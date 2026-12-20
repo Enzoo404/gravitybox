@@ -373,49 +373,26 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         ]
         var seenIds = Set(items.map(\.id))
 
-        for env in availableEnvironments {
-            let id = ((env["environmentId"] as? String) ?? (env["id"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, !seenIds.contains(id) else { continue }
-            let kindStr = ((env["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard kindStr == "ssh" || id.hasPrefix("ssh:") || id.hasPrefix("host:") else { continue }
-            seenIds.insert(id)
-            let rawHost = ((env["host_label"] as? String)
-                ?? (env["hostLabel"] as? String)
-                ?? (env["label"] as? String)
-                ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-            let hostLabel = SshEnvironmentResolver.displayHostLabel(
-                rawHost,
-                environmentId: id,
-                masked: AccountIdentity.isPrivacyMaskEnabled
-            )
-            let rawState = (env["lifecycleState"] as? String) ?? (env["state"] as? String)
-            let state: SshHostState
-            if let rawState, !rawState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                state = SshHostState(rawSessionState: rawState)
-            } else if (env["online"] as? Bool) == true {
-                state = .online
-            } else {
-                state = .historicalOnly
-            }
-            let winCount = state.isOfflineLike ? 0 : ((env["windowCount"] as? Int) ?? (env["window_count"] as? Int) ?? 1)
-            items.append(EnvironmentContextPill.Item(
-                scope: .remote(environmentId: id),
-                hostLabel: hostLabel,
-                state: state,
-                windowCount: winCount
-            ))
-        }
+        UsageFilterSupport.appendRemoteEnvironmentItems(
+            to: &items,
+            seenIds: &seenIds,
+            environments: availableEnvironments
+        )
 
         for row in rows where Self.isSshEventRow(row) {
             let envId = ((row["environment_id"] as? String) ?? (row["environmentId"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !envId.isEmpty, !seenIds.contains(envId) else { continue }
             seenIds.insert(envId)
-            let hostLabel = UsageFilterSupport.cleanedHostLabel(
+            let rawHostLabel = UsageFilterSupport.cleanedHostLabel(
                 from: row,
                 environments: availableEnvironments,
                 canonicalHosts: app?.canonicalRemoteHosts() ?? []
+            )
+            let hostLabel = SshEnvironmentResolver.displayHostLabel(
+                rawHostLabel,
+                environmentId: envId,
+                masked: AccountIdentity.isPrivacyMaskEnabled
             )
             items.append(EnvironmentContextPill.Item(
                 scope: .remote(environmentId: envId),
@@ -425,20 +402,11 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             ))
         }
 
-        let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
-        if case .remote(let remoteEnvId) = currentScope, !seenIds.contains(currentScope.rawEnvironmentId) {
-            let fallbackHost = SshEnvironmentResolver.displayHostLabel(
-                remoteEnvId,
-                environmentId: remoteEnvId,
-                masked: AccountIdentity.isPrivacyMaskEnabled
-            )
-            items.append(EnvironmentContextPill.Item(
-                scope: currentScope,
-                hostLabel: fallbackHost,
-                state: .historicalOnly,
-                windowCount: 0
-            ))
-        }
+        UsageFilterSupport.appendFallbackSelectedRemoteItem(
+            to: &items,
+            seenIds: &seenIds,
+            selectedEnvironmentId: selectedEnvironmentId
+        )
         return items
     }
 

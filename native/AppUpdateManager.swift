@@ -125,26 +125,11 @@ final class AppUpdateManager {
     }
 
     static func normalizeVersion(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.lowercased().hasPrefix("v") {
-            cleaned = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let dash = cleaned.firstIndex(of: "-") {
-            cleaned = String(cleaned[..<dash])
-        }
-        return cleaned
+        UpdateInstaller.normalizeSemver(raw)
     }
 
     static func isNewerVersion(_ remoteRaw: String, than currentRaw: String) -> Bool {
-        let remoteParts = normalizeVersion(remoteRaw).split(separator: ".").map { Int($0) ?? 0 }
-        let currentParts = normalizeVersion(currentRaw).split(separator: ".").map { Int($0) ?? 0 }
-        let count = max(remoteParts.count, currentParts.count, 3)
-        for i in 0..<count {
-            let r = i < remoteParts.count ? remoteParts[i] : 0
-            let c = i < currentParts.count ? currentParts[i] : 0
-            if r != c { return r > c }
-        }
-        return false
+        UpdateInstaller.isNewerVersion(remoteRaw, than: currentRaw)
     }
 
     func transition(_ next: State) {

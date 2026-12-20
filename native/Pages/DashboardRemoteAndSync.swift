@@ -449,34 +449,10 @@ extension DashboardPage {
         from usageDict: [String: Any]?,
         fallbackShares: [String: Double]
     ) -> String? {
-        if let breakdown = (usageDict?["environmentBreakdown"] as? [String: Any])
-            ?? (usageDict?["environment_breakdown"] as? [String: Any]) {
-            let localTokens = intVal(breakdown, "local_tokens", fallback: intVal(breakdown, "localTokens"))
-            let sshTokens = intVal(breakdown, "ssh_tokens", fallback: intVal(breakdown, "sshTokens"))
-            let hasSsh = (breakdown["has_ssh_data"] as? Bool) ?? (breakdown["hasSshData"] as? Bool) ?? (sshTokens > 0)
-            if hasSsh {
-                let localPct: Int
-                let sshPct: Int
-                if breakdown["local_share_pct"] != nil || breakdown["localSharePct"] != nil {
-                    let rawLocal = doubleVal(breakdown, "local_share_pct", fallback: doubleVal(breakdown, "localSharePct"))
-                    let clampedLocal = max(0, min(100, Int(round(rawLocal))))
-                    localPct = clampedLocal
-                    if breakdown["ssh_share_pct"] != nil || breakdown["sshSharePct"] != nil {
-                        let rawSsh = doubleVal(breakdown, "ssh_share_pct", fallback: doubleVal(breakdown, "sshSharePct"))
-                        sshPct = max(0, min(100, Int(round(rawSsh))))
-                    } else {
-                        sshPct = 100 - clampedLocal
-                    }
-                } else {
-                    let total = localTokens + sshTokens
-                    guard total > 0 else { return nil }
-                    localPct = max(0, min(100, Int(round((Double(localTokens) / Double(total)) * 100.0))))
-                    sshPct = 100 - localPct
-                }
-                if localTokens + sshTokens > 0 || localPct + sshPct > 0 {
-                    return L10n.t("usage.env.share_note", ["localPct": localPct, "sshPct": sshPct])
-                }
-            }
+        let breakdown = (usageDict?["environmentBreakdown"] as? [String: Any])
+            ?? (usageDict?["environment_breakdown"] as? [String: Any])
+        if let note = UsageFilterSupport.environmentShareNote(breakdown: breakdown, selectedEnvironmentId: "all") {
+            return note
         }
         if let rawLocal = fallbackShares["local"] {
             let clampedLocal = max(0, min(100, Int(round(rawLocal))))
