@@ -33,7 +33,6 @@ import type {
   UsageSummaryReply,
 } from '../../lib/types';
 import type { UsageQuotaCycleOption } from '../../lib/usage-cycles';
-import type { AppContextValue } from '../../context/AppContext';
 import {
   FIXED_PERIODS,
   scopeAccountShortLabel,
@@ -70,17 +69,11 @@ export interface UseUsagePageActionsParams {
   envHasSshData: boolean;
   usageByPeriod: Partial<Record<FixedUsagePeriodKey, UsageSummaryReply>>;
   matchedCalendarPreset: CustomDatePreset | null;
-  isScoped: boolean;
-  isCustomInvalid: boolean;
-  hasExactCycle: boolean;
-  currentQueryKey: string;
   showEffortSplit: boolean;
   isPeriodSegmentFolded: boolean;
   setIsPeriodSegmentFolded: Dispatch<SetStateAction<boolean>>;
   accountBeforeCycleRef: MutableRefObject<string | null>;
   environmentBeforeCycleRef: MutableRefObject<string | null>;
-  fetchSeqRef: MutableRefObject<number>;
-  lastSuccessAtByKeyRef: MutableRefObject<Map<string, Date>>;
   headerRowRef: RefObject<HTMLDivElement | null>;
   headerTitleRef: RefObject<HTMLHeadingElement | null>;
   headerActionsRef: RefObject<HTMLDivElement | null>;
@@ -89,9 +82,6 @@ export interface UseUsagePageActionsParams {
   customTriggerRef: RefObject<HTMLButtonElement | null>;
   measuredSegWidthRef: MutableRefObject<Partial<Record<ResolvedLocale, number>>>;
   measuredMoreWidthRef: MutableRefObject<Partial<Record<ResolvedLocale, number>>>;
-  setScopedReport: Dispatch<SetStateAction<UsageSummaryReply | null>>;
-  setScopedQueryKey: Dispatch<SetStateAction<string>>;
-  fetchUsage: AppContextValue['fetchUsage'];
   showToast: (message: string, error?: boolean) => void;
   locale: ResolvedLocale;
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
@@ -126,16 +116,11 @@ export function useUsagePageActions({
   envHasSshData,
   usageByPeriod,
   matchedCalendarPreset,
-  isScoped,
-  isCustomInvalid,
-  hasExactCycle,
-  currentQueryKey,
   showEffortSplit,
   isPeriodSegmentFolded,
   setIsPeriodSegmentFolded,
   accountBeforeCycleRef,
   environmentBeforeCycleRef,
-  fetchSeqRef,
   headerRowRef,
   headerTitleRef,
   headerActionsRef,
@@ -144,9 +129,6 @@ export function useUsagePageActions({
   customTriggerRef,
   measuredSegWidthRef,
   measuredMoreWidthRef,
-  setScopedReport,
-  setScopedQueryKey,
-  fetchUsage,
   showToast,
   locale,
   t,
@@ -278,38 +260,6 @@ export function useUsagePageActions({
     setCustomStartDate(start);
     setCustomEndDate(end);
     setPeriod('custom');
-  };
-
-  const handleRefreshUsage = () => {
-    if (isCustomInvalid) return;
-    const seq = ++fetchSeqRef.current;
-    if (!isScoped) {
-      void fetchUsage(period, true);
-    } else {
-      const targetKey = currentQueryKey;
-      void fetchUsage(
-        period,
-        true,
-        environmentId,
-        accountId,
-        period === 'custom' ? customStartDate : undefined,
-        period === 'custom' ? customEndDate : undefined,
-        hasExactCycle
-          ? {
-              startSec: activeQuotaCycle!.startSec!,
-              endExclusiveSec: activeQuotaCycle!.endExclusiveSec!,
-              cycleWindow: activeQuotaCycle!.window,
-              cycleFamily: activeQuotaCycle!.familyKey,
-              cycleResetTime: activeQuotaCycle!.resetTimeIso ?? undefined,
-            }
-          : undefined,
-      ).then((res) => {
-        if (fetchSeqRef.current === seq && res) {
-          setScopedReport(res);
-          setScopedQueryKey(targetKey);
-        }
-      });
-    }
   };
 
   const handleAccountSelectChange = (nextAcc: string) => {
@@ -476,7 +426,6 @@ export function useUsagePageActions({
     handleSelectQuotaCycle,
     applyCustomDatePreset,
     handleApplyCustomDates,
-    handleRefreshUsage,
     handleAccountSelectChange,
     hasSshEnvs,
     showAccountSection,

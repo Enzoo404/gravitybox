@@ -8,6 +8,7 @@ import type {
   SafeRelaunchResult,
   UiConfig,
 } from './types';
+import { createDefaultUiConfig } from './ui-config-defaults';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -211,30 +212,7 @@ export async function setAutostart(enabled: boolean): Promise<void> {
 
 export async function loadUiConfig(): Promise<UiConfig> {
   if (!isTauriRuntime()) {
-    return {
-      schema: 2,
-      lastPage: 0,
-      lastPageKey: 'overview',
-      navigationVersion: 6,
-      quotaRefreshMinutes: 0,
-      hudEnabled: true,
-      autoPricingSyncEnabled: false,
-      autoDictionarySyncEnabled: false,
-      launchAntigravityOnStart: false,
-      syncAntigravityLifecycle: false,
-      autoUpdateEnabled: false,
-      accountsCollapsed: false,
-      menuSelectedTab: 0,
-      menuUsagePeriod: 0,
-      menuUsageEnvironmentId: 'all',
-      menuTrendMetric: 'tokens',
-      applicationChannel: 'stable',
-      appLanguage: 'system',
-      themeMode: 'system',
-      antigravityProxyMode: 'off',
-      antigravityProxyManualUrl: '',
-      privacyMaskAccounts: false,
-    };
+    return createDefaultUiConfig();
   }
   return invoke<UiConfig>('load_ui_config');
 }

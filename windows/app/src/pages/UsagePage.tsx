@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
-import { CUSTOM_DATE_PRESETS, countInclusiveDays, getCustomDatePresetRange, type CustomDatePreset } from '../lib/date';
+import {
+  useAccountsState,
+  useAppActions,
+  useAppShell,
+  useLiveStatus,
+  useUsageState,
+} from '../context/AppContext';
+import { CUSTOM_DATE_PRESETS, getCustomDatePresetRange, type CustomDatePreset } from '../lib/date';
 import {
   defaultCustomDateRange,
   formatCompactCount,
@@ -15,7 +21,6 @@ import {
 import type {
   AvailableAccountUsageOption,
   UsagePeriodKey,
-  UsageSummaryReply,
 } from '../lib/types';
 import type { UsageQuotaCycleOption } from '../lib/usage-cycles';
 import { PricingSyncModal } from '../sheets/PricingSyncModal';
@@ -28,33 +33,22 @@ import {
 } from './usage/usage-derivations';
 import { useUsageQuotaCycles } from './usage/useUsageQuotaCycles';
 import { useUsagePageActions } from './usage/useUsagePageActions';
+import { useUsageScopedReport } from './usage/useUsageScopedReport';
 import { UsageHeaderBar } from './usage/UsageHeaderBar';
 import { UsageMetricsAndModels } from './usage/UsageMetricsAndModels';
 
 export function UsagePage() {
+  const { t, locale, isDark, config, maskText } = useAppShell();
+  const { reachable, dashboard, sshEnvironments, remoteSyncing } = useLiveStatus();
+  const { accounts, activeAccountId, quotaRefreshing, refreshingAccountIds } = useAccountsState();
+  const { usageByPeriod, usageLoading, usageErrors } = useUsageState();
   const {
-    t,
-    locale,
-    isDark,
-    config,
-    reachable,
-    dashboard,
-    accounts,
-    activeAccountId,
-    usageByPeriod,
-    usageLoading,
-    usageErrors,
-    sshEnvironments,
-    remoteSyncing,
-    quotaRefreshing,
-    refreshingAccountIds,
-    maskText,
     fetchUsage,
     refreshRemoteEnvironments,
     refreshSingleAccountQuota,
     refreshAllQuotas,
     showToast,
-  } = useApp();
+  } = useAppActions();
 
   const [period, setPeriod] = useState<UsagePeriodKey>('today');
   const [{ startDate: defaultStart, endDate: defaultEnd }] = useState(() => defaultCustomDateRange());
@@ -64,12 +58,9 @@ export function UsagePage() {
   const [selectedCalendarPreset, setSelectedCalendarPreset] = useState<CustomDatePreset | null>(null);
   const accountBeforeCycleRef = useRef<string | null>(null);
   const environmentBeforeCycleRef = useRef<string | null>(null);
-  const lastSuccessAtByKeyRef = useRef<Map<string, Date>>(new Map());
   const [effortSplit, setEffortSplit] = useState<boolean>(false);
   const [environmentId, setEnvironmentId] = useState<string>('all');
   const [accountId, setAccountId] = useState<string>('all');
-  const [scopedReport, setScopedReport] = useState<UsageSummaryReply | null>(null);
-  const [scopedQueryKey, setScopedQueryKey] = useState<string>('');
   const [chartMetric, setChartMetric] = useState<'tokens' | 'requests'>('tokens');
   const [logOpen, setLogOpen] = useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
@@ -79,8 +70,6 @@ export function UsagePage() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
   const [isPeriodSegmentFolded, setIsPeriodSegmentFolded] = useState(false);
-  const fetchSeqRef = useRef(0);
-  const prevNonDateScopeRef = useRef<string>('');
   const stickyHeaderRef = useRef<HTMLDivElement>(null);
   const headerRowRef = useRef<HTMLDivElement>(null);
   const headerTitleRef = useRef<HTMLHeadingElement>(null);
@@ -143,36 +132,38 @@ export function UsagePage() {
     return () => scroller.removeEventListener('scroll', onScroll);
   }, []);
 
-  const MAX_CUSTOM_DATE_RANGE_DAYS = 3660;
-  const hasExactCycle =
-    period === 'custom' &&
-    Boolean(activeQuotaCycle?.isAvailable) &&
-    typeof activeQuotaCycle?.startSec === 'number' &&
-    typeof activeQuotaCycle?.endExclusiveSec === 'number' &&
-    activeQuotaCycle!.endExclusiveSec! > activeQuotaCycle!.startSec!;
-  const customRangeDays = useMemo(
-    () => (period === 'custom' && !hasExactCycle ? countInclusiveDays(customStartDate, customEndDate) : null),
-    [period, hasExactCycle, customStartDate, customEndDate],
-  );
-  const isCustomReversed =
-    period === 'custom' && !hasExactCycle && (!customStartDate || !customEndDate || customStartDate > customEndDate);
-  const isCustomTooLarge =
-    period === 'custom' && !hasExactCycle && !isCustomReversed && customRangeDays !== null && customRangeDays > MAX_CUSTOM_DATE_RANGE_DAYS;
-  const isCustomInvalid = isCustomReversed || isCustomTooLarge;
-
   useEffect(() => {
     if (period !== 'custom') {
       setCustomPopoverOpen(false);
     }
   }, [period]);
-  const isScoped = period === 'custom' || environmentId !== 'all' || accountId !== 'all';
-  const currentQueryKey = `${period}|${environmentId}|${accountId}|${
-    period === 'custom'
-      ? hasExactCycle
-        ? `ts:${activeQuotaCycle!.startSec}:${activeQuotaCycle!.endExclusiveSec}`
-        : `${customStartDate}:${customEndDate}`
-      : ''
-  }`;
+
+  const {
+    scopedReport,
+    scopedQueryKey,
+    hasExactCycle,
+    customRangeDays,
+    isCustomInvalid,
+    isScoped,
+    currentQueryKey,
+    report,
+    loading,
+    readError,
+    lastSuccessAt,
+    handleRefreshUsage,
+  } = useUsageScopedReport({
+    period,
+    environmentId,
+    accountId,
+    customStartDate,
+    customEndDate,
+    activeQuotaCycle,
+    reachable,
+    usageByPeriod,
+    usageLoading,
+    usageErrors,
+    fetchUsage,
+  });
 
   const { quotaContext, quotaCycleOptions } = useUsageQuotaCycles({
     accounts,
@@ -222,89 +213,10 @@ export function UsagePage() {
     );
   }, [config.privacyMaskAccounts, locale, period, scopedReport, sshEnvironments, t, usageByPeriod]);
 
-  // VC-P1-23: Clear stale scopedReport immediately on scope switch and require scopedQueryKey === currentQueryKey
-  useEffect(() => {
-    if (!reachable) return;
-    if (period === 'custom' && isCustomInvalid) return;
-    const seq = ++fetchSeqRef.current;
-    const nonDateScope = `${period}|${environmentId}|${accountId}`;
-    const isCustomDateEditOnly = period === 'custom' && prevNonDateScopeRef.current === nonDateScope;
-    prevNonDateScopeRef.current = nonDateScope;
-
-    if (!isScoped) {
-      setScopedReport(null);
-      setScopedQueryKey('');
-      void fetchUsage(period, false);
-      return;
-    }
-
-    setScopedReport(null);
-    setScopedQueryKey('');
-    const targetKey = currentQueryKey;
-    const runScopedFetch = () => {
-      if (fetchSeqRef.current !== seq) return;
-      void fetchUsage(
-        period,
-        false,
-        environmentId,
-        accountId,
-        period === 'custom' ? customStartDate : undefined,
-        period === 'custom' ? customEndDate : undefined,
-        hasExactCycle
-          ? {
-              startSec: activeQuotaCycle!.startSec!,
-              endExclusiveSec: activeQuotaCycle!.endExclusiveSec!,
-              cycleWindow: activeQuotaCycle!.window,
-              cycleFamily: activeQuotaCycle!.familyKey,
-              cycleResetTime: activeQuotaCycle!.resetTimeIso ?? undefined,
-            }
-          : undefined,
-      ).then((res) => {
-        if (fetchSeqRef.current === seq && res) {
-          setScopedReport(res);
-          setScopedQueryKey(targetKey);
-        }
-      });
-    };
-
-    if (isCustomDateEditOnly) {
-      const timer = window.setTimeout(runScopedFetch, 150);
-      return () => window.clearTimeout(timer);
-    }
-    runScopedFetch();
-    return undefined;
-  }, [
-    period,
-    environmentId,
-    accountId,
-    customStartDate,
-    customEndDate,
-    hasExactCycle,
-    activeQuotaCycle,
-    isCustomInvalid,
-    isScoped,
-    currentQueryKey,
-    reachable,
-    fetchUsage,
-  ]);
-
-  const report = isScoped
-    ? scopedQueryKey === currentQueryKey
-      ? scopedReport
-      : undefined
-    : usageByPeriod[period];
   const selectedSshHost = useMemo(
     () => normalizedSshHosts.find((h) => h.id === environmentId) ?? null,
     [environmentId, normalizedSshHosts],
   );
-  const loading = Boolean(usageLoading[period]);
-  const readError = usageErrors[period];
-  const lastSuccessAt = lastSuccessAtByKeyRef.current.get(currentQueryKey) ?? null;
-  useEffect(() => {
-    if (report && !readError) {
-      lastSuccessAtByKeyRef.current.set(currentQueryKey, new Date());
-    }
-  }, [report, readError, currentQueryKey]);
   const summary = report?.summary ?? {};
   const isUnavailable = summary.availability === 'unavailable';
 
@@ -489,7 +401,6 @@ export function UsagePage() {
     handleSelectQuotaCycle,
     applyCustomDatePreset,
     handleApplyCustomDates,
-    handleRefreshUsage,
     handleAccountSelectChange,
     hasSshEnvs,
     showAccountSection,
@@ -529,17 +440,11 @@ export function UsagePage() {
     envHasSshData,
     usageByPeriod,
     matchedCalendarPreset,
-    isScoped,
-    isCustomInvalid,
-    hasExactCycle,
-    currentQueryKey,
     showEffortSplit,
     isPeriodSegmentFolded,
     setIsPeriodSegmentFolded,
     accountBeforeCycleRef,
     environmentBeforeCycleRef,
-    fetchSeqRef,
-    lastSuccessAtByKeyRef,
     headerRowRef,
     headerTitleRef,
     headerActionsRef,
@@ -548,9 +453,6 @@ export function UsagePage() {
     customTriggerRef,
     measuredSegWidthRef,
     measuredMoreWidthRef,
-    setScopedReport,
-    setScopedQueryKey,
-    fetchUsage,
     showToast,
     locale,
     t,

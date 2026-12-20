@@ -1498,6 +1498,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     commandsRs,
     typesTs,
     tauriTs,
+    uiConfigDefaultsTs,
     appCtxTsx,
     trayWindowTsx,
     settingsTsx,
@@ -1512,6 +1513,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     readFile(new URL('../windows/app/src-tauri/src/commands.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/lib/types-core.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/lib/tauri.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/lib/ui-config-defaults.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/windows/TrayWindow.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8').then(async (a) =>
@@ -1531,7 +1533,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
   assert.match(processRs, /if other_session \{\s*continue;\s*\}/);
   assert.match(processRs, /process_has_same_user_sid\(handle\.as_raw\(\), sid_ptr\)/);
 
-  // W-02: 云端词典自动同步完整配置/IPC/UI 闭环
+  // W-02: 云端词典自动同步完整配置/IPC/UI 闭环（含共享 UiConfig 默认值防漂移）
   assert.match(configRs, /pub auto_dictionary_sync_enabled: bool/);
   assert.match(configRs, /auto_dictionary_sync_enabled: false/);
   assert.match(commandsRs, /"dictionary_sync_set"\s*\|\s*"dictionary_sync_check"\s*\|\s*"dictionary_sync_clear"/);
@@ -1539,8 +1541,11 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
   assert.match(typesTs, /autoDictionarySyncEnabled: boolean;/);
   assert.match(typesTs, /export interface DictionarySyncStatus/);
   assert.match(typesTs, /export interface DictionarySyncReply/);
-  assert.match(tauriTs, /autoDictionarySyncEnabled: false,/);
-  assert.match(appCtxTsx, /autoDictionarySyncEnabled: false,/);
+  assert.match(uiConfigDefaultsTs, /autoDictionarySyncEnabled: false,/);
+  assert.match(uiConfigDefaultsTs, /translationEnabled: true,/);
+  assert.match(uiConfigDefaultsTs, /navigationVersion: NAVIGATION_VERSION,/);
+  assert.match(tauriTs, /createDefaultUiConfig\(/);
+  assert.match(appCtxTsx, /createDefaultUiConfig\(/);
   for (const needle of [
     'dictionary_sync_status',
     'dictionary_sync_set',

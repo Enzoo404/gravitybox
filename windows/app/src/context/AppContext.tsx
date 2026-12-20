@@ -57,6 +57,13 @@ import {
   useLiveStatus,
   useUsageState,
 } from './domain-contexts';
+import { createDefaultUiConfig } from '../lib/ui-config-defaults';
+import {
+  collectKnownEmails,
+  filterSshEnvironments,
+  resolveActiveAccountId,
+  selectArbitratedEnvironments,
+} from './app-context-selectors';
 import { useBackendQueries } from './useBackendQueries';
 import { useReleaseUpdater } from './useReleaseUpdater';
 import { useAccountAndSystemActions } from './useAccountAndSystemActions';
@@ -80,32 +87,6 @@ export {
   useUsageState,
 };
 
-const DEFAULT_CONFIG: UiConfig = {
-  schema: 2,
-  lastPage: 0,
-  lastPageKey: 'overview',
-  navigationVersion: NAVIGATION_VERSION,
-  quotaRefreshMinutes: 0,
-  hudEnabled: true,
-  translationEnabled: true,
-  autoPricingSyncEnabled: false,
-  autoDictionarySyncEnabled: false,
-  launchAntigravityOnStart: false,
-  syncAntigravityLifecycle: false,
-  autoUpdateEnabled: false,
-  accountsCollapsed: false,
-  menuSelectedTab: 0,
-  menuUsagePeriod: 0,
-  menuUsageEnvironmentId: 'all',
-  menuTrendMetric: 'tokens',
-  applicationChannel: 'stable',
-  appLanguage: 'system',
-  themeMode: 'system',
-  antigravityProxyMode: 'off',
-  antigravityProxyManualUrl: '',
-  privacyMaskAccounts: false,
-};
-
 function readInitialThemeMode(): ThemeMode {
   try {
     const saved = localStorage.getItem('gb.theme');
@@ -124,7 +105,7 @@ export function AppProvider({
   children: ReactNode;
 }) {
   const [config, setConfig] = useState<UiConfig>(() => ({
-    ...DEFAULT_CONFIG,
+    ...createDefaultUiConfig(),
     themeMode: readInitialThemeMode(),
   }));
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -181,74 +162,29 @@ export function AppProvider({
 
   remoteSyncRevisionRef.current = status.remoteSyncRevision ?? 0;
 
-  const environments = useMemo<EnvironmentNode[]>(() => {
-    const statusEnvs = Array.isArray(status.environments) ? status.environments : null;
-    const dashEnvs = Array.isArray(dashboard?.environments) ? dashboard.environments : null;
-    let raw: EnvironmentNode[] | undefined;
-    if (statusEnvs && dashEnvs) {
-      const statusInst = status.environmentsInstanceId;
-      const dashInst = dashboard?.environmentsInstanceId;
-      if (statusInst && dashInst && statusInst !== dashInst) {
-        raw = statusEnvs;
-      } else {
-        const statusRev = Number(status.environmentsRevision ?? -1);
-        const dashRev = Number(dashboard?.environmentsRevision ?? -1);
-        raw = (Number.isFinite(statusRev) && Number.isFinite(dashRev) && dashRev > statusRev)
-          ? dashEnvs
-          : statusEnvs;
-      }
-    } else {
-      raw =
-        statusEnvs ??
-        dashEnvs ??
-        dashboard?.remoteSessions ??
-        status.remoteSessions ??
-        [];
-    }
-    return Array.isArray(raw) ? raw : [];
-  }, [
-    dashboard?.environments,
-    dashboard?.environmentsInstanceId,
-    dashboard?.environmentsRevision,
-    dashboard?.remoteSessions,
-    status.environments,
-    status.environmentsInstanceId,
-    status.environmentsRevision,
-    status.remoteSessions,
-  ]);
+  const environments = useMemo<EnvironmentNode[]>(
+    () => selectArbitratedEnvironments(status, dashboard),
+    [status, dashboard],
+  );
 
-  const sshEnvironments = useMemo<EnvironmentNode[]>(() => {
-    return environments.filter((env) => {
-      const id = String(env.environmentId ?? env.id ?? '').trim();
-      const kind = String(env.kind ?? '').trim().toLowerCase();
-      return kind === 'ssh' || id.startsWith('ssh:') || id.startsWith('host:');
-    });
-  }, [environments]);
+  const sshEnvironments = useMemo<EnvironmentNode[]>(
+    () => filterSshEnvironments(environments),
+    [environments],
+  );
 
   const accounts = useMemo(() => accountsPayload?.accounts ?? [], [accountsPayload]);
 
-  const knownEmails = useMemo(() => {
-    const set = new Set<string>();
-    const push = (raw: unknown) => {
-      const s = typeof raw === 'string' ? raw.trim() : '';
-      if (s) set.add(s);
-    };
-    push(status.activeAccountEmail);
-    push(status.liveAccountEmail);
-    push(dashboard?.accounts?.activeEmail);
-    for (const acc of accounts) {
-      push(acc.email);
-    }
-    for (const env of sshEnvironments) {
-      const rec = env as Record<string, unknown>;
-      const quotaObj = rec.quota && typeof rec.quota === 'object' ? (rec.quota as Record<string, unknown>) : null;
-      push(rec.accountEmail);
-      push(rec.account_email);
-      push(env.email);
-      push(quotaObj?.email);
-    }
-    return Array.from(set);
-  }, [accounts, dashboard?.accounts?.activeEmail, sshEnvironments, status.activeAccountEmail, status.liveAccountEmail]);
+  const knownEmails = useMemo(
+    () =>
+      collectKnownEmails({
+        statusActiveAccountEmail: status.activeAccountEmail,
+        statusLiveAccountEmail: status.liveAccountEmail,
+        dashboardActiveEmail: dashboard?.accounts?.activeEmail,
+        accounts,
+        sshEnvironments,
+      }),
+    [accounts, dashboard?.accounts?.activeEmail, sshEnvironments, status.activeAccountEmail, status.liveAccountEmail],
+  );
 
   const scheduleTimer = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -551,14 +487,10 @@ export function AppProvider({
     t,
   });
 
-  const activeAccountId = useMemo(() => {
-    const liveEmail = (status.liveAccountEmail ?? '').trim().toLowerCase();
-    if (liveEmail) {
-      const matched = accounts.find((a) => a.email.toLowerCase() === liveEmail);
-      if (matched) return matched.id;
-    }
-    return accountsPayload?.activeId ?? accountsPayload?.currentAccountId ?? '';
-  }, [accounts, accountsPayload, status.liveAccountEmail]);
+  const activeAccountId = useMemo(
+    () => resolveActiveAccountId(accounts, accountsPayload, status.liveAccountEmail),
+    [accounts, accountsPayload, status.liveAccountEmail],
+  );
 
   const hasPendingSwitch = useMemo(() => {
     const p = accountsPayload?.pendingSwitch;
