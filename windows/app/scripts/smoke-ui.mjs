@@ -715,7 +715,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(openedLog, true, '用量页未找到请求明细按钮');
-      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay')) && document.body.innerText.includes('gemini-3.1-pro-high')`), 5000, 'usage log modal');
+      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay')) && document.body.innerText.includes('Gemini 3.1 Pro') && Boolean(document.querySelector('.gb-modal-overlay [title="gemini-3.1-pro-high"]'))`), 5000, 'usage log modal');
       await assertViewHealthy(main, '请求明细弹窗', mainErrors);
       const openedLogExport = await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button')).find(b => b.getAttribute('aria-haspopup') === 'menu');
