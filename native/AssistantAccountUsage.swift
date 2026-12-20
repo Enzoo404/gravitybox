@@ -57,6 +57,10 @@ extension Assistant {
         "\(range)|acc=\(accountId)|env=\(environmentId)|loc=\(locale)"
     }
 
+    func defaultInsightsBootstrapCacheKey(locale: String = L10n.shared.currentLocale) -> String {
+        insightsBootstrapCacheKey(range: "90d", accountId: "all", environmentId: "all", locale: locale)
+    }
+
     func activeInsightsBootstrapCacheKey(locale: String = L10n.shared.currentLocale) -> String {
         let rangeIdx = max(0, min(InsightsPage.ranges.count - 1, insightsSelectedRangeIndex))
         let range = InsightsPage.ranges[rangeIdx]
@@ -64,6 +68,45 @@ extension Assistant {
         let trimmedEnv = insightsSelectedEnvironment.trimmingCharacters(in: .whitespacesAndNewlines)
         let envId = (trimmedEnv.isEmpty || trimmedEnv == "ssh") ? "all" : trimmedEnv
         return insightsBootstrapCacheKey(range: range, accountId: accountId, environmentId: envId, locale: locale)
+    }
+
+    static func mergeInsightsBootstrapEntriesForSave(
+        memory: [String: [String: Any]],
+        disk: [String: [String: Any]]?,
+        activeKey: String,
+        defaultKey: String,
+        locale: String,
+        clearDisk: Bool,
+        limit: Int = 4
+    ) -> [String: Any] {
+        let activeLocaleTag = "|loc=\(locale)"
+        let activeLocaleAllSuffix = "|acc=all|env=all|loc=\(locale)"
+        var merged: [String: [String: Any]] = [:]
+        if !clearDisk, let disk {
+            for (k, v) in disk where k.hasSuffix(activeLocaleTag) && v["cards"] is [String: Any] && JSONSerialization.isValidJSONObject(v) {
+                merged[k] = v
+            }
+        }
+        for (k, v) in memory where k.hasSuffix(activeLocaleTag) && JSONSerialization.isValidJSONObject(v) {
+            merged[k] = v
+        }
+        let prioritizedKeys = merged.keys.sorted { lhs, rhs in
+            if lhs == activeKey { return true }
+            if rhs == activeKey { return false }
+            if lhs == defaultKey { return true }
+            if rhs == defaultKey { return false }
+            let lAll = lhs.hasSuffix(activeLocaleAllSuffix)
+            let rAll = rhs.hasSuffix(activeLocaleAllSuffix)
+            if lAll != rAll { return lAll }
+            return lhs < rhs
+        }
+        var result: [String: Any] = [:]
+        for k in prioritizedKeys.prefix(max(0, limit)) {
+            if let v = merged[k] {
+                result[k] = v
+            }
+        }
+        return result
     }
 
     func cachedInsightsBootstrapReport(
@@ -87,9 +130,10 @@ extension Assistant {
         cachedInsightsBootstrapReports[key] = report
         if cachedInsightsBootstrapReports.count > 8 {
             let activeKey = activeInsightsBootstrapCacheKey(locale: locale)
+            let defaultKey = defaultInsightsBootstrapCacheKey(locale: locale)
             let preferredSuffix = "|acc=all|env=all|loc=\(locale)"
             let removable = cachedInsightsBootstrapReports.keys
-                .filter { $0 != key && $0 != activeKey }
+                .filter { $0 != key && $0 != activeKey && $0 != defaultKey }
                 .sorted { lhs, rhs in
                     let lKeep = lhs.hasSuffix(preferredSuffix)
                     let rKeep = rhs.hasSuffix(preferredSuffix)
@@ -117,9 +161,8 @@ extension Assistant {
         let usageSnap = cachedUsageReportsByPeriod
         let insightsSnap = cachedInsightsBootstrapReports
         let activeLocale = L10n.shared.currentLocale
-        let activeLocaleTag = "|loc=\(activeLocale)"
-        let activeLocaleAllSuffix = "|acc=all|env=all|loc=\(activeLocale)"
         let activeInsightsKey = activeInsightsBootstrapCacheKey(locale: activeLocale)
+        let defaultInsightsKey = defaultInsightsBootstrapCacheKey(locale: activeLocale)
         let targetURL = state.appendingPathComponent("ui-bootstrap-cache-v1.json")
         let work = DispatchWorkItem { [weak self] in
             guard self != nil else { return }
@@ -137,31 +180,22 @@ extension Assistant {
             if !validUsage.isEmpty {
                 doc["usageByPeriod"] = validUsage
             }
-            let prioritizedKeys = insightsSnap.keys
-                .filter { $0.hasSuffix(activeLocaleTag) }
-                .sorted { lhs, rhs in
-                    if lhs == activeInsightsKey { return true }
-                    if rhs == activeInsightsKey { return false }
-                    let lAll = lhs.hasSuffix(activeLocaleAllSuffix)
-                    let rAll = rhs.hasSuffix(activeLocaleAllSuffix)
-                    if lAll != rAll { return lAll }
-                    return lhs < rhs
-                }
-            var validInsights: [String: Any] = [:]
-            for k in prioritizedKeys.prefix(4) {
-                if let v = insightsSnap[k], JSONSerialization.isValidJSONObject(v) {
-                    validInsights[k] = v
-                }
-            }
-            if validInsights.isEmpty && !shouldClearInsightsOnDisk,
+            var existingDiskInsights: [String: [String: Any]]?
+            if !shouldClearInsightsOnDisk,
                let existingData = try? Data(contentsOf: targetURL),
                let existingRaw = (try? JSONSerialization.jsonObject(with: existingData)) as? [String: Any],
-               (existingRaw["schema"] as? Int) == Self.uiBootstrapCacheSchemaVersion,
-               let existingInsights = existingRaw["insightsByKey"] as? [String: [String: Any]] {
-                for (k, v) in existingInsights where k.hasSuffix(activeLocaleTag) && v["cards"] is [String: Any] && JSONSerialization.isValidJSONObject(v) {
-                    validInsights[k] = v
-                }
+               (existingRaw["schema"] as? Int) == Self.uiBootstrapCacheSchemaVersion {
+                existingDiskInsights = existingRaw["insightsByKey"] as? [String: [String: Any]]
             }
+            let validInsights = Self.mergeInsightsBootstrapEntriesForSave(
+                memory: insightsSnap,
+                disk: existingDiskInsights,
+                activeKey: activeInsightsKey,
+                defaultKey: defaultInsightsKey,
+                locale: activeLocale,
+                clearDisk: shouldClearInsightsOnDisk,
+                limit: 4
+            )
             if !validInsights.isEmpty {
                 doc["insightsByKey"] = validInsights
             }

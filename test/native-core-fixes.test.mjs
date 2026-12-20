@@ -922,6 +922,66 @@ struct NativeCoreFixesDriver {
             check(r2Assistant.pendingClearInsightsOnDisk, "R2: clearInsightsOnDisk=true must latch pendingClearInsightsOnDisk")
             r2Assistant.scheduleUIBootstrapSave(clearInsightsOnDisk: false)
             check(r2Assistant.pendingClearInsightsOnDisk, "R2: follow-up save must not clear pendingClearInsightsOnDisk before disk write completes")
+
+            // 14e. mergeInsightsBootstrapEntriesForSave must preserve disk default/other keys when memory only holds active 30d,
+            // let memory win on overlap, respect limit priority (active > default > all/all), and drop disk when clearDisk=true.
+            let loc = "zh-Hans"
+            let k90 = "90d|acc=all|env=all|loc=\\(loc)"
+            let k30 = "30d|acc=all|env=all|loc=\\(loc)"
+            let k365 = "365d|acc=all|env=all|loc=\\(loc)"
+            let kAll = "all|acc=all|env=all|loc=\\(loc)"
+            let kCustom = "30d|acc=u1|env=all|loc=\\(loc)"
+            let kOtherLoc = "90d|acc=all|env=all|loc=en"
+            let diskMap: [String: [String: Any]] = [
+                k90: ["cards": ["dev_profile": ["src": "disk-old"]], "ver": "disk"],
+                k365: ["cards": ["dev_profile": ["src": "disk"]], "ver": "disk"],
+                kAll: ["cards": ["dev_profile": ["src": "disk"]], "ver": "disk"],
+                kOtherLoc: ["cards": ["dev_profile": ["src": "disk"]], "ver": "disk"]
+            ]
+            let mem30Only: [String: [String: Any]] = [
+                k30: ["cards": ["dev_profile": ["src": "mem"]], "ver": "mem"],
+                kCustom: ["cards": ["dev_profile": ["src": "mem"]], "ver": "mem"]
+            ]
+            let mergedKeepDefault = Assistant.mergeInsightsBootstrapEntriesForSave(
+                memory: mem30Only,
+                disk: diskMap,
+                activeKey: kCustom,
+                defaultKey: k90,
+                locale: loc,
+                clearDisk: false,
+                limit: 4
+            )
+            check(mergedKeepDefault.count == 4, "R2: merged insights save must cap at limit=4 (actual=\\(mergedKeepDefault.count))")
+            check(mergedKeepDefault[kCustom] != nil, "R2: activeKey must survive merge cap")
+            check(mergedKeepDefault[k90] != nil, "R2: default 90d disk entry must survive when memory only holds non-default keys")
+            check(mergedKeepDefault[k30] != nil, "R2: all/all 30d memory entry must survive merge cap")
+            check(mergedKeepDefault[kOtherLoc] == nil, "R2: other-locale disk entries must be filtered out")
+
+            let memOverlap: [String: [String: Any]] = [
+                k90: ["cards": ["dev_profile": ["src": "mem-new"]], "ver": "mem"]
+            ]
+            let mergedOverlap = Assistant.mergeInsightsBootstrapEntriesForSave(
+                memory: memOverlap,
+                disk: diskMap,
+                activeKey: k30,
+                defaultKey: k90,
+                locale: loc,
+                clearDisk: false,
+                limit: 4
+            )
+            check(((mergedOverlap[k90] as? [String: Any])?["ver"] as? String) == "mem", "R2: memory entry must overwrite stale disk entry for the same key")
+
+            let mergedCleared = Assistant.mergeInsightsBootstrapEntriesForSave(
+                memory: mem30Only,
+                disk: diskMap,
+                activeKey: k30,
+                defaultKey: k90,
+                locale: loc,
+                clearDisk: true,
+                limit: 4
+            )
+            check(mergedCleared[k90] == nil && mergedCleared[k365] == nil && mergedCleared[kAll] == nil, "R2: clearDisk=true must drop all disk entries even when memory is non-empty")
+            check(mergedCleared[k30] != nil && mergedCleared[kCustom] != nil, "R2: clearDisk=true must still keep fresh memory entries")
         }
 
         print("NATIVE_CORE_FIXES_ALL_PASSED")

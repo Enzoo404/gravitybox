@@ -1892,6 +1892,33 @@ extension FixtureContext {
         check(assistant.currentPage == 3, "重建主窗口后应保留关闭前的导航页签 (actual=\(assistant.currentPage))")
         check(assistant.insightsPage?.latestReport != nil, "闲置重建洞察页必须立即命中首帧快照而非回到骨架态")
         check(assistant.insightsPage?.tileCards.values.allSatisfy { !$0.isSkeleton } == true, "闲置重建洞察页所有卡片必须直接渲染非骨架内容")
+        // 非默认范围（如 30d）下闲置卸载必须同时保留 active 30d 与 default 90d，并裁剪其他冗余键
+        let prevRangeIdx = assistant.insightsSelectedRangeIndex
+        let prevAcc = assistant.insightsSelectedAccount
+        let prevEnv = assistant.insightsSelectedEnvironment
+        let default90Key = assistant.defaultInsightsBootstrapCacheKey()
+        let range30Key = assistant.insightsBootstrapCacheKey(range: "30d", accountId: "all", environmentId: "all")
+        let range365Key = assistant.insightsBootstrapCacheKey(range: "365d", accountId: "all", environmentId: "all")
+        assistant.insightsPage?.selectedRangeIndex = 0
+        assistant.insightsSelectedRangeIndex = 0
+        assistant.insightsSelectedAccount = "all"
+        assistant.insightsSelectedEnvironment = "all"
+        assistant.cachedInsightsBootstrapReports[default90Key] = ["cards": ["dev_profile": [:]]]
+        assistant.cachedInsightsBootstrapReports[range30Key] = ["cards": ["dev_profile": [:]]]
+        assistant.cachedInsightsBootstrapReports[range365Key] = ["cards": ["dev_profile": [:]]]
+        assistant.cachedInsightsBootstrapReports["perf-probe-2"] = ["ok": true]
+        if let activeWin = assistant.window {
+            activeWin.orderOut(nil); pump()
+        }
+        check(assistant.releaseMainWindowIfIdleNow(), "非默认洞察范围隐藏主窗口也必须允许闲置卸载")
+        check(assistant.cachedInsightsBootstrapReports[range30Key] != nil, "闲置卸载必须保留当前活跃 30d 洞察快照")
+        check(assistant.cachedInsightsBootstrapReports[default90Key] != nil, "闲置卸载必须同时保留默认 90d 洞察快照以避免下次冷启动闪骨架")
+        check(assistant.cachedInsightsBootstrapReports[range365Key] == nil && assistant.cachedInsightsBootstrapReports["perf-probe-2"] == nil, "闲置卸载必须裁剪非活跃且非默认的洞察快照")
+        check(assistant.cachedInsightsBootstrapReports.count == 2, "非默认范围闲置卸载后应仅保留活跃与默认 2 份洞察快照 (actual=\(assistant.cachedInsightsBootstrapReports.count))")
+        assistant.insightsSelectedRangeIndex = prevRangeIdx
+        assistant.insightsSelectedAccount = prevAcc
+        assistant.insightsSelectedEnvironment = prevEnv
+        assistant.showPanel(); pump()
 
         // B3: 总览首帧缓存与最新 cachedAccounts 自动对齐 + invalidateUsageReportCache 占位态防误报回归
         let nowSec = Date().timeIntervalSince1970
