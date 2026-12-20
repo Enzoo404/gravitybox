@@ -256,11 +256,15 @@ enum InterfaceText {
         return parts.joined(separator: " · ")
     }
 
-    static func formatCompactTokens(_ count: Int, formatSmallWithLocale: Bool = false) -> String {
-        let value = max(0, count)
-        guard value >= 1_000 else { return formatSmallWithLocale ? formatInteger(value) : "\(value)" }
-        let scale = pow(10.0, floor(log10(Double(value))) - 2)
-        let rounded = (Double(value) / scale).rounded() * scale
+    static func formatCompactTokens(_ count: Double, formatSmallWithLocale: Bool = false) -> String {
+        guard count.isFinite else { return "0" }
+        let clamped = max(0.0, count)
+        guard clamped >= 1_000 else {
+            let roundedInt = Int(clamped.rounded())
+            return formatSmallWithLocale ? formatInteger(roundedInt) : "\(roundedInt)"
+        }
+        let scale = pow(10.0, floor(log10(clamped)) - 2)
+        let rounded = (clamped / scale).rounded() * scale
         let divisor = rounded >= 1e9 ? 1e9 : rounded >= 1e6 ? 1e6 : 1e3
         let unit = divisor == 1e9 ? "B" : divisor == 1e6 ? "M" : "K"
         let scaled = rounded / divisor
@@ -271,6 +275,10 @@ enum InterfaceText {
             if number.hasSuffix(".") { number.removeLast() }
         }
         return number + unit
+    }
+
+    static func formatCompactTokens(_ count: Int, formatSmallWithLocale: Bool = false) -> String {
+        formatCompactTokens(Double(max(0, count)), formatSmallWithLocale: formatSmallWithLocale)
     }
 
     static func formatCompactCount(_ count: Int, compactThreshold: Int = 10_000) -> String {
@@ -301,8 +309,14 @@ enum InterfaceText {
         return String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 
-    static func formatCompactUsd(_ value: Double) -> String {
-        guard value.isFinite, value >= 1_000 else {
+    static func formatCompactUsd(_ value: Double, allowNegative: Bool = false) -> String {
+        guard value.isFinite else { return "$0.00" }
+        if value < 0 {
+            guard allowNegative else { return "$0.00" }
+            let formattedAbs = formatCompactUsd(abs(value), allowNegative: false)
+            return formattedAbs == "$0.00" ? "$0.00" : "-" + formattedAbs
+        }
+        guard value >= 1_000 else {
             return formatUsd(value)
         }
         let scale = pow(10.0, floor(log10(value)) - 2)

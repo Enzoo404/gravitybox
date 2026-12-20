@@ -85,7 +85,7 @@ extension InsightDetailSheetController {
                         ctxParts.append(roughLabel)
                     }
                     return (lbl, usd, rough || partialPricing, InsightChartHoverPayload(
-                        primaryValue: Self.formatCompactUsd(usd),
+                        primaryValue: InterfaceText.formatCompactUsd(usd, allowNegative: true),
                         secondaryPill: pill,
                         contextLine: ctxParts.joined(separator: " · ")
                     ))
@@ -108,7 +108,7 @@ extension InsightDetailSheetController {
                         }
                         if rough { ctxParts.append(roughLabel) }
                         return (lbl, tok, rough, InsightChartHoverPayload(
-                            primaryValue: Self.formatCompactTokens(tok),
+                            primaryValue: InterfaceText.formatCompactTokens(tok),
                             secondaryPill: pill,
                             contextLine: ctxParts.joined(separator: " · ")
                         ))
@@ -139,7 +139,7 @@ extension InsightDetailSheetController {
                     let pool = preview["pool_display_name"] as? String ?? ""
                     let dt = preview["date_label"] as? String ?? ""
                     let usd = (preview["implied_full_usd"] as? NSNumber)?.doubleValue
-                    let usdStr = usd.map { Self.formatCompactUsd($0) } ?? ""
+                    let usdStr = usd.map { InterfaceText.formatCompactUsd($0, allowNegative: true) } ?? ""
                     let usedPct = intVal(preview, "max_used_pct")
                     let pieces = [dt, pool, usdStr, usedPct > 0 ? "\(usedPct)%" : ""].filter { !$0.isEmpty }
                     if !pieces.isEmpty { previewLine = pieces.joined(separator: " · ") }
@@ -184,9 +184,9 @@ extension InsightDetailSheetController {
                 ]
                 let slices = rows.map { name, usd, color -> InsightDetailChartCanvasView.DonutSliceItem in
                     let pct = (usd / totalUsd) * 100.0
-                    let right = "\(Self.formatCompactUsd(usd)) · \(String(format: "%.1f%%", pct))"
+                    let right = "\(InterfaceText.formatCompactUsd(usd, allowNegative: true)) · \(String(format: "%.1f%%", pct))"
                     let hover = InsightChartHoverPayload(
-                        primaryValue: Self.formatCompactUsd(usd),
+                        primaryValue: InterfaceText.formatCompactUsd(usd, allowNegative: true),
                         secondaryPill: String(format: "%.1f%%", pct),
                         contextLine: "\(name) · \(L10n.t("insights.ui.chart.net_spend", fallback: "净等效花费"))"
                     )
@@ -201,7 +201,7 @@ extension InsightDetailSheetController {
                 }
                 setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.cost_anatomy_hint", fallback: "按净等效花费构成拆解 · 悬浮查看单项占比"))
                 chartView.mode = .donutBreakdown(
-                    centerValue: Self.formatCompactUsd(totalUsd),
+                    centerValue: InterfaceText.formatCompactUsd(totalUsd, allowNegative: true),
                     centerLabel: L10n.t("insights.ui.chart.donut_total_spend", fallback: "净花费"),
                     items: slices,
                     showOtherSlice: false
@@ -229,8 +229,8 @@ extension InsightDetailSheetController {
                     let pct = (b["save_pct"] as? NSNumber)?.doubleValue ?? (gross > 0 ? (saved / gross) * 100.0 : 0)
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f%%", pct),
-                        secondaryPill: "\(savedLbl) \(Self.formatCompactUsd(saved))",
-                        contextLine: "\(lbl) · \(netLbl) \(Self.formatCompactUsd(usd)) / \(grossLbl) \(Self.formatCompactUsd(gross))"
+                        secondaryPill: "\(savedLbl) \(InterfaceText.formatCompactUsd(saved, allowNegative: true))",
+                        contextLine: "\(lbl) · \(netLbl) \(InterfaceText.formatCompactUsd(usd, allowNegative: true)) / \(grossLbl) \(InterfaceText.formatCompactUsd(gross, allowNegative: true))"
                     )
                     return (lbl, pct, false, hover)
                 }
@@ -273,11 +273,11 @@ extension InsightDetailSheetController {
                     let saved = doubleVal(b, "cache_saved_usd")
                     let gross = (b["gross_usd"] as? NSNumber)?.doubleValue ?? max(0, usd + saved)
                     let pct = gross > 0 ? (saved / gross) * 100.0 : 0
-                    let pillStr = saved > 0 ? "\(savedLbl) \(Self.formatCompactUsd(saved)) (-\(String(format: "%.0f", pct))%)" : nil
+                    let pillStr = saved > 0 ? "\(savedLbl) \(InterfaceText.formatCompactUsd(saved, allowNegative: true)) (-\(String(format: "%.0f", pct))%)" : nil
                     let hover = InsightChartHoverPayload(
-                        primaryValue: Self.formatCompactUsd(usd),
+                        primaryValue: InterfaceText.formatCompactUsd(usd, allowNegative: true),
                         secondaryPill: pillStr,
-                        contextLine: "\(lbl) · \(grossLbl) \(Self.formatCompactUsd(gross))"
+                        contextLine: "\(lbl) · \(grossLbl) \(InterfaceText.formatCompactUsd(gross, allowNegative: true))"
                     )
                     return (lbl, usd, saved, false, hover)
                 }
@@ -420,7 +420,7 @@ extension InsightDetailSheetController {
                         ctxParts.append("\(L10n.t("insights.ui.chart.deep_effort", fallback: "深度思考 (H/XH/MAX)")) \(Int(round(deepPct)))%")
                     }
                     if !role.isEmpty { ctxParts.append(role) }
-                    if usd > 0 { ctxParts.append(Self.formatCompactUsd(usd)) }
+                    if usd > 0 { ctxParts.append(InterfaceText.formatCompactUsd(usd, allowNegative: true)) }
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f%%", share),
                         secondaryPill: name,

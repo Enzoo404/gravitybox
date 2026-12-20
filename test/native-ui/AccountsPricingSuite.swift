@@ -260,6 +260,7 @@ extension FixtureContext {
             for (input, expected) in [(999, "999"), (1000, "1K"), (999499, "999K"), (999500, "1M"), (999999, "1M"), (1_000_000, "1M"), (999_500_000, "1B")] {
                 check(InterfaceText.formatCompactTokens(input) == expected, "Compact number boundary must match HUD: \(input)")
             }
+            check(ModelIcons.brands(for: "Helium Preview") == ["gemini"] && ModelIcons.brands(for: "o4-mini") == ["openai"], "ModelIcons delegates Helium and OpenAI o1-o9 brand inference to QuotaPresentation")
             let appPaths = ["/Applications/Antigravity.app"]
             check(
                 Assistant.hasRunningAntigravityProcess(

@@ -240,6 +240,13 @@ struct NativeCoreFixesDriver {
             check(InterfaceText.formatCompactUsd(23.78) == "$23.78", "formatCompactUsd preserves values under $1,000")
             check(InterfaceText.formatCompactUsd(2057.03) == "$2.06K", "formatCompactUsd compacts 2,057.03 -> $2.06K")
             check(InterfaceText.formatCompactUsd(12480.0) == "$12.5K", "formatCompactUsd compacts 12,480 -> $12.5K")
+            check(InterfaceText.formatCompactUsd(-42.5) == "$0.00", "formatCompactUsd clamps negative values by default")
+            check(InterfaceText.formatCompactUsd(-42.5, allowNegative: true) == "-$42.50", "formatCompactUsd formats negative values when allowNegative is true")
+            check(InterfaceText.formatCompactUsd(-2057.03, allowNegative: true) == "-$2.06K", "formatCompactUsd compacts negative values above $1,000 when allowNegative is true")
+            check(InterfaceText.formatCompactTokens(Double.nan) == "0", "formatCompactTokens(Double) handles NaN without trapping")
+            check(InterfaceText.formatCompactTokens(Double.infinity) == "0", "formatCompactTokens(Double) handles +Infinity without trapping")
+            check(InterfaceText.formatCompactTokens(-50.0) == "0", "formatCompactTokens(Double) clamps negative values")
+            check(InterfaceText.formatCompactTokens(1532.4) == "1.53K", "formatCompactTokens(Double) matches canonical compact token formatting")
 
             // Long-span dailyPoints weekly/monthly bucketing
             let cal = Calendar(identifier: .gregorian)

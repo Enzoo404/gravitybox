@@ -191,7 +191,7 @@ extension InsightDetailChartCanvasView {
                             (dateStr as NSString).draw(in: NSRect(x: x + 2, y: y + (cellH - dSz.height) / 2, width: cellW - 4, height: dSz.height + 1), withAttributes: dAttrs)
                         }
 
-                        let tokStr = toks > 0 ? " · \(Self.formatCompactTokensLocal(toks)) Tokens" : ""
+                        let tokStr = toks > 0 ? " · \(InterfaceText.formatCompactTokens(toks)) Tokens" : ""
                         let hover = InsightChartHoverPayload(
                             primaryValue: "\(reqs)",
                             secondaryPill: L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用"),
@@ -270,7 +270,7 @@ extension InsightDetailChartCanvasView {
                             fill.setFill()
                             NSBezierPath(roundedRect: rect, xRadius: 3.5, yRadius: 3.5).fill()
                         }
-                        let tokStr = toks > 0 ? " · \(Self.formatCompactTokensLocal(toks)) Tokens" : ""
+                        let tokStr = toks > 0 ? " · \(InterfaceText.formatCompactTokens(toks)) Tokens" : ""
                         let hover = InsightChartHoverPayload(
                             primaryValue: "\(reqs)",
                             secondaryPill: L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用"),

@@ -37,7 +37,7 @@ extension InsightDetailSheetController {
                         ? (L10n.shared.isEnglish ? String(format: "%.0f%% calls", share) : String(format: "占 %.0f%%", share))
                         : "0%"
                     let callsText = L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用")
-                    let tokPart = toks > 0 ? " · \(Self.formatCompactTokens(toks)) Tokens" : ""
+                    let tokPart = toks > 0 ? " · \(InterfaceText.formatCompactTokens(toks)) Tokens" : ""
                     let hover = InsightChartHoverPayload(
                         primaryValue: topText,
                         secondaryPill: "\(callsText) · \(String(format: "%.1f%%", share))",
@@ -173,7 +173,7 @@ extension InsightDetailSheetController {
                     let ctx = reqText.isEmpty ? lbl : "\(lbl) · \(reqText)"
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f%%", rate),
-                        secondaryPill: cached > 0 ? "\(Self.formatCompactTokens(cached)) Tokens" : nil,
+                        secondaryPill: cached > 0 ? "\(InterfaceText.formatCompactTokens(cached)) Tokens" : nil,
                         contextLine: ctx
                     )
                     return (lbl, rate, lowSample, hover)
@@ -413,7 +413,7 @@ extension InsightDetailSheetController {
                         ctxParts.append(L10n.t("insights.ui.chart.tools_unit", ["count": "\(tools)"], fallback: "\(tools) 次工具"))
                     }
                     if tokens > 0 {
-                        ctxParts.append(Self.formatCompactTokens(tokens))
+                        ctxParts.append(InterfaceText.formatCompactTokens(tokens))
                     }
                     let sharePct = (dur / maxDur) * 100.0
                     let alpha: CGFloat = idx == 0 ? 0.96 : (idx == 1 ? 0.78 : 0.60)

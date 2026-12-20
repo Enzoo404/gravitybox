@@ -232,6 +232,15 @@ import Cocoa
         let fpB = QuotaPresentation.fingerprint(["subscription_tier": "ULTRA", "quotaGroups": [["key": "gemini"]]])
         check(fpA != fpB && fpA.contains("argon"), "Fingerprint reflects quotaGroups and subscription_tier changes")
         check(QuotaPresentation.inferredBrands(for: "Orchestrator (Argon)") == ["gemini"], "Orchestrator group infers gemini brand icon")
+        check(QuotaPresentation.inferredBrands(for: "Helium Preview") == ["gemini"], "Standalone Helium codename infers gemini brand")
+        check(QuotaPresentation.inferredBrands(for: "o3-mini") == ["openai"] && QuotaPresentation.inferredBrands(for: "o1") == ["openai"], "OpenAI o1-o9 reasoning models infer openai brand")
+        let heliumScope = QuotaPresentation.activeScopeProfile([
+            "subscription_tier": "PRO",
+            "quotaGroups": [
+                ["key": "helium", "displayName": "Helium Preview", "summaryLabel": "Helium", "brands": [], "isStandalone": true, "availability": "available", "quotaState": "known", "windows": [["id": "weekly", "period": "weekly", "label": "每周", "known": true, "remaining": 0.8, "stale": false]]]
+            ]
+        ])
+        check(heliumScope.geminiStandalones.count == 1 && heliumScope.geminiStandalones[0].key == "helium", "Standalone Helium model classifies into Gemini pool")
         let slugBrandPro = QuotaPresentation.contract([
             "subscription_tier": "PRO",
             "quotaGroups": [

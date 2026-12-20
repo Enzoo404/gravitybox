@@ -655,24 +655,4 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         chartLegendRow.addArrangedSubview(flexibleSpace())
         chartLegendRow.addArrangedSubview(hoverContextLabel)
     }
-
-    static func formatCompactUsd(_ val: Double) -> String {
-        guard val.isFinite else { return "$0.00" }
-        let sign = val < 0 ? "-" : ""
-        let absVal = abs(val)
-        if absVal >= 1000 {
-            let fmt = NumberFormatter()
-            fmt.numberStyle = .decimal
-            fmt.maximumFractionDigits = 0
-            return "\(sign)$\(fmt.string(from: NSNumber(value: round(absVal))) ?? String(format: "%.0f", absVal))"
-        }
-        return absVal >= 10 ? String(format: "%@$%.1f", sign, absVal) : String(format: "%@$%.2f", sign, absVal)
-    }
-
-    static func formatCompactTokens(_ count: Double) -> String {
-        if count >= 1_000_000_000 { return String(format: "%.2fB", count / 1_000_000_000.0) }
-        if count >= 1_000_000 { return String(format: "%.1fM", count / 1_000_000.0) }
-        if count >= 1_000 { return String(format: "%.1fK", count / 1_000.0) }
-        return "\(Int(round(count)))"
-    }
 }

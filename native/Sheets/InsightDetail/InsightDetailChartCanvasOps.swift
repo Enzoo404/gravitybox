@@ -379,7 +379,7 @@ extension InsightDetailChartCanvasView {
             if val >= 1000 { return String(format: "%.1fB", val / 1000.0) }
             return val >= 10 ? String(format: "%.0fM", val) : String(format: "%.1fM", val)
         case .tokens:
-            return Self.formatCompactTokensLocal(val)
+            return InterfaceText.formatCompactTokens(val)
         case .integer:
             if val >= 1000 {
                 let k = val / 1000.0
@@ -419,13 +419,6 @@ extension InsightDetailChartCanvasView {
         var merged = attributes
         merged[.paragraphStyle] = para
         (str as NSString).draw(in: rect, withAttributes: merged)
-    }
-
-    static func formatCompactTokensLocal(_ count: Double) -> String {
-        if count >= 1_000_000_000 { return String(format: "%.2fB", count / 1_000_000_000.0) }
-        if count >= 1_000_000 { return String(format: "%.1fM", count / 1_000_000.0) }
-        if count >= 1_000 { return String(format: "%.1fK", count / 1_000.0) }
-        return "\(Int(round(count)))"
     }
 
     func drawVerticalRefLine(
