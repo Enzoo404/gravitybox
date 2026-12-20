@@ -148,8 +148,12 @@ function decodeQrBytePayload(qr) {
   return new TextDecoder().decode(out);
 }
 
+function localMs(year, month0, day, hour = 0, minute = 0, second = 0) {
+  return new Date(year, month0, day, hour, minute, second, 0).getTime();
+}
+
 function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) {
-  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 20, 12, 0, 0);
   const events = [];
   const totalCount = allTwelveMonths ? 60 : 24;
   const models = ['claude-opus-4-6', 'claude-sonnet-4-6', 'gemini-3-pro', 'gpt-5-codex'];
@@ -157,7 +161,7 @@ function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) 
     const month = allTwelveMonths ? (i % 12) : (9 + Math.floor(i / 8));
     const day = 1 + (i % 18);
     const hr = [1, 2, 10, 14, 21, 23][i % 6];
-    const ts = Math.floor(Date.UTC(2026, month, day, hr, 15, 0) / 1000);
+    const ts = Math.floor(localMs(2026, month, day, hr, 15, 0) / 1000);
     const isSsh = includeSsh && i % 3 === 0;
     events.push({
       timestamp: ts,
@@ -185,8 +189,8 @@ function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) 
       cache_write_usd: 0.04,
     });
   }
-  const c1Start = Math.floor(Date.UTC(2026, 10, 5, 8, 0, 0) / 1000);
-  const c2Start = Math.floor(Date.UTC(2026, 10, 10, 8, 0, 0) / 1000);
+  const c1Start = Math.floor(localMs(2026, 10, 5, 8, 0, 0) / 1000);
+  const c2Start = Math.floor(localMs(2026, 10, 10, 8, 0, 0) / 1000);
   const snapshots = [
     {
       snapshot_key: `email:private-user@example.invalid|claude|5h|${c1Start + 18000}`,
@@ -699,10 +703,10 @@ test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId valida
   assert.equal(sanitizePosterNickname('@builder'), '@builder');
 
   // D01: email-shaped raw model & accountId never appear in any card or annual poster (SVG/summary/long/PDF)
-  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 20, 12, 0, 0);
   const piiEvents = [
     {
-      timestamp: Math.floor(Date.UTC(2026, 11, 10, 10, 0, 0) / 1000),
+      timestamp: Math.floor(localMs(2026, 11, 10, 10, 0, 0) / 1000),
       account_id: 'a@example.invalid',
       account_email_lower: 'a@example.invalid',
       env_kind: 'local',
@@ -745,7 +749,7 @@ test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId valida
   // D09: Negative cache savings never produces "SAVED --" or "$-", preserves negative save_pct
   const negEvents = [
     {
-      timestamp: Math.floor(Date.UTC(2026, 11, 10, 10, 0, 0) / 1000),
+      timestamp: Math.floor(localMs(2026, 11, 10, 10, 0, 0) / 1000),
       account_id: 'acc_1',
       account_email_lower: 'dev@example.invalid',
       env_kind: 'local',
@@ -823,8 +827,8 @@ test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId valida
 
   // D12: Partial months — unpriced huge month must not be chosen as USD peak month
   const mixedMonthAnnual = computeAnnualReport([
-    { ...negEvents[0], timestamp: Math.floor(Date.UTC(2026, 1, 10, 10, 0, 0) / 1000), usd: 2, priced: true, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
-    { ...negEvents[0], timestamp: Math.floor(Date.UTC(2026, 2, 10, 10, 0, 0) / 1000), model: 'unpriced-x', total_tokens: 9_999_999, usd: 0, priced: false, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+    { ...negEvents[0], timestamp: Math.floor(localMs(2026, 1, 10, 10, 0, 0) / 1000), usd: 2, priced: true, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+    { ...negEvents[0], timestamp: Math.floor(localMs(2026, 2, 10, 10, 0, 0) / 1000), model: 'unpriced-x', total_tokens: 9_999_999, usd: 0, priced: false, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
   ], { year: 2026, nowMs, locale: 'en' });
   const mixedSlide4 = renderAnnualSlidePosterSvg(mixedMonthAnnual, 'compute_value', { theme: 'dark' }).svg;
   assert.doesNotMatch(mixedSlide4, /Peak Month 2026-03/);

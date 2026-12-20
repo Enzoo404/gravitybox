@@ -35,9 +35,13 @@ import {
 } from '../dist/usage/ledger-schema-v3.js';
 import { ensureEventIndexSchema } from '../dist/usage/aggregate-index-query.js';
 
+function localMs(year, month0, day, hour = 0, minute = 0, second = 0) {
+  return new Date(year, month0, day, hour, minute, second, 0).getTime();
+}
+
 function makeSample(overrides = {}) {
   return {
-    timestamp: Math.floor(Date.UTC(2026, 11, 1, 14, 0, 0) / 1000),
+    timestamp: Math.floor(localMs(2026, 11, 1, 14, 0, 0) / 1000),
     account_id: 'acc_1',
     account_email_lower: 'dev@example.invalid',
     env_kind: 'local',
@@ -61,7 +65,7 @@ function makeSample(overrides = {}) {
 }
 
 function makeSnapshot(overrides = {}) {
-  const start = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
+  const start = Math.floor(localMs(2026, 11, 1, 10, 0, 0) / 1000);
   const reset = start + 5 * 3600;
   const maxUsed = typeof overrides.max_used_pct === 'number' ? overrides.max_used_pct : 50;
   const defaultRem = Math.round((100 - maxUsed) * 10000) / 10000;
@@ -145,16 +149,16 @@ test('modelMatchesInsightQuotaPool isolates pools and respects subfamilies', () 
 });
 
 test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual copy, strict quota guardrails, and Zero-PII payload', () => {
-  const nowMs = Date.UTC(2026, 11, 5, 16, 0, 0);
-  const c1Start = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 5, 16, 0, 0);
+  const c1Start = Math.floor(localMs(2026, 11, 1, 10, 0, 0) / 1000);
   const c1Peak = c1Start + 2 * 3600;
   const c1Reset = c1Start + 5 * 3600;
 
-  const c2Start = Math.floor(Date.UTC(2026, 11, 3, 10, 0, 0) / 1000);
+  const c2Start = Math.floor(localMs(2026, 11, 3, 10, 0, 0) / 1000);
   const c2Peak = c2Start + 2 * 3600;
   const c2Reset = c2Start + 5 * 3600;
 
-  const cLowStart = Math.floor(Date.UTC(2026, 11, 4, 10, 0, 0) / 1000);
+  const cLowStart = Math.floor(localMs(2026, 11, 4, 10, 0, 0) / 1000);
   const cLowReset = cLowStart + 5 * 3600;
 
   const secretEmail = 'secret-founder@example.invalid';
@@ -213,7 +217,7 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
     ...Array.from({ length: 6 }, (_, i) =>
       makeSample({
         account_email_lower: secretEmail,
-        timestamp: Math.floor(Date.UTC(2026, 11, 2, 10 + i, 15, 0) / 1000),
+        timestamp: Math.floor(localMs(2026, 11, 2, 10 + i, 15, 0) / 1000),
         model: 'gemini-3-pro',
         thinking_effort: 'medium',
         env_kind: 'ssh',
@@ -232,7 +236,7 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
     ...Array.from({ length: 6 }, (_, i) =>
       makeSample({
         account_email_lower: secretEmail,
-        timestamp: Math.floor(Date.UTC(2026, 11, 4, 11 + i, 0, 0) / 1000),
+        timestamp: Math.floor(localMs(2026, 11, 4, 11 + i, 0, 0) / 1000),
         model: 'claude-sonnet-4-6',
         thinking_effort: 'medium',
         env_kind: 'ssh',
@@ -245,7 +249,7 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
         source_id: `ssh_s2_${i % 2}`,
       }),
     ),
-    makeSample({ account_email_lower: secretEmail, timestamp: Math.floor(Date.UTC(2026, 11, 5, 11, 0, 0) / 1000), model: 'claude-sonnet-4-6', env_kind: 'local', env_id: 'local', usd: 1.0, cache_saved_usd: 0.2, source_id: 's4' }),
+    makeSample({ account_email_lower: secretEmail, timestamp: Math.floor(localMs(2026, 11, 5, 11, 0, 0) / 1000), model: 'claude-sonnet-4-6', env_kind: 'local', env_id: 'local', usd: 1.0, cache_saved_usd: 0.2, source_id: 's4' }),
   ];
 
   const zhReport = computeInsightsReport(events, snapshots, { range: '30d', nowMs, locale: 'zh-Hans' });
@@ -290,7 +294,7 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
   const cardsJson = JSON.stringify(zhReport.cards);
   assert.equal(cardsJson.includes(secretEmail), false, 'cards JSON must never contain user email');
   assert.equal(cardsJson.includes(secretHost), false, 'cards JSON must never contain SSH hostname');
-  assert.equal(cardsJson.includes('4:5'), false, 'deprecated 4:5 poster copy must be purged');
+  assert.doesNotMatch(cardsJson, /\b4:5\b/, 'deprecated 4:5 poster copy must be purged');
   assert.equal(cardsJson.includes('海报预览'), false, 'deprecated poster preview copy must be purged');
 
   assert.equal(zhReport.cards.coding_rhythm.data.longest_streak_days, 5);
@@ -521,10 +525,10 @@ test('compute_value and cache_hit: unpriced guard, 4-part cost_breakdown, reuseM
 });
 
 test('quota_value: all-account isolation, collecting per-pool max (never 3/2), partial_pricing exclusion, and series_summaries', () => {
-  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
-  const t1 = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
-  const t2 = Math.floor(Date.UTC(2026, 11, 3, 10, 0, 0) / 1000);
-  const t3 = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 10, 12, 0, 0);
+  const t1 = Math.floor(localMs(2026, 11, 1, 10, 0, 0) / 1000);
+  const t2 = Math.floor(localMs(2026, 11, 3, 10, 0, 0) / 1000);
+  const t3 = Math.floor(localMs(2026, 11, 5, 10, 0, 0) / 1000);
 
   // 1) 3 pools × 1 valid cycle each -> maxSinglePoolValidCount MUST be 1 (NEVER 3/2!)
   const onePerPoolSnapshots = [
@@ -800,7 +804,7 @@ test('SQLite data foundation: event_index v2 columns keeping user_version=2, laz
     assert.equal(emptyReport.cards.quota_value.data.status, 'empty');
     assert.equal(existsSync(ledger.path), false, 'readonly insights query must not create empty sqlite file');
 
-    const nowSec = Math.floor(Date.UTC(2026, 11, 5, 14, 0, 0) / 1000);
+    const nowSec = Math.floor(localMs(2026, 11, 5, 14, 0, 0) / 1000);
     await ledger.save([
       {
         event_key: 'ev_1',
@@ -970,7 +974,7 @@ test('UsageStatsManager.getInsightsSummary resolves account filters and invalida
 
 test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, signed cache baseline, scoped 513-turn sessions, and sparse-sample guards', () => {
   const makeEvent = (timestamp, overrides = {}) => makeSample({ timestamp, ...overrides });
-  const nowMs = Date.UTC(2026, 10, 15, 12, 0, 0);
+  const nowMs = localMs(2026, 10, 15, 12, 0, 0);
   const nowSec = Math.floor(nowMs / 1000);
 
   // ── A02.1 + A02.2 + A02.4: ongoing cycle excluded from historical avg & tiny USD precision preserved ──
@@ -1038,9 +1042,9 @@ test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, si
   );
 
   // ── A03.1 + A03.2: signed cache_saved_usd / gross_usd additive baseline & unpriced bucket gap ──
-  const d1 = Math.floor(Date.UTC(2026, 10, 10, 10, 0, 0) / 1000);
-  const d2 = Math.floor(Date.UTC(2026, 10, 11, 10, 0, 0) / 1000);
-  const d3 = Math.floor(Date.UTC(2026, 10, 12, 10, 0, 0) / 1000);
+  const d1 = Math.floor(localMs(2026, 10, 10, 10, 0, 0) / 1000);
+  const d2 = Math.floor(localMs(2026, 10, 11, 10, 0, 0) / 1000);
+  const d3 = Math.floor(localMs(2026, 10, 12, 10, 0, 0) / 1000);
   const computeEvents = [
     makeEvent(d1, { usd: 4, cache_read_saved_usd: 0, cache_write_premium_usd: 1, cache_saved_usd: 0, priced: true, total_tokens: 10_000 }),
     makeEvent(d2, { usd: 4, cache_read_saved_usd: 2, cache_write_premium_usd: 0, cache_saved_usd: 2, priced: true, total_tokens: 10_000 }),
@@ -1087,7 +1091,7 @@ test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, si
 
   // ── A05.1 + A05.2 + A05.3 + A05.4 + A05.6: sparse sample guards & real output tokens ──
   const twoWeekEvents = [
-    makeEvent(Math.floor(Date.UTC(2026, 9, 1, 12, 0, 0) / 1000), {
+    makeEvent(Math.floor(localMs(2026, 9, 1, 12, 0, 0) / 1000), {
       model: 'gemini-3-pro',
       input_tokens: 1000,
       cached_tokens: 9000,
@@ -1095,7 +1099,7 @@ test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, si
       total_tokens: 11200,
       streaming_duration_seconds: 10,
     }),
-    makeEvent(Math.floor(Date.UTC(2026, 10, 10, 12, 0, 0) / 1000), {
+    makeEvent(Math.floor(localMs(2026, 10, 10, 12, 0, 0) / 1000), {
       model: 'claude-sonnet-4-6',
       input_tokens: 1000,
       cached_tokens: 8000,
@@ -1139,7 +1143,7 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
   const dir = mkdtempSync(join(tmpdir(), 'gb-insights-d-audit-'));
   const ledger = new UsageLedger(dir);
   try {
-    const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+    const nowMs = localMs(2026, 11, 9, 12, 0, 0);
     const nowSec = Math.floor(nowMs / 1000);
 
     // D01: email-shaped model and accountId in SQLite must never leak into public cards or filters, while totals stay exact
@@ -1189,7 +1193,7 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
         output_tokens: 100,
         cached_tokens: 0,
         total_tokens: 600,
-        timestamp_seconds: Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000),
+        timestamp_seconds: Math.floor(localMs(2027, 0, 1, 0, 0, 0) / 1000),
         account_id: 'acc_d06',
         account_email: 'd06@example.invalid',
       },
@@ -1354,9 +1358,9 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
   }
 
   // D09: Negative cache savings must match across meta, compute_value card, and net + saved === gross
-  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
-  const ts1 = Math.floor(Date.UTC(2026, 11, 8, 10, 0, 0) / 1000);
-  const ts2 = Math.floor(Date.UTC(2026, 11, 9, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 9, 12, 0, 0);
+  const ts1 = Math.floor(localMs(2026, 11, 8, 10, 0, 0) / 1000);
+  const ts2 = Math.floor(localMs(2026, 11, 9, 10, 0, 0) / 1000);
   const negRep = computeInsightsReport([
     makeSample({
       timestamp: ts1,
@@ -1400,8 +1404,8 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
   assert.equal(allocA.get('b'), allocB.get('b'));
 
   // D14: Settled $0 cycle included in priced_complete_count & avg; partial single-cycle collecting omits USD headline
-  const c1Start = Math.floor(Date.UTC(2026, 11, 1, 5, 0, 0) / 1000);
-  const c2Start = Math.floor(Date.UTC(2026, 11, 2, 5, 0, 0) / 1000);
+  const c1Start = Math.floor(localMs(2026, 11, 1, 5, 0, 0) / 1000);
+  const c2Start = Math.floor(localMs(2026, 11, 2, 5, 0, 0) / 1000);
   const d14ZeroRep = computeInsightsReport(
     [
       makeSample({ timestamp: c1Start + 600, model: 'claude-sonnet-4-6', usd: 0, priced: true, total_tokens: 1_000 }),
@@ -1431,9 +1435,9 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
   assert.equal(d14PartialRep.cards.quota_value.headline_value.includes('$'), false);
 
   // D15: Adjacent same-window cycle boundary credited once (half-open [start, reset)), while weekly window also observes
-  const bStart1 = Math.floor(Date.UTC(2026, 11, 5, 5, 0, 0) / 1000);
-  const bBoundary = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
-  const bReset2 = Math.floor(Date.UTC(2026, 11, 5, 15, 0, 0) / 1000);
+  const bStart1 = Math.floor(localMs(2026, 11, 5, 5, 0, 0) / 1000);
+  const bBoundary = Math.floor(localMs(2026, 11, 5, 10, 0, 0) / 1000);
+  const bReset2 = Math.floor(localMs(2026, 11, 5, 15, 0, 0) / 1000);
   const d15Rep = computeInsightsReport(
     [
       makeSample({ timestamp: bBoundary, model: 'claude-sonnet-4-6', total_tokens: 1_100, streaming_duration_seconds: null, usd: 1, priced: true }),
@@ -1548,8 +1552,8 @@ test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRe
 });
 
 test('D16/D17/D18/D19/D20/D21/D22: session identity, 8193-step invariance, full-model shift, cache prompt gate, tie-breaks, TTFT 513, paired wait, and closure', () => {
-  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
-  const baseTs = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 9, 12, 0, 0);
+  const baseTs = Math.floor(localMs(2026, 11, 1, 10, 0, 0) / 1000);
 
   // D16: ID-only + ID+email merge; unambiguous 1-to-1 email-only merges; conflicting email stays separate; cross-account & SSH separate
   const d16Events = [
@@ -1812,7 +1816,7 @@ test('E01: queryInsights isolates available_years by account+env and has_ssh_dat
   const dir = mkdtempSync(join(tmpdir(), 'gb-e01-'));
   const ledger = new UsageLedger(dir);
   try {
-    const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const nowMs = localMs(2026, 11, 15, 12, 0, 0);
     await ledger.save([
       {
         event_key: 'e01_a_ssh_2024',
@@ -1823,7 +1827,7 @@ test('E01: queryInsights isolates available_years by account+env and has_ssh_dat
         cached_tokens: 0,
         cache_write_tokens: 0,
         total_tokens: 1200,
-        timestamp_seconds: Math.floor(Date.UTC(2024, 5, 10, 12, 0, 0) / 1000),
+        timestamp_seconds: Math.floor(localMs(2024, 5, 10, 12, 0, 0) / 1000),
         account_id: 'acc_a',
         account_email: 'a@example.invalid',
         environment_kind: 'ssh',
@@ -1838,7 +1842,7 @@ test('E01: queryInsights isolates available_years by account+env and has_ssh_dat
         cached_tokens: 0,
         cache_write_tokens: 0,
         total_tokens: 1200,
-        timestamp_seconds: Math.floor(Date.UTC(2025, 6, 10, 12, 0, 0) / 1000),
+        timestamp_seconds: Math.floor(localMs(2025, 6, 10, 12, 0, 0) / 1000),
         account_id: 'acc_a',
         account_email: 'a@example.invalid',
         environment_kind: 'local',
@@ -1853,7 +1857,7 @@ test('E01: queryInsights isolates available_years by account+env and has_ssh_dat
         cached_tokens: 0,
         cache_write_tokens: 0,
         total_tokens: 1200,
-        timestamp_seconds: Math.floor(Date.UTC(2026, 10, 10, 12, 0, 0) / 1000),
+        timestamp_seconds: Math.floor(localMs(2026, 10, 10, 12, 0, 0) / 1000),
         account_id: 'acc_b',
         account_email: 'b@example.invalid',
         environment_kind: 'local',
@@ -1891,8 +1895,8 @@ test('E02: UsageStatsManager syncs valid legacy JSON baseline & rate locks into 
   const geminiDir = mkdtempSync(join(tmpdir(), 'gb-e02-gem-'));
   const manager = new UsageStatsManager({ geminiDir, stateDir: dir });
   try {
-    const ts1 = Math.floor(Date.UTC(2025, 8, 10, 10, 0, 0) / 1000);
-    const ts2 = Math.floor(Date.UTC(2026, 9, 12, 12, 0, 0) / 1000);
+    const ts1 = Math.floor(localMs(2025, 8, 10, 10, 0, 0) / 1000);
+    const ts2 = Math.floor(localMs(2026, 9, 12, 12, 0, 0) / 1000);
     writeFileSync(join(dir, 'usage-ledger.json'), JSON.stringify({
       version: 1,
       events: [
@@ -1928,7 +1932,7 @@ test('E02: UsageStatsManager syncs valid legacy JSON baseline & rate locks into 
       },
     }), 'utf8');
 
-    const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const nowMs = localMs(2026, 11, 15, 12, 0, 0);
     const summary = await manager.getUsageSummary(true);
     const insights = await manager.getInsightsSummary({ range: 'all', locale: 'en', nowMs });
     const annual = await manager.getAnnualReport({ year: 'all_time', locale: 'en', nowMs });
@@ -1944,9 +1948,9 @@ test('E02: UsageStatsManager syncs valid legacy JSON baseline & rate locks into 
 });
 
 test('E03: quota_value unifies ID-only and email-only snapshots/events regardless of arrival order without false multi-account isolation', () => {
-  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
-  const start1 = Math.floor(Date.UTC(2026, 11, 2, 10, 0, 0) / 1000);
-  const start2 = Math.floor(Date.UTC(2026, 11, 4, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 10, 12, 0, 0);
+  const start1 = Math.floor(localMs(2026, 11, 2, 10, 0, 0) / 1000);
+  const start2 = Math.floor(localMs(2026, 11, 4, 10, 0, 0) / 1000);
   const snap1 = makeSnapshot({
     snapshot_key: `id:acc_1|claude|5h|${start1 + 5 * 3600}`,
     account_id: 'acc_1',
@@ -2004,7 +2008,7 @@ test('E04: 5,005 idle (<10% used) snapshots in window do not evict earlier >=10%
   const dir = mkdtempSync(join(tmpdir(), 'gb-e04-'));
   const ledger = new UsageLedger(dir);
   try {
-    const nowSec = Math.floor(Date.UTC(2026, 11, 20, 12, 0, 0) / 1000);
+    const nowSec = Math.floor(localMs(2026, 11, 20, 12, 0, 0) / 1000);
     const valid1Start = nowSec - 30 * 86400;
     const valid2Start = nowSec - 28 * 86400;
     await ledger.save([
@@ -2125,7 +2129,7 @@ test('E04: 5,005 idle (<10% used) snapshots in window do not evict earlier >=10%
 });
 
 test('E05: compute_value cost_breakdown 4-part cents sum strictly equals total_usd and read_saved - write_premium === net_saved even for micro-amounts', () => {
-  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 10, 12, 0, 0);
   const rep1 = computeInsightsReport([
     makeSample({
       usd: 0.016,
@@ -2165,10 +2169,10 @@ test('E05: compute_value cost_breakdown 4-part cents sum strictly equals total_u
 });
 
 test('E06: Annual Slide 4 bullet_peak_month selects highest USD month from closed monthly array rather than unpriced token-heavy month', () => {
-  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 20, 12, 0, 0);
   const rep = computeAnnualReport([
     makeSample({
-      timestamp: Math.floor(Date.UTC(2026, 0, 10, 10, 0, 0) / 1000),
+      timestamp: Math.floor(localMs(2026, 0, 10, 10, 0, 0) / 1000),
       model: 'claude-opus-4-6',
       total_tokens: 200_000,
       usd: 25,
@@ -2178,7 +2182,7 @@ test('E06: Annual Slide 4 bullet_peak_month selects highest USD month from close
       priced: true,
     }),
     makeSample({
-      timestamp: Math.floor(Date.UTC(2026, 1, 10, 10, 0, 0) / 1000),
+      timestamp: Math.floor(localMs(2026, 1, 10, 10, 0, 0) / 1000),
       model: 'unpriced-preview',
       total_tokens: 9_000_000,
       usd: 0,
@@ -2195,9 +2199,9 @@ test('E06: Annual Slide 4 bullet_peak_month selects highest USD month from close
 });
 
 test('E07: negative net cache savings avoids double-negative copy and aligns annual posters (summary + long + slide 8)', () => {
-  const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 15, 12, 0, 0);
   const ev = makeSample({
-    timestamp: Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000),
+    timestamp: Math.floor(localMs(2026, 11, 5, 10, 0, 0) / 1000),
     usd: 4,
     priced: true,
     cache_read_saved_usd: 0,
@@ -2219,9 +2223,9 @@ test('E07: negative net cache savings avoids double-negative copy and aligns ann
 });
 
 test('E08: quota_value poster excludes null/severely-partial USD cliffs and falls back to implied_full_tokens when unpriced', () => {
-  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
-  const s1 = Math.floor(Date.UTC(2026, 11, 2, 10, 0, 0) / 1000);
-  const s2 = Math.floor(Date.UTC(2026, 11, 4, 10, 0, 0) / 1000);
+  const nowMs = localMs(2026, 11, 10, 12, 0, 0);
+  const s1 = Math.floor(localMs(2026, 11, 2, 10, 0, 0) / 1000);
+  const s2 = Math.floor(localMs(2026, 11, 4, 10, 0, 0) / 1000);
   const snaps = [
     makeSnapshot({ snapshot_key: 'e08_1', cycle_start_sec: s1, cycle_reset_sec: s1 + 5 * 3600, cycle_bucket_sec: s1 + 5 * 3600, peak_observed_at: s1 + 4 * 3600, first_observed_at: s1 + 60, last_observed_at: s1 + 4 * 3600 }),
     makeSnapshot({ snapshot_key: 'e08_2', cycle_start_sec: s2, cycle_reset_sec: s2 + 5 * 3600, cycle_bucket_sec: s2 + 5 * 3600, peak_observed_at: s2 + 4 * 3600, first_observed_at: s2 + 60, last_observed_at: s2 + 4 * 3600 }),
@@ -2268,9 +2272,9 @@ test('E09: 04:20 call on first day preserves 23:40 previous-night continuity (in
 });
 
 test('E10: past-year AnnualReport preserves real generation timestamp in generated_at', () => {
-  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const nowMs = localMs(2026, 11, 9, 12, 0, 0);
   const rep = computeAnnualReport([
-    makeSample({ timestamp: Math.floor(Date.UTC(2025, 5, 1, 10, 0, 0) / 1000) }),
+    makeSample({ timestamp: Math.floor(localMs(2025, 5, 1, 10, 0, 0) / 1000) }),
   ], { year: 2025, nowMs, locale: 'en' });
   assert.equal(rep.generated_at, Math.floor(nowMs / 1000));
 });
