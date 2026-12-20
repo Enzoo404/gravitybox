@@ -297,7 +297,7 @@ export function buildGateRegistry() {
           'tools/gate/dep-audit.mjs',
         ],
         extra: {
-          online: process.env.CI === 'true',
+          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
           strict: Boolean(ctx.options?.strict),
           requireExternal: Boolean(ctx.options?.requireExternal),
           utcDay: new Date().toISOString().slice(0, 10),
@@ -307,7 +307,7 @@ export function buildGateRegistry() {
       run: async (ctx) => {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
         const res = runDependencyAudit(ctx.root, {
-          online: process.env.CI === 'true',
+          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
           strict: ctx.options?.strict,
           requireExternal: Boolean(ctx.options?.requireExternal),
         });
@@ -318,7 +318,12 @@ export function buildGateRegistry() {
           err.sarifRun = sarifRun;
           throw err;
         }
-        return { note: `${res.mode === 'online' ? '在线扫描' : '仅离线豁免校验'}：${res.notes.join(', ')}`, sarifRun };
+        const prefix = !res.complete
+          ? `未完整审计（跳过：${res.skippedChecks.join(', ')}）`
+          : res.mode === 'online'
+            ? '在线扫描完整通过'
+            : '仅离线豁免校验';
+        return { note: `${prefix}：${res.notes.join(', ')}`, sarifRun };
       },
     },
     {

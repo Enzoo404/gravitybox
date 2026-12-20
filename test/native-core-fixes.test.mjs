@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1005,4 +1005,112 @@ struct NativeCoreFixesDriver {
     env: { ...process.env, GRAVITYBOX_UI_RESOURCES: join(root, 'assets') },
   });
   assert.match(stdout, /NATIVE_CORE_FIXES_ALL_PASSED/);
+});
+
+test('F04: scheduleUIBootstrapSave real-disk write failure keeps clear latch, blocks stale merge, and guards generation reset', { timeout: NATIVE_TEST_TIMEOUT_MS }, async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'gb-f04-disk-clear-'));
+  t.after(async () => {
+    try {
+      await run('chmod', ['-R', 'u+w', temp]);
+    } catch {}
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  const src = await readFile(join(root, 'native/AssistantAccountUsage.swift'), 'utf8');
+  const startMarker = '    static let uiBootstrapCacheSchemaVersion = 2';
+  const endMarker = '\n    func ingestUsagePeriods(';
+  const startIdx = src.indexOf(startMarker);
+  const endIdx = src.indexOf(endMarker);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'must locate bootstrap cache methods in AssistantAccountUsage.swift');
+  const extracted = src.slice(startIdx, endIdx);
+
+  const probePath = join(temp, 'InsightsClearProbe.swift');
+  const probeBin = join(temp, 'InsightsClearProbe');
+  const driver = `
+import Foundation
+
+struct L10n { static let shared = L10n(); let currentLocale = "zh-Hans" }
+enum InsightsPage { static let ranges = ["30d", "90d"] }
+final class Assistant {
+    let state = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    var cachedDashboardBootstrapSummary: [String: Any]?
+    var cachedAccountsBootstrapPayload: [String: Any]?
+    var cachedUsageReportsByPeriod: [String: [String: Any]] = [:]
+    var cachedInsightsBootstrapReports: [String: [String: Any]] = [:]
+    var bootstrappedUsagePeriods = Set<String>()
+    var activeAccountId = ""
+    var cachedAccounts: [[String: Any]] = []
+    var bootstrappedAccounts = false
+    var insightsSelectedRangeIndex = 1
+    var insightsSelectedAccount = "all"
+    var insightsSelectedEnvironment = "all"
+    var pendingClearInsightsOnDisk = false
+    var insightsDiskClearGeneration: Int = 0
+    var insightsDiskClearRetryCount: Int = 0
+    var uiBootstrapSaveWorkItem: DispatchWorkItem?
+    let uiBootstrapQueue = DispatchQueue(label: "probe.ui-bootstrap")
+}
+
+extension Assistant {
+${extracted}
+}
+
+func fail(_ msg: String) -> Never {
+    fputs("FAIL: \\(msg)\\n", stderr)
+    exit(1)
+}
+func flush(_ a: Assistant, clear: Bool) {
+    a.scheduleUIBootstrapSave(clearInsightsOnDisk: clear)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+    a.uiBootstrapQueue.sync {}
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+}
+
+let a = Assistant()
+try FileManager.default.createDirectory(at: a.state, withIntermediateDirectories: true)
+let url = a.state.appendingPathComponent("ui-bootstrap-cache-v1.json")
+let key = a.defaultInsightsBootstrapCacheKey()
+
+// 1) Persist initial stale insights
+a.cachedInsightsBootstrapReports[key] = ["cards": ["old": true]]
+flush(a, clear: false)
+guard FileManager.default.fileExists(atPath: url.path) else { fail("initial snapshot missing") }
+
+// 2) Clear memory + make directory read-only -> write failure must keep latch true
+a.cachedInsightsBootstrapReports.removeAll()
+chmod(a.state.path, 0o500)
+flush(a, clear: true)
+guard a.pendingClearInsightsOnDisk else { fail("pendingClearInsightsOnDisk must remain true after write failure") }
+guard a.insightsDiskClearRetryCount >= 1 else { fail("retry counter must advance on write failure") }
+
+// 3) Restore permissions and trigger a normal save -> stale disk insights must NOT be merged back
+chmod(a.state.path, 0o700)
+flush(a, clear: false)
+guard !a.pendingClearInsightsOnDisk else { fail("pendingClearInsightsOnDisk must reset after clear write succeeds") }
+guard a.insightsDiskClearRetryCount == 0 else { fail("retry counter must reset after successful clear") }
+a.loadUIBootstrapSnapshot()
+guard a.cachedInsightsBootstrapReports[key] == nil else { fail("stale insights were resurrected after failed clear") }
+
+// 4) Stale generation check: a newer clear request must stay latched even when an earlier write completes
+a.cachedInsightsBootstrapReports[key] = ["cards": ["v2": true]]
+flush(a, clear: false)
+a.cachedInsightsBootstrapReports.removeAll()
+a.scheduleUIBootstrapSave(clearInsightsOnDisk: true)
+let firstGen = a.insightsDiskClearGeneration
+a.scheduleUIBootstrapSave(clearInsightsOnDisk: true)
+guard a.insightsDiskClearGeneration == firstGen + 1 else { fail("generation must increment on each clear") }
+RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+a.uiBootstrapQueue.sync {}
+RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+guard !a.pendingClearInsightsOnDisk else { fail("latest clear write should release latch") }
+a.loadUIBootstrapSnapshot()
+guard a.cachedInsightsBootstrapReports[key] == nil else { fail("control clear failed") }
+
+print("F04_REAL_DISK_OK")
+`;
+  await writeFile(probePath, driver, 'utf8');
+  await run('/usr/bin/swiftc', ['-warnings-as-errors', probePath, '-o', probeBin], { timeout: NATIVE_TEST_TIMEOUT_MS });
+  const stateDir = join(temp, 'state');
+  const { stdout } = await run(probeBin, [stateDir], { timeout: NATIVE_TEST_TIMEOUT_MS });
+  assert.match(stdout, /F04_REAL_DISK_OK/);
 });

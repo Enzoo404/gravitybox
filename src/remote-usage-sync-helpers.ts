@@ -539,7 +539,8 @@ export function deduplicateRoundTargets(rawTargets: readonly RemoteRpcTargetLike
     const hostLabel = cleanHostLabel(target.hostLabel) || 'ssh-host';
     const explicitEnvId = target.environmentId?.trim() || '';
     const cleanMachineId = target.machineId?.trim() || '';
-    const hasVerifiedEnvIdentity = Boolean(explicitEnvId || cleanMachineId);
+    const hasVerifiedEnvIdentity =
+      Boolean(cleanMachineId) || target.identityVerified === true || (Boolean(explicitEnvId) && target.identityVerified !== false);
     const rawEnvId =
       explicitEnvId ||
       (cleanMachineId
@@ -547,7 +548,10 @@ export function deduplicateRoundTargets(rawTargets: readonly RemoteRpcTargetLike
         : isGenericRemoteHostLabel(target.hostLabel) && target.remoteKey
           ? buildRemoteEnvironmentId(hostLabel, `conn:${target.remoteKey}`)
           : buildRemoteEnvironmentId(hostLabel));
-    const targetKey = explicitEnvId || (cleanMachineId ? rawEnvId : target.remoteKey?.trim() || target.origin?.trim() || rawEnvId);
+    const targetKey =
+      target.identityVerified === false && !cleanMachineId
+        ? (target.remoteKey?.trim() || target.origin?.trim() || rawEnvId)
+        : (explicitEnvId || (cleanMachineId ? rawEnvId : target.remoteKey?.trim() || target.origin?.trim() || rawEnvId));
     const existing = dedupByTargetKey.get(targetKey);
     if (!existing || stateRank(target.state) > stateRank(existing.state)) {
       dedupByTargetKey.set(targetKey, { ...target, hostLabel, environmentId: rawEnvId, hasVerifiedEnvIdentity });

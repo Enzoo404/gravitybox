@@ -39,6 +39,8 @@ export interface ConnectedRemoteRpcTarget {
   remoteKey: string;
   hostLabel: string;
   environmentId: string;
+  machineId?: string;
+  identityVerified?: boolean;
   origin: string;
   rpcClient: RemoteRpcClientLike;
   email: string;

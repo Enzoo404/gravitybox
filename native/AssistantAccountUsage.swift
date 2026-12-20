@@ -152,10 +152,13 @@ extension Assistant {
     func scheduleUIBootstrapSave(clearInsightsOnDisk: Bool = false) {
         if clearInsightsOnDisk {
             pendingClearInsightsOnDisk = true
+            insightsDiskClearGeneration &+= 1
+            insightsDiskClearRetryCount = 0
         }
         #if !NATIVE_UI_TEST
         uiBootstrapSaveWorkItem?.cancel()
         let shouldClearInsightsOnDisk = pendingClearInsightsOnDisk
+        let clearGeneration = insightsDiskClearGeneration
         let dashSnap = cachedDashboardBootstrapSummary
         let accSnap = cachedAccountsBootstrapPayload
         let usageSnap = cachedUsageReportsByPeriod
@@ -201,11 +204,30 @@ extension Assistant {
             }
             guard JSONSerialization.isValidJSONObject(doc),
                   let bytes = try? JSONSerialization.data(withJSONObject: doc) else { return }
-            try? bytes.write(to: targetURL, options: .atomic)
-            chmod(targetURL.path, 0o600)
-            if shouldClearInsightsOnDisk {
-                DispatchQueue.main.async { [weak self] in
-                    self?.pendingClearInsightsOnDisk = false
+            do {
+                try bytes.write(to: targetURL, options: .atomic)
+                chmod(targetURL.path, 0o600)
+                if shouldClearInsightsOnDisk {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.insightsDiskClearGeneration == clearGeneration else { return }
+                        self.pendingClearInsightsOnDisk = false
+                        self.insightsDiskClearRetryCount = 0
+                    }
+                }
+            } catch {
+                // Keep pendingClearInsightsOnDisk latched until a clear write actually succeeds,
+                // and schedule bounded backoff retries without looping forever on read-only state dirs.
+                if shouldClearInsightsOnDisk {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.pendingClearInsightsOnDisk, self.insightsDiskClearGeneration == clearGeneration else { return }
+                        guard self.insightsDiskClearRetryCount < 3 else { return }
+                        self.insightsDiskClearRetryCount += 1
+                        let delay = pow(2.0, Double(self.insightsDiskClearRetryCount - 1))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                            guard let self, self.pendingClearInsightsOnDisk, self.insightsDiskClearGeneration == clearGeneration else { return }
+                            self.scheduleUIBootstrapSave(clearInsightsOnDisk: false)
+                        }
+                    }
                 }
             }
         }

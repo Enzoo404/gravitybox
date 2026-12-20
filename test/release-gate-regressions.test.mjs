@@ -27,6 +27,7 @@ import {
   writeSha256Sidecar,
 } from '../tools/release-integrity.mjs';
 import { normalizeRecordedValidationScope } from '../tools/release-scope.mjs';
+import { releaseDmgName } from '../tools/native-target.mjs';
 import {
   buildNsisSilentInstallArgs,
   buildNsisSilentUninstallArgs,
@@ -1027,4 +1028,102 @@ test('TR2: release-integrity & release-scope fail-closed branches (sidecar, manu
     normalizeRecordedValidationScope({ validationScope: 'full', historicalUnverified: ['2.40.0'] }).valid,
     false,
   );
+});
+
+test('F03: strict release consistency and evaluateManualAcceptanceEvidence reject contradictory or non-passing manual records', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-f03-manual-');
+
+  const v = '1.4.4';
+  const digest = 'b'.repeat(64);
+  const dmgSha = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  const dmgName = releaseDmgName(v);
+  const buildInfo = { version: v, sourceDigest: digest, revision: digest.slice(0, 8) };
+
+  const writeJson = async (rel, body) => {
+    const abs = join(dir, rel);
+    await mkdir(join(abs, '..'), { recursive: true });
+    await writeFile(abs, JSON.stringify(body, null, 2), 'utf8');
+  };
+
+  await writeJson('package.json', { version: v });
+  await writeJson('.cache/gate/verified-release.json', {
+    version: v,
+    digest,
+    stage: 'build_verified',
+    manualAcceptanceVerified: false,
+    validationScopeMode: 'full',
+    validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+  });
+  await writeJson('old/Contents/Resources/build-info.json', buildInfo);
+  await writeJson('staged/Contents/Resources/build-info.json', buildInfo);
+  await mkdir(join(dir, '成品'), { recursive: true });
+  await writeFile(join(dir, '成品', dmgName), 'abc', 'utf8');
+  await writeFile(join(dir, '成品', `${dmgName}.sha256`), `${dmgSha}  ${dmgName}\n`, 'utf8');
+
+  const negativeEvidence = [
+    { passed: false },
+    { status: 'failed' },
+    { status: 'pending' },
+    { status: 'skipped' },
+    { status: 'custom_unknown' },
+    { verified: false },
+    { accepted: false },
+    { success: false },
+    { result: 'skipped' },
+    { outcome: 'unverified' },
+    { steps: [{ name: 'install', passed: true }, { name: 'switch', passed: false }] },
+    { steps: [{ name: 'rollback', status: 'pending' }] },
+  ];
+
+  for (const liveAcceptance of negativeEvidence) {
+    await writeJson('文档/当前版本验收摘要.json', {
+      at: '2026-12-20T12:00:00.000+08:00',
+      acceptanceStage: 'final_manual_verified',
+      version: v,
+      revision: digest.slice(0, 8),
+      sourceDigest: digest,
+      dmgSHA256: dmgSha,
+      validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+      buildInfo: { installed: buildInfo, staging: buildInfo },
+      liveAcceptance,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'verified',
+    });
+    const res = await checkReleaseConsistency({
+      root: dir,
+      digest,
+      strict: true,
+      installedApp: join(dir, 'old'),
+      stagingApp: join(dir, 'staged'),
+    });
+    assert.equal(res.ok, false, `contradictory evidence must fail strict gate: ${JSON.stringify(liveAcceptance)}`);
+    assert.ok(
+      res.warnings.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_FAILED'),
+      `expected SUMMARY_MANUAL_ACCEPTANCE_FAILED for ${JSON.stringify(liveAcceptance)}, got ${res.warnings.map((w) => w.code).join(',')}`,
+    );
+  }
+
+  // Positive control with nested passing steps must succeed
+  await writeJson('文档/当前版本验收摘要.json', {
+    at: '2026-12-20T12:00:00.000+08:00',
+    acceptanceStage: 'final_manual_verified',
+    version: v,
+    revision: digest.slice(0, 8),
+    sourceDigest: digest,
+    dmgSHA256: dmgSha,
+    validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+    buildInfo: { installed: buildInfo, staging: buildInfo },
+    liveAcceptance: { passed: true, status: 'verified', steps: [{ name: 'upgrade', passed: true, status: 'passed' }] },
+    manualAcceptanceDmgSHA256: dmgSha,
+    manualAcceptanceStatus: 'verified',
+  });
+  const okRes = await checkReleaseConsistency({
+    root: dir,
+    digest,
+    strict: true,
+    installedApp: join(dir, 'old'),
+    stagingApp: join(dir, 'staged'),
+  });
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.warnings, []);
 });

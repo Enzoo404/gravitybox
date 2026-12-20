@@ -2048,3 +2048,95 @@ test('TR3: v3 migration recovery fail-closed guards, corrupt JSON fallback, and 
     assert.equal(sha256File(dbPath), hashBefore);
   }
 });
+
+test('F01: v2 -> v3 migration rejects tampered project/trajectory, revision payload, extra_json, quota metadata, and non-standard v2 inputs', (t) => {
+  const nowSec = 1_760_000_000;
+
+  // 1) Post-stage mutations on previously unhashed fields must fail & leave original v2 intact
+  const stageTamperCases = [
+    ['project-and-trajectory', "UPDATE events SET project_id='WRONG_PROJ', trajectory_id='WRONG_TRAJ'"],
+    ['revision-payload', "UPDATE event_revisions SET payload='{}'"],
+    ['event-extra-json', "UPDATE events SET extra_json='{\"tampered\":true}' WHERE extra_json IS NOT NULL"],
+    ['quota-snapshot-meta', "UPDATE quota_cycle_snapshots SET pool_display_name='TAMPERED'"],
+    ['quota-obs-meta', "UPDATE quota_cycle_snapshot_observations SET subscription_tier='TAMPERED'"],
+    ['revision-watermark', "UPDATE sqlite_sequence SET seq = 999 WHERE name = 'event_revisions'"],
+  ];
+  for (const [label, sql] of stageTamperCases) {
+    const dir = mkdtempSync(join(tmpdir(), `gb-f01-${label}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterStageBuild(stagePath) {
+              const s = new DatabaseSync(stagePath);
+              try {
+                s.exec(sql);
+              } finally {
+                s.close();
+              }
+            },
+          },
+        }),
+      /parity mismatch|businessDigest/i,
+      `${label}: tampered stage must fail parity verification`,
+    );
+    assert.equal(sha256File(dbPath), hashBefore, `${label}: original v2 ledger must remain untouched`);
+    assert.equal(existsSync(getV3MigrationPaths(dbPath).stagePath), false, `${label}: stage tmp must be removed`);
+  }
+
+  // 2) Post-swap reopen verification catches revision payload tampering and rolls back to untouched v2 backup
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-f01-reopen-rev-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterSwapBeforeReopenVerify({ dbPath: live }) {
+              const s = new DatabaseSync(live);
+              try {
+                s.exec("UPDATE event_revisions SET payload='{}'");
+              } finally {
+                s.close();
+              }
+            },
+          },
+        }),
+      /parity mismatch|businessDigest/i,
+    );
+    assert.equal(sha256File(dbPath), hashBefore);
+  }
+
+  // 3) Non-standard v2 inputs (JSON array payload, corrupt JSON payload, unexpected extra table) must be refused
+  const nonStandardCases = [
+    ['json-array', (db) => db.prepare('UPDATE events SET payload = ?').run('[{"a":1}]'), /object|shape/i],
+    ['corrupt-json', (db) => {
+      db.exec('DROP INDEX IF EXISTS events_legacy_key; DROP INDEX IF EXISTS events_source_gen;');
+      db.prepare('UPDATE events SET payload = ?').run('{not-json');
+    }, /Corrupt|JSON/i],
+    ['extra-table', (db) => db.exec("CREATE TABLE plugin_data(id TEXT); INSERT INTO plugin_data VALUES('keep');"), /unexpected tables: plugin_data/i],
+  ];
+  for (const [label, mutate, expectedErr] of nonStandardCases) {
+    const dir = mkdtempSync(join(tmpdir(), `gb-f01-${label}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      mutate(db);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+    const hashBefore = sha256File(dbPath);
+    assert.throws(() => migrateLedgerV2ToV3(dbPath), expectedErr, `${label}: must fail closed`);
+    assert.equal(sha256File(dbPath), hashBefore, `${label}: original v2 must stay intact`);
+  }
+});

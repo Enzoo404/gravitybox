@@ -201,6 +201,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     let uiBootstrapQueue = DispatchQueue(label: "local.gravitybox.ui-bootstrap", qos: .utility)
     var uiBootstrapSaveWorkItem: DispatchWorkItem?
     var pendingClearInsightsOnDisk = false
+    var insightsDiskClearGeneration: Int = 0
+    var insightsDiskClearRetryCount: Int = 0
     var cachedAccounts: [[String: Any]] = []
     var hasLoadedAccountsOnce = false
     var activeAccountId: String = ""

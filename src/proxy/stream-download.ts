@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { close as fsClose, createWriteStream, open as fsOpen } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -24,6 +24,51 @@ import {
 const DEFAULT_STREAM_DOWNLOAD_MAX_BYTES = 128 * 1024 * 1024;
 const DEFAULT_STREAM_DOWNLOAD_TIMEOUT_MS = 180_000;
 const DEFAULT_STREAM_DOWNLOAD_MAX_REDIRECTS = 5;
+
+async function unlinkWithBoundedRetry(filePath: string): Promise<Error | null> {
+  const maxAttempts = process.platform === 'win32' ? 8 : 3;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await unlink(filePath);
+      return null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') return null;
+      lastError = error;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+  return lastError instanceof Error ? lastError : lastError ? new Error(String(lastError)) : null;
+}
+
+function attachCleanupError(primaryErr: unknown, cleanupErr: Error): void {
+  if (!primaryErr || typeof primaryErr !== 'object') return;
+  try {
+    Object.defineProperty(primaryErr, 'cleanupError', {
+      value: cleanupErr,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    });
+  } catch {}
+}
+
+function waitForStreamClose(stream: ReturnType<typeof createWriteStream>): Promise<void> {
+  if (stream.closed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    stream.once('close', done);
+    try {
+      stream.destroy();
+    } catch {
+      resolve();
+    }
+  });
+}
 
 function isAllowedStreamDownloadUrl(
   url: URL,
@@ -121,7 +166,9 @@ export async function downloadFileWithProxy(
       let settled = false;
       let req: http.ClientRequest | null = null;
       let writeStream: ReturnType<typeof createWriteStream> | null = null;
-      let cleanupFile = false;
+      let ownsFile = false;
+      let openInFlight = false;
+      let pendingOpenCleanup: Promise<Error | null> | null = null;
 
       const cleanupListeners = () => {
         if (signal) signal.removeEventListener('abort', onAbort);
@@ -146,23 +193,22 @@ export async function downloadFileWithProxy(
         } catch {}
         const ws = writeStream;
         writeStream = null;
-        const shouldCleanup = cleanupFile;
-        cleanupFile = false;
-        const removeLeftover = () => {
-          void unlink(destinationPath).catch(() => {});
-        };
-        if (ws) {
-          if (shouldCleanup) {
-            if (ws.closed) removeLeftover();
-            else ws.once('close', removeLeftover);
+        const shouldCleanup = ownsFile;
+        ownsFile = false;
+        void (async () => {
+          let cleanupErr: Error | null = null;
+          if (ws) {
+            await waitForStreamClose(ws);
+          } else if (openInFlight && pendingOpenCleanup) {
+            cleanupErr = await pendingOpenCleanup;
           }
-          try {
-            ws.destroy();
-          } catch {}
-        } else if (shouldCleanup) {
-          removeLeftover();
-        }
-        rejectHop(err);
+          if (shouldCleanup) {
+            const unlinkErr = await unlinkWithBoundedRetry(destinationPath);
+            if (!cleanupErr && unlinkErr) cleanupErr = unlinkErr;
+          }
+          if (cleanupErr) attachCleanupError(err, cleanupErr);
+          rejectHop(err);
+        })();
       };
 
       const onAbort = () => finishReject(getAbortReason(signal!));
@@ -209,76 +255,133 @@ export async function downloadFileWithProxy(
           return;
         }
 
-        cleanupFile = true;
-        const ws = createWriteStream(destinationPath, { flags: 'wx', mode: 0o600 });
-        writeStream = ws;
-        const hash = createHash('sha256');
-        let bytesWritten = 0;
-        let lastProgressAt = 0;
-        let lastReportedPct = -1;
+        // Pause response until exclusive file creation ('wx') succeeds so we only ever own/unlink
+        // files we actually created and never resolve early on small payloads racing EEXIST.
+        res.pause();
+        let resClosedEarly = false;
+        let resErrorBeforeOpen: unknown = null;
+        let resolvePendingOpenCleanup: ((err: Error | null) => void) | null = null;
+        openInFlight = true;
+        pendingOpenCleanup = new Promise<Error | null>((resolve) => {
+          resolvePendingOpenCleanup = resolve;
+        });
 
-        const emitProgress = (force: boolean) => {
-          if (!onProgress) return;
-          const pct = totalBytes ? Math.max(0, Math.min(100, Math.floor((bytesWritten * 100) / totalBytes))) : null;
-          const now = Date.now();
-          if (force || (pct !== null && pct !== lastReportedPct) || now - lastProgressAt >= 150) {
-            lastProgressAt = now;
-            if (pct !== null) lastReportedPct = pct;
-            try {
-              onProgress({ downloadedBytes: bytesWritten, totalBytes, percent: pct });
-            } catch {}
+        const onEarlyError = (err: unknown) => {
+          resErrorBeforeOpen = err;
+          if (!settled) finishReject(err);
+        };
+        const onEarlyClose = () => {
+          if (!res.complete) {
+            resClosedEarly = true;
+            if (!settled) finishReject(new Error('Download response closed prematurely'));
           }
         };
+        res.once('error', onEarlyError);
+        res.once('close', onEarlyClose);
 
-        ws.on('error', err => finishReject(err));
-        res.on('error', err => finishReject(err));
-        res.on('close', () => {
-          if (!settled && !res.complete) {
-            finishReject(new Error('Download response closed prematurely'));
-          }
-        });
-        res.on('data', (chunk: Buffer | string) => {
-          if (settled) return;
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          if (buf.length === 0) return;
-          bytesWritten += buf.length;
-          if (bytesWritten > maxBytes) {
-            finishReject(new Error('RESPONSE_TOO_LARGE'));
+        fsOpen(destinationPath, 'wx', 0o600, (openErr, fd) => {
+          openInFlight = false;
+          if (openErr) {
+            resolvePendingOpenCleanup?.(null);
+            res.removeListener('error', onEarlyError);
+            res.removeListener('close', onEarlyClose);
+            res.resume();
+            if (!settled) finishReject(openErr);
             return;
           }
-          hash.update(buf);
-          const ok = ws.write(buf);
-          emitProgress(false);
-          if (!ok) {
-            res.pause();
-            ws.once('drain', () => {
-              if (!settled) res.resume();
+          if (settled || resClosedEarly || resErrorBeforeOpen !== null) {
+            fsClose(fd, () => {
+              void unlinkWithBoundedRetry(destinationPath).then((cleanupErr) => {
+                resolvePendingOpenCleanup?.(cleanupErr);
+              });
             });
-          }
-        });
-        res.on('end', () => {
-          if (settled) return;
-          if (!res.complete) {
-            finishReject(new Error('Download response closed prematurely'));
+            res.removeListener('error', onEarlyError);
+            res.removeListener('close', onEarlyClose);
+            res.resume();
             return;
           }
-          if (totalBytes !== null && bytesWritten !== totalBytes) {
-            finishReject(new Error('Download content length mismatch'));
-            return;
-          }
-          emitProgress(true);
-          ws.end(() => {
-            if (settled) return;
-            cleanupFile = false;
-            tlsSocket?.destroy();
-            finishResolve({
-              result: {
-                finalUrl: targetUrl.href,
-                bytesWritten,
-                sha256: hash.digest('hex'),
-              },
-            });
+
+          ownsFile = true;
+          resolvePendingOpenCleanup?.(null);
+          res.removeListener('error', onEarlyError);
+          res.removeListener('close', onEarlyClose);
+
+          const ws = createWriteStream(destinationPath, { fd, autoClose: true });
+          writeStream = ws;
+          const hash = createHash('sha256');
+          let bytesWritten = 0;
+          let lastProgressAt = 0;
+          let lastReportedPct = -1;
+          let writeFailed = false;
+
+          const emitProgress = (force: boolean) => {
+            if (!onProgress) return;
+            const pct = totalBytes ? Math.max(0, Math.min(100, Math.floor((bytesWritten * 100) / totalBytes))) : null;
+            const now = Date.now();
+            if (force || (pct !== null && pct !== lastReportedPct) || now - lastProgressAt >= 150) {
+              lastProgressAt = now;
+              if (pct !== null) lastReportedPct = pct;
+              try {
+                onProgress({ downloadedBytes: bytesWritten, totalBytes, percent: pct });
+              } catch {}
+            }
+          };
+
+          ws.on('error', (err) => {
+            writeFailed = true;
+            finishReject(err);
           });
+          res.on('error', (err) => finishReject(err));
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              finishReject(new Error('Download response closed prematurely'));
+            }
+          });
+          res.on('data', (chunk: Buffer | string) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (buf.length === 0) return;
+            bytesWritten += buf.length;
+            if (bytesWritten > maxBytes) {
+              finishReject(new Error('RESPONSE_TOO_LARGE'));
+              return;
+            }
+            hash.update(buf);
+            const ok = ws.write(buf);
+            emitProgress(false);
+            if (!ok) {
+              res.pause();
+              ws.once('drain', () => {
+                if (!settled) res.resume();
+              });
+            }
+          });
+          res.on('end', () => {
+            if (settled) return;
+            if (!res.complete) {
+              finishReject(new Error('Download response closed prematurely'));
+              return;
+            }
+            if (totalBytes !== null && bytesWritten !== totalBytes) {
+              finishReject(new Error('Download content length mismatch'));
+              return;
+            }
+            emitProgress(true);
+            ws.once('close', () => {
+              if (settled || writeFailed) return;
+              ownsFile = false;
+              tlsSocket?.destroy();
+              finishResolve({
+                result: {
+                  finalUrl: targetUrl.href,
+                  bytesWritten,
+                  sha256: hash.digest('hex'),
+                },
+              });
+            });
+            ws.end();
+          });
+          res.resume();
         });
       };
 

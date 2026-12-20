@@ -392,40 +392,60 @@ export function runDependencyAudit(
   const notes = [];
   const npmReports = [];
   const rustReports = [];
+  const skippedChecks = [];
+  let npmComplete = true;
+  let rustComplete = true;
+
+  const npmTargets = [
+    { dir: rootDir, manifest: 'package-lock.json', label: 'root-npm' },
+    { dir: join(rootDir, 'windows', 'app'), manifest: 'windows/app/package-lock.json', label: 'win-npm' },
+  ];
 
   if (online) {
-    const rootRes = runNpmAuditForDir(rootDir, 'package-lock.json', allow.activeEntries, {
-      requireComplete: strict || requireExternal,
-      spawnImpl,
-    });
-    npmReports.push({
-      manifest: rootRes.manifest,
-      status: rootRes.status,
-      exitCode: rootRes.exitCode,
-      findingsCount: rootRes.findings.length,
-      ...(rootRes.reason ? { reason: rootRes.reason } : {}),
-    });
-    findings.push(...rootRes.findings);
-    notes.push(`root-npm(${rootRes.status})`);
-
-    const winAppDir = join(rootDir, 'windows', 'app');
-    if (existsSync(join(winAppDir, 'package-lock.json'))) {
-      const winRes = runNpmAuditForDir(winAppDir, 'windows/app/package-lock.json', allow.activeEntries, {
+    for (const target of npmTargets) {
+      if (!existsSync(join(rootDir, target.manifest))) continue;
+      const res = runNpmAuditForDir(target.dir, target.manifest, allow.activeEntries, {
         requireComplete: strict || requireExternal,
         spawnImpl,
       });
+      if (res.status === 'incomplete') {
+        npmComplete = false;
+        skippedChecks.push(target.manifest);
+      }
       npmReports.push({
-        manifest: winRes.manifest,
-        status: winRes.status,
-        exitCode: winRes.exitCode,
-        findingsCount: winRes.findings.length,
-        ...(winRes.reason ? { reason: winRes.reason } : {}),
+        manifest: res.manifest,
+        status: res.status,
+        exitCode: res.exitCode,
+        findingsCount: res.findings.length,
+        ...(res.reason ? { reason: res.reason } : {}),
       });
-      findings.push(...winRes.findings);
-      notes.push(`win-npm(${winRes.status})`);
+      findings.push(...res.findings);
+      notes.push(`${target.label}(${res.status})`);
     }
   } else {
     notes.push('offline(allowlist-only)');
+    for (const target of npmTargets) {
+      if (!existsSync(join(rootDir, target.manifest))) continue;
+      npmComplete = false;
+      skippedChecks.push(target.manifest);
+      npmReports.push({
+        manifest: target.manifest,
+        status: 'skipped_offline',
+        exitCode: null,
+        findingsCount: 0,
+        reason: 'offline mode (npm audit not executed)',
+      });
+      notes.push(`${target.label}(skipped_offline)`);
+      if (strict || requireExternal) {
+        findings.push({
+          ruleId: 'dep-audit/npm-audit-skipped',
+          file: target.manifest,
+          line: 1,
+          level: 'error',
+          message: `严格依赖审计未联网执行 npm audit（${target.manifest}），拒绝标记为通过`,
+        });
+      }
+    }
   }
 
   const denyConfig = join(rootDir, 'windows', 'deny.toml');
@@ -436,6 +456,10 @@ export function runDependencyAudit(
         const crateDir = join(rootDir, crateRel);
         if (!existsSync(join(crateDir, 'Cargo.toml'))) continue;
         const crateRes = runCargoDenyForCrate(crateDir, crateRel, denyConfig, denyProbe.version, { spawnImpl });
+        if (crateRes.status === 'tool_error') {
+          rustComplete = false;
+          skippedChecks.push(`${crateRel}/Cargo.lock`);
+        }
         rustReports.push({
           crate: crateRes.crate,
           version: crateRes.version,
@@ -449,6 +473,8 @@ export function runDependencyAudit(
         notes.push(`cargo-deny(${crateRel.split('/').pop()}:${crateRes.status})`);
       }
     } else {
+      rustComplete = false;
+      skippedChecks.push('cargo-deny');
       rustReports.push({
         crate: 'windows/*',
         version: null,
@@ -470,8 +496,13 @@ export function runDependencyAudit(
     }
   }
 
+  const ok = findings.length === 0;
   return {
-    ok: findings.length === 0,
+    ok,
+    complete: ok && skippedChecks.length === 0,
+    npmComplete,
+    rustComplete,
+    skippedChecks,
     mode: online ? 'online' : 'offline',
     findings,
     notes,

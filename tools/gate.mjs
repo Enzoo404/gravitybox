@@ -36,6 +36,7 @@ export function parseGateArgs(argv = []) {
   let sarif = false;
   let json = false;
   let strict = false;
+  let online = false;
   let requireExternal = false;
   let noVendor = process.env.GRAVITYBOX_NO_VENDOR === '1';
   let fullVendor = process.env.GRAVITYBOX_FULL_VENDOR === '1';
@@ -141,6 +142,10 @@ export function parseGateArgs(argv = []) {
       strict = true;
       continue;
     }
+    if (arg === '--online') {
+      online = true;
+      continue;
+    }
     if (arg === '--require-external') {
       requireExternal = true;
       continue;
@@ -198,6 +203,7 @@ export function parseGateArgs(argv = []) {
     sarif,
     json,
     strict,
+    online,
     requireExternal,
     noVendor,
     fullVendor,
@@ -233,6 +239,7 @@ function printHelp() {
   --sarif                     输出 SARIF 2.1.0 报告至 .cache/gate/reports/<ver>/gate.sarif
   --json                      输出机器可读 JSON 汇总
   --strict                    release 档强制发布一致性零警告
+  --online                    启用联网依赖漏洞审计（CI=true 默认开启）
   --require-external          强制外部安全 CLI（actionlint / zizmor / cargo-deny）存在并通过
   --target-app-version <v>    定向校验指定受支持 Antigravity 版本
   --no-vendor / --full-vendor 控制本地 vendor 官方包校验模式

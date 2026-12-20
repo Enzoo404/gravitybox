@@ -17,6 +17,7 @@ import {
 } from '../dist/proxy/config.js';
 import { createProxyFetch } from '../dist/proxy/transport.js';
 import { downloadFileWithProxy } from '../dist/proxy/stream-download.js';
+import { ReleaseUpdateDownloader } from '../dist/release-update-downloader.js';
 import { exportAccountsBackupWithHost } from '../dist/accounts/backup-transfer.js';
 import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
 import { resolveOpensslBin } from './test-ipc.mjs';
@@ -205,8 +206,7 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
         signal: AbortSignal.timeout(abortMs),
       }),
     );
-    await new Promise((r) => setTimeout(r, 80));
-    assert.equal(existsSync(dest), false, `${scenario}: no leftover file allowed`);
+    assert.equal(existsSync(dest), false, `${scenario}: no leftover file allowed immediately on rejection`);
   }
 
   // B) Valid HTTP proxy handles external request via proxy server (0 direct calls, 1 tunnel/proxy call)
@@ -891,4 +891,102 @@ test('downloadFileWithProxy handles chunked maxBytes overflow, premature close, 
   assert.ok(chunkedEvents.length >= 1);
   assert.equal(chunkedEvents[chunkedEvents.length - 1].totalBytes, null);
   assert.equal(chunkedEvents[chunkedEvents.length - 1].percent, null);
+});
+
+test('F02: downloadFileWithProxy preserves pre-existing target file on EEXIST for both small and large responses without false success', async (t) => {
+  const dir = makeTempDir('gb-f02-eexist-');
+  let tlsServer = null;
+  t.after(() => {
+    if (tlsServer) {
+      tlsServer.closeAllConnections();
+      tlsServer.close();
+    }
+    setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const keyPath = join(dir, 'local.key');
+  const certPath = join(dir, 'local.crt');
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      '/CN=127.0.0.1',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  const cert = readFileSync(certPath);
+  const bigBody = Buffer.from('0123456789'.repeat(100_000));
+  tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
+    const payload = req.url === '/big' ? bigBody : Buffer.from('data');
+    res.writeHead(200, { 'Content-Length': payload.length });
+    res.end(payload);
+  });
+  await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
+  const tlsPort = tlsServer.address().port;
+  setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+
+  for (const route of ['/small', '/big']) {
+    const dest = join(dir, `keep-${route.slice(1)}.bin`);
+    writeFileSync(dest, 'KEEP');
+    await assert.rejects(
+      () =>
+        downloadFileWithProxy({
+          url: `https://127.0.0.1:${tlsPort}${route}`,
+          destinationPath: dest,
+          allowedHosts: new Set(['127.0.0.1']),
+          allowCustomPort: true,
+          tlsCa: cert,
+          maxBytes: 2_000_000,
+          timeoutMs: 3000,
+        }),
+      (err) => err && err.code === 'EEXIST',
+      `${route}: must reject with EEXIST and never falsely resolve`,
+    );
+    assert.equal(existsSync(dest), true, `${route}: pre-existing target must remain on disk`);
+    assert.equal(readFileSync(dest, 'utf8'), 'KEEP', `${route}: pre-existing content must stay intact`);
+  }
+
+  // ReleaseUpdateDownloader must not unlink pre-existing file if streamDownloadImpl fails with EEXIST
+  const cacheDir = join(dir, 'upd-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const fakeSha = 'a'.repeat(64);
+  const setupName = 'GravityBox-9.9.9-win-x64-setup.exe';
+  const shaName = `${setupName}.sha256`;
+  let passedTempPart = '';
+  const downloader = new ReleaseUpdateDownloader({
+    currentVersion: '1.0.0',
+    cacheDir,
+    allowCustomPort: true,
+    allowedDownloadHosts: new Set(['127.0.0.1']),
+    fetchImpl: async () => new Response(`${fakeSha}  ${setupName}\n`, { status: 200 }),
+    streamDownloadImpl: async ({ destinationPath }) => {
+      passedTempPart = destinationPath;
+      writeFileSync(destinationPath, 'KEEP_PART');
+      throw Object.assign(new Error('file exists'), { code: 'EEXIST' });
+    },
+  });
+  const startRes = downloader.startDownload({
+    version: '9.9.9',
+    installerUrl: `https://127.0.0.1:${tlsPort}/big`,
+    sha256Url: `https://127.0.0.1:${tlsPort}/${shaName}`,
+  });
+  assert.equal(startRes.ok, true);
+  await downloader.waitForIdle();
+  assert.equal(downloader.getStatus().phase, 'failed');
+  assert.ok(passedTempPart);
+  assert.equal(readFileSync(passedTempPart, 'utf8'), 'KEEP_PART');
 });

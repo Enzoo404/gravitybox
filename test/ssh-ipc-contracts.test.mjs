@@ -12,6 +12,7 @@ import { Controller } from '../dist/controller.js';
 import { dictionaryFromEntries } from '../dist/dictionary.js';
 import { buildRemoteWindowKey } from '../dist/ssh-context.js';
 import { buildRemoteEnvironmentId } from '../dist/remote-usage-sync.js';
+import { deduplicateRoundTargets } from '../dist/remote-usage-sync-helpers.js';
 import {
   EnvironmentRegistry,
   computeQuotaFreshness,
@@ -564,6 +565,7 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
         kind: 'remote',
         remoteKey: buildRemoteWindowKey('SSH: shared-gpu-host', new URL(url).origin),
         hostLabel: 'SSH: shared-gpu-host',
+        machineId: 'machine-shared-gpu-host',
         browserContextId,
         origin: new URL(url).origin,
         verifiedBy: 'process',
@@ -580,7 +582,7 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
     assert.deepEqual(controller.status.activeSshHosts, ['shared-gpu-host']);
     assert.equal(evalExprs.some(item => item.expr.includes('__GRAVITYBOX_BOOT__')), false, 'observeOnly 不得注入翻译或HUD引擎');
 
-    const expectedEnvId = buildRemoteEnvironmentId('shared-gpu-host');
+    const expectedEnvId = buildRemoteEnvironmentId('shared-gpu-host', 'machine-shared-gpu-host');
     assert.equal(controller.getEnvironmentWindowCounts().get(expectedEnvId), 2);
     assert.equal(controller.getEnvironmentWindowCounts().get('local'), 1);
 
@@ -1206,4 +1208,90 @@ test('P1-12: SSH 部分配额（RetrieveUserQuotaSummary 超时/失败）保留�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('F05: 同名无 machineId 异机 SSH 会话保留为独立目标，同 machineId 多别名合并为 1 个目标', async () => {
+  const { RemoteSessionRegistry } = await import('../dist/controller/remote-session-registry.js');
+
+  // 1) Two unverified connections sharing hostLabel "build" on distinct origins survive separately
+  const unverifiedPages = new Map([
+    [
+      'w1',
+      {
+        targetId: 'w1',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('build', 'https://127.0.0.1:8901'),
+        hostLabel: 'build',
+        url: 'https://127.0.0.1:8901/',
+        contextId: 1,
+        lastFocusedAt: 100,
+      },
+    ],
+    [
+      'w2',
+      {
+        targetId: 'w2',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('build', 'https://127.0.0.1:8902'),
+        hostLabel: 'build',
+        url: 'https://127.0.0.1:8902/',
+        contextId: 2,
+        lastFocusedAt: 200,
+      },
+    ],
+  ]);
+  const unverifiedRegistry = new RemoteSessionRegistry(() => unverifiedPages);
+  const unverifiedTargets = unverifiedRegistry.getConnectedRemoteRpcTargets();
+  assert.equal(unverifiedTargets.length, 2, 'unverified same-label distinct remoteKeys must both survive');
+  assert.notEqual(unverifiedTargets[0].environmentId, unverifiedTargets[1].environmentId);
+  assert.equal(unverifiedTargets.every((x) => x.identityVerified === false && x.windowCount === 1), true);
+  assert.equal(deduplicateRoundTargets(unverifiedTargets).length, 2, 'round dedup must also preserve both unverified targets');
+
+  // 2) Same verified machineId across two different SSH aliases collapses into 1 target
+  const aliasPages = new Map([
+    [
+      'a1',
+      {
+        targetId: 'a1',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('gpu-alias-a', 'https://127.0.0.1:8911'),
+        hostLabel: 'gpu-alias-a',
+        machineId: 'machine-same-box',
+        url: 'https://127.0.0.1:8911/',
+        contextId: undefined,
+        lastFocusedAt: 999,
+      },
+    ],
+    [
+      'a2',
+      {
+        targetId: 'a2',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('gpu-alias-b', 'https://127.0.0.1:8912'),
+        hostLabel: 'gpu-alias-b',
+        machineId: 'machine-same-box',
+        url: 'https://127.0.0.1:8912/',
+        contextId: 7,
+        lastFocusedAt: 500,
+      },
+    ],
+  ]);
+  const aliasRegistry = new RemoteSessionRegistry(() => aliasPages);
+  const aliasTargets = aliasRegistry.getConnectedRemoteRpcTargets();
+  assert.equal(aliasTargets.length, 1, 'same verified machineId across aliases must merge');
+  assert.equal(aliasTargets[0].origin, 'https://127.0.0.1:8912', 'must pick healthy contextId window');
+  assert.equal(aliasTargets[0].identityVerified, true);
+  assert.equal(aliasTargets[0].machineId, 'machine-same-box');
+  assert.equal(aliasTargets[0].windowCount, 2);
+
+  // 3) Single unverified connection keeps stable label-based environmentId for backward compatibility
+  const singlePage = new Map([['s1', unverifiedPages.get('w1')]]);
+  const singleRegistry = new RemoteSessionRegistry(() => singlePage);
+  const singleTargets = singleRegistry.getConnectedRemoteRpcTargets();
+  assert.equal(singleTargets.length, 1);
+  assert.equal(singleTargets[0].environmentId, buildRemoteEnvironmentId('build'));
 });

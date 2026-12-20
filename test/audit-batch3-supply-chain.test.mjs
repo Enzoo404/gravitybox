@@ -893,3 +893,69 @@ test('11: auditWorkflows covers inline with mappings, quoted scalars, run-block 
   assert.ok(probeErrs.findings.some((f) => f.ruleId === 'workflow/actionlint-missing' && f.message.includes('permission denied')));
   assert.ok(probeErrs.findings.some((f) => f.ruleId === 'workflow/zizmor-missing' && f.message.includes('exited with 2')));
 });
+
+test('F07: runDependencyAudit distinguishes skipped_offline from completed_clean and fails strict mode when lockfiles are unaudited', async (t) => {
+  const repo = makeTempDir('gb-f07-dep-');
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, 'windows', 'app'), { recursive: true });
+  mkdirSync(join(repo, 'windows', 'win-helper'), { recursive: true });
+  mkdirSync(join(repo, 'windows', 'app', 'src-tauri'), { recursive: true });
+  writeFileSync(join(repo, 'package-lock.json'), '{}');
+  writeFileSync(join(repo, 'windows', 'app', 'package-lock.json'), '{}');
+  writeFileSync(join(repo, 'windows', 'deny.toml'), '[advisories]\n');
+  writeFileSync(join(repo, 'windows', 'win-helper', 'Cargo.toml'), '[package]\nname="win-helper"\n');
+
+  const noCargoDeny = () => ({
+    status: null,
+    signal: null,
+    error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+    stdout: '',
+    stderr: '',
+  });
+
+  // 1) Offline + strict=true must fail and report skipped_offline for both lockfiles
+  const strictOffline = runDependencyAudit(repo, { online: false, strict: true, requireExternal: false, spawnImpl: noCargoDeny });
+  assert.equal(strictOffline.ok, false);
+  assert.equal(strictOffline.complete, false);
+  assert.equal(strictOffline.npmComplete, false);
+  assert.equal(strictOffline.rustComplete, false);
+  assert.equal(strictOffline.npmReports.length, 2);
+  assert.ok(strictOffline.npmReports.every((r) => r.status === 'skipped_offline'));
+  assert.equal(strictOffline.findings.filter((f) => f.ruleId === 'dep-audit/npm-audit-skipped').length, 2);
+
+  // 2) Offline + strict=true + requireExternal=true fails for both npm skipped and cargo-deny missing
+  const strictExtOffline = runDependencyAudit(repo, { online: false, strict: true, requireExternal: true, spawnImpl: noCargoDeny });
+  assert.equal(strictExtOffline.ok, false);
+  assert.equal(strictExtOffline.complete, false);
+  assert.ok(strictExtOffline.findings.some((f) => f.ruleId === 'dep-audit/npm-audit-skipped'));
+  assert.ok(strictExtOffline.findings.some((f) => f.ruleId === 'dep-audit/cargo-deny-missing'));
+
+  // 3) Offline + strict=false allows local dev but explicitly reports complete=false and skippedChecks
+  const devOffline = runDependencyAudit(repo, { online: false, strict: false, requireExternal: false, spawnImpl: noCargoDeny });
+  assert.equal(devOffline.ok, true);
+  assert.equal(devOffline.complete, false);
+  assert.ok(devOffline.skippedChecks.includes('package-lock.json'));
+  assert.ok(devOffline.skippedChecks.includes('windows/app/package-lock.json'));
+  assert.ok(devOffline.skippedChecks.includes('cargo-deny'));
+
+  // 4) Online + mocked clean npm reports + mocked cargo-deny ok => ok=true, complete=true
+  const fullOnline = runDependencyAudit(repo, {
+    online: true,
+    strict: true,
+    requireExternal: true,
+    spawnImpl: (cmd, args) => {
+      if (cmd === 'cargo-deny') {
+        return { status: 0, signal: null, error: null, stdout: args[0] === '--version' ? 'cargo-deny 0.16.2\n' : 'ok\n', stderr: '' };
+      }
+      return { status: 0, signal: null, error: null, stdout: makeCleanReport(), stderr: '' };
+    },
+  });
+  assert.equal(fullOnline.ok, true);
+  assert.equal(fullOnline.complete, true);
+  assert.deepEqual(fullOnline.skippedChecks, []);
+
+  // 5) gate CLI --online parses cleanly and registry reports incomplete note honestly
+  const { parseGateArgs } = await import('../tools/gate.mjs');
+  assert.equal(parseGateArgs(['pr', '--online']).online, true);
+  assert.equal(parseGateArgs(['pr']).online, false);
+});

@@ -27,6 +27,7 @@ import {
   hasPendingAppUpdateTransaction,
   isValidParityFingerprint,
   type ParityFingerprint,
+  validateV2SourceForMigration,
 } from './ledger-migrate-v3-verify.js';
 import {
   createV3BaseTables,
@@ -488,8 +489,9 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
       throw new Error(`Source v2 ledger failed quick_check before migration: ${String(quickCheck?.quick_check ?? '')}`);
     }
 
-    // Acquire write lock on source while capturing parity fingerprint and staging v3
+    // Acquire write lock on source while validating non-standard shapes, capturing parity fingerprint, and staging v3
     srcDb.exec('BEGIN IMMEDIATE;');
+    validateV2SourceForMigration(srcDb);
     beforeFp = captureParityFingerprint(srcDb);
 
     removeDbWithSidecars(stagePath);

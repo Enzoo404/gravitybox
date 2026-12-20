@@ -453,6 +453,8 @@ export class ReleaseUpdateDownloader {
     const targetSha = join(this.cacheDir, ctx.shaName);
     const verifiedMeta = join(this.cacheDir, 'verified-cache.json');
     const tempPart = join(this.cacheDir, `download-${randomUUID()}.exe.part`);
+    let streamAttempted = false;
+    let streamSucceeded = false;
 
     try {
       await mkdir(this.cacheDir, { recursive: true, mode: 0o700 });
@@ -526,6 +528,7 @@ export class ReleaseUpdateDownloader {
         // 缓存不存在或校验未通过，继续重新下载
       }
 
+      streamAttempted = true;
       const dlResult = await this.streamDownloadImpl({
         url: ctx.installerUrl,
         destinationPath: tempPart,
@@ -546,6 +549,7 @@ export class ReleaseUpdateDownloader {
           };
         },
       });
+      streamSucceeded = true;
       if (!isCurrent()) {
         await unlink(tempPart).catch(() => {});
         return;
@@ -609,7 +613,15 @@ export class ReleaseUpdateDownloader {
         errorCode: null,
       };
     } catch (error) {
-      await unlink(tempPart).catch(() => {});
+      const errCodeRaw =
+        error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : '';
+      if (streamAttempted && (streamSucceeded || errCodeRaw !== 'EEXIST')) {
+        await unlink(tempPart).catch((cleanupErr) => {
+          warnThrottled('updater', 'cleanup download temp part failed', cleanupErr, { ignoreMissing: true });
+        });
+      }
       if (this.generation !== ctx.gen) return;
       if (ctx.signal.aborted) {
         if (this.status.phase !== 'cancelled') {

@@ -1,6 +1,6 @@
 import { cleanHostLabel } from '../ssh-context.js';
 import type { RemoteRpcClientLike } from '../ssh-remote-rpc.js';
-import { resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
+import { buildRemoteEnvironmentId, resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
 import { mergeLiveQuotaWithSaved } from '../ipc-projections.js';
 import type { LiveLanguageServerStatus, QuotaData } from '../accounts.js';
 import type { ConnectedRemoteRpcTarget, PageSession, RemoteQuotaOverview, RemoteSessionState } from './types.js';
@@ -263,12 +263,22 @@ export class RemoteSessionRegistry {
   public getConnectedRemoteRpcTargets(): ConnectedRemoteRpcTarget[] {
     const pages = this.getPages();
     const windowCounts = this.getEnvironmentWindowCounts();
-    const bestByEnvId = new Map<
+    const remoteKeyCounts = new Map<string, number>();
+    for (const session of pages.values()) {
+      if (!session.detaching && session.sourceKind === 'remote' && session.remoteKey) {
+        remoteKeyCounts.set(session.remoteKey, (remoteKeyCounts.get(session.remoteKey) ?? 0) + 1);
+      }
+    }
+    const bestByMergeKey = new Map<
       string,
       {
         session: PageSession;
         entry?: RemoteSessionState;
         rpcClient: RemoteRpcClientLike;
+        hostLabel: string;
+        baseEnvId: string;
+        machineId?: string;
+        identityVerified: boolean;
         hasContext: number;
         healthyAuth: number;
         lastFocusedAt: number;
@@ -282,26 +292,34 @@ export class RemoteSessionRegistry {
       const entry = this.remoteSessions.get(session.remoteKey);
       if (entry?.state === 'disconnected') continue;
       const hostLabel = cleanHostLabel(entry?.hostLabel || session.hostLabel || 'ssh-host') || 'ssh-host';
-      const environmentId = session.environmentId || entry?.environmentId || resolveSessionRemoteEnvironmentId({
+      const cleanMachineId = (session.machineId ?? entry?.machineId ?? '').trim() || undefined;
+      const identityVerified = Boolean(cleanMachineId);
+      const baseEnvId = session.environmentId || entry?.environmentId || resolveSessionRemoteEnvironmentId({
         hostLabel,
-        machineId: session.machineId ?? entry?.machineId,
+        machineId: cleanMachineId,
         remoteKey: session.remoteKey,
       });
-      const mergeKey = environmentId;
+      // Only collapse distinct remoteKeys when backed by a verified machineId; unverified connections
+      // that happen to share a hostLabel must survive separately until verified identity proves equivalence.
+      const mergeKey = identityVerified ? baseEnvId : session.remoteKey;
       const hasContext = session.contextId !== undefined ? 1 : 0;
       const healthyAuth = entry?.state !== 'auth_expired' ? 1 : 0;
       const lastFocusedAt = Math.max(entry?.lastFocusedAt ?? 0, session.lastFocusedAt ?? 0);
-      const existing = bestByEnvId.get(mergeKey);
+      const existing = bestByMergeKey.get(mergeKey);
       const shouldReplace =
         !existing ||
         hasContext > existing.hasContext ||
         (hasContext === existing.hasContext && healthyAuth > existing.healthyAuth) ||
         (hasContext === existing.hasContext && healthyAuth === existing.healthyAuth && lastFocusedAt > existing.lastFocusedAt);
       if (shouldReplace) {
-        bestByEnvId.set(mergeKey, {
+        bestByMergeKey.set(mergeKey, {
           session,
           entry,
           rpcClient: session.rpcClient,
+          hostLabel,
+          baseEnvId,
+          machineId: cleanMachineId,
+          identityVerified,
           hasContext,
           healthyAuth,
           lastFocusedAt,
@@ -309,15 +327,18 @@ export class RemoteSessionRegistry {
       }
     }
 
+    const baseEnvCounts = new Map<string, number>();
+    for (const picked of bestByMergeKey.values()) {
+      baseEnvCounts.set(picked.baseEnvId, (baseEnvCounts.get(picked.baseEnvId) ?? 0) + 1);
+    }
+
     const targets: Array<{ target: ConnectedRemoteRpcTarget; lastFocusedAt: number }> = [];
-    for (const [, picked] of bestByEnvId.entries()) {
-      const { session, entry, rpcClient, lastFocusedAt } = picked;
-      const hostLabel = cleanHostLabel(entry?.hostLabel || session.hostLabel || 'ssh-host') || 'ssh-host';
-      const environmentId = session.environmentId || entry?.environmentId || resolveSessionRemoteEnvironmentId({
-        hostLabel,
-        machineId: session.machineId ?? entry?.machineId,
-        remoteKey: session.remoteKey,
-      });
+    for (const picked of bestByMergeKey.values()) {
+      const { session, entry, rpcClient, hostLabel, baseEnvId, machineId, identityVerified, lastFocusedAt } = picked;
+      const collidesWithoutVerifiedId = !identityVerified && (baseEnvCounts.get(baseEnvId) ?? 0) > 1 && Boolean(session.remoteKey);
+      const environmentId = collidesWithoutVerifiedId
+        ? buildRemoteEnvironmentId(hostLabel, `conn:${session.remoteKey}`)
+        : baseEnvId;
       let origin = entry?.origin ?? '';
       if (!origin) {
         try {
@@ -332,6 +353,8 @@ export class RemoteSessionRegistry {
           remoteKey: session.remoteKey!,
           hostLabel,
           environmentId,
+          ...(machineId ? { machineId } : {}),
+          identityVerified,
           origin,
           rpcClient,
           email: entry?.email ?? '',
@@ -339,7 +362,9 @@ export class RemoteSessionRegistry {
           accountType: entry?.accountType ?? 'unknown',
           matchedLocalAccountId: entry?.matchedLocalAccountId ?? null,
           state: entry?.state ?? 'connected',
-          windowCount: windowCounts.get(environmentId) ?? 1,
+          windowCount: collidesWithoutVerifiedId
+            ? (remoteKeyCounts.get(session.remoteKey!) ?? 1)
+            : (windowCounts.get(baseEnvId) ?? 1),
           lastIdentityVerifiedAt: entry?.lastIdentityVerifiedAt ?? 0,
           reconnected: Boolean(entry?.needsIdentityVerify),
         },
