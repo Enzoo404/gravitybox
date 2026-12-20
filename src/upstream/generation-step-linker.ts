@@ -84,20 +84,61 @@ export function linkGenerationsToConversationSteps(
 ): LinkGenerationsToStepsResult {
   const { baseSteps, sortedGenerations, mode, summaryLastModifiedSeconds = null, isChildTrajectory } = params;
   const isLocal = mode === 'local';
-  const stepByIndex = new Map(baseSteps.map(step => [step.idx, step]));
+  const stepByIndex = new Map<number, ParsedConversationStep>();
+  const step15ByExecId = new Map<string, ParsedConversationStep[]>();
+  const firstStepByExecId = new Map<string, ParsedConversationStep>();
+  for (const step of baseSteps) {
+    stepByIndex.set(step.idx, step);
+    if (step.executionId) {
+      if (!firstStepByExecId.has(step.executionId)) {
+        firstStepByExecId.set(step.executionId, step);
+      }
+      if (step.stepType === 15) {
+        let list = step15ByExecId.get(step.executionId);
+        if (!list) {
+          list = [];
+          step15ByExecId.set(step.executionId, list);
+        }
+        list.push(step);
+      }
+    }
+  }
   const genByIdx = new Map<number, ParsedGenMetadata>(sortedGenerations);
   const claimedUsageStepIdxs = new Set<number>();
   const matchedGenIdxs = new Set<number>();
+  const candidate15ByGenIdx = new Map<number, ParsedConversationStep[]>();
 
-  const resolveCandidate15Steps = (gen: ParsedGenMetadata): ParsedConversationStep[] => {
-    const fromIndices = [...new Set(gen.stepIndices ?? [])]
-      .map(index => stepByIndex.get(index))
-      .filter((step): step is ParsedConversationStep => step?.stepType === 15);
-    if (fromIndices.length > 0) return fromIndices;
-    if (gen.executionId && (!isLocal || !gen.stepIndices || gen.stepIndices.length === 0)) {
-      return baseSteps.filter(step => step.stepType === 15 && step.executionId === gen.executionId);
+  const resolveCandidate15Steps = (genIdx: number, gen: ParsedGenMetadata): ParsedConversationStep[] => {
+    const cached = candidate15ByGenIdx.get(genIdx);
+    if (cached) return cached;
+    let resolved: ParsedConversationStep[] = [];
+    const indices = gen.stepIndices;
+    if (indices && indices.length > 0) {
+      const seen = indices.length > 1 ? new Set<number>() : null;
+      for (const index of indices) {
+        if (seen) {
+          if (seen.has(index)) continue;
+          seen.add(index);
+        }
+        const step = stepByIndex.get(index);
+        if (step?.stepType === 15) {
+          resolved.push(step);
+        }
+      }
     }
-    return [];
+    if (resolved.length === 0 && gen.executionId && (!isLocal || !indices || indices.length === 0)) {
+      resolved = step15ByExecId.get(gen.executionId) ?? [];
+    }
+    candidate15ByGenIdx.set(genIdx, resolved);
+    return resolved;
+  };
+
+  const findLatestModelStepWithUsage = (): ParsedConversationStep | undefined => {
+    for (let i = baseSteps.length - 1; i >= 0; i--) {
+      const step = baseSteps[i]!;
+      if (step.stepType === 15 && step.hasUsage) return step;
+    }
+    return undefined;
   };
 
   const canAttachTiming = (gen: ParsedGenMetadata, candidateCount: number, step: ParsedConversationStep): boolean =>
@@ -129,7 +170,7 @@ export function linkGenerationsToConversationSteps(
     }
     if (!isLocal) {
       if (gen.executionId) {
-        const matched = baseSteps.find(s => s.executionId === gen.executionId);
+        const matched = firstStepByExecId.get(gen.executionId);
         const ts = matched?.startTimeSeconds ?? matched?.createdAtSeconds ?? matched?.completedAtSeconds ?? null;
         if (ts !== null && ts > 0) return ts;
       }
@@ -149,7 +190,7 @@ export function linkGenerationsToConversationSteps(
 
   // Pass 1a: 精确 token 四元组对齐
   for (const [genIdx, gen] of sortedGenerations) {
-    const linked = resolveCandidate15Steps(gen);
+    const linked = resolveCandidate15Steps(genIdx, gen);
     if (gen.usage) {
       const u = gen.usage;
       const uTotal = u.rawInputTokens + u.cachedReadTokens + u.cacheWriteTokens + u.outputTokens;
@@ -205,7 +246,7 @@ export function linkGenerationsToConversationSteps(
   for (const [genIdx, gen] of sortedGenerations) {
     const u = gen.usage;
     if (!u || u.rawInputTokens + u.cachedReadTokens + u.cacheWriteTokens + u.outputTokens <= 0) continue;
-    const allLinked = resolveCandidate15Steps(gen);
+    const allLinked = resolveCandidate15Steps(genIdx, gen);
     for (const step of allLinked) {
       genCountByStepIdx.set(step.idx, (genCountByStepIdx.get(step.idx) ?? 0) + 1);
     }
@@ -238,7 +279,7 @@ export function linkGenerationsToConversationSteps(
     }
     const winnerGen = genByIdx.get(winnerGenIdx);
     if (!winnerGen || !winnerGen.usage) continue;
-    const linked = resolveCandidate15Steps(winnerGen);
+    const linked = resolveCandidate15Steps(winnerGenIdx, winnerGen);
     applyUsageToStep(targetStep, winnerGen, canAttachTiming(winnerGen, linked.length, targetStep));
     if (!isLocal) attachCompactionStepModel(winnerGen);
     claimedUsageStepIdxs.add(targetStep.idx);
@@ -250,7 +291,7 @@ export function linkGenerationsToConversationSteps(
 
   if (!isLocal) {
     for (const [genIdx, gen] of sortedGenerations) {
-      const linked = resolveCandidate15Steps(gen);
+      const linked = resolveCandidate15Steps(genIdx, gen);
       if (!matchedGenIdxs.has(genIdx) && gen.usage) {
         const u = gen.usage;
         const uTotal = u.rawInputTokens + u.cachedReadTokens + u.cacheWriteTokens + u.outputTokens;
@@ -298,7 +339,7 @@ export function linkGenerationsToConversationSteps(
       });
     }
 
-    const latestModelStep = [...baseSteps].reverse().find(s => s.stepType === 15 && s.hasUsage);
+    const latestModelStep = findLatestModelStepWithUsage();
     const genMetadata = latestModelStep?.generation ?? sortedGenerations.at(-1)?.[1];
     return { genMetadata, unmatchedUsageGenerations };
   }
@@ -308,7 +349,7 @@ export function linkGenerationsToConversationSteps(
     const u = gen.usage;
     const uTotal = u.rawInputTokens + u.cachedReadTokens + u.cacheWriteTokens + u.outputTokens;
     if (uTotal <= 0) continue;
-    const linked = resolveCandidate15Steps(gen);
+    const linked = resolveCandidate15Steps(genIdx, gen);
     const missingUsageStep = linked.find(
       step =>
         !claimedUsageStepIdxs.has(step.idx) &&
@@ -355,7 +396,7 @@ export function linkGenerationsToConversationSteps(
     unmatchedUsageGenerations.push({ generation: gen, timestampSeconds: fallbackStepTs });
   }
 
-  const latestModelStep = [...baseSteps].reverse().find(step => step.stepType === 15 && step.hasUsage);
+  const latestModelStep = findLatestModelStepWithUsage();
   let genMetadata = latestModelStep?.generation;
   if (!genMetadata && sortedGenerations.length > 0) {
     const lastGen = sortedGenerations[sortedGenerations.length - 1]?.[1];
