@@ -214,7 +214,10 @@ export async function createControllerAndRemoteRuntime(deps: {
     includeQuotaInIdentityProbe: false,
     onIdentityObserved: info => {
       if (info.quotaIncluded !== false && info.live.quota?.models?.length) {
-        registerObservedModelsFromSource(info.live.quota.models);
+        registerObservedModelsFromSource(info.live.quota.models, {
+          sourceKind: 'live',
+          observedAt: info.live.quota.last_updated ?? Math.floor(info.observedAtMs / 1000),
+        });
         if (!isStopping() && !fixture) {
           const matchedId = info.live.email ? matchCachedAccountId(info.live.email) : null;
           void usageManager
@@ -301,7 +304,10 @@ export async function createControllerAndRemoteRuntime(deps: {
           applyAccountSnapshotToUsageManager(startupLive?.email, listRes.accounts);
           for (const acc of listRes.accounts) {
             if (acc.quota?.models?.length) {
-              registerObservedModelsFromSource(acc.quota.models);
+              registerObservedModelsFromSource(acc.quota.models, {
+                sourceKind: acc.quota.source === 'live' ? 'account_live' : 'account_cloud',
+                observedAt: acc.quota.last_updated ?? null,
+              });
             }
           }
           if (listRes.active_account) {

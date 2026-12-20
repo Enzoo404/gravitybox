@@ -450,7 +450,10 @@ export class RemoteEnvCoordinator {
     this.syncRemoteTargetStateAndMaybeTriggerSync();
     for (const s of sessions) {
       if (s.quota?.models?.length) {
-        registerObservedModelsFromSource(s.quota.models);
+        registerObservedModelsFromSource(s.quota.models, {
+          sourceKind: s.quota.source === 'live' ? 'live' : 'account_cloud',
+          observedAt: s.quota.last_updated ?? Math.floor(nowMs / 1000),
+        });
       }
     }
     return sessions;
@@ -506,7 +509,10 @@ export class RemoteEnvCoordinator {
     }
     for (const s of latestSessionByKey.values()) {
       if (s.quota?.models?.length) {
-        registerObservedModelsFromSource(s.quota.models);
+        registerObservedModelsFromSource(s.quota.models, {
+          sourceKind: s.quota.source === 'live' ? 'live' : 'account_cloud',
+          observedAt: s.quota.last_updated ?? Math.floor(Date.now() / 1000),
+        });
         if (s.state === 'connected' && !this.deps.isFixture()) {
           void this.deps.usageManager.recordQuotaCycleObservation?.({
             accountId: s.matchedLocalAccountId ?? null,

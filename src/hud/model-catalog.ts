@@ -6,10 +6,13 @@ import {
 import {
   getEffectiveModelPriceAlias,
   getModelMappingEpoch,
+  getObservedDisplayMeta,
+  getRemoteFeedUpdatedAtSec,
   getRemoteModelSpec,
   getRemoteRegistryRevision,
   MODEL_CAPACITIES,
   MODEL_NAMES,
+  OBSERVED_SOURCE_RANK,
   resolveObservedModelByEnum,
   resolveObservedModelByIdOrAlias,
 } from '../model-catalog.js';
@@ -68,13 +71,13 @@ const MODEL_CAPACITY_RULES: readonly ModelFamilyRule[] = [
     pattern: /^gemini-4-argon/i,
     capacityTokens: 200_000,
     capacityCompact: '200K',
-    defaultDisplayName: 'Gemini 4 Argon',
+    defaultDisplayName: 'Gemini Argon',
   },
   {
     pattern: /^gemini-4-carbon/i,
     capacityTokens: 200_000,
     capacityCompact: '200K',
-    defaultDisplayName: 'Gemini 4 Carbon',
+    defaultDisplayName: 'Gemini Carbon',
   },
   {
     pattern: /^gemini-(?:[4-9](?:\.\d+)?-)?[a-z][a-z0-9]+/i,
@@ -103,8 +106,8 @@ const MODEL_CAPACITY_RULES: readonly ModelFamilyRule[] = [
 ];
 
 const INTERNAL_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
-  'gemini-4-argon-trial': 'Gemini 4 Argon Trial',
-  'gemini-4-carbon-trial': 'Gemini 4 Carbon Trial',
+  'gemini-4-argon-trial': 'Gemini Argon Trial',
+  'gemini-4-carbon-trial': 'Gemini Carbon Trial',
   'gemini-3.8-flash-control': 'Gemini 3.8 Flash',
   'gemini-3.8-flash-n': 'Gemini 3.8 Flash',
   'gemini-3.8-flash-tiered': 'Gemini 3.8 Flash',
@@ -449,6 +452,15 @@ function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
     observedSpec?.displayName && !/^MODEL_PLACEHOLDER_M\d+$/i.test(observedSpec.displayName)
       ? observedSpec.displayName.replace(EFFORT_PAREN_RE, '').replace(EFFORT_TRAIL_RE, '').trim() || observedSpec.displayName
       : undefined;
+  const observedMeta = getObservedDisplayMeta(normalizedId) ?? getObservedDisplayMeta(cleanedRaw);
+  const remoteUpdatedAtSec = getRemoteFeedUpdatedAtSec();
+  const preferObservedDisplay = Boolean(
+    observedDisplayName &&
+    observedMeta &&
+    observedMeta.sourceRank >= OBSERVED_SOURCE_RANK.snapshot &&
+    observedMeta.observedAt > 0 &&
+    (remoteUpdatedAtSec === null || observedMeta.observedAt >= remoteUpdatedAtSec)
+  );
   const bundledCapacity =
     Object.hasOwn(MODEL_CAPACITIES, normalizedId) &&
     typeof MODEL_CAPACITIES[normalizedId] === 'number' &&
@@ -456,6 +468,7 @@ function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
       ? MODEL_CAPACITIES[normalizedId]!
       : undefined;
   const displayName =
+    (preferObservedDisplay ? observedDisplayName : undefined) ||
     remoteSpec?.displayName ||
     INTERNAL_DISPLAY_NAME_OVERRIDES[normalizedId] ||
     (Object.hasOwn(MODEL_NAMES, normalizedId) ? MODEL_NAMES[normalizedId] : undefined) ||

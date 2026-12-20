@@ -354,10 +354,11 @@ extension QuotaPresentation {
         case "claude":
             return L10n.t("policy.row.monitored.sub.claude", ["pool": thirdParty], fallback: "仅监测 \(thirdParty) 模型共享配额池")
         case "argon":
+            let argonTitle = monitoredModelDisplayName(effective, activeAccount: activeAccount, accounts: activeAccount.map { [$0] } ?? [])
             if profile.isPro {
-                return L10n.t("policy.row.monitored.sub.pro_argon", fallback: "仅监测 Pro 套餐独立的 Gemini 4 Argon 每周配额")
+                return L10n.t("policy.row.monitored.sub.pro_argon", fallback: "仅监测 Pro 套餐独立的 \(argonTitle) 每周配额")
             }
-            return L10n.t("policy.row.monitored.sub.standalone", ["model": "Gemini 4 Argon"], fallback: "仅监测当前账号独立的 Gemini 4 Argon 配额池")
+            return L10n.t("policy.row.monitored.sub.standalone", ["model": argonTitle], fallback: "仅监测当前账号独立的 \(argonTitle) 配额池")
         default:
             let modelTitle = monitoredModelDisplayName(effective, activeAccount: activeAccount, accounts: activeAccount.map { [$0] } ?? [])
             return L10n.t("policy.row.monitored.sub.standalone", ["model": modelTitle], fallback: "仅监测当前账号独立的 \(modelTitle) 配额池")
@@ -391,10 +392,10 @@ extension QuotaPresentation {
                 if !resolved.isEmpty { return resolved }
             }
             return "Claude/GPT"
-        case "argon", "gemini 4 argon":
-            return "Gemini 4 Argon"
-        case "carbon", "gemini 4 carbon":
-            return "Gemini 4 Carbon"
+        case "argon", "gemini argon", "gemini 4 argon":
+            return ModelDisplayName.name("gemini-4-argon")
+        case "carbon", "gemini carbon", "gemini 4 carbon":
+            return ModelDisplayName.name("gemini-4-carbon")
         default:
             let lower = trimmed.lowercased()
             for acc in accounts {

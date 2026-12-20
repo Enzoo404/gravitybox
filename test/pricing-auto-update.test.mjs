@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  applyDisplayNameDrifts,
   applyStagedNewModels,
   applyVerifiedPriceUpdate,
   buildAutoStagedAliases,
@@ -11,6 +12,7 @@ import {
   buildMarkdownFallbackUrl,
   bumpCatalogVersion,
   detectBlockedOrEmptyPage,
+  detectDisplayNameDrift,
   evaluateModelConsensus,
   evaluateNewModelStagingCandidate,
   extractCleanPricingText,
@@ -3630,5 +3632,128 @@ test('激进模式、滞后 activeModels 宽限保护与 mergeLiveHostSnapshot�
   assert.ok(nextCatalog.feedModels.includes('gemini-krypton'));
   assert.equal(nextCatalog.activeModels.includes('gemini-krypton'), false, '激进模式预入库不得改动 activeModels');
   assert.ok(nextCatalog.activeModels.includes('gemini-helium'), '本地 snapshot 与宽限期保护均应保留 gemini-helium');
+});
+
+test('detectDisplayNameDrift 检测活跃模型改名漂移，跳过 RAW_RESPONSE_MODEL_VARIANTS 与非法值，并触发 yellow_needs_review', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-display-drift-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const catalog = {
+    schema: 1,
+    names: {
+      'gemini-4-neon': 'Gemini 4 Neon',
+      'gemini-4-carbon-trial': 'gemini-4-carbon-trial',
+      'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+      'gemini-helium': 'Gemini Helium',
+    },
+    prices: {
+      'gemini-4-neon': { model: 'gemini-4-neon', input: 3, output: 15, cached: 0.15, provenance: { sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en', checkedAt: '2026-12-19', verification: 'confirmed' } },
+      'gemini-4-hydrogen': { model: 'gemini-4-hydrogen', input: 1.5, output: 7.5, cached: 0.075, provenance: { sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en', checkedAt: '2026-12-19', verification: 'confirmed' } },
+      'gemini-helium': { model: 'gemini-helium', input: 1.5, output: 7.5, cached: 0.075, provenance: { sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en', checkedAt: '2026-12-19', verification: 'confirmed' } },
+    },
+    aliases: {},
+    activeModels: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'],
+    feedModels: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'],
+    capacities: { 'gemini-4-neon': 512000, 'gemini-4-hydrogen': 200000, 'gemini-helium': 200000 },
+    pricingVersion: '2026-12-19',
+    pricingUpdatedAt: '2026-12-19T00:00:00Z',
+  };
+
+  // 1. 纯函数边界校验：白名单跳过、Unsafe/占位符/原始 ID 拒绝、live-snapshot 覆盖旧 models.md 展示名
+  const hostFromMd = parseAntigravityHostModels(`
+## Reasoning model
+
+| Model | Free | Pro | Ultra | Enterprise |
+| :--- | :--- | :--- | :--- | :--- |
+| Gemini Neon | ❌ | ✅ | ✅ | ✅ |
+| Gemini 4 Hydrogen | ❌ | ✅ | ✅ | ✅ |
+| Gemini 4 Carbon Trial | ❌ | ✅ | ✅ | ✅ |
+`, '');
+  const merged = mergeLiveHostSnapshot(hostFromMd, {
+    models: [
+      { id: 'gemini-4-hydrogen-high', display_name: 'Gemini Hydrogen (High)', disabled: false },
+      { id: 'gemini-helium-high', display_name: 'MODEL_PLACEHOLDER_M556', disabled: false },
+    ],
+  });
+  merged.models.set('gemini-helium', {
+    key: 'gemini-helium',
+    displayName: 'Gemini Helium <script>',
+    consumerActive: true,
+    enterpriseActive: false,
+    source: 'live-snapshot',
+  });
+  merged.models.set('gemini-4-carbon-trial', {
+    key: 'gemini-4-carbon-trial',
+    displayName: 'Gemini Carbon Trial',
+    consumerActive: true,
+    enterpriseActive: false,
+    source: 'live-snapshot',
+  });
+
+  const drifts = detectDisplayNameDrift(catalog, merged, {
+    rawVariants: new Set(['gemini-4-carbon-trial']),
+  });
+  assert.deepEqual(drifts, [
+    { key: 'gemini-4-hydrogen', oldName: 'Gemini 4 Hydrogen', newName: 'Gemini Hydrogen', source: 'live-snapshot' },
+    { key: 'gemini-4-neon', oldName: 'Gemini 4 Neon', newName: 'Gemini Neon', source: 'models.md' },
+  ]);
+  assert.equal(applyDisplayNameDrifts(catalog, drifts), true);
+  assert.equal(catalog.names['gemini-4-neon'], 'Gemini Neon');
+  assert.equal(catalog.names['gemini-4-hydrogen'], 'Gemini Hydrogen');
+  assert.equal(catalog.names['gemini-4-carbon-trial'], 'gemini-4-carbon-trial');
+  assert.equal(catalog.names['gemini-helium'], 'Gemini Helium');
+
+  // 2. 端到端 runAutoUpdatePricing({ write: true })：改名漂移强制走 yellow_needs_review 并同步 pricing-feed.json
+  const catalogPath = join(dir, 'model-catalog.json');
+  const feedPath = join(dir, 'pricing-feed.json');
+  const reportPath = join(dir, 'report.json');
+  const snapshotPath = join(dir, 'live-ide-models.json');
+  const e2eCatalog = {
+    ...catalog,
+    names: { ...catalog.names, 'gemini-4-neon': 'Gemini 4 Neon' },
+  };
+  await writeFile(catalogPath, JSON.stringify(e2eCatalog, null, 2) + '\n', 'utf8');
+  await writeFile(
+    snapshotPath,
+    JSON.stringify({ models: [{ id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', disabled: false }] }),
+    'utf8'
+  );
+  const report = await runAutoUpdatePricing({
+    write: true,
+    filterByAntigravityHost: true,
+    hostSnapshotPath: snapshotPath,
+    nowMs: Date.parse('2026-12-20T08:00:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    geminiApiKey: '',
+    fetchImpl: async (url) => {
+      const { hostname, pathname } = new URL(String(url));
+      if (hostname === 'antigravity.google' && pathname === '/docs/models.md') {
+        return new Response(
+          `## Reasoning model\n\n| Model | Free | Pro | Ultra | Enterprise |\n| :--- | :--- | :--- | :--- | :--- |\n| Gemini 4 Neon | ❌ | ✅ | ✅ | ✅ |\n| Gemini Hydrogen | ❌ | ✅ | ✅ | ✅ |\n| Gemini Helium | ❌ | ✅ | ✅ | ✅ |\n`,
+          { status: 200 }
+        );
+      }
+      if (hostname === 'antigravity.google' && pathname === '/docs/enterprise.md') {
+        return new Response('## Supported models\n', { status: 200 });
+      }
+      if (hostname === 'raw.githubusercontent.com' || hostname === 'openrouter.ai') {
+        return new Response(hostname === 'openrouter.ai' ? JSON.stringify({ data: [] }) : JSON.stringify({}), { status: 200 });
+      }
+      return new Response('<html><body>Google Cloud Gemini pricing token</body></html>', { status: 200 });
+    },
+  });
+  assert.equal(report.decision, 'yellow_needs_review');
+  assert.equal(report.filesModified, true);
+  assert.equal(report.displayNameDrifts.length, 1);
+  assert.match(report.summaryMarkdown, /Model Display Name Drift/);
+  assert.match(report.summaryMarkdown, /Gemini 4 Neon \| Gemini Neon/);
+  const updatedCatalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  const updatedFeed = JSON.parse(await readFile(feedPath, 'utf8'));
+  assert.equal(updatedCatalog.names['gemini-4-neon'], 'Gemini Neon');
+  assert.equal(updatedFeed.models['gemini-4-neon'].displayName, 'Gemini Neon');
 });
 

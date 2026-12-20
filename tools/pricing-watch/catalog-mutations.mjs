@@ -678,3 +678,82 @@ export function applyVerifiedPriceUpdate(catalog, key, proposed, nowMs = Date.no
     catalog.pricingUpdatedAt = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
   }
 }
+
+const DISPLAY_NAME_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+:-]{1,63}$/;
+const DISPLAY_NAME_EFFORT_PAREN_RE =
+  /\s*[（(]\s*(?:extra[\s_-]*high|extra[\s_-]*low|x[\s_-]*high|x[\s_-]*low|extra|high|medium|low|minimal|max|thinking)\s*[）)]\s*$/i;
+
+export function normalizeObservedDisplayName(raw) {
+  let text = String(raw ?? '')
+    .replace(/[*†‡]+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = text.replace(DISPLAY_NAME_EFFORT_PAREN_RE, '').trim();
+    if (!next || next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function resolveHostModelForCatalogKey(key, names, hostModels) {
+  const direct = hostModels.get(key);
+  if (direct) return direct;
+  const geminiMatch = key.match(/^gemini-\d+(?:\.\d+)?-([a-z][a-z0-9]*)$/i);
+  if (!geminiMatch) return undefined;
+  const codename = geminiMatch[1].toLowerCase();
+  const unversionedKey = `gemini-${codename}`;
+  if (!UNVERSIONED_GEMINI_CODENAME_RE.test(unversionedKey) || Object.hasOwn(names, unversionedKey)) return undefined;
+  const unversionedHost = hostModels.get(unversionedKey);
+  if (!unversionedHost) return undefined;
+  const siblingRe = new RegExp(`^gemini-\\d+(?:\\.\\d+)?-${codename}$`, 'i');
+  const matchingCatalogKeys = Object.keys(names).filter((k) => siblingRe.test(k));
+  return matchingCatalogKeys.length === 1 ? unversionedHost : undefined;
+}
+
+/**
+ * 检测已收录模型在 Antigravity 宿主侧的展示名漂移（如 `Gemini 4 Neon` → `Gemini Neon`）。
+ * 支持 `models.md` 去版本号（如 `gemini-neon` 唯一匹配 `gemini-4-neon`）与 `live-snapshot` 直连键匹配。
+ * 严禁修改 RAW_RESPONSE_MODEL_VARIANTS 白名单变体、原始 ID 或含不安全字符的值。
+ */
+export function detectDisplayNameDrift(catalog, antigravityHost, options = {}) {
+  const names = catalog?.names;
+  const hostModels = antigravityHost?.models;
+  if (!names || typeof names !== 'object' || !(hostModels instanceof Map)) return [];
+  const rawVariants = options.rawVariants instanceof Set ? options.rawVariants : new Set();
+  const activeSet = new Set(Array.isArray(catalog?.activeModels) ? catalog.activeModels : []);
+  const drifts = [];
+
+  for (const [key, currentRaw] of Object.entries(names)) {
+    if (rawVariants.has(key) || typeof currentRaw !== 'string') continue;
+    const hostInfo = resolveHostModelForCatalogKey(key, names, hostModels);
+    if (!hostInfo) continue;
+    if (!hostInfo.consumerActive && !hostInfo.enterpriseActive && !activeSet.has(key)) continue;
+    const observedName = normalizeObservedDisplayName(hostInfo.displayName);
+    if (!observedName || !DISPLAY_NAME_SAFE_RE.test(observedName)) continue;
+    if (/^MODEL_PLACEHOLDER_/i.test(observedName) || /^orchestrator\b/i.test(observedName)) continue;
+    if (observedName.toLowerCase() === key.toLowerCase()) continue;
+    const currentName = currentRaw.trim();
+    if (!currentName || observedName === currentName) continue;
+    drifts.push({
+      key,
+      oldName: currentName,
+      newName: observedName,
+      source: hostInfo.source ?? 'antigravity-host',
+    });
+  }
+  return drifts.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+export function applyDisplayNameDrifts(catalog, drifts) {
+  if (!catalog?.names || !Array.isArray(drifts) || drifts.length === 0) return false;
+  let changed = false;
+  for (const item of drifts) {
+    if (!item?.key || !item?.newName || !Object.hasOwn(catalog.names, item.key)) continue;
+    if (catalog.names[item.key] !== item.newName) {
+      catalog.names[item.key] = item.newName;
+      changed = true;
+    }
+  }
+  return changed;
+}

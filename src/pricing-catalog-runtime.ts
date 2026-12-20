@@ -10,6 +10,7 @@ import { isOwnedByCurrentUser, isWindows, peVersion } from './platform/index.js'
 import type { AccountsManager, LiveLanguageServerStatus } from './accounts.js';
 import type { UsageStatsManager } from './usage.js';
 import {
+  OBSERVED_SOURCE_RANK,
   registerObservedIdeModels,
   type ObservedIdeModelEntry,
 } from './model-catalog.js';
@@ -61,10 +62,20 @@ function sanitizeOptionalString(raw: unknown): string | undefined {
   return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
 }
 
+export interface RegisterObservedModelsOptions {
+  sourceKind?: keyof typeof OBSERVED_SOURCE_RANK;
+  observedAt?: number | null;
+}
+
 export function toObservedIdeModelEntries(
-  models: readonly (PricingCatalogModelInput | LiveIdeModelSnapshotEntry)[] | null | undefined
+  models: readonly (PricingCatalogModelInput | LiveIdeModelSnapshotEntry)[] | null | undefined,
+  options?: RegisterObservedModelsOptions
 ): ObservedIdeModelEntry[] {
   if (!Array.isArray(models) || models.length === 0) return [];
+  const sourceRank = options?.sourceKind ? OBSERVED_SOURCE_RANK[options.sourceKind] : undefined;
+  const observedAt = typeof options?.observedAt === 'number' && Number.isFinite(options.observedAt) && options.observedAt > 0
+    ? (options.observedAt > 1e11 ? Math.floor(options.observedAt / 1000) : Math.floor(options.observedAt))
+    : undefined;
   const entries: ObservedIdeModelEntry[] = [];
   for (const raw of models.slice(0, MAX_LIVE_IDE_SNAPSHOT_MODELS)) {
     if (!raw || typeof raw !== 'object') continue;
@@ -88,6 +99,8 @@ export function toObservedIdeModelEntries(
       maxTokens,
       maxOutputTokens,
       modelProvider,
+      ...(sourceRank !== undefined ? { sourceRank } : {}),
+      ...(observedAt !== undefined ? { observedAt } : {}),
       ...(typeof rawIsInternal === 'boolean' ? { isInternal: rawIsInternal } : {}),
       ...(typeof rawDeprecated === 'boolean' ? { deprecated: rawDeprecated } : {}),
       ...(typeof rawNonChat === 'boolean' ? { nonChatSpecialized: rawNonChat } : {}),
@@ -98,9 +111,10 @@ export function toObservedIdeModelEntries(
 }
 
 export function registerObservedModelsFromSource(
-  models: readonly (PricingCatalogModelInput | LiveIdeModelSnapshotEntry)[] | null | undefined
+  models: readonly (PricingCatalogModelInput | LiveIdeModelSnapshotEntry)[] | null | undefined,
+  options?: RegisterObservedModelsOptions
 ): number {
-  const entries = toObservedIdeModelEntries(models);
+  const entries = toObservedIdeModelEntries(models, options);
   if (entries.length > 0) {
     registerObservedIdeModels(entries);
   }
@@ -333,18 +347,30 @@ export async function buildPricingCatalogPayloadSnapshot(params: {
     });
   }
 
-  // Register observed IDE/Cloud models (pool -> activeAccount -> snapshot -> live so freshest wins)
+  // Register observed IDE/Cloud models (pool -> activeAccount -> snapshot -> live with sourceRank & observedAt)
   for (const pool of poolAccountsInput) {
-    registerObservedModelsFromSource(pool.models);
+    registerObservedModelsFromSource(pool.models, {
+      sourceKind: pool.source === 'live' ? 'account_live' : 'account_cloud',
+      observedAt: pool.lastUpdated ?? null,
+    });
   }
   if (activeAccountInput?.models) {
-    registerObservedModelsFromSource(activeAccountInput.models);
+    registerObservedModelsFromSource(activeAccountInput.models, {
+      sourceKind: activeAccountInput.source === 'live' ? 'account_live' : 'account_cloud',
+      observedAt: savedActiveAcc?.quota?.last_updated ?? null,
+    });
   }
   if (snapshot?.models) {
-    registerObservedModelsFromSource(snapshot.models);
+    registerObservedModelsFromSource(snapshot.models, {
+      sourceKind: 'snapshot',
+      observedAt: snapshot.observedAt,
+    });
   }
   if (liveModels.length > 0) {
-    registerObservedModelsFromSource(liveModels as PricingCatalogModelInput[]);
+    registerObservedModelsFromSource(liveModels as PricingCatalogModelInput[], {
+      sourceKind: 'live',
+      observedAt: live?.quota?.last_updated ?? Math.floor(Date.now() / 1000),
+    });
   }
 
   const payload = resolvePricingCatalogSnapshot({

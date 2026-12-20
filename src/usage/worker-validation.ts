@@ -10,6 +10,7 @@ import {
 } from '../usage-aggregate.js';
 import { syncRateLocksJsonMirrorBounded } from '../usage-revalue.js';
 import {
+    OBSERVED_SOURCE_RANK,
     registerObservedIdeModels,
     resetAndRegisterRemoteModelMetadata,
     type ObservedIdeModelEntry,
@@ -131,10 +132,13 @@ export function syncWorkerObservedIdeModels(ledgerPath: string): void {
         ) {
             return;
         }
-        const parsed = JSON.parse(readFileSync(ideModelsPath, 'utf8')) as { schema?: unknown; models?: unknown } | null;
+        const parsed = JSON.parse(readFileSync(ideModelsPath, 'utf8')) as { schema?: unknown; observedAt?: unknown; models?: unknown } | null;
         if (!parsed || typeof parsed !== 'object' || (parsed.schema !== 1 && parsed.schema !== 2) || !Array.isArray(parsed.models)) {
             return;
         }
+        const snapObservedAt = typeof parsed.observedAt === 'number' && Number.isFinite(parsed.observedAt) && parsed.observedAt > 0
+            ? (parsed.observedAt > 1e11 ? Math.floor(parsed.observedAt / 1000) : Math.floor(parsed.observedAt))
+            : Math.floor(stat.mtimeMs / 1000);
         const entries: ObservedIdeModelEntry[] = [];
         for (const raw of parsed.models.slice(0, 256)) {
             if (!raw || typeof raw !== 'object') continue;
@@ -160,6 +164,8 @@ export function syncWorkerObservedIdeModels(ledgerPath: string): void {
                 modelId: modelId || modelOrAlias!,
                 displayName,
                 modelOrAlias,
+                observedAt: snapObservedAt,
+                sourceRank: OBSERVED_SOURCE_RANK.snapshot,
                 ...(typeof rawMaxTokens === 'number' && Number.isFinite(rawMaxTokens) ? { maxTokens: Math.trunc(rawMaxTokens) } : {}),
                 ...(typeof rawMaxOut === 'number' && Number.isFinite(rawMaxOut) ? { maxOutputTokens: Math.trunc(rawMaxOut) } : {}),
                 ...(typeof rawProvider === 'string' && rawProvider.trim() ? { modelProvider: rawProvider.trim() } : {}),
@@ -222,6 +228,7 @@ export function syncWorkerRemoteMetadata(ledgerPath: string): void {
         resetAndRegisterRemoteModelMetadata(parsed, {
             onlyNewEntries: isOlderDatedFeed,
             authoritativeSnapshot: !isOlderDatedFeed,
+            ...(remoteUpdatedAt ? { updatedAt: remoteUpdatedAt } : {}),
         });
         bumpAggregateModelCatalogEpoch();
         cachedWorkerRemoteMeta = {

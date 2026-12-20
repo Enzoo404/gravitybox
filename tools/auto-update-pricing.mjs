@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { buildPricingFeed } from './sync-pricing-feed.mjs';
+import { buildPricingFeed, RAW_RESPONSE_MODEL_VARIANTS } from './sync-pricing-feed.mjs';
 import {
   ANTIGRAVITY_ENTERPRISE_MD_URL,
   ANTIGRAVITY_MODELS_MD_URL,
@@ -45,11 +45,11 @@ import {
   parseOpenRouterRates,
 } from './pricing-watch/upstream-and-consensus.mjs';
 import {
-  applyStagedNewModels,
+  applyDisplayNameDrifts, applyStagedNewModels,
   applyVerifiedPriceUpdate,
   buildAutoStagedAliases,
   bumpCatalogVersion,
-  evaluateNewModelStagingCandidate,
+  detectDisplayNameDrift, evaluateNewModelStagingCandidate,
   evaluateVerifiedPromoSchedule,
   formatCanonicalModelDisplayName,
   formatThresholdTag,
@@ -88,11 +88,11 @@ export {
   extractPricesWithGemini,
   parseLiteLlmRates,
   parseOpenRouterRates,
-  applyStagedNewModels,
+  applyDisplayNameDrifts, applyStagedNewModels,
   applyVerifiedPriceUpdate,
   buildAutoStagedAliases,
   bumpCatalogVersion,
-  evaluateNewModelStagingCandidate,
+  detectDisplayNameDrift, evaluateNewModelStagingCandidate,
   evaluateVerifiedPromoSchedule,
   formatCanonicalModelDisplayName,
   hasSemanticCatalogChanges,
@@ -660,6 +660,9 @@ export async function runAutoUpdatePricing(options = {}) {
   }
 
   const expiring = collectExpiringIntervals(catalog, nowMs);
+  const displayNameDrifts = antigravityHost
+    ? detectDisplayNameDrift(catalog, antigravityHost, { rawVariants: RAW_RESPONSE_MODEL_VARIANTS })
+    : [];
 
   const canSyncHostActiveModels = Boolean(
     filterByAntigravityHost && antigravityHost && pageAlerts.length === 0
@@ -681,7 +684,7 @@ export async function runAutoUpdatePricing(options = {}) {
     : { changed: false, added: [], removed: [] };
 
   let filesModified = false;
-  if (writeMode && (greenUpdates.length > 0 || stagedNewModels.length > 0 || activeModelsSync.changed)) {
+  if (writeMode && (greenUpdates.length > 0 || stagedNewModels.length > 0 || activeModelsSync.changed || displayNameDrifts.length > 0)) {
     const todayDate = new Date(nowMs).toISOString().slice(0, 10);
     for (const item of greenUpdates) applyVerifiedPriceUpdate(catalog, item.key, item.proposed, nowMs, { bumpVersion: false });
     if (stagedNewModels.length > 0) {
@@ -690,6 +693,7 @@ export async function runAutoUpdatePricing(options = {}) {
         promoteActiveKeys: filterByAntigravityHost && antigravityHost ? antigravityHost.consumerKeys : null,
       });
     }
+    if (displayNameDrifts.length > 0) applyDisplayNameDrifts(catalog, displayNameDrifts);
     if (canSyncHostActiveModels) syncActiveModelsWithHostCatalog(catalog, antigravityHost, { mutate: true, nowMs });
     catalog.pricingVersion = bumpCatalogVersion(catalog.pricingVersion, todayDate);
     catalog.pricingUpdatedAt = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -702,7 +706,7 @@ export async function runAutoUpdatePricing(options = {}) {
   // 6. 决策分流：no_change / green_auto_merge / yellow_needs_review / fetch_failed
   let decision = 'no_change';
   const unapprovedNewModels = filterByAntigravityHost ? newModelsRadar.length > 0 : (newModelsRadar.length > 0 || stagedNewModels.length > 0);
-  if (yellowItems.length > 0 || expiring.length > 0 || unapprovedNewModels) {
+  if (yellowItems.length > 0 || expiring.length > 0 || unapprovedNewModels || displayNameDrifts.length > 0) {
     decision = 'yellow_needs_review';
   } else if (greenUpdates.length > 0 || (filterByAntigravityHost && (stagedNewModels.length > 0 || activeModelsSync.changed))) {
     decision = 'green_auto_merge';
@@ -716,7 +720,7 @@ export async function runAutoUpdatePricing(options = {}) {
     geminiUsage,
     greenUpdates,
     stagedNewModels,
-    activeModelsSync,
+    activeModelsSync, displayNameDrifts,
     filterByAntigravityHost,
     filteredNonHostModels,
     yellowItems,
@@ -731,7 +735,7 @@ export async function runAutoUpdatePricing(options = {}) {
   const report = {
     decision, filesModified, geminiEnabled: Boolean(geminiApiKey), geminiUsage,
     filterByAntigravityHost, filteredNonHostModels, greenUpdates, stagedNewModels,
-    activeModelsSync, yellowItems, newModelsRadar, expiring, pageAlerts, advisoryAlerts,
+    activeModelsSync, displayNameDrifts, yellowItems, newModelsRadar, expiring, pageAlerts, advisoryAlerts,
     summaryMarkdown: summaryLines.join('\n'),
   };
 

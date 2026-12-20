@@ -335,7 +335,10 @@ export async function handleAccountsWriteCommand(
     const result = await ctx.accountsManager.refreshAllQuotas();
     for (const refreshed of result.accounts) {
       if (refreshed.quota?.models?.length) {
-        registerObservedModelsFromSource(refreshed.quota.models);
+        registerObservedModelsFromSource(refreshed.quota.models, {
+          sourceKind: refreshed.quota.source === 'live' ? 'account_live' : 'account_cloud',
+          observedAt: refreshed.quota.last_updated ?? null,
+        });
       }
     }
     const identity = await ctx.resolveActiveIdentityForIpc();

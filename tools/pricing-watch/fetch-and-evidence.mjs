@@ -265,6 +265,7 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
       displayName: label,
       consumerActive,
       enterpriseActive,
+      source: 'models.md',
     });
   }
 
@@ -318,6 +319,7 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
         displayName: label,
         consumerActive: isConsumer,
         enterpriseActive,
+        source: 'enterprise.md',
       });
     }
   }
@@ -360,16 +362,22 @@ export function mergeLiveHostSnapshot(antigravityHost, snapshot) {
       if (variant) base.keys.add(variant);
     }
     base.consumerKeys.add(canonical);
+    const cleanDisp = String(item.display_name ?? item.displayName ?? '')
+      .replace(/\s*\([^)]*\)\s*$/, '')
+      .trim();
     if (!base.models.has(canonical)) {
-      const displayName = String(item.display_name ?? item.displayName ?? canonical)
-        .replace(/\s*\([^)]*\)\s*$/, '')
-        .trim();
       base.models.set(canonical, {
         key: canonical,
-        displayName: displayName || canonical,
+        displayName: cleanDisp || canonical,
         consumerActive: true,
         enterpriseActive: false,
+        source: 'live-snapshot',
       });
+    } else if (cleanDisp && cleanDisp.toLowerCase() !== canonical.toLowerCase()) {
+      const existing = base.models.get(canonical);
+      if (existing && existing.displayName !== cleanDisp) {
+        base.models.set(canonical, { ...existing, displayName: cleanDisp, source: 'live-snapshot' });
+      }
     }
   }
   return base;

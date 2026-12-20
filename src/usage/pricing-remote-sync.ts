@@ -317,6 +317,7 @@ export async function executeRemotePricingSync(options: {
           resetAndRegisterRemoteModelMetadata(remoteMeta, {
             onlyNewEntries: isOlderDatedFeed,
             authoritativeSnapshot: !isOlderDatedFeed,
+            ...(feedUpdatedAt ? { updatedAt: feedUpdatedAt } : {}),
           });
           state.lastRemoteSyncAt = now;
           state.lastCheckAt = now;
@@ -363,6 +364,7 @@ export async function executeRemotePricingSync(options: {
         resetAndRegisterRemoteModelMetadata(remoteMeta, {
           onlyNewEntries: isOlderDatedFeed,
           authoritativeSnapshot: !isOlderDatedFeed,
+          ...(feedUpdatedAt ? { updatedAt: feedUpdatedAt } : {}),
         });
         state.lastRemoteSyncAt = now;
         state.lastCheckAt = now;

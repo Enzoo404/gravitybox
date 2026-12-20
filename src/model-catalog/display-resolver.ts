@@ -11,6 +11,7 @@ import {
   isSafeCatalogKey,
 } from './bundled.js';
 import {
+  getRemoteFeedUpdatedAtSec,
   getRemoteModelSpec,
   getRemoteRegistryRevision,
   isRemoteAliasesTakeover,
@@ -18,6 +19,8 @@ import {
   remoteModelSpecs,
 } from './remote-registry.js';
 import {
+  OBSERVED_SOURCE_RANK,
+  getObservedDisplayMeta,
   observedAliases,
   observedByBaseKey,
   observedDisplayNames,
@@ -46,14 +49,37 @@ export function getEffectiveModelAliasKeys(): string[] {
   return [...built];
 }
 
+const PLACEHOLDER_DISPLAY_RE = /^MODEL_PLACEHOLDER_M\d+$/i;
+
+function shouldPreferLiveObservedOverRemote(
+  observed: { displayName: string; observedAt: number; sourceRank: number } | undefined,
+  remoteUpdatedAtSec: number | null,
+): boolean {
+  if (!observed?.displayName || PLACEHOLDER_DISPLAY_RE.test(observed.displayName)) return false;
+  if (observed.sourceRank < OBSERVED_SOURCE_RANK.snapshot || observed.observedAt <= 0) return false;
+  if (remoteUpdatedAtSec !== null && remoteUpdatedAtSec > observed.observedAt) return false;
+  return true;
+}
+
 export function getEffectiveModelDisplayName(key: string): string {
   if (!key || FORBIDDEN_KEYS.has(key)) return key;
   const lower = key.toLowerCase();
-  return getRemoteModelSpec(key)?.displayName
+  const remoteName = getRemoteModelSpec(key)?.displayName;
+  const observedMeta = getObservedDisplayMeta(key) ?? getObservedDisplayMeta(lower);
+  const remoteUpdatedAtSec = getRemoteFeedUpdatedAtSec();
+  if (shouldPreferLiveObservedOverRemote(observedMeta, remoteUpdatedAtSec)) {
+    return observedMeta!.displayName;
+  }
+  const bundledName = Object.hasOwn(MODEL_NAMES, key)
+    ? MODEL_NAMES[key]
+    : Object.hasOwn(MODEL_NAMES, lower)
+      ? MODEL_NAMES[lower]
+      : undefined;
+  return remoteName
+    ?? bundledName
+    ?? observedMeta?.displayName
     ?? (Object.hasOwn(observedDisplayNames, key) ? observedDisplayNames[key] : undefined)
     ?? (Object.hasOwn(observedDisplayNames, lower) ? observedDisplayNames[lower] : undefined)
-    ?? MODEL_NAMES[key]
-    ?? MODEL_NAMES[lower]
     ?? key;
 }
 

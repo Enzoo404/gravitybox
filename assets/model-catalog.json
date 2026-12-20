@@ -24,12 +24,12 @@
     "gemini-2.5-flash-lite": "Gemini 2.5 Flash Lite",
     "gemini-2.5-pro": "Gemini 2.5 Pro",
     "gemini-3.8-pro": "Gemini 3.8 Pro",
-    "gemini-4-argon": "Gemini 4 Argon",
+    "gemini-4-argon": "Gemini Argon",
     "gemini-4-argon-trial": "gemini-4-argon-trial",
-    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-4-hydrogen": "Gemini Hydrogen",
     "gemini-helium": "Gemini Helium",
-    "gemini-4-neon": "Gemini 4 Neon",
-    "gemini-4-carbon": "Gemini 4 Carbon",
+    "gemini-4-neon": "Gemini Neon",
+    "gemini-4-carbon": "Gemini Carbon",
     "gemini-4-carbon-trial": "gemini-4-carbon-trial",
     "claude-3-7-sonnet": "Claude 3.7 Sonnet",
     "claude-3-5-sonnet": "Claude 3.5 Sonnet",
@@ -106,13 +106,13 @@
       "provenance": {
         "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
         "platform": "Google Cloud 标准 Global API",
-        "conditions": "参考 Gemini 4 Carbon 标准 Global API 文本基准估算",
+        "conditions": "参考 Gemini Carbon 标准 Global API 文本基准估算",
         "checkedAt": "2026-11-02",
         "validFrom": "2026-12-01T00:00:00Z",
         "validUntil": null,
         "verification": "historical",
         "platformEn": "Google Cloud Standard Global API",
-        "conditionsEn": "Estimated from Gemini 4 Carbon standard Global API text benchmark"
+        "conditionsEn": "Estimated from Gemini Carbon standard Global API text benchmark"
       },
       "intervals": [
         {
@@ -123,12 +123,12 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "参考 Gemini 4 Carbon 标准 Global API 文本基准估算",
+            "conditions": "参考 Gemini Carbon 标准 Global API 文本基准估算",
             "checkedAt": "2026-11-02",
             "validUntil": "2026-11-30T23:59:59Z",
             "verification": "historical",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Estimated from Gemini 4 Carbon standard Global API text benchmark"
+            "conditionsEn": "Estimated from Gemini Carbon standard Global API text benchmark"
           },
           "validFrom": null,
           "validUntil": "2026-11-30T23:59:59Z"
@@ -141,12 +141,12 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "参考 Gemini 4 Carbon 标准 Global API 文本基准估算",
+            "conditions": "参考 Gemini Carbon 标准 Global API 文本基准估算",
             "checkedAt": "2026-11-02",
             "validUntil": null,
             "verification": "historical",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Estimated from Gemini 4 Carbon standard Global API text benchmark"
+            "conditionsEn": "Estimated from Gemini Carbon standard Global API text benchmark"
           },
           "validFrom": "2026-12-01T00:00:00Z",
           "validUntil": null
@@ -997,13 +997,13 @@
       "provenance": {
         "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
         "platform": "Google Cloud 标准 Global API",
-        "conditions": "Google Cloud 官方 Gemini 4 Hydrogen 标准 Global API 文本基准（<=200k Tokens；缓存写入 $1.875 自 2027-01-12 起生效）",
+        "conditions": "Google Cloud 官方 Gemini Hydrogen 标准 Global API 文本基准（<=200k Tokens；缓存写入 $1.875 自 2027-01-12 起生效）",
         "checkedAt": "2026-11-13",
         "validFrom": null,
         "validUntil": "2027-01-11T23:59:59Z",
         "verification": "confirmed",
         "platformEn": "Google Cloud Standard Global API",
-        "conditionsEn": "Google Cloud official Gemini 4 Hydrogen standard Global API text benchmark (<=200k tokens; cache write $1.875 effective 2027-01-12)"
+        "conditionsEn": "Google Cloud official Gemini Hydrogen standard Global API text benchmark (<=200k tokens; cache write $1.875 effective 2027-01-12)"
       },
       "intervals": [
         {
@@ -1017,12 +1017,12 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "Google Cloud 官方 Gemini 4 Hydrogen 标准 Global API 文本基准（<=200k Tokens；缓存写入 $1.875 自 2027-01-12 起生效）",
+            "conditions": "Google Cloud 官方 Gemini Hydrogen 标准 Global API 文本基准（<=200k Tokens；缓存写入 $1.875 自 2027-01-12 起生效）",
             "checkedAt": "2026-11-13",
             "validUntil": "2027-01-11T23:59:59Z",
             "verification": "confirmed",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Google Cloud official Gemini 4 Hydrogen standard Global API text benchmark (<=200k tokens; cache write $1.875 effective 2027-01-12)"
+            "conditionsEn": "Google Cloud official Gemini Hydrogen standard Global API text benchmark (<=200k tokens; cache write $1.875 effective 2027-01-12)"
           }
         },
         {
@@ -1036,11 +1036,11 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "Google Cloud 官方 Gemini 4 Hydrogen 标准 Global API 文本基准（<=200k Tokens；含缓存写入 $1.875）",
+            "conditions": "Google Cloud 官方 Gemini Hydrogen 标准 Global API 文本基准（<=200k Tokens；含缓存写入 $1.875）",
             "checkedAt": "2026-11-13",
             "verification": "confirmed",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Google Cloud official Gemini 4 Hydrogen standard Global API text benchmark (<=200k tokens; includes cache write $1.875)"
+            "conditionsEn": "Google Cloud official Gemini Hydrogen standard Global API text benchmark (<=200k tokens; includes cache write $1.875)"
           }
         }
       ]
@@ -1111,13 +1111,13 @@
       "provenance": {
         "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
         "platform": "Google Cloud 标准 Global API",
-        "conditions": "Google Cloud 官方 Gemini 4 Neon 标准 Global API 文本基准（<=200k Tokens；缓存写入 $3.75 自 2027-01-12 起生效）",
+        "conditions": "Google Cloud 官方 Gemini Neon 标准 Global API 文本基准（<=200k Tokens；缓存写入 $3.75 自 2027-01-12 起生效）",
         "checkedAt": "2026-11-19",
         "validFrom": null,
         "validUntil": "2027-01-11T23:59:59Z",
         "verification": "confirmed",
         "platformEn": "Google Cloud Standard Global API",
-        "conditionsEn": "Google Cloud official Gemini 4 Neon standard Global API text benchmark (<=200k tokens; cache write $3.75 effective 2027-01-12)"
+        "conditionsEn": "Google Cloud official Gemini Neon standard Global API text benchmark (<=200k tokens; cache write $3.75 effective 2027-01-12)"
       },
       "intervals": [
         {
@@ -1131,12 +1131,12 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "Google Cloud 官方 Gemini 4 Neon 标准 Global API 文本基准（<=200k Tokens；缓存写入 $3.75 自 2027-01-12 起生效）",
+            "conditions": "Google Cloud 官方 Gemini Neon 标准 Global API 文本基准（<=200k Tokens；缓存写入 $3.75 自 2027-01-12 起生效）",
             "checkedAt": "2026-11-19",
             "validUntil": "2027-01-11T23:59:59Z",
             "verification": "confirmed",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Google Cloud official Gemini 4 Neon standard Global API text benchmark (<=200k tokens; cache write $3.75 effective 2027-01-12)"
+            "conditionsEn": "Google Cloud official Gemini Neon standard Global API text benchmark (<=200k tokens; cache write $3.75 effective 2027-01-12)"
           }
         },
         {
@@ -1150,11 +1150,11 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "Google Cloud 官方 Gemini 4 Neon 标准 Global API 文本基准（<=200k Tokens；含缓存写入 $3.75）",
+            "conditions": "Google Cloud 官方 Gemini Neon 标准 Global API 文本基准（<=200k Tokens；含缓存写入 $3.75）",
             "checkedAt": "2026-11-19",
             "verification": "confirmed",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Google Cloud official Gemini 4 Neon standard Global API text benchmark (<=200k tokens; includes cache write $3.75)"
+            "conditionsEn": "Google Cloud official Gemini Neon standard Global API text benchmark (<=200k tokens; includes cache write $3.75)"
           }
         }
       ]
@@ -1221,13 +1221,13 @@
       "provenance": {
         "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
         "platform": "Google Cloud 标准 Global API",
-        "conditions": "参考 Gemini 4 Argon 官方正式定价做等效估算（2026-12-01生效）",
+        "conditions": "参考 Gemini Argon 官方正式定价做等效估算（2026-12-01生效）",
         "checkedAt": "2026-11-02",
         "validFrom": "2026-12-01T00:00:00Z",
         "validUntil": null,
         "verification": "historical",
         "platformEn": "Google Cloud Standard Global API",
-        "conditionsEn": "Estimated from Gemini 4 Argon official standard pricing (effective 2026-12-01)"
+        "conditionsEn": "Estimated from Gemini Argon official standard pricing (effective 2026-12-01)"
       },
       "intervals": [
         {
@@ -1240,12 +1240,12 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "参考 Gemini 4 Argon 官方推广期文本基准做等效估算（优惠截至2026-11-30）",
+            "conditions": "参考 Gemini Argon 官方推广期文本基准做等效估算（优惠截至2026-11-30）",
             "checkedAt": "2026-11-02",
             "validUntil": "2026-11-30T23:59:59Z",
             "verification": "historical",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Estimated from Gemini 4 Argon official promotional text benchmark (promotional through 2026-11-30)"
+            "conditionsEn": "Estimated from Gemini Argon official promotional text benchmark (promotional through 2026-11-30)"
           }
         },
         {
@@ -1258,11 +1258,11 @@
           "provenance": {
             "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
             "platform": "Google Cloud 标准 Global API",
-            "conditions": "参考 Gemini 4 Argon 官方正式定价做等效估算（2026-12-01生效）",
+            "conditions": "参考 Gemini Argon 官方正式定价做等效估算（2026-12-01生效）",
             "checkedAt": "2026-11-02",
             "verification": "historical",
             "platformEn": "Google Cloud Standard Global API",
-            "conditionsEn": "Estimated from Gemini 4 Argon official standard pricing (effective 2026-12-01)"
+            "conditionsEn": "Estimated from Gemini Argon official standard pricing (effective 2026-12-01)"
           }
         }
       ]
@@ -1597,8 +1597,8 @@
     "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite"
   ],
-  "pricingVersion": "2026-12-19-r2",
-  "pricingUpdatedAt": "2026-12-19T02:26:00Z",
+  "pricingVersion": "2026-12-20",
+  "pricingUpdatedAt": "2026-12-20T06:50:00Z",
   "capacities": {
     "gemini-3.8-flash": 200000,
     "gemini-3.8-flash-n": 200000,

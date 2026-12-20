@@ -2327,7 +2327,7 @@ test('切换同模型 Extra 思考程度时折叠为同一基模型，不得将 
     modelId: 'Gemini 4 Hydrogen Extra',
   });
   assert.equal(newChatMetrics.context.modelId, 'gemini-4-hydrogen');
-  assert.equal(newChatMetrics.context.modelDisplayName, 'Gemini 4 Hydrogen');
+  assert.equal(newChatMetrics.context.modelDisplayName, 'Gemini Hydrogen');
   assert.equal(newChatMetrics.context.capacityTokens, 200_000);
   assert.equal(newChatMetrics.context.capacitySource, 'reference');
 });

@@ -106,7 +106,10 @@ export function createCoreDataServices(deps: {
   async function persistLiveIdeModelsIfPresent(live: Parameters<typeof sanitizeLiveIdeModelsSnapshot>[0]): Promise<void> {
     if (!live?.quota?.models?.length) return;
     const epochBefore = getModelMappingEpoch();
-    registerObservedModelsFromSource(live.quota.models);
+    registerObservedModelsFromSource(live.quota.models, {
+      sourceKind: 'live',
+      observedAt: live.quota.last_updated ?? Math.floor(Date.now() / 1000),
+    });
     if (getModelMappingEpoch() !== epochBefore) {
       usageManager.invalidateUnresolvedModelCache();
     }
@@ -274,7 +277,10 @@ export function createCoreDataServices(deps: {
         const installedVer = await readInstalledAppBundleVersion(target.appPath).catch(() => '');
         const snap = installedVer ? await readValidLiveIdeModelsSnapshot(liveIdeModelsPath, installedVer).catch(() => null) : null;
         if (snap?.models?.length) {
-          registerObservedModelsFromSource(snap.models);
+          registerObservedModelsFromSource(snap.models, {
+            sourceKind: 'snapshot',
+            observedAt: snap.observedAt,
+          });
         }
       })().catch(() => {}),
     ]);

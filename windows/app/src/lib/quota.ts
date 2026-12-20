@@ -316,9 +316,9 @@ function parseQuotaGroup(
     : resolvedKey === 'claude'
     ? 'Claude/GPT'
     : resolvedKey === 'argon'
-    ? 'Gemini 4 Argon'
+    ? modelDisplayName('gemini-4-argon')
     : resolvedKey === 'carbon'
-    ? 'Gemini 4 Carbon'
+    ? modelDisplayName('gemini-4-carbon')
     : modelDisplayName(resolvedKey);
 
   const isStandalone = typeof raw.isStandalone === 'boolean'
@@ -565,10 +565,12 @@ export function normalizeMonitoredAlias(raw: string | undefined | null): string 
     case 'claude/gpt':
       return 'claude';
     case 'argon':
+    case 'gemini argon':
     case 'gemini 4 argon':
     case 'gemini-4-argon':
       return 'argon';
     case 'carbon':
+    case 'gemini carbon':
     case 'gemini 4 carbon':
     case 'gemini-4-carbon':
       return 'carbon';
@@ -622,7 +624,7 @@ export function monitoredScopeChoices(
       String(argonObj.availability ?? '').trim().toLowerCase() !== 'disabled' &&
       String(argonObj.mode ?? '').trim().toLowerCase() !== 'unified'
     ) {
-      pushStandalone('argon', String(argonObj.modelName ?? 'Gemini 4 Argon'));
+      pushStandalone('argon', String(argonObj.modelName ?? modelDisplayName('gemini-4-argon')));
     }
     const carbonObj = asObj(activeAccount?.carbonStatus);
     if (
@@ -630,11 +632,11 @@ export function monitoredScopeChoices(
       String(carbonObj.availability ?? '').trim().toLowerCase() !== 'disabled' &&
       String(carbonObj.mode ?? '').trim().toLowerCase() !== 'unified'
     ) {
-      pushStandalone('carbon', String(carbonObj.modelName ?? 'Gemini 4 Carbon'));
+      pushStandalone('carbon', String(carbonObj.modelName ?? modelDisplayName('gemini-4-carbon')));
     }
   } else {
-    pushStandalone('argon', 'Gemini 4 Argon');
-    pushStandalone('carbon', 'Gemini 4 Carbon');
+    pushStandalone('argon', modelDisplayName('gemini-4-argon'));
+    pushStandalone('carbon', modelDisplayName('gemini-4-carbon'));
   }
 
   const hasStandalonePool = standalones.length > 0;
@@ -714,8 +716,8 @@ export function monitoredModelDisplayName(
     }
     return 'Claude/GPT';
   }
-  if (key === 'argon') return 'Gemini 4 Argon';
-  if (key === 'carbon') return 'Gemini 4 Carbon';
+  if (key === 'argon') return modelDisplayName('gemini-4-argon');
+  if (key === 'carbon') return modelDisplayName('gemini-4-carbon');
   for (const acc of accounts) {
     const matched = parseQuotaContract(acc, locale).standaloneGroups.find(
       (g) => g.key.toLowerCase() === key || g.displayName.toLowerCase() === key,
@@ -737,7 +739,7 @@ export function monitoredScopeSubtitle(
   if (k === 'claude') return translate(locale, 'policy.row.monitored.sub.claude', { pool: thirdPartyPoolTitle(activeAccount, locale) });
   if (k === 'argon') return translate(locale, 'policy.row.monitored.sub.pro_argon');
   if (k === 'carbon') {
-    return translate(locale, 'policy.row.monitored.sub.standalone', { model: 'Gemini 4 Carbon' });
+    return translate(locale, 'policy.row.monitored.sub.standalone', { model: monitoredModelDisplayName('carbon', locale, activeAccount ? [activeAccount] : []) });
   }
   const title = monitoredModelDisplayName(key, locale, activeAccount ? [activeAccount] : []);
   return translate(locale, 'policy.row.monitored.sub.standalone', { model: title });

@@ -183,8 +183,8 @@ test('Live ULTRA：活跃模型与已下架模型随目录不变式归类 + orch
   assert.equal(snap.prices['gemini-4-argon'], undefined, '消费级无独立 gemini-4-argon 时，孤立 Orchestrator (Argon) 应退入 retiredPrices');
   assert.ok(snap.retiredPrices['gemini-4-argon']);
   assert.equal(snap.modelCatalogState['gemini-4-argon']?.availability, 'retired');
-  assert.equal(snap.modelCatalogState['gemini-4-argon']?.displayName, 'Gemini 4 Argon');
-  assert.equal(snap.modelCatalogState['gemini-4-neon']?.displayName, 'Gemini 4 Neon');
+  assert.equal(snap.modelCatalogState['gemini-4-argon']?.displayName, 'Gemini Argon');
+  assert.equal(snap.modelCatalogState['gemini-4-neon']?.displayName, 'Gemini Neon');
 
   for (const retiredKey of Object.keys(snap.retiredPrices)) {
     assert.equal(snap.modelCatalogState[retiredKey]?.availability, 'retired');

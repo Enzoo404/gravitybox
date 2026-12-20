@@ -20,6 +20,13 @@ const DISPLAY_EFFORT_SUFFIX_SPACE_RE = new RegExp(
   'i',
 );
 
+export const OBSERVED_SOURCE_RANK = Object.freeze({
+  account_cloud: 1,
+  account_live: 2,
+  snapshot: 3,
+  live: 4,
+} as const);
+
 export interface ObservedIdeModelEntry {
   modelId: string;
   displayName?: string | null;
@@ -32,14 +39,65 @@ export interface ObservedIdeModelEntry {
   deprecated?: boolean;
   nonChatSpecialized?: boolean;
   inModelSelector?: boolean | null;
+  observedAt?: number | null;         // epoch seconds
+  sourceRank?: number | null;         // higher wins (live > snapshot > account_live > account_cloud)
+}
+
+export interface ObservedDisplayMeta {
+  displayName: string;
+  observedAt: number;
+  sourceRank: number;
 }
 
 const observedByEnum = new Map<number, ObservedIdeModelEntry>();
 const observedByExactKey = new Map<string, ObservedIdeModelEntry>();
 export const observedByBaseKey = new Map<string, ObservedIdeModelEntry>();
 const observedByDisplayName = new Map<string, ObservedIdeModelEntry>();
+const observedDisplayMeta = new Map<string, { observedAt: number; sourceRank: number }>();
 export const observedAliases: Record<string, string> = Object.create(null);
 export const observedDisplayNames: Record<string, string> = Object.create(null);
+
+function sanitizeObservedAt(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  return raw > 1e11 ? Math.floor(raw / 1000) : Math.floor(raw);
+}
+
+function sanitizeSourceRank(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  const rounded = Math.trunc(raw);
+  return rounded >= 0 && rounded <= 10 ? rounded : 0;
+}
+
+function compareFreshness(
+  aRank: number,
+  aTs: number,
+  bRank: number,
+  bTs: number,
+): number {
+  if (aTs !== bTs) return aTs > bTs ? 1 : -1;
+  if (aRank !== bRank) return aRank > bRank ? 1 : -1;
+  return 0;
+}
+
+function isIncomingAtLeastAsFresh(existing: ObservedIdeModelEntry | undefined, incoming: ObservedIdeModelEntry): boolean {
+  if (!existing) return true;
+  const exRank = sanitizeSourceRank(existing.sourceRank);
+  const exTs = sanitizeObservedAt(existing.observedAt);
+  const inRank = sanitizeSourceRank(incoming.sourceRank);
+  const inTs = sanitizeObservedAt(incoming.observedAt);
+  if (exRank === 0 && exTs === 0 && inRank === 0 && inTs === 0) return true;
+  return compareFreshness(inRank, inTs, exRank, exTs) >= 0;
+}
+
+function isIncomingStrictlyFresher(existing: ObservedIdeModelEntry | undefined, incoming: ObservedIdeModelEntry): boolean {
+  if (!existing) return true;
+  const exRank = sanitizeSourceRank(existing.sourceRank);
+  const exTs = sanitizeObservedAt(existing.observedAt);
+  const inRank = sanitizeSourceRank(incoming.sourceRank);
+  const inTs = sanitizeObservedAt(incoming.observedAt);
+  if (exRank === 0 && exTs === 0 && inRank === 0 && inTs === 0) return false;
+  return compareFreshness(inRank, inTs, exRank, exTs) > 0;
+}
 
 function deriveModelEnumFromPlaceholder(raw: string | null | undefined): number | null {
   if (typeof raw !== 'string') return null;
@@ -82,14 +140,26 @@ function mergeObservedEntry(
   incoming: ObservedIdeModelEntry
 ): ObservedIdeModelEntry {
   if (!existing) return incoming;
+  const incomingFresher = isIncomingAtLeastAsFresh(existing, incoming);
+  const exRank = sanitizeSourceRank(existing.sourceRank);
+  const exTs = sanitizeObservedAt(existing.observedAt);
+  const inRank = sanitizeSourceRank(incoming.sourceRank);
+  const inTs = sanitizeObservedAt(incoming.observedAt);
+  const bestMeta = compareFreshness(inRank, inTs, exRank, exTs) >= 0
+    ? { observedAt: inTs, sourceRank: inRank }
+    : { observedAt: exTs, sourceRank: exRank };
   return {
     modelId: incoming.modelId || existing.modelId,
-    displayName: incoming.displayName ?? existing.displayName ?? null,
+    displayName: incomingFresher
+      ? (incoming.displayName ?? existing.displayName ?? null)
+      : (existing.displayName ?? incoming.displayName ?? null),
     modelOrAlias: incoming.modelOrAlias ?? existing.modelOrAlias ?? null,
     modelEnum: incoming.modelEnum ?? existing.modelEnum ?? null,
     maxTokens: incoming.maxTokens ?? existing.maxTokens ?? null,
     maxOutputTokens: incoming.maxOutputTokens ?? existing.maxOutputTokens ?? null,
     modelProvider: incoming.modelProvider ?? existing.modelProvider ?? null,
+    ...(bestMeta.observedAt > 0 ? { observedAt: bestMeta.observedAt } : {}),
+    ...(bestMeta.sourceRank > 0 ? { sourceRank: bestMeta.sourceRank } : {}),
     ...(incoming.isInternal !== undefined
       ? { isInternal: incoming.isInternal }
       : existing.isInternal !== undefined
@@ -128,6 +198,9 @@ function shouldPreferBaseObservedEntry(
   const incomingDisabled = /(?:^|[-_])disabled$/i.test(incoming.modelId);
   if (existingDisabled !== incomingDisabled) return !incomingDisabled;
   if (!existing.displayName && incoming.displayName) return true;
+  if (existing.displayName && !incoming.displayName) return false;
+  if (isIncomingStrictlyFresher(existing, incoming)) return true;
+  if (isIncomingStrictlyFresher(incoming, existing)) return false;
   if (!existing.maxTokens && incoming.maxTokens) return true;
   return false;
 }
@@ -157,6 +230,8 @@ export function registerObservedIdeModels(entries: readonly ObservedIdeModelEntr
     const modelProvider = typeof raw.modelProvider === 'string' && raw.modelProvider.trim().length > 0 && raw.modelProvider.trim().length <= 128
       ? raw.modelProvider.trim()
       : null;
+    const observedAt = sanitizeObservedAt(raw.observedAt);
+    const sourceRank = sanitizeSourceRank(raw.sourceRank);
     const entry: ObservedIdeModelEntry = {
       modelId,
       displayName,
@@ -165,6 +240,8 @@ export function registerObservedIdeModels(entries: readonly ObservedIdeModelEntr
       maxTokens,
       maxOutputTokens,
       modelProvider,
+      ...(observedAt > 0 ? { observedAt } : {}),
+      ...(sourceRank > 0 ? { sourceRank } : {}),
       ...(typeof raw.isInternal === 'boolean' ? { isInternal: raw.isInternal } : {}),
       ...(typeof raw.deprecated === 'boolean' ? { deprecated: raw.deprecated } : {}),
       ...(typeof raw.nonChatSpecialized === 'boolean' ? { nonChatSpecialized: raw.nonChatSpecialized } : {}),
@@ -272,40 +349,43 @@ export function registerObservedIdeModels(entries: readonly ObservedIdeModelEntr
     }
 
     // Display name mapping (skip raw-id-as-label, internal, non-chat & deprecated models)
+    const setObservedDisplay = (targetKey: string, nextDisplay: string, forceOverwrite: boolean): void => {
+      const lowerKey = targetKey.toLowerCase();
+      const prevMeta = observedDisplayMeta.get(lowerKey);
+      const hasMeta = Boolean(prevMeta && (prevMeta.observedAt > 0 || prevMeta.sourceRank > 0));
+      const inHasMeta = observedAt > 0 || sourceRank > 0;
+      const allowWrite =
+        !Object.hasOwn(observedDisplayNames, targetKey) ||
+        forceOverwrite ||
+        (hasMeta && inHasMeta
+          ? compareFreshness(sourceRank, observedAt, prevMeta!.sourceRank, prevMeta!.observedAt) >= 0
+          : !hasMeta);
+      if (!allowWrite) return;
+      if ((Object.hasOwn(observedDisplayNames, targetKey) ? observedDisplayNames[targetKey] : undefined) !== nextDisplay) {
+        mappingChanged = true;
+      }
+      observedDisplayNames[targetKey] = nextDisplay;
+      if (inHasMeta || !hasMeta) {
+        const nextMeta = prevMeta && compareFreshness(prevMeta.sourceRank, prevMeta.observedAt, sourceRank, observedAt) > 0
+          ? prevMeta
+          : { observedAt, sourceRank };
+        observedDisplayMeta.set(lowerKey, nextMeta);
+      }
+    };
+
     if (displayName && entry.isInternal !== true && entry.nonChatSpecialized !== true && entry.deprecated !== true) {
       if (displayName.toLowerCase() !== modelId.toLowerCase()) {
-        const lowerModelId = modelId.toLowerCase();
-        if (
-          (Object.hasOwn(observedDisplayNames, modelId) ? observedDisplayNames[modelId] : undefined) !== displayName ||
-          (Object.hasOwn(observedDisplayNames, lowerModelId) ? observedDisplayNames[lowerModelId] : undefined) !== displayName
-        ) {
-          mappingChanged = true;
-        }
-        observedDisplayNames[modelId] = displayName;
-        observedDisplayNames[lowerModelId] = displayName;
+        setObservedDisplay(modelId, displayName, false);
+        setObservedDisplay(modelId.toLowerCase(), displayName, false);
       }
       if (aliasKey && displayName.toLowerCase() !== aliasKey.toLowerCase()) {
-        const lowerAliasKey = aliasKey.toLowerCase();
-        if (
-          (Object.hasOwn(observedDisplayNames, aliasKey) ? observedDisplayNames[aliasKey] : undefined) !== displayName ||
-          (Object.hasOwn(observedDisplayNames, lowerAliasKey) ? observedDisplayNames[lowerAliasKey] : undefined) !== displayName
-        ) {
-          mappingChanged = true;
-        }
-        observedDisplayNames[aliasKey] = displayName;
-        observedDisplayNames[lowerAliasKey] = displayName;
+        setObservedDisplay(aliasKey, displayName, false);
+        setObservedDisplay(aliasKey.toLowerCase(), displayName, false);
       }
       if (!isWrapperOrPlaceholder && !isOrchestratorDisplayName(displayName) && isSafeCatalogKey(baseModelId)) {
         const cleanBaseDisp = stripDisplayEffortSuffix(displayName);
-        if (
-          cleanBaseDisp &&
-          cleanBaseDisp.toLowerCase() !== baseModelId.toLowerCase() &&
-          (!Object.hasOwn(observedDisplayNames, baseModelId) || preferIncomingBase)
-        ) {
-          if ((Object.hasOwn(observedDisplayNames, baseModelId) ? observedDisplayNames[baseModelId] : undefined) !== cleanBaseDisp) {
-            mappingChanged = true;
-          }
-          observedDisplayNames[baseModelId] = cleanBaseDisp;
+        if (cleanBaseDisp && cleanBaseDisp.toLowerCase() !== baseModelId.toLowerCase()) {
+          setObservedDisplay(baseModelId, cleanBaseDisp, preferIncomingBase);
         }
       }
     }
@@ -367,18 +447,37 @@ export function resolveObservedModelByIdOrAlias(raw: string): ObservedIdeModelEn
   return null;
 }
 
+export function getObservedDisplayMeta(key: string): ObservedDisplayMeta | undefined {
+  if (!key || !isSafeCatalogKey(key)) return undefined;
+  const lower = key.toLowerCase();
+  const displayName = Object.hasOwn(observedDisplayNames, key)
+    ? observedDisplayNames[key]
+    : Object.hasOwn(observedDisplayNames, lower)
+      ? observedDisplayNames[lower]
+      : undefined;
+  if (!displayName) return undefined;
+  const meta = observedDisplayMeta.get(lower);
+  return {
+    displayName,
+    observedAt: meta?.observedAt ?? 0,
+    sourceRank: meta?.sourceRank ?? 0,
+  };
+}
+
 export function clearObservedIdeModelsForTest(): void {
   const hadAny =
     observedByEnum.size > 0 ||
     observedByExactKey.size > 0 ||
     observedByBaseKey.size > 0 ||
     observedByDisplayName.size > 0 ||
+    observedDisplayMeta.size > 0 ||
     Object.keys(observedAliases).length > 0 ||
     Object.keys(observedDisplayNames).length > 0;
   observedByEnum.clear();
   observedByExactKey.clear();
   observedByBaseKey.clear();
   observedByDisplayName.clear();
+  observedDisplayMeta.clear();
   for (const key of Object.keys(observedAliases)) {
     delete observedAliases[key];
   }

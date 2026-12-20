@@ -469,7 +469,7 @@ export function buildArgonStatus(
 ): ArgonStatus {
   return resolveStandaloneFamilyStatus('argon', models, groups, familyWindows, nowMs, {
     shortLabel: 'Argon',
-    fullLabel: 'Gemini 4 Argon',
+    fullLabel: 'Gemini Argon',
     subscriptionTier,
     staleAfterSeconds,
   });
@@ -485,7 +485,7 @@ export function buildCarbonStatus(
 ): ArgonStatus {
   return resolveStandaloneFamilyStatus('carbon', models, groups, familyWindows, nowMs, {
     shortLabel: 'Carbon',
-    fullLabel: 'Gemini 4 Carbon',
+    fullLabel: 'Gemini Carbon',
     subscriptionTier,
     staleAfterSeconds,
   });
@@ -547,7 +547,7 @@ export function buildStandaloneModels(
       const argonWindows = argonGroup ? extractGroupWindows(argonGroup, nowMs, staleAfterSeconds) : undefined;
       list.push({
         key: 'argon',
-        displayName: argonGroup?.display_name ? autoPrettyModelTitle(argonGroup.display_name) : 'Gemini 4 Argon',
+        displayName: argonGroup?.display_name ? autoPrettyModelTitle(argonGroup.display_name) : 'Gemini Argon',
         ...(argonGroup?.description ? { description: argonGroup.description } : {}),
         ...(argonWindows && argonWindows.length > 0 ? { windows: argonWindows } : {}),
         ...(argonGroup ? { fromOfficialGroup: true, ...(argonGroup.group_id ? { groupId: argonGroup.group_id } : {}) } : {}),
@@ -561,7 +561,7 @@ export function buildStandaloneModels(
       const carbonWindows = carbonGroup ? extractGroupWindows(carbonGroup, nowMs, staleAfterSeconds) : undefined;
       list.push({
         key: 'carbon',
-        displayName: carbonGroup?.display_name ? autoPrettyModelTitle(carbonGroup.display_name) : 'Gemini 4 Carbon',
+        displayName: carbonGroup?.display_name ? autoPrettyModelTitle(carbonGroup.display_name) : 'Gemini Carbon',
         ...(carbonGroup?.description ? { description: carbonGroup.description } : {}),
         ...(carbonWindows && carbonWindows.length > 0 ? { windows: carbonWindows } : {}),
         ...(carbonGroup ? { fromOfficialGroup: true, ...(carbonGroup.group_id ? { groupId: carbonGroup.group_id } : {}) } : {}),

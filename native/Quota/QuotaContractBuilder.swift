@@ -41,9 +41,9 @@ extension QuotaPresentation {
         } else if resolvedKey == "claude" {
             displayName = "Claude/GPT"
         } else if resolvedKey == "argon" {
-            displayName = "Gemini 4 Argon"
+            displayName = ModelDisplayName.name("gemini-4-argon")
         } else if resolvedKey == "carbon" {
-            displayName = "Gemini 4 Carbon"
+            displayName = ModelDisplayName.name("gemini-4-carbon")
         } else {
             displayName = ModelDisplayName.name(resolvedKey)
         }
@@ -73,17 +73,17 @@ extension QuotaPresentation {
         )
     }
 
-    static func argon(_ raw: [String: Any]?, defaultKey: String = "argon", defaultModelName: String = "Gemini 4 Argon") -> Argon? {
+    static func argon(_ raw: [String: Any]?, defaultKey: String = "argon", defaultModelName: String = ModelDisplayName.name("gemini-4-argon")) -> Argon? {
         guard let raw else { return nil }
         let key = text(raw["key"]).isEmpty ? defaultKey : text(raw["key"])
         let rawDisplay = !text(raw["displayName"]).isEmpty ? text(raw["displayName"]) : text(raw["modelName"])
         let resolvedName: String
-        if key == "argon" {
-            resolvedName = "Gemini 4 Argon"
-        } else if key == "carbon" {
-            resolvedName = "Gemini 4 Carbon"
-        } else if !rawDisplay.isEmpty {
+        if !rawDisplay.isEmpty {
             resolvedName = ModelDisplayName.name(rawDisplay)
+        } else if key == "argon" {
+            resolvedName = ModelDisplayName.name("gemini-4-argon")
+        } else if key == "carbon" {
+            resolvedName = ModelDisplayName.name("gemini-4-carbon")
         } else {
             resolvedName = ModelDisplayName.name(defaultModelName)
         }
@@ -219,7 +219,7 @@ extension QuotaPresentation {
         }
         let rawModels = (raw["models"] as? [[String: Any]]) ?? (nested?["models"] as? [[String: Any]]) ?? []
         if let argonRaw {
-            result.argon = argon(argonRaw, defaultKey: "argon", defaultModelName: "Gemini 4 Argon")
+            result.argon = argon(argonRaw, defaultKey: "argon", defaultModelName: ModelDisplayName.name("gemini-4-argon"))
         } else if !result.hasContract {
             let argonModels = rawModels.filter { m in
                 let rawName = m["name"] as? String ?? (m["model_id"] as? String ?? "")
@@ -237,12 +237,12 @@ extension QuotaPresentation {
             // as an unspecified-period value instead of fabricating "每周".
             let legacyArgon = (raw["argonWeeklyRemaining"] as? Int)
             if allArgonDisabled {
-                result.argon = Argon(key: "argon", modelName: "Gemini 4 Argon", availability: "disabled", quotaState: "not_reported", period: nil,
+                result.argon = Argon(key: "argon", modelName: ModelDisplayName.name("gemini-4-argon"), availability: "disabled", quotaState: "not_reported", period: nil,
                                      remaining: nil, resetCountdown: "",
                                      message: L10n.t("quota.argon.no_permission"),
                                      observedAt: nil, source: "legacy")
             } else if let legacyArgon {
-                result.argon = Argon(key: "argon", modelName: "Gemini 4 Argon", availability: "unknown", quotaState: "known", period: "unspecified",
+                result.argon = Argon(key: "argon", modelName: ModelDisplayName.name("gemini-4-argon"), availability: "unknown", quotaState: "known", period: "unspecified",
                                      remaining: Double(max(0, min(100, legacyArgon))) / 100.0,
                                      resetCountdown: text(raw["argonWeeklyResetCountdown"]),
                                      message: L10n.t("quota.argon.legacy_unspecified"),
@@ -251,7 +251,7 @@ extension QuotaPresentation {
         }
 
         if let carbonRaw {
-            result.carbon = argon(carbonRaw, defaultKey: "carbon", defaultModelName: "Gemini 4 Carbon")
+            result.carbon = argon(carbonRaw, defaultKey: "carbon", defaultModelName: ModelDisplayName.name("gemini-4-carbon"))
         } else if !result.hasContract {
             let carbonModels = rawModels.filter { m in
                 let rawName = m["name"] as? String ?? (m["model_id"] as? String ?? "")
@@ -267,12 +267,12 @@ extension QuotaPresentation {
             }
             let legacyCarbon = (raw["carbonWeeklyRemaining"] as? Int)
             if allCarbonDisabled {
-                result.carbon = Argon(key: "carbon", modelName: "Gemini 4 Carbon", availability: "disabled", quotaState: "not_reported", period: nil,
+                result.carbon = Argon(key: "carbon", modelName: ModelDisplayName.name("gemini-4-carbon"), availability: "disabled", quotaState: "not_reported", period: nil,
                                       remaining: nil, resetCountdown: "",
                                       message: L10n.t("quota.carbon.no_permission"),
                                       observedAt: nil, source: "legacy")
             } else if let legacyCarbon {
-                result.carbon = Argon(key: "carbon", modelName: "Gemini 4 Carbon", availability: "unknown", quotaState: "known", period: "unspecified",
+                result.carbon = Argon(key: "carbon", modelName: ModelDisplayName.name("gemini-4-carbon"), availability: "unknown", quotaState: "known", period: "unspecified",
                                       remaining: Double(max(0, min(100, legacyCarbon))) / 100.0,
                                       resetCountdown: text(raw["carbonWeeklyResetCountdown"]),
                                       message: L10n.t("quota.carbon.legacy_unspecified", ["pct": legacyCarbon]),
@@ -281,13 +281,13 @@ extension QuotaPresentation {
                 let ownPct = (enabledCarbon["own_percentage"] as? Int) ?? ((enabledCarbon["percentage_known"] as? Bool == true) ? (enabledCarbon["percentage"] as? Int) : nil)
                 let cd = text(enabledCarbon["reset_countdown"])
                 if let ownPct {
-                    result.carbon = Argon(key: "carbon", modelName: "Gemini 4 Carbon", availability: "available", quotaState: "known", period: "unspecified",
+                    result.carbon = Argon(key: "carbon", modelName: ModelDisplayName.name("gemini-4-carbon"), availability: "available", quotaState: "known", period: "unspecified",
                                           remaining: Double(max(0, min(100, ownPct))) / 100.0,
                                           resetCountdown: cd,
                                           message: L10n.t("quota.carbon.available_unspecified", ["pct": ownPct]),
                                           observedAt: nil, source: "legacy")
                 } else {
-                    result.carbon = Argon(key: "carbon", modelName: "Gemini 4 Carbon", availability: "available", quotaState: "not_reported", period: nil,
+                    result.carbon = Argon(key: "carbon", modelName: ModelDisplayName.name("gemini-4-carbon"), availability: "available", quotaState: "not_reported", period: nil,
                                           remaining: nil, resetCountdown: "",
                                           message: L10n.t("quota.carbon.available_no_value"),
                                           observedAt: nil, source: "legacy")

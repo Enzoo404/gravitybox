@@ -54,7 +54,10 @@ export function createStartQuotaRefreshTask(deps: StartQuotaRefreshTaskDeps) {
               ...(guard ? { shouldContinue: guard } : {}),
               onAccountUpdated: (account, done, total) => {
                 if (account?.quota?.models?.length) {
-                  registerObservedModelsFromSource(account.quota.models);
+                  registerObservedModelsFromSource(account.quota.models, {
+                    sourceKind: account.quota.source === 'live' ? 'account_live' : 'account_cloud',
+                    observedAt: account.quota.last_updated ?? null,
+                  });
                 }
                 progress(done, total);
               },

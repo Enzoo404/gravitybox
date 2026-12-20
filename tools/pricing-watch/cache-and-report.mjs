@@ -154,6 +154,7 @@ export function buildPricingWatchSummary({
   greenUpdates,
   stagedNewModels,
   activeModelsSync,
+  displayNameDrifts = [],
   filterByAntigravityHost,
   filteredNonHostModels,
   yellowItems,
@@ -186,6 +187,7 @@ export function buildPricingWatchSummary({
     `- **Gemini Flash Extraction**: ${geminiApiKey ? `enabled (\`${geminiUsage.model}\`${geminiTokenSummary})` : 'skipped (GEMINI_API_KEY not set)'}`,
     `- **Verified Consensus Updates (Green)**: ${greenUpdates.length}`,
     `- **Auto-Staged Host Models**: ${stagedNewModels.length}`,
+    ...(displayNameDrifts.length > 0 ? [`- **Display Name Drift Candidates**: ${displayNameDrifts.length}`] : []),
     ...(activeModelsSync.changed
       ? [
           `- **Active Models Sync**: +${activeModelsSync.added.length} / -${activeModelsSync.removed.length}` +
@@ -238,6 +240,16 @@ export function buildPricingWatchSummary({
                 : '';
             return `| \`${s.catalogKey}\` | ${s.displayName} | ${formatPriceTuple(s.proposed)}${extraTag} | ${Object.keys(s.aliases).length} |`;
           }),
+          '',
+        ]
+      : []),
+    ...(displayNameDrifts.length > 0
+      ? [
+          '#### Model Display Name Drift (PR Ready for Review)',
+          '',
+          '| Catalog Key | Old Name | New Name | Source |',
+          '| :--- | :--- | :--- | :--- |',
+          ...displayNameDrifts.map((d) => `| \`${d.key}\` | ${d.oldName} | ${d.newName} | ${d.source} |`),
           '',
         ]
       : []),

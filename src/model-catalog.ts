@@ -10,6 +10,7 @@ export {
   getModelMappingEpoch,
 } from './model-catalog/bundled.js';
 export {
+  getRemoteFeedUpdatedAtSec,
   getRemoteRegistryRevision,
   sanitizeRemoteModelMetadata,
   registerRemoteModelMetadata,
@@ -20,10 +21,13 @@ export {
   type RemoteModelMetadataSpec,
 } from './model-catalog/remote-registry.js';
 export {
+  OBSERVED_SOURCE_RANK,
+  getObservedDisplayMeta,
   registerObservedIdeModels,
   resolveObservedModelByEnum,
   resolveObservedModelByIdOrAlias,
   clearObservedIdeModelsForTest,
+  type ObservedDisplayMeta,
   type ObservedIdeModelEntry,
 } from './model-catalog/observed-registry.js';
 export {

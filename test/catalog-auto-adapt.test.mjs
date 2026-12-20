@@ -16,9 +16,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import {
+  OBSERVED_SOURCE_RANK,
   clearObservedIdeModelsForTest,
   getEffectiveModelDisplayName,
   getEffectiveModelPriceAlias,
+  getTrustedPublicModelDisplayName,
   registerObservedIdeModels,
   resetAndRegisterRemoteModelMetadata,
   resolveObservedModelByEnum,
@@ -803,4 +805,90 @@ test('P1-7 #2: resolveDynamicOrchestratorModel 动态提取最高 Gemini 主版�
     resolveDynamicOrchestratorModel('gemini-pro-orchestrator-quasar', 'Orchestrator (Quasar)'),
     'gemini-4-quasar'
   );
+});
+
+test('观测新鲜度与时间戳裁决：旧账号快照不得锁定基座展示名，live 优先于过期远端且严守 Zero-PII', (t) => {
+  t.after(() => {
+    clearObservedIdeModelsForTest();
+    resetAndRegisterRemoteModelMetadata({});
+  });
+  clearObservedIdeModelsForTest();
+  resetAndRegisterRemoteModelMetadata({});
+
+  // 1. 先注册较旧的 account_live / account_cloud，再注册较新的 live
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-4-neon-high',
+      displayName: 'Gemini 4 Neon (High)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M532',
+      maxTokens: 1_048_576,
+      sourceRank: OBSERVED_SOURCE_RANK.account_live,
+      observedAt: 1_797_047_507,
+    },
+  ]);
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-4-neon-high',
+      displayName: 'Gemini Neon (High)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M532',
+      sourceRank: OBSERVED_SOURCE_RANK.live,
+      observedAt: 1_797_748_478,
+    },
+  ]);
+  assert.equal(getEffectiveModelDisplayName('gemini-4-neon'), 'Gemini Neon');
+  assert.equal(resolveObservedModelByEnum(1532)?.displayName, 'Gemini Neon (High)');
+  assert.equal(resolveObservedModelByEnum(1532)?.maxTokens, 1_048_576, '更新展示名时不得丢失已知 maxTokens');
+
+  // 2. 反向顺序：较旧 account_cloud 不得覆盖较新 live
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-4-neon-high',
+      displayName: 'Gemini 4 Neon (Old)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M532',
+      sourceRank: OBSERVED_SOURCE_RANK.account_cloud,
+      observedAt: 1_795_740_967,
+    },
+  ]);
+  assert.equal(getEffectiveModelDisplayName('gemini-4-neon'), 'Gemini Neon');
+  assert.equal(resolveObservedModelByEnum(1532)?.displayName, 'Gemini Neon (High)');
+
+  // 3. 远端 updatedAt 旧于 live observedAt -> live 胜出；远端 updatedAt 新于 live observedAt -> 远端胜出
+  resetAndRegisterRemoteModelMetadata(
+    { models: { 'gemini-4-neon': { displayName: 'Gemini 4 Neon' } } },
+    { updatedAt: '2026-12-19T02:26:00Z' }
+  );
+  assert.equal(getEffectiveModelDisplayName('gemini-4-neon'), 'Gemini Neon');
+
+  resetAndRegisterRemoteModelMetadata(
+    { models: { 'gemini-4-neon': { displayName: 'Gemini Neon Override' } } },
+    { updatedAt: '2026-12-21T00:00:00Z' }
+  );
+  assert.equal(getEffectiveModelDisplayName('gemini-4-neon'), 'Gemini Neon Override');
+
+  // 4. 陈旧 account_cloud 不得覆盖内置 MODEL_NAMES
+  clearObservedIdeModelsForTest();
+  resetAndRegisterRemoteModelMetadata({});
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-4-carbon-high',
+      displayName: 'Gemini 4 Carbon (High)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M427',
+      sourceRank: OBSERVED_SOURCE_RANK.account_cloud,
+      observedAt: 1_795_740_967,
+    },
+  ]);
+  assert.equal(getEffectiveModelDisplayName('gemini-4-carbon'), 'Gemini Carbon');
+
+  // 5. Zero-PII：未知 live 代号不得泄露到受信任公开目录
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-5-secret-live-high',
+      displayName: 'Gemini Secret Live (High)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M991',
+      sourceRank: OBSERVED_SOURCE_RANK.live,
+      observedAt: 1_797_748_478,
+    },
+  ]);
+  assert.equal(getEffectiveModelDisplayName('gemini-5-secret-live'), 'Gemini Secret Live');
+  assert.equal(getTrustedPublicModelDisplayName('gemini-5-secret-live'), null);
 });

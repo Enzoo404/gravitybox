@@ -288,7 +288,10 @@ export async function handleAccountsReadCommand(
     try {
       const acc = await ctx.accountsManager.refreshQuota(requestedId);
       if (acc.quota?.models?.length) {
-        registerObservedModelsFromSource(acc.quota.models);
+        registerObservedModelsFromSource(acc.quota.models, {
+          sourceKind: acc.quota.source === 'live' ? 'account_live' : 'account_cloud',
+          observedAt: acc.quota.last_updated ?? null,
+        });
       }
       const overview = ctx.accountsManager.getAccountQuotaOverview(acc, { nowMs: refreshNowMs });
       const projected = ctx.projectAccountForIpcNormalized(acc, {

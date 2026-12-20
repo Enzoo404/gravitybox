@@ -316,7 +316,7 @@ enum QuotaPresentation {
 
     struct Argon {
         var key: String = "argon"
-        var modelName: String = "Gemini 4 Argon"
+        var modelName: String = ModelDisplayName.name("gemini-4-argon")
         var availability: String   // available | disabled | unknown
         var quotaState: String     // known | not_reported | stale
         var period: String?        // 5h | daily | weekly | unspecified | nil
@@ -394,9 +394,10 @@ enum QuotaPresentation {
                 default: return L10n.t("quota.model_with_period", ["model": modelName, "period": L10n.t("quota.unknown", fallback: "配额未知")], fallback: "\(modelName) · 配额未知")
                 }
             }
+            let fallbackLabel = modelName.isEmpty ? ModelDisplayName.name("gemini-4-argon") : modelName
             switch availability {
-            case "disabled": return L10n.t("quota.model_with_period", ["model": "Gemini 4 Argon", "period": L10n.t("common.unavailable", fallback: "不可用")], fallback: "Gemini 4 Argon · 不可用")
-            default: return L10n.t("quota.model_with_period", ["model": "Gemini 4 Argon", "period": L10n.t("quota.unknown", fallback: "配额未知")], fallback: "Gemini 4 Argon · 配额未知")
+            case "disabled": return L10n.t("quota.model_with_period", ["model": fallbackLabel, "period": L10n.t("common.unavailable", fallback: "不可用")], fallback: "\(fallbackLabel) · 不可用")
+            default: return L10n.t("quota.model_with_period", ["model": fallbackLabel, "period": L10n.t("quota.unknown", fallback: "配额未知")], fallback: "\(fallbackLabel) · 配额未知")
             }
         }
     }
