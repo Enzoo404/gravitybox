@@ -4,6 +4,7 @@ import type {
   TokenUsagePeriod,
   TokenUsageSummary,
 } from '../../usage-types.js';
+import { getUsageModelDisplayName } from '../../model-catalog.js';
 import { localizePricingProvenance } from '../../pricing.js';
 
 export interface UsageProjectionEnvironmentsSnapshot {
@@ -70,8 +71,11 @@ export function projectSingleUsagePeriod(
         : periodInput === '30d'
           ? usage.last_30_days
           : usage.all_time;
-  const projectModelRow = (m: ModelTokenUsage) => ({
+  const projectModelRow = (m: ModelTokenUsage) => {
+    const displayName = getUsageModelDisplayName(m.model);
+    return {
     model: m.model,
+    ...(displayName ? { displayName } : {}),
     ...(m.thinking_effort ? { thinkingEffort: m.thinking_effort, thinking_effort: m.thinking_effort } : {}),
     promptTokens: m.input_tokens,
     candidatesTokens: m.output_tokens,
@@ -103,7 +107,8 @@ export function projectSingleUsagePeriod(
     total_tokens: m.total_tokens,
     request_count: m.request_count,
     estimated_usd: m.estimated_usd,
-  });
+    };
+  };
   const byModel = p.by_model.map(projectModelRow);
   const byModelEffort = (p.by_model_effort ?? p.by_model).map(projectModelRow);
   const hasThinkingEffortVariants = byModelEffort.some((m) => Boolean(m.thinkingEffort));

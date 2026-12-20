@@ -21,6 +21,7 @@ import {
   getEffectiveModelDisplayName,
   getEffectiveModelPriceAlias,
   getTrustedPublicModelDisplayName,
+  getUsageModelDisplayName,
   registerObservedIdeModels,
   resetAndRegisterRemoteModelMetadata,
   resolveObservedModelByEnum,
@@ -30,6 +31,7 @@ import {
   resolveDatabaseModelFullName,
   resolveDynamicOrchestratorModel,
 } from '../dist/usage-types.js';
+import { createModelQueryMatcher } from '../dist/usage-aggregate.js';
 import {
   DEFAULT_API_PRICES,
   canonicalActivePricingKeys,
@@ -891,4 +893,44 @@ test('观测新鲜度与时间戳裁决：旧账号快照不得锁定基座展�
   ]);
   assert.equal(getEffectiveModelDisplayName('gemini-5-secret-live'), 'Gemini Secret Live');
   assert.equal(getTrustedPublicModelDisplayName('gemini-5-secret-live'), null);
+});
+
+test('getUsageModelDisplayName 与搜索匹配：主展示对齐官方名、保留白名单变体原样且剥离冗余思考档位后缀', (t) => {
+  t.after(() => {
+    clearObservedIdeModelsForTest();
+    resetAndRegisterRemoteModelMetadata({});
+  });
+  clearObservedIdeModelsForTest();
+  resetAndRegisterRemoteModelMetadata({});
+
+  assert.equal(getUsageModelDisplayName('gemini-4-neon'), 'Gemini Neon');
+  assert.equal(getUsageModelDisplayName('gemini-4-carbon'), 'Gemini Carbon');
+  assert.equal(getUsageModelDisplayName('gemini-4-hydrogen'), 'Gemini Hydrogen');
+  assert.equal(getUsageModelDisplayName('gemini-helium'), 'Gemini Helium');
+  assert.equal(getUsageModelDisplayName('gemini-4-argon'), 'Gemini Argon');
+  assert.equal(getUsageModelDisplayName('claude-opus-5-5-high'), 'Claude Opus 5.5');
+  assert.equal(getUsageModelDisplayName('claude-opus-4-6-thinking'), 'Claude Opus 4.6');
+  assert.equal(getUsageModelDisplayName('gemini-3.8-flash-n'), 'gemini-3.8-flash-n');
+  assert.equal(getUsageModelDisplayName('gemini-3.8-flash-exp-a'), 'gemini-3.8-flash-exp-a');
+  assert.equal(getUsageModelDisplayName('gemini-3.8-flash-tiered'), 'gemini-3.8-flash-tiered');
+  assert.equal(getUsageModelDisplayName('gemini-4-argon-trial'), 'gemini-4-argon-trial');
+  assert.equal(getUsageModelDisplayName('some-unknown-model'), 'some-unknown-model');
+
+  registerObservedIdeModels([
+    {
+      modelId: 'gemini-4-neon-high',
+      displayName: 'Gemini Neon (High)',
+      modelOrAlias: 'MODEL_PLACEHOLDER_M532',
+      sourceRank: OBSERVED_SOURCE_RANK.live,
+      observedAt: 1_797_748_478,
+    },
+  ]);
+  assert.equal(getUsageModelDisplayName('gemini-4-neon-high'), 'Gemini Neon');
+
+  const matchDisplay = createModelQueryMatcher('Gemini Neon');
+  assert.equal(matchDisplay('gemini-4-neon', 'high'), true);
+  assert.equal(matchDisplay('gemini-4-carbon', 'high'), false);
+
+  const matchId = createModelQueryMatcher('gemini-4-neon');
+  assert.equal(matchId('gemini-4-neon', 'high'), true);
 });

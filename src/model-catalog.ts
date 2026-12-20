@@ -33,6 +33,7 @@ export {
 export {
   getEffectiveModelAliasKeys,
   getEffectiveModelDisplayName,
+  getUsageModelDisplayName,
   prettifyModelSlug,
   getTrustedPublicModelDisplayName,
   getCanonicalTrustedPublicDisplayValue,

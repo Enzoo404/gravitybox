@@ -6,7 +6,7 @@ import {
   bucketHourlyTrends,
   foldThinkingVariants,
   formatLocalIsoDate,
-  localizedModelLabel,
+  modelRowDisplayLabel,
   normalizeEffortModelRows,
   sortModelsByUsage,
   thinkingEffortDisplayLabel,
@@ -215,7 +215,7 @@ export function useUsageVisualMetrics({
     let otherUsd = 0;
     let otherCount = 0;
     priced.forEach((m, idx) => {
-      const sliceLabel = localizedModelLabel(m.model, locale);
+      const sliceLabel = modelRowDisplayLabel(m, locale);
       if (idx < 4 || priced.length <= 5) {
         slices.push({
           label: sliceLabel,

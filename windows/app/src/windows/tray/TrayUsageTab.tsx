@@ -7,7 +7,7 @@ import {
   formatInteger,
   formatShortTime,
   formatUsd,
-  localizedModelLabel,
+  modelRowDisplayLabel,
   type FoldedModelUsage,
 } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
@@ -287,7 +287,7 @@ export function TrayUsageTab({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {visibleModels.map((item) => {
                     const ratio = maxModelTokens > 0 ? Math.max(4, (item.totalTokens / maxModelTokens) * 100) : 0;
-                    const name = localizedModelLabel(item.model, locale);
+                    const name = modelRowDisplayLabel(item, locale);
                     return (
                       <div key={item.model} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -301,6 +301,7 @@ export function TrayUsageTab({
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
                               }}
+                              title={item.modelId || item.model}
                             >
                               {name}
                             </span>

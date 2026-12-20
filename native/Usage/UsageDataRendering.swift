@@ -91,7 +91,7 @@ extension UsagePage {
         var otherItems: [(name: String, usd: Double)] = []
 
         for (idx, item) in pricedModels.enumerated() {
-            let name = InterfaceText.localizedModelLabel(item["model"] as? String)
+            let name = InterfaceText.modelDisplayLabel(item)
             let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
             let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
             if idx < topCount || pricedModels.count <= 5 {
@@ -222,8 +222,8 @@ extension UsagePage {
         }
 
         for item in activeRows {
-            let name = InterfaceText.localizedModelLabel(item["model"] as? String)
-            let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String)
+            let name = InterfaceText.modelDisplayLabel(item)
+            let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String) ?? (item["model"] as? String)
             let effortRaw = showEffortSplit ? ((item["thinkingEffort"] as? String) ?? (item["thinking_effort"] as? String)) : nil
             let itemTps = Self.optionalPositiveDoubleVal(item, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps", "outputTps", "output_tps"])
             let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))

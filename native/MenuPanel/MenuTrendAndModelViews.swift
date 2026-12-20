@@ -451,6 +451,7 @@ final class MenuModelUsageItemView: NSView {
         nameLabel.lineBreakMode = .byWordWrapping
         nameLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.setAccessibilityHelp((display != resolvedRawKey) ? resolvedRawKey : nil)
         statusBadge.label.font = .systemFont(ofSize: 9.5, weight: .semibold)
         let cleanBadge = badgeText.trimmingCharacters(in: .whitespacesAndNewlines)
         statusBadge.isHidden = cleanBadge.isEmpty
@@ -510,6 +511,7 @@ final class MenuModelUsageItemView: NSView {
         let badgeTitleBefore = statusBadge.title
         if displayChanged {
             nameLabel.stringValue = nextDisplay
+            nameLabel.setAccessibilityHelp((nextDisplay != rawModel) ? rawModel : nil)
         }
         if tokensChanged {
             tokensLabel.stringValue = tokensText

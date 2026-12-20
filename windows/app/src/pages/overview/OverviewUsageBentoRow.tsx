@@ -5,7 +5,7 @@ import {
   formatCompactTokens,
   formatInteger,
   formatUsd,
-  localizedModelLabel,
+  modelRowDisplayLabel,
   type FoldedModelUsage,
 } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
@@ -219,7 +219,7 @@ export function OverviewUsageBentoRow({
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                          <BrandIcons modelId={item.modelId} fallbackName={localizedModelLabel(item.model, locale)} size={14} isDark={isDark} />
+                          <BrandIcons modelId={item.modelId} fallbackName={modelRowDisplayLabel(item, locale)} size={14} isDark={isDark} />
                           <span
                             style={{
                               fontSize: 12.5,
@@ -228,8 +228,9 @@ export function OverviewUsageBentoRow({
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
                             }}
+                            title={item.modelId || item.model}
                           >
-                            {localizedModelLabel(item.model, locale)}
+                            {modelRowDisplayLabel(item, locale)}
                           </span>
                         </div>
                         <span className="tabular" style={{ fontSize: 11.5, fontWeight: 600, flexShrink: 0 }}>

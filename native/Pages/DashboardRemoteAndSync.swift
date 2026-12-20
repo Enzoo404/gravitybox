@@ -149,8 +149,8 @@ extension DashboardPage {
                     bentoRightStack.addArrangedSubview(sep)
                     fillWidth(sep, in: bentoRightStack)
                 }
-                let displayModel = InterfaceText.localizedModelLabel(item["model"] as? String)
-                let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String) ?? displayModel
+                let displayModel = InterfaceText.modelDisplayLabel(item)
+                let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String) ?? (item["model"] as? String) ?? displayModel
                 let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
                 let mReqs = intVal(item, "requestCount", fallback: intVal(item, "request_count"))
                 let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
@@ -204,8 +204,8 @@ extension DashboardPage {
             rightBentoCountBadge.stringValue = L10n.t("overview.bento.n_models", ["count": 1])
             rightBentoCountBadge.textColor = Design.secondary
             let topModel = models[0]
-            let displayModel = InterfaceText.localizedModelLabel(topModel["model"] as? String)
-            let rawModelId = (topModel["modelId"] as? String) ?? (topModel["model_id"] as? String) ?? displayModel
+            let displayModel = InterfaceText.modelDisplayLabel(topModel)
+            let rawModelId = (topModel["modelId"] as? String) ?? (topModel["model_id"] as? String) ?? (topModel["model"] as? String) ?? displayModel
             let mTokens = intVal(topModel, "totalTokens", fallback: intVal(topModel, "total_tokens"))
             let mReqs = intVal(topModel, "requestCount", fallback: intVal(topModel, "request_count"))
             let mUsd = doubleVal(topModel, "estimatedUsd", fallback: doubleVal(topModel, "estimated_usd"))

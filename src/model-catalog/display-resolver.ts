@@ -1,6 +1,8 @@
 import {
   normalizeModelId,
   stripModelProviderPrefix,
+  THINKING_EFFORT_DISPLAY_TOKENS,
+  THINKING_EFFORT_SUFFIX_RE,
   TIERED_OR_THINKING_EFFORT_SUFFIX_RE,
 } from '../model-identity.js';
 import {
@@ -81,6 +83,37 @@ export function getEffectiveModelDisplayName(key: string): string {
     ?? (Object.hasOwn(observedDisplayNames, key) ? observedDisplayNames[key] : undefined)
     ?? (Object.hasOwn(observedDisplayNames, lower) ? observedDisplayNames[lower] : undefined)
     ?? key;
+}
+
+const USAGE_DISPLAY_EFFORT_PAREN_RE = new RegExp(
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
+  'i',
+);
+
+/**
+ * Resolve official UI display name for usage rows while keeping canonical model IDs intact.
+ * Exact bundled raw self-maps (e.g. `gemini-3.8-flash-tiered`, `gemini-4-argon-trial`, `gemini-3.8-flash-n`)
+ * remain verbatim; effort-bearing keys strip trailing thinking qualifiers so effort badges do not duplicate.
+ */
+export function getUsageModelDisplayName(rawModel: string): string {
+  if (typeof rawModel !== 'string') return '';
+  const trimmed = rawModel.trim();
+  if (!trimmed || FORBIDDEN_KEYS.has(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (Object.hasOwn(MODEL_NAMES, trimmed) && MODEL_NAMES[trimmed] === trimmed) return trimmed;
+  if (Object.hasOwn(MODEL_NAMES, lower) && MODEL_NAMES[lower] === lower) return trimmed;
+  const exact = getEffectiveModelDisplayName(trimmed);
+  if (exact !== trimmed) {
+    return exact.replace(USAGE_DISPLAY_EFFORT_PAREN_RE, '').trim() || exact;
+  }
+  const stripped = trimmed.replace(THINKING_EFFORT_SUFFIX_RE, '');
+  if (stripped && stripped !== trimmed) {
+    const baseDisplay = getEffectiveModelDisplayName(stripped);
+    if (baseDisplay !== stripped) {
+      return baseDisplay.replace(USAGE_DISPLAY_EFFORT_PAREN_RE, '').trim() || baseDisplay;
+    }
+  }
+  return trimmed;
 }
 
 const MODEL_SLUG_RE = /^[a-z][a-z0-9]*(?:[-_][a-z0-9.]+)+$/;

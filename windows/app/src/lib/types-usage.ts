@@ -23,6 +23,8 @@ export interface DailyTrendRaw {
 
 export interface ModelUsageRaw {
   model: string;
+  displayName?: string;
+  display_name?: string;
   modelId?: string;
   model_id?: string;
   thinkingEffort?: string | null;
@@ -367,6 +369,8 @@ export interface UsageEventRow {
   timestamp?: number | string;
   timestamp_seconds?: number;
   model?: string;
+  displayName?: string;
+  display_name?: string;
   modelId?: string;
   thinkingEffort?: string | null;
   thinking_effort?: string | null;

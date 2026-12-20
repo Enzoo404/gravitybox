@@ -848,7 +848,7 @@ extension FixtureContext {
             check(reqSubcard?.toolTip == nil && (reqSubcard?.accessibilityHelp() ?? "").contains("54,741"), "requests-subcard must expose exact 54,741 count via accessibilityHelp without toolTip")
             check(spdSubcard?.toolTip == nil && (spdSubcard?.accessibilityHelp() ?? "").contains("20,681"), "speed-subcard must expose exact 20,681 samples via accessibilityHelp without toolTip")
             let otherLegendRow = usage.donutLegendStack.arrangedSubviews.last
-            check(otherLegendRow?.toolTip == nil && (otherLegendRow?.accessibilityHelp() ?? "").contains("claude-sonnet-4-6"), "Donut Other Models legend row must expose folded models via accessibilityHelp without toolTip")
+            check(otherLegendRow?.toolTip == nil && (otherLegendRow?.accessibilityHelp() ?? "").contains("Claude Sonnet 4.6"), "Donut Other Models legend row must expose folded models via accessibilityHelp without toolTip")
             check(usage.trendChart.points.count >= 24 && usage.trendChart.points.count <= 27, "175-day all-time trend must aggregate into weekly points (got \(usage.trendChart.points.count))")
             check(usage.trendChart.points.contains { $0.tooltipLabel.contains("~") }, "Weekly trend points must carry date-range tooltipLabel")
 

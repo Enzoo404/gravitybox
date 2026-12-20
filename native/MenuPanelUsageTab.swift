@@ -345,7 +345,7 @@ extension MenuPanelController {
         keyedItems.reserveCapacity(models.count)
         for (idx, item) in models.enumerated() {
             let rawId = (item["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let displayName = InterfaceText.localizedModelLabel(item["model"] as? String)
+            let displayName = InterfaceText.modelDisplayLabel(item)
             let baseKey = rawId.isEmpty ? "model_idx_\(idx)" : rawId
             let uniqueKey = seenKeys.insert(baseKey).inserted ? baseKey : "\(baseKey)#\(idx)"
             keyedItems.append((key: uniqueKey, rawId: rawId, displayName: displayName, item: item))

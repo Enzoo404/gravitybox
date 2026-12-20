@@ -15,7 +15,7 @@ import {
   formatInteger,
   formatOutputTps,
   formatUsd,
-  localizedModelLabel,
+  modelRowDisplayLabel,
   thinkingEffortDisplayLabel,
   type FoldedModelUsage,
 } from '../../lib/format';
@@ -525,7 +525,7 @@ export function UsageMetricsAndModels({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             {modelRows.map((item, idx) => {
-              const name = localizedModelLabel(item.model, locale);
+              const name = modelRowDisplayLabel(item, locale);
               const effortLabel = showEffortSplit ? thinkingEffortDisplayLabel(item.thinkingEffort) : null;
               const speedLabel = formatOutputTps(item.avgOutputTps ?? item.medianOutputTps);
               const sharePct =
@@ -565,6 +565,7 @@ export function UsageMetricsAndModels({
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
                             }}
+                            title={item.modelId || item.model}
                           >
                             {name}
                           </span>

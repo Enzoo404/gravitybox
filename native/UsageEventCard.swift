@@ -281,7 +281,12 @@ final class UsageEventCard: NSView {
                     && raw != "未知模型"
                     && raw.caseInsensitiveCompare("Unknown Model") != .orderedSame
             }
-        let model = InterfaceText.localizedModelLabel((event["model"] as? String) ?? rawModelId)
+        let model = InterfaceText.modelDisplayLabel(
+            (event["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? event
+                : event.merging(["model": rawModelId ?? ""]) { _, new in new }
+        )
+        modelLabel.setAccessibilityHelp((rawModelId != nil && model != rawModelId!) ? rawModelId : nil)
         if !highlight.isEmpty, let range = model.range(of: highlight, options: .caseInsensitive) {
             let attr = NSMutableAttributedString(string: model, attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),

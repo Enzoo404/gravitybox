@@ -7,7 +7,7 @@ import {
   formatInteger,
   formatOutputTps,
   formatUsd,
-  localizedModelLabel,
+  modelRowDisplayLabel,
   maskEmail,
   thinkingEffortDisplayLabel,
 } from '../../lib/format';
@@ -155,7 +155,10 @@ export function UsageLogEventList({
           </div>
         ) : (
           rows.map((row, idx) => {
-            const model = localizedModelLabel(row.model, locale);
+            const model = modelRowDisplayLabel(
+              { ...row, model: row.model || row.modelId },
+              locale,
+            );
             const rawModelId = (row.modelId || row.model || '').trim();
             const inp = Number(row.inputTokens ?? row.input_tokens ?? 0);
             const out = Number(row.outputTokens ?? row.output_tokens ?? 0);

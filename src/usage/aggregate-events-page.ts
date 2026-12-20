@@ -6,7 +6,7 @@ import {
     type CustomDateRange,
     type LedgerEvent,
 } from '../usage-types.js';
-import { getEffectiveModelAliasKeys } from '../model-catalog.js';
+import { getEffectiveModelAliasKeys, getUsageModelDisplayName } from '../model-catalog.js';
 import {
     extractThinkingEffort,
     normalizeModelId,
@@ -77,13 +77,15 @@ export function createModelQueryMatcher(rawQuery: string): (candidate: string, c
         if (hit !== undefined) return hit;
         const candLower = candidate.toLowerCase();
         const resolvedLower = resolveDatabaseModelFullName(candidate, null).toLowerCase();
+        const displayLower = getUsageModelDisplayName(candidate).toLowerCase();
+        const resolvedDisplayLower = getUsageModelDisplayName(resolvedLower).toLowerCase();
         const candNorm = normalizeModelId(candidate);
         const resolvedNorm = normalizeModelId(resolvedLower);
         const candEffort = normalizeThinkingEffort(candidateEffort) ?? extractThinkingEffort(candidate);
 
         let matched = false;
         if (standaloneEffort) {
-            matched = candEffort === standaloneEffort || candLower.includes(qLower) || resolvedLower.includes(qLower);
+            matched = candEffort === standaloneEffort || candLower.includes(qLower) || resolvedLower.includes(qLower) || displayLower.includes(qLower) || resolvedDisplayLower.includes(qLower);
         } else if (explicitEffort) {
             if (candEffort === explicitEffort) {
                 const candBaseNorm = candNorm.replace(THINKING_EFFORT_OR_LATEST_SUFFIX_RE, '');
@@ -93,6 +95,8 @@ export function createModelQueryMatcher(rawQuery: string): (candidate: string, c
                     !baseTarget ||
                     candBaseNorm.includes(baseTarget) ||
                     resolvedBaseNorm.includes(baseTarget) ||
+                    displayLower.includes(baseTarget) ||
+                    resolvedDisplayLower.includes(baseTarget) ||
                     candNorm.includes(qNorm) ||
                     resolvedNorm.includes(qNorm);
             }
@@ -100,6 +104,8 @@ export function createModelQueryMatcher(rawQuery: string): (candidate: string, c
             matched =
                 candLower.includes(qLower) ||
                 resolvedLower.includes(qLower) ||
+                displayLower.includes(qLower) ||
+                resolvedDisplayLower.includes(qLower) ||
                 Boolean(qNorm && (candNorm.includes(qNorm) || resolvedNorm.includes(qNorm))) ||
                 Boolean(qCleanNorm && (candNorm.includes(qCleanNorm) || resolvedNorm.includes(qCleanNorm)));
         }
@@ -705,8 +711,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             thinking_effort: _rawEffort,
             ...publicEvent
         } = event;
+        const displayName = getUsageModelDisplayName(resolvedModel);
         return {
             ...publicEvent,
+            ...(displayName ? { displayName } : {}),
             ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
             ...(outputTps !== null ? { output_tps: outputTps } : {}),
             environment_kind: env.kind,

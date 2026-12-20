@@ -16,6 +16,7 @@ final class ModelUsageRow: NSView {
         tokensLabel = text(L10n.t("usage.model_row.tokens", ["tokens": tokens]), size: 12, weight: .medium)
         super.init(frame: .zero)
         enableTextCopy(nameLabel, value: copyId, title: L10n.t("overview.copy_model_id"))
+        nameLabel.setAccessibilityHelp((name != copyId) ? copyId : nil)
         identifier = NSUserInterfaceItemIdentifier("model-usage-row")
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

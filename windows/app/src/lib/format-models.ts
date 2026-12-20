@@ -132,6 +132,21 @@ export function localizedModelLabel(raw: string | undefined | null, locale: Reso
   return trimmed;
 }
 
+export function modelRowDisplayLabel(
+  row: { model?: string | null; displayName?: string | null; display_name?: string | null },
+  locale: ResolvedLocale,
+): string {
+  const raw = (row.model ?? '').trim();
+  if (!raw || raw === '未知模型' || raw.toLowerCase() === 'unknown model') {
+    return localizedModelLabel(raw, locale);
+  }
+  const explicit = (row.displayName ?? row.display_name ?? '').trim();
+  if (explicit && explicit !== '未知模型' && explicit.toLowerCase() !== 'unknown model') {
+    return explicit;
+  }
+  return localizedModelLabel(modelDisplayName(raw), locale);
+}
+
 export function inferredBrands(title: string): Array<'gemini' | 'claude' | 'openai'> {
   const lower = title.toLowerCase();
   if (lower.includes('claude') && (lower.includes('gpt') || lower.includes('openai'))) {
@@ -167,6 +182,7 @@ export function baseModelKey(rawModel: string): string {
 
 export interface FoldedModelUsage {
   model: string;
+  displayName?: string;
   modelId: string;
   thinkingEffort?: string | null;
   totalTokens: number;
@@ -245,6 +261,7 @@ export function thinkingEffortDisplayLabel(raw: string | null | undefined): stri
 export function normalizeEffortModelRows(rows: ModelUsageRaw[]): FoldedModelUsage[] {
   const out: FoldedModelUsage[] = rows.map((item) => {
     const raw = (item.model ?? '').trim();
+    const explicitDisplay = (item.displayName ?? item.display_name ?? '').trim();
     const total = Number(item.totalTokens ?? item.total_tokens ?? 0) || 0;
     const input = Number(item.promptTokens ?? item.input_tokens ?? 0) || 0;
     const output = Number(item.candidatesTokens ?? item.output_tokens ?? 0) || 0;
@@ -257,6 +274,7 @@ export function normalizeEffortModelRows(rows: ModelUsageRaw[]): FoldedModelUsag
     const itemPriced = item.priced ?? (usd > 0 || (unpriced === 0 && total > 0 && item.priced === undefined));
     return {
       model: raw,
+      ...(explicitDisplay ? { displayName: explicitDisplay } : {}),
       modelId: String(item.modelId ?? item.model_id ?? raw),
       thinkingEffort: item.thinkingEffort ?? item.thinking_effort ?? null,
       totalTokens: total,
@@ -284,6 +302,7 @@ export function foldThinkingVariants(rows: ModelUsageRaw[]): FoldedModelUsage[] 
   const order: string[] = [];
   const map = new Map<string, {
     model: string;
+    displayName?: string;
     modelId: string;
     total: number;
     input: number;
@@ -306,6 +325,7 @@ export function foldThinkingVariants(rows: ModelUsageRaw[]): FoldedModelUsage[] 
 
   for (const item of rows) {
     const raw = (item.model ?? '').trim();
+    const explicitDisplay = (item.displayName ?? item.display_name ?? '').trim();
     const folded = baseModelKey(raw);
     const key = folded ? folded.toLowerCase() : `__empty__:${order.length}`;
     const total = Number(item.totalTokens ?? item.total_tokens ?? 0) || 0;
@@ -342,6 +362,9 @@ export function foldThinkingVariants(rows: ModelUsageRaw[]): FoldedModelUsage[] 
       existing.anyExpired = existing.anyExpired || itemExpired;
       if (raw.toLowerCase() === folded.toLowerCase()) {
         existing.model = raw;
+        if (explicitDisplay) existing.displayName = explicitDisplay;
+      } else if (!existing.displayName && explicitDisplay) {
+        existing.displayName = explicitDisplay;
       }
       if ((!existing.pricingStatus || existing.pricingStatus === 'unpriced') && status && status !== 'unpriced') {
         existing.pricingStatus = status;
@@ -360,6 +383,7 @@ export function foldThinkingVariants(rows: ModelUsageRaw[]): FoldedModelUsage[] 
       const hasWeightedParts = speedTokens > 0 && speedDuration > 0;
       map.set(key, {
         model: folded || raw,
+        ...(explicitDisplay ? { displayName: explicitDisplay } : {}),
         modelId: rawId || folded || raw,
         total,
         input,
@@ -393,6 +417,7 @@ export function foldThinkingVariants(rows: ModelUsageRaw[]): FoldedModelUsage[] 
     const resolvedTps = weightedTps && weightedTps > 0 ? weightedTps : b.medianOutputTps;
     return {
       model: b.model,
+      ...(b.displayName ? { displayName: b.displayName } : {}),
       modelId: b.modelId,
       totalTokens: b.total,
       promptTokens: b.input,

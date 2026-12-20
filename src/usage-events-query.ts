@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { bt } from './i18n.js';
+import { getUsageModelDisplayName } from './model-catalog.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import type { ApiPricing, ApiPricingEntry } from './pricing.js';
 import {
@@ -195,9 +196,11 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
       thinking_effort: _rawEffort,
       ...publicEvent
     } = e as LedgerEvent;
+    const displayName = getUsageModelDisplayName(resolvedModel);
     return {
       ...publicEvent,
       model: resolvedModel,
+      ...(displayName ? { displayName } : {}),
       ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
       ...(outputTps !== null ? { output_tps: outputTps } : {}),
       environment_kind: env.kind,

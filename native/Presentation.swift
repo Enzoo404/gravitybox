@@ -139,6 +139,19 @@ enum InterfaceText {
         return trimmed
     }
 
+    static func modelDisplayLabel(_ item: [String: Any], modelKey: String = "model") -> String {
+        let raw = (item[modelKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if raw.isEmpty || raw == "未知模型" || raw.caseInsensitiveCompare("Unknown Model") == .orderedSame {
+            return localizedModelLabel(raw)
+        }
+        let explicit = ((item["displayName"] as? String) ?? (item["display_name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty && explicit != "未知模型" && explicit.caseInsensitiveCompare("Unknown Model") != .orderedSame {
+            return explicit
+        }
+        return localizedModelLabel(ModelDisplayName.name(raw))
+    }
+
     static func isInternalDualWindowError(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && (trimmed.contains("双周期") || trimmed.localizedCaseInsensitiveContains("dual window"))
@@ -490,6 +503,14 @@ enum ModelUsageFold {
                 }
                 if raw.caseInsensitiveCompare(folded) == .orderedSame {
                     existing.row["model"] = raw
+                    if let disp = (item["displayName"] as? String) ?? (item["display_name"] as? String),
+                       !disp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        existing.row["displayName"] = disp
+                    }
+                } else if ((existing.row["displayName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          let disp = (item["displayName"] as? String) ?? (item["display_name"] as? String),
+                          !disp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.row["displayName"] = disp
                 }
                 if (existing.row["pricingKey"] as? String ?? "").isEmpty,
                    let pk = item["pricingKey"] as? String, !pk.isEmpty {
