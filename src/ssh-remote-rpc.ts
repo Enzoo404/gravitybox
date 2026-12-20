@@ -32,6 +32,8 @@ import {
 import type { ParsedExecutorMetadata } from './hud/types.js';
 import {
   buildAllCascadeTrajectoriesScript,
+  buildPaginatedRpcLoopScript,
+  buildTokenUsageProjectionSnippet,
   buildTrajectoryStepsScript,
   extractRemoteProjectId,
   normalizeExecutorMetadataPayload,
@@ -245,88 +247,23 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     const safeOffset = Math.max(0, Math.floor(offset));
     const cidJson = JSON.stringify(cascadeId);
     const effectiveEvalBudgetMs = this.clampBudgetMs(options?.budgetMs, this.evalBudgetMs);
-    const script = `
-      const allOut = [];
-      let curOffset = ${safeOffset};
-      const MAX_PAGES = 40;
-      const PAGE_THRESHOLD = 50;
-      let prevPageSig = '';
-      let complete = true;
-      let partialReason = undefined;
-      let partialStatus = undefined;
-      let partialAuthExpired = false;
-      const MAX_EVAL_BUDGET_MS = ${effectiveEvalBudgetMs};
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const remainingMs = MAX_EVAL_BUDGET_MS - (Date.now() - startedAt);
-        if (remainingMs < 250) {
-          if (page === 0) {
-            return { ok: false, reason: 'timeout', authExpired: false, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'timeout';
-          break;
-        }
-        const res = await invoke(${JSON.stringify(LS_RPC_METHODS.GET_GENERATOR_METADATA)}, {
+    const script = buildPaginatedRpcLoopScript({
+      preamble: `let prevPageSig = '';`,
+      safeOffset,
+      maxPages: 40,
+      pageThreshold: 50,
+      effectiveEvalBudgetMs,
+      rpcMethod: LS_RPC_METHODS.GET_GENERATOR_METADATA,
+      requestBodyExpr: `{
           cascadeId: ${cidJson},
           includeMessages: false,
           generatorMetadataOffset: curOffset,
-        }, remainingMs);
-        if (!res.ok) {
-          if (page === 0) {
-            return { ok: false, reason: res.reason, authExpired: Boolean(res.authExpired), status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = res.authExpired ? 'auth_expired' : (res.reason || 'rpc_error');
-          partialStatus = res.status;
-          partialAuthExpired = Boolean(res.authExpired);
-          break;
-        }
-        const d = res.data;
-        const isPlainObj = Boolean(d && typeof d === 'object' && !Array.isArray(d));
-        const hasGenField = isPlainObj && Object.prototype.hasOwnProperty.call(d, 'generatorMetadata') && d.generatorMetadata !== undefined;
-        const validGenField = hasGenField ? Array.isArray(d.generatorMetadata) : false;
-        // Proto3 JSON legally omits empty repeated fields as {} (or with known pagination metadata only).
-        // Reject non-objects, non-array generatorMetadata, or unknown keys/nested payloads when generatorMetadata is absent.
-        const allowedEmptyKeys = new Set(['hasMore', 'nextOffset', 'totalCount', 'totalGeneratorMetadata', 'cascadeId', 'trajectoryId']);
-        const hasUnexpectedFieldWhenEmpty = isPlainObj && !hasGenField && Object.keys(d).some((k) => !allowedEmptyKeys.has(k));
-        const hasValidSchema = isPlainObj && (hasGenField ? validGenField : !hasUnexpectedFieldWhenEmpty);
-        if (!hasValidSchema) {
-          if (page === 0) {
-            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'schema_mismatch';
-          partialStatus = res.status;
-          break;
-        }
-        const list = hasGenField ? d.generatorMetadata : [];
-        if (list.length === 0) {
-          const emptyTotal = Number(d.totalCount ?? d.totalGeneratorMetadata ?? 0) || 0;
-          const emptyNextOffset = typeof d.nextOffset === 'number' && Number.isFinite(d.nextOffset) ? d.nextOffset : 0;
-          const emptyClaimsMore = Boolean(d.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal) || emptyNextOffset > curOffset;
-          if (emptyClaimsMore) {
-            if (page === 0) {
-              return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-            }
-            complete = false;
-            partialReason = 'schema_mismatch';
-            partialStatus = res.status;
-          }
-          break;
-        }
-        const hasInvalidItem = list.some((item) => !item || typeof item !== 'object' || Array.isArray(item));
-        const allEmptyItems = !hasInvalidItem && list.every((item) => Object.keys(item).length === 0);
-        const rawNextOffset = typeof d.nextOffset === 'number' && Number.isFinite(d.nextOffset) ? d.nextOffset : null;
-        const hasContradictoryNextOffset = rawNextOffset !== null && rawNextOffset > curOffset && rawNextOffset !== curOffset + list.length;
-        if (hasInvalidItem || allEmptyItems || hasContradictoryNextOffset) {
-          if (page === 0) {
-            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'schema_mismatch';
-          partialStatus = res.status;
-          break;
-        }
+        }`,
+      listField: 'generatorMetadata',
+      allowedEmptyKeys: ['hasMore', 'nextOffset', 'totalCount', 'totalGeneratorMetadata', 'cascadeId', 'trajectoryId'],
+      totalCountKeys: ['totalCount', 'totalGeneratorMetadata'],
+      nextOffsetKeys: ['nextOffset'],
+      processPageBody: `
         const pageMapped = list.map((item) => {
           const cm = item && item.chatModel && typeof item.chatModel === 'object' ? item.chatModel : {};
           const u = cm.usage && typeof cm.usage === 'object' ? cm.usage : null;
@@ -356,20 +293,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
             ...(typeof (item && item.executionId) === 'string' ? { executionId: item.executionId } : {}),
             ...(rawCreatedAt !== undefined && rawCreatedAt !== null ? { createdAt: rawCreatedAt } : {}),
             ...(u ? {
-              usage: {
-                ...(u.model !== undefined ? { model: u.model } : {}),
-                ...(u.inputTokens !== undefined ? { inputTokens: u.inputTokens } : {}),
-                ...(u.rawInputTokens !== undefined ? { rawInputTokens: u.rawInputTokens } : {}),
-                ...(u.outputTokens !== undefined ? { outputTokens: u.outputTokens } : {}),
-                ...(u.cacheReadTokens !== undefined ? { cacheReadTokens: u.cacheReadTokens } : {}),
-                ...(u.cachedReadTokens !== undefined ? { cachedReadTokens: u.cachedReadTokens } : {}),
-                ...(u.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: u.cacheCreationInputTokens } : {}),
-                ...(u.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
-                ...(u.thinkingOutputTokens !== undefined ? { thinkingOutputTokens: u.thinkingOutputTokens } : {}),
-                ...(u.reasoningTokens !== undefined ? { reasoningTokens: u.reasoningTokens } : {}),
-                ...(u.responseOutputTokens !== undefined ? { responseOutputTokens: u.responseOutputTokens } : {}),
-                ...(u.candidateTokens !== undefined ? { candidateTokens: u.candidateTokens } : {}),
-              }
+              usage: ${buildTokenUsageProjectionSnippet('u')}
             } : {}),
             ...(cm.model !== undefined ? { model: cm.model } : {}),
             ...(typeof cm.responseModel === 'string' ? { responseModel: cm.responseModel } : {}),
@@ -405,36 +329,8 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
           break;
         }
         prevPageSig = pageSig;
-        for (const row of pageMapped) allOut.push(row);
-        const nextOffset = typeof (res.data && res.data.nextOffset) === 'number' && res.data.nextOffset > curOffset
-          ? res.data.nextOffset
-          : curOffset + list.length;
-        const totalCount = Number(res.data && (res.data.totalCount ?? res.data.totalGeneratorMetadata ?? 0)) || 0;
-        const hasMore = Boolean(res.data && res.data.hasMore === true) || (totalCount > 0 && nextOffset < totalCount) || list.length >= PAGE_THRESHOLD;
-        if (nextOffset <= curOffset) {
-          complete = false;
-          partialReason = 'duplicate_page';
-          break;
-        }
-        curOffset = nextOffset;
-        if (!hasMore) break;
-        if (page + 1 >= MAX_PAGES) {
-          complete = false;
-          partialReason = 'page_limit';
-          break;
-        }
-      }
-      return {
-        ok: true,
-        data: allOut,
-        complete,
-        nextOffset: curOffset,
-        ...(partialReason ? { partialReason } : {}),
-        ...(partialStatus !== undefined ? { status: partialStatus } : {}),
-        ...(partialAuthExpired ? { authExpired: true } : {}),
-        latencyMs: Date.now() - startedAt,
-      };
-    `;
+        for (const row of pageMapped) allOut.push(row);`,
+    });
     return this.evaluateInWorld<RemoteGenMetadataRecord[]>(
       this.buildInPageFetchExpression(script, effectiveEvalBudgetMs),
       effectiveEvalBudgetMs,

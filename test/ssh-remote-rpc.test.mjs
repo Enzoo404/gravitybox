@@ -1179,6 +1179,7 @@ test('A2-01: SSH getGeneratorMetadata 与 getTrajectorySteps 拒绝矛盾分页�
   const invalidStepPayloads = [
     { steps: [], hasMore: true },
     { steps: [], nextStepOffset: 3 },
+    { steps: [], stepCount: 3 },
     { unexpectedObject: { records: [{}] } },
     { steps: [null] },
     { steps: [{}], nextStepOffset: 3, totalSteps: 3 },
@@ -1188,6 +1189,27 @@ test('A2-01: SSH getGeneratorMetadata 与 getTrajectorySteps 拒绝矛盾分页�
     assert.equal(reply.ok, false, `异常步骤载荷应返回 ok=false: ${JSON.stringify(payload)}`);
     assert.equal(reply.reason, 'schema_mismatch');
   }
+
+  // Non-empty step pagination honors totalCount and nextOffset aliases consistently
+  let stepPageCall = 0;
+  const pagedSteps = await makeRpc(() => {
+    stepPageCall++;
+    if (stepPageCall === 1) {
+      return {
+        steps: [{ idx: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' }],
+        nextOffset: 1,
+        totalCount: 2,
+      };
+    }
+    return {
+      steps: [{ idx: 1, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE' }],
+      totalCount: 2,
+    };
+  }).getTrajectorySteps('sample-totalcount', 0);
+  assert.equal(pagedSteps.ok, true);
+  assert.equal(pagedSteps.complete, true);
+  assert.equal(pagedSteps.data.length, 2);
+  assert.equal(pagedSteps.nextOffset, 2);
 
   let pageCall = 0;
   const partialGen = await makeRpc(() => {

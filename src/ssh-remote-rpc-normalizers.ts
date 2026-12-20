@@ -257,6 +257,157 @@ export function buildAllCascadeTrajectoriesScript(): string {
     `;
 }
 
+export function buildTokenUsageProjectionSnippet(varName: string): string {
+  const v = varName;
+  return `{
+                    ...(${v}.model !== undefined ? { model: ${v}.model } : {}),
+                    ...(${v}.inputTokens !== undefined ? { inputTokens: ${v}.inputTokens } : {}),
+                    ...(${v}.rawInputTokens !== undefined ? { rawInputTokens: ${v}.rawInputTokens } : {}),
+                    ...(${v}.outputTokens !== undefined ? { outputTokens: ${v}.outputTokens } : {}),
+                    ...(${v}.cacheReadTokens !== undefined ? { cacheReadTokens: ${v}.cacheReadTokens } : {}),
+                    ...(${v}.cachedReadTokens !== undefined ? { cachedReadTokens: ${v}.cachedReadTokens } : {}),
+                    ...(${v}.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: ${v}.cacheCreationInputTokens } : {}),
+                    ...(${v}.cacheWriteTokens !== undefined ? { cacheWriteTokens: ${v}.cacheWriteTokens } : {}),
+                    ...(${v}.thinkingOutputTokens !== undefined ? { thinkingOutputTokens: ${v}.thinkingOutputTokens } : {}),
+                    ...(${v}.reasoningTokens !== undefined ? { reasoningTokens: ${v}.reasoningTokens } : {}),
+                    ...(${v}.responseOutputTokens !== undefined ? { responseOutputTokens: ${v}.responseOutputTokens } : {}),
+                    ...(${v}.candidateTokens !== undefined ? { candidateTokens: ${v}.candidateTokens } : {}),
+                  }`;
+}
+
+export interface PaginatedRpcLoopOptions {
+  preamble?: string;
+  safeOffset: number;
+  maxPages: number;
+  pageThreshold: number;
+  effectiveEvalBudgetMs: number;
+  rpcMethod: string;
+  requestBodyExpr: string;
+  listField: string;
+  allowedEmptyKeys: readonly string[];
+  totalCountKeys: readonly string[];
+  nextOffsetKeys: readonly string[];
+  defaultTotalExpr?: string;
+  processPageBody: string;
+}
+
+export function buildPaginatedRpcLoopScript(opts: PaginatedRpcLoopOptions): string {
+  const listFieldJson = JSON.stringify(opts.listField);
+  const allowedEmptyJson = JSON.stringify(opts.allowedEmptyKeys);
+  const totalCoalesceExpr = [...opts.totalCountKeys.map((k) => `d.${k}`), '0'].join(' ?? ');
+  const readFiniteOffsetExpr = opts.nextOffsetKeys.reduceRight(
+    (fallback, key) => `(typeof d.${key} === 'number' && Number.isFinite(d.${key}) ? d.${key} : ${fallback})`,
+    'null',
+  );
+  const defaultTotalExpr = opts.defaultTotalExpr ?? '0';
+  return `
+      ${opts.preamble ?? ''}
+      const allOut = [];
+      let curOffset = ${opts.safeOffset};
+      const MAX_PAGES = ${opts.maxPages};
+      const PAGE_THRESHOLD = ${opts.pageThreshold};
+      let complete = true;
+      let partialReason = undefined;
+      let partialStatus = undefined;
+      let partialAuthExpired = false;
+      const MAX_EVAL_BUDGET_MS = ${opts.effectiveEvalBudgetMs};
+      const allowedEmptyKeys = new Set(${allowedEmptyJson});
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const remainingMs = MAX_EVAL_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingMs < 250) {
+          if (page === 0) {
+            return { ok: false, reason: 'timeout', authExpired: false, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'timeout';
+          break;
+        }
+        const res = await invoke(${JSON.stringify(opts.rpcMethod)}, ${opts.requestBodyExpr}, remainingMs);
+        if (!res.ok) {
+          if (page === 0) {
+            return { ok: false, reason: res.reason, authExpired: Boolean(res.authExpired), status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = res.authExpired ? 'auth_expired' : (res.reason || 'rpc_error');
+          partialStatus = res.status;
+          partialAuthExpired = Boolean(res.authExpired);
+          break;
+        }
+        const d = res.data;
+        const isPlainObj = Boolean(d && typeof d === 'object' && !Array.isArray(d));
+        const hasListField = isPlainObj && Object.prototype.hasOwnProperty.call(d, ${listFieldJson}) && d[${listFieldJson}] !== undefined;
+        const validListField = hasListField ? Array.isArray(d[${listFieldJson}]) : false;
+        const hasUnexpectedFieldWhenEmpty = isPlainObj && !hasListField && Object.keys(d).some((k) => !allowedEmptyKeys.has(k));
+        const hasValidSchema = isPlainObj && (hasListField ? validListField : !hasUnexpectedFieldWhenEmpty);
+        if (!hasValidSchema) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
+          break;
+        }
+        const list = hasListField ? d[${listFieldJson}] : [];
+        const rawNextOffset = ${readFiniteOffsetExpr};
+        if (list.length === 0) {
+          const emptyTotal = Number(${totalCoalesceExpr}) || 0;
+          const emptyNextOffset = rawNextOffset !== null ? rawNextOffset : 0;
+          const emptyClaimsMore = Boolean(d.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal) || emptyNextOffset > curOffset;
+          if (emptyClaimsMore) {
+            if (page === 0) {
+              return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+            }
+            complete = false;
+            partialReason = 'schema_mismatch';
+            partialStatus = res.status;
+          }
+          break;
+        }
+        const hasInvalidItem = list.some((item) => !item || typeof item !== 'object' || Array.isArray(item));
+        const allEmptyItems = !hasInvalidItem && list.every((item) => Object.keys(item).length === 0);
+        const hasContradictoryNextOffset = rawNextOffset !== null && rawNextOffset > curOffset && rawNextOffset !== curOffset + list.length;
+        if (hasInvalidItem || allEmptyItems || hasContradictoryNextOffset) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
+          break;
+        }
+        ${opts.processPageBody}
+        const nextOffset = rawNextOffset !== null && rawNextOffset > curOffset
+          ? rawNextOffset
+          : curOffset + list.length;
+        const totalCount = Number(${totalCoalesceExpr}) || ${defaultTotalExpr};
+        const hasMore = Boolean(d.hasMore === true) || (totalCount > 0 && nextOffset < totalCount) || list.length >= PAGE_THRESHOLD;
+        if (nextOffset <= curOffset) {
+          complete = false;
+          partialReason = 'duplicate_page';
+          break;
+        }
+        curOffset = nextOffset;
+        if (!hasMore) break;
+        if (page + 1 >= MAX_PAGES) {
+          complete = false;
+          partialReason = 'page_limit';
+          break;
+        }
+      }
+      return {
+        ok: true,
+        data: allOut,
+        complete,
+        nextOffset: curOffset,
+        ...(partialReason ? { partialReason } : {}),
+        ...(partialStatus !== undefined ? { status: partialStatus } : {}),
+        ...(partialAuthExpired ? { authExpired: true } : {}),
+        latencyMs: Date.now() - startedAt,
+      };
+    `;
+}
+
 export function buildTrajectoryStepsScript(
   cascadeId: string,
   safeOffset: number,
@@ -264,7 +415,8 @@ export function buildTrajectoryStepsScript(
   effectiveEvalBudgetMs: number
 ): string {
   const cidJson = JSON.stringify(cascadeId);
-  return `
+  return buildPaginatedRpcLoopScript({
+    preamble: `
       const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const collectIds = (step) => {
         const ids = [];
@@ -276,90 +428,24 @@ export function buildTrajectoryStepsScript(
         if (step && step.invokeSubagent) add(step.invokeSubagent.conversationId || step.invokeSubagent.cascadeId);
         return ids;
       };
-      const allOut = [];
       const seenIdx = new Set();
-      let curOffset = ${safeOffset};
-      const expectedTotal = ${safeExpectedTotal};
-      const MAX_PAGES = 40;
-      const PAGE_THRESHOLD = 100;
-      let complete = true;
-      let partialReason = undefined;
-      let partialStatus = undefined;
-      let partialAuthExpired = false;
-      const MAX_EVAL_BUDGET_MS = ${effectiveEvalBudgetMs};
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const remainingMs = MAX_EVAL_BUDGET_MS - (Date.now() - startedAt);
-        if (remainingMs < 250) {
-          if (page === 0) {
-            return { ok: false, reason: 'timeout', authExpired: false, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'timeout';
-          break;
-        }
-        const res = await invoke(${JSON.stringify(LS_RPC_METHODS.GET_TRAJECTORY_STEPS)}, {
+      const expectedTotal = ${safeExpectedTotal};`,
+    safeOffset,
+    maxPages: 40,
+    pageThreshold: 100,
+    effectiveEvalBudgetMs,
+    rpcMethod: LS_RPC_METHODS.GET_TRAJECTORY_STEPS,
+    requestBodyExpr: `{
           cascadeId: ${cidJson},
           stepOffset: curOffset,
           disableRehydration: true,
-        }, remainingMs);
-        if (!res.ok) {
-          if (page === 0) {
-            return { ok: false, reason: res.reason, authExpired: Boolean(res.authExpired), status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = res.authExpired ? 'auth_expired' : (res.reason || 'rpc_error');
-          partialStatus = res.status;
-          partialAuthExpired = Boolean(res.authExpired);
-          break;
-        }
-        const sd = res.data;
-        const isPlainObj = Boolean(sd && typeof sd === 'object' && !Array.isArray(sd));
-        const hasStepsField = isPlainObj && Object.prototype.hasOwnProperty.call(sd, 'steps') && sd.steps !== undefined;
-        const validStepsField = hasStepsField ? Array.isArray(sd.steps) : false;
-        const allowedEmptyStepKeys = new Set(['hasMore', 'nextStepOffset', 'nextOffset', 'totalSteps', 'stepCount', 'totalCount', 'cascadeId', 'trajectoryId']);
-        const hasUnexpectedStepFieldWhenEmpty = isPlainObj && !hasStepsField && Object.keys(sd).some((k) => !allowedEmptyStepKeys.has(k));
-        const hasValidSchema = isPlainObj && (hasStepsField ? validStepsField : !hasUnexpectedStepFieldWhenEmpty);
-        if (!hasValidSchema) {
-          if (page === 0) {
-            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'schema_mismatch';
-          partialStatus = res.status;
-          break;
-        }
-        const list = hasStepsField ? sd.steps : [];
-        if (list.length === 0) {
-          const emptyTotal = Number(sd.totalCount ?? sd.totalSteps ?? 0) || 0;
-          const emptyNextStepOffset = typeof sd.nextStepOffset === 'number' && Number.isFinite(sd.nextStepOffset)
-            ? sd.nextStepOffset
-            : (typeof sd.nextOffset === 'number' && Number.isFinite(sd.nextOffset) ? sd.nextOffset : 0);
-          const emptyClaimsMore = Boolean(sd.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal) || emptyNextStepOffset > curOffset;
-          if (emptyClaimsMore) {
-            if (page === 0) {
-              return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-            }
-            complete = false;
-            partialReason = 'schema_mismatch';
-            partialStatus = res.status;
-          }
-          break;
-        }
-        const hasInvalidStepItem = list.some((item) => !item || typeof item !== 'object' || Array.isArray(item));
-        const allEmptyStepItems = !hasInvalidStepItem && list.every((item) => Object.keys(item).length === 0);
-        const rawNextStepOffset = typeof sd.nextStepOffset === 'number' && Number.isFinite(sd.nextStepOffset)
-          ? sd.nextStepOffset
-          : (typeof sd.nextOffset === 'number' && Number.isFinite(sd.nextOffset) ? sd.nextOffset : null);
-        const hasContradictoryNextStepOffset = rawNextStepOffset !== null && rawNextStepOffset > curOffset && rawNextStepOffset !== curOffset + list.length;
-        if (hasInvalidStepItem || allEmptyStepItems || hasContradictoryNextStepOffset) {
-          if (page === 0) {
-            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
-          }
-          complete = false;
-          partialReason = 'schema_mismatch';
-          partialStatus = res.status;
-          break;
-        }
+        }`,
+    listField: 'steps',
+    allowedEmptyKeys: ['hasMore', 'nextStepOffset', 'nextOffset', 'totalSteps', 'stepCount', 'totalCount', 'cascadeId', 'trajectoryId'],
+    totalCountKeys: ['totalSteps', 'stepCount', 'totalCount'],
+    nextOffsetKeys: ['nextStepOffset', 'nextOffset'],
+    defaultTotalExpr: 'expectedTotal',
+    processPageBody: `
         let added = 0;
         for (let i = 0; i < list.length; i++) {
           const s = list[i];
@@ -389,20 +475,7 @@ export function buildTrajectoryStepsScript(
                 ...(toolCallName ? { toolCallName } : {}),
                 ...(typeof meta.executionId === 'string' ? { executionId: meta.executionId } : {}),
                 ...(u ? {
-                  modelUsage: {
-                    ...(u.model !== undefined ? { model: u.model } : {}),
-                    ...(u.inputTokens !== undefined ? { inputTokens: u.inputTokens } : {}),
-                    ...(u.rawInputTokens !== undefined ? { rawInputTokens: u.rawInputTokens } : {}),
-                    ...(u.outputTokens !== undefined ? { outputTokens: u.outputTokens } : {}),
-                    ...(u.cacheReadTokens !== undefined ? { cacheReadTokens: u.cacheReadTokens } : {}),
-                    ...(u.cachedReadTokens !== undefined ? { cachedReadTokens: u.cachedReadTokens } : {}),
-                    ...(u.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: u.cacheCreationInputTokens } : {}),
-                    ...(u.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
-                    ...(u.thinkingOutputTokens !== undefined ? { thinkingOutputTokens: u.thinkingOutputTokens } : {}),
-                    ...(u.reasoningTokens !== undefined ? { reasoningTokens: u.reasoningTokens } : {}),
-                    ...(u.responseOutputTokens !== undefined ? { responseOutputTokens: u.responseOutputTokens } : {}),
-                    ...(u.candidateTokens !== undefined ? { candidateTokens: u.candidateTokens } : {}),
-                  }
+                  modelUsage: ${buildTokenUsageProjectionSnippet('u')}
                 } : {}),
               }
             } : {}),
@@ -413,34 +486,6 @@ export function buildTrajectoryStepsScript(
           complete = false;
           partialReason = 'duplicate_page';
           break;
-        }
-        const nextOffset = typeof (res.data && res.data.nextStepOffset) === 'number' && res.data.nextStepOffset > curOffset
-          ? res.data.nextStepOffset
-          : curOffset + list.length;
-        const totalSteps = Number(res.data && (res.data.totalSteps ?? res.data.stepCount ?? 0)) || expectedTotal;
-        const hasMore = Boolean(res.data && res.data.hasMore === true) || (totalSteps > 0 && nextOffset < totalSteps) || list.length >= PAGE_THRESHOLD;
-        if (nextOffset <= curOffset) {
-          complete = false;
-          partialReason = 'duplicate_page';
-          break;
-        }
-        curOffset = nextOffset;
-        if (!hasMore) break;
-        if (page + 1 >= MAX_PAGES) {
-          complete = false;
-          partialReason = 'page_limit';
-          break;
-        }
-      }
-      return {
-        ok: true,
-        data: allOut,
-        complete,
-        nextOffset: curOffset,
-        ...(partialReason ? { partialReason } : {}),
-        ...(partialStatus !== undefined ? { status: partialStatus } : {}),
-        ...(partialAuthExpired ? { authExpired: true } : {}),
-        latencyMs: Date.now() - startedAt,
-      };
-    `;
+        }`,
+  });
 }
