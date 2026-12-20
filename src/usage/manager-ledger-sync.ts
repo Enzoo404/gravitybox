@@ -192,11 +192,9 @@ export function resolveInMemoryConflictTarget(
     typeof incoming.generation_index === 'number' &&
     Number.isSafeInteger(incoming.generation_index)
   ) {
-    for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
+    for (const [candKey, candEv] of host.getLedgerEventsBySourceGen(incoming.source_id, incoming.generation_index)) {
       if (candKey === baseKey) continue;
-      if (candEv.source_id === incoming.source_id && candEv.generation_index === incoming.generation_index) {
-        pushCand(candKey, candEv);
-      }
+      pushCand(candKey, candEv);
     }
   }
   const stableScopedKey = resolveConflictScopedEventKey(baseKey, incoming);
@@ -449,9 +447,8 @@ export function upsertLedger(host: UsageManagerHost, event: LedgerEvent): Ledger
       const emptyPrev = host.usageLedgerEvents.get(emptyKey);
       if (!emptyPrev || !isCompatibleExecutionBackfillMatch(event, emptyPrev)) continue;
       let hasOtherCompatibleExec = false;
-      for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
+      for (const [candKey, candEv] of host.getLedgerEventsBySourceGen(event.source_id, event.generation_index)) {
         if (candKey === targetKey || candKey === emptyKey) continue;
-        if (candEv.source_id !== event.source_id || candEv.generation_index !== event.generation_index) continue;
         if (candEv.execution && candEv.execution !== event.execution && isCompatibleExecutionBackfillMatch(candEv, emptyPrev)) {
           hasOtherCompatibleExec = true;
           break;
@@ -473,8 +470,8 @@ export function upsertLedger(host: UsageManagerHost, event: LedgerEvent): Ledger
     // P0-01 reverse arrival in local memory map: match Worker's unambiguous single-canonical merge
     let soleMatch: [string, LedgerEvent] | null = null;
     let ambiguous = false;
-    for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
-      if (candKey === key || candEv.source_id !== event.source_id || candEv.generation_index !== event.generation_index) continue;
+    for (const [candKey, candEv] of host.getLedgerEventsBySourceGen(event.source_id, event.generation_index)) {
+      if (candKey === key) continue;
       if (isCompatibleExecutionBackfillMatch(candEv, event)) {
         if (soleMatch) {
           ambiguous = true;

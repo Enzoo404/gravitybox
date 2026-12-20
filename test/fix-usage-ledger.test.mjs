@@ -2016,3 +2016,40 @@ test('handleSaveOp: legacy-match merges, older-observation preservation, canonic
   );
 });
 
+test('UsageManagerState: sourceGenIndex tracks inserts, slot moves, deletes, and clears accurately', async t => {
+  const sandbox = await createSandbox(t, 'gb-source-gen-idx-');
+  const mgr = new UsageStatsManager({
+    stateDir: sandbox.dir,
+    geminiDir: join(sandbox.dir, 'gemini'),
+  });
+  t.after(() => mgr.close?.());
+
+  const ev1 = makeSimpleEvent({ event_key: 'k1', source_id: 'src-a', generation_index: 3 });
+  const ev2 = makeSimpleEvent({ event_key: 'k2', source_id: 'src-a', generation_index: 3, execution: 'exec-1' });
+  mgr.setLedgerEventInMap('k1', ev1);
+  mgr.setLedgerEventInMap('k2', ev2);
+  assert.deepEqual(
+    mgr.getLedgerEventsBySourceGen('src-a', 3).map(([k]) => k).sort(),
+    ['k1', 'k2'],
+  );
+
+  // Move k1 to a different generation_index and verify old slot cleanup
+  mgr.setLedgerEventInMap('k1', { ...ev1, generation_index: 4 });
+  assert.deepEqual(
+    mgr.getLedgerEventsBySourceGen('src-a', 3).map(([k]) => k),
+    ['k2'],
+  );
+  assert.deepEqual(
+    mgr.getLedgerEventsBySourceGen('src-a', 4).map(([k]) => k),
+    ['k1'],
+  );
+
+  mgr.deleteLedgerEventFromMap('k2');
+  assert.deepEqual(mgr.getLedgerEventsBySourceGen('src-a', 3), []);
+
+  mgr.clearLedgerEventsMap();
+  assert.deepEqual(mgr.getLedgerEventsBySourceGen('src-a', 4), []);
+  assert.equal(mgr.sourceGenIndex.size, 0);
+});
+
+

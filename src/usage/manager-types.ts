@@ -282,6 +282,7 @@ export interface UsageManagerHost {
   usageLedgerDirty: boolean;
   usageLedgerEvents: Map<string, LedgerEvent>;
   legacyKeyIndex: Map<string, Set<string>>;
+  sourceGenIndex: Map<string, Set<string>>;
   pendingLedgerEvents: Map<string, LedgerEvent>;
   committedLocalSourceReceipts: Map<string, LocalSourceReceipt>;
   pendingLocalSourceReceipts: Map<string, LocalSourceReceipt>;
@@ -389,6 +390,7 @@ export interface UsageManagerHost {
   setLedgerEventInMap(key: string, event: LedgerEvent): void;
   deleteLedgerEventFromMap(key: string): void;
   clearLedgerEventsMap(): void;
+  getLedgerEventsBySourceGen(sourceId: string, generationIndex: number): Array<[string, LedgerEvent]>;
   calendarKey(): string;
   withStickyPricingWarnings(warnings: string[]): string[];
   pricingSyncStateSnapshot(): PricingSyncMutableState;

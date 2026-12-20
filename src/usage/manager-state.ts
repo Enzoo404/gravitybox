@@ -117,6 +117,7 @@ export class UsageManagerStateBase {
   public usageLedgerDirty = false;
   public usageLedgerEvents = new Map<string, LedgerEvent>();
   public legacyKeyIndex = new Map<string, Set<string>>();
+  public sourceGenIndex = new Map<string, Set<string>>();
   public pendingLedgerEvents = new Map<string, LedgerEvent>();
   public committedLocalSourceReceipts = new Map<string, LocalSourceReceipt>();
   public pendingLocalSourceReceipts = new Map<string, LocalSourceReceipt>();
@@ -571,6 +572,11 @@ export class UsageManagerStateBase {
     this.knownAccounts = Array.isArray(accounts) ? accounts.filter(a => a && (a.id || a.email)) : [];
   }
 
+  private sourceGenSlotKey(sourceId: string | undefined, generationIndex: number | undefined): string | null {
+    if (!sourceId || typeof generationIndex !== 'number' || !Number.isFinite(generationIndex)) return null;
+    return `${sourceId}\0${generationIndex}`;
+  }
+
   setLedgerEventInMap(key: string, event: LedgerEvent): void {
     const prev = this.usageLedgerEvents.get(key);
     if (prev?.legacy_event_key && prev.legacy_event_key !== event.legacy_event_key) {
@@ -578,6 +584,15 @@ export class UsageManagerStateBase {
       if (oldSet) {
         oldSet.delete(key);
         if (oldSet.size === 0) this.legacyKeyIndex.delete(prev.legacy_event_key);
+      }
+    }
+    const prevSlot = prev ? this.sourceGenSlotKey(prev.source_id, prev.generation_index) : null;
+    const nextSlot = this.sourceGenSlotKey(event.source_id, event.generation_index);
+    if (prevSlot && prevSlot !== nextSlot) {
+      const oldSlotSet = this.sourceGenIndex.get(prevSlot);
+      if (oldSlotSet) {
+        oldSlotSet.delete(key);
+        if (oldSlotSet.size === 0) this.sourceGenIndex.delete(prevSlot);
       }
     }
     this.usageLedgerEvents.set(key, event);
@@ -588,6 +603,14 @@ export class UsageManagerStateBase {
         this.legacyKeyIndex.set(event.legacy_event_key, nextSet);
       }
       nextSet.add(key);
+    }
+    if (nextSlot) {
+      let slotSet = this.sourceGenIndex.get(nextSlot);
+      if (!slotSet) {
+        slotSet = new Set<string>();
+        this.sourceGenIndex.set(nextSlot, slotSet);
+      }
+      slotSet.add(key);
     }
   }
 
@@ -600,12 +623,34 @@ export class UsageManagerStateBase {
         if (oldSet.size === 0) this.legacyKeyIndex.delete(prev.legacy_event_key);
       }
     }
+    const prevSlot = prev ? this.sourceGenSlotKey(prev.source_id, prev.generation_index) : null;
+    if (prevSlot) {
+      const oldSlotSet = this.sourceGenIndex.get(prevSlot);
+      if (oldSlotSet) {
+        oldSlotSet.delete(key);
+        if (oldSlotSet.size === 0) this.sourceGenIndex.delete(prevSlot);
+      }
+    }
     this.usageLedgerEvents.delete(key);
   }
 
   clearLedgerEventsMap(): void {
     this.usageLedgerEvents.clear();
     this.legacyKeyIndex.clear();
+    this.sourceGenIndex.clear();
+  }
+
+  getLedgerEventsBySourceGen(sourceId: string, generationIndex: number): Array<[string, LedgerEvent]> {
+    const slot = this.sourceGenSlotKey(sourceId, generationIndex);
+    if (!slot) return [];
+    const keys = this.sourceGenIndex.get(slot);
+    if (!keys || keys.size === 0) return [];
+    const result: Array<[string, LedgerEvent]> = [];
+    for (const candKey of keys) {
+      const candEv = this.usageLedgerEvents.get(candKey);
+      if (candEv) result.push([candKey, candEv]);
+    }
+    return result;
   }
 
   getRemoteSyncRevision(): number {

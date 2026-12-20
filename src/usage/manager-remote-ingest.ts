@@ -180,9 +180,8 @@ export async function ingestRemoteUsageBatch(
             const emptyPrev = host.usageLedgerEvents.get(emptyKey);
             if (!emptyPrev || !isCompatibleExecutionBackfillMatch(ev, emptyPrev)) continue;
             let hasOtherCompatibleExec = false;
-            for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
+            for (const [candKey, candEv] of host.getLedgerEventsBySourceGen(ev.source_id, ev.generation_index)) {
               if (candKey === targetKey || candKey === emptyKey) continue;
-              if (candEv.source_id !== ev.source_id || candEv.generation_index !== ev.generation_index) continue;
               if (candEv.execution && candEv.execution !== ev.execution && isCompatibleExecutionBackfillMatch(candEv, emptyPrev)) {
                 hasOtherCompatibleExec = true;
                 break;
@@ -200,8 +199,8 @@ export async function ingestRemoteUsageBatch(
           // P0-01 reverse arrival in memory map: merge into sole compatible canonical record with execution
           let soleMatch: [string, LedgerEvent] | null = null;
           let ambiguous = false;
-          for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
-            if (candKey === key || candEv.source_id !== ev.source_id || candEv.generation_index !== ev.generation_index) continue;
+          for (const [candKey, candEv] of host.getLedgerEventsBySourceGen(ev.source_id, ev.generation_index)) {
+            if (candKey === key) continue;
             if (isCompatibleExecutionBackfillMatch(candEv, ev)) {
               if (soleMatch) {
                 ambiguous = true;
