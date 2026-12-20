@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, chmodSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -989,4 +989,145 @@ test('F02: downloadFileWithProxy preserves pre-existing target file on EEXIST fo
   assert.equal(downloader.getStatus().phase, 'failed');
   assert.ok(passedTempPart);
   assert.equal(readFileSync(passedTempPart, 'utf8'), 'KEEP_PART');
+});
+
+test('F02b: stream-download covers ENOENT cleanup, EACCES retry + cleanupError attachment, and premature close cleanup', async (t) => {
+  const dir = makeTempDir('gb-f02b-cleanup-');
+  let tlsServer = null;
+  t.after(() => {
+    try {
+      chmodSync(join(dir, 'ro-sub'), 0o700);
+    } catch {}
+    if (tlsServer) {
+      tlsServer.closeAllConnections();
+      tlsServer.close();
+    }
+    setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const keyPath = join(dir, 'local.key');
+  const certPath = join(dir, 'local.crt');
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      '/CN=127.0.0.1',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  const cert = readFileSync(certPath);
+  tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
+    if (req.url === '/chunked-big') {
+      res.writeHead(200);
+      res.write('A'.repeat(256));
+      setTimeout(() => res.end('B'.repeat(256)), 10);
+      return;
+    }
+    if (req.url === '/half-drop') {
+      res.writeHead(200, { 'Content-Length': 10_000 });
+      res.write('partial');
+      setTimeout(() => req.socket.destroy(), 15);
+      return;
+    }
+    if (req.url === '/slow-close') {
+      res.writeHead(200, { 'Content-Length': 100 });
+      res.write('x');
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': 4 });
+    res.end('data');
+  });
+  await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
+  const tlsPort = tlsServer.address().port;
+  setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+
+  // 1) ENOENT during cleanup (target already removed before rejection) succeeds cleanly without cleanupError
+  const vanishedDest = join(dir, 'vanished.bin');
+  let removedOnce = false;
+  let caughtVanished = null;
+  try {
+    await downloadFileWithProxy({
+      url: `https://127.0.0.1:${tlsPort}/chunked-big`,
+      destinationPath: vanishedDest,
+      allowedHosts: new Set(['127.0.0.1']),
+      allowCustomPort: true,
+      tlsCa: cert,
+      maxBytes: 300,
+      timeoutMs: 3000,
+      onProgress: () => {
+        if (!removedOnce && existsSync(vanishedDest)) {
+          removedOnce = true;
+          unlinkSync(vanishedDest);
+        }
+      },
+    });
+  } catch (err) {
+    caughtVanished = err;
+  }
+  assert.ok(caughtVanished);
+  assert.equal(caughtVanished.message, 'RESPONSE_TOO_LARGE');
+  assert.equal(caughtVanished.cleanupError, undefined);
+  assert.equal(existsSync(vanishedDest), false);
+
+  // 2) Premature socket drop after first chunk removes partial file immediately on rejection
+  const dropDest = join(dir, 'drop.bin');
+  await assert.rejects(() =>
+    downloadFileWithProxy({
+      url: `https://127.0.0.1:${tlsPort}/half-drop`,
+      destinationPath: dropDest,
+      allowedHosts: new Set(['127.0.0.1']),
+      allowCustomPort: true,
+      tlsCa: cert,
+      maxBytes: 100_000,
+      timeoutMs: 3000,
+    }),
+  );
+  assert.equal(existsSync(dropDest), false);
+
+  // 3) POSIX non-root: read-only parent dir forces EACCES retries in unlinkWithBoundedRetry and attaches cleanupError
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const roSub = join(dir, 'ro-sub');
+    mkdirSync(roSub, { recursive: true, mode: 0o700 });
+    const roDest = join(roSub, 'locked.bin');
+    let lockedOnce = false;
+    let caughtRo = null;
+    try {
+      await downloadFileWithProxy({
+        url: `https://127.0.0.1:${tlsPort}/chunked-big`,
+        destinationPath: roDest,
+        allowedHosts: new Set(['127.0.0.1']),
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 300,
+        timeoutMs: 3000,
+        onProgress: () => {
+          if (!lockedOnce && existsSync(roDest)) {
+            lockedOnce = true;
+            chmodSync(roSub, 0o500);
+          }
+        },
+      });
+    } catch (err) {
+      caughtRo = err;
+    } finally {
+      chmodSync(roSub, 0o700);
+    }
+    assert.ok(caughtRo);
+    assert.equal(caughtRo.message, 'RESPONSE_TOO_LARGE');
+    assert.ok(caughtRo.cleanupError instanceof Error, 'failed unlink must attach cleanupError');
+  }
 });
