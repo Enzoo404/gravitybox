@@ -328,6 +328,26 @@ export function computeAccountRevision(account: Account | AccountSummary): strin
   return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
 }
 
+export function toAccountSummary(account: Account, fallbackNowSec = Date.now() / 1000): AccountSummary {
+  return {
+    id: account.id,
+    email: account.email,
+    name: account.name,
+    disabled: account.disabled ?? false,
+    disabled_reason: account.disabled_reason,
+    disabled_at: account.disabled_at,
+    protected_models: account.protected_models ?? [],
+    created_at: account.created_at ?? fallbackNowSec,
+    last_used: account.last_used ?? fallbackNowSec,
+    custom_label: account.custom_label,
+    quota: account.quota,
+    quota_refresh_error: account.quota_refresh_error,
+    quota_refresh_error_code: account.quota_refresh_error_code ?? null,
+    revision: computeAccountRevision(account),
+    quota_last_updated: account.quota?.last_updated ?? 0,
+  };
+}
+
 const ACCOUNT_ERROR_CODES = new Set<string>([
   'oauth_incomplete', 'oauth_no_credentials', 'oauth_verify_failed', 'oauth_unverified_email',
   'oauth_network', 'oauth_rate_limited', 'oauth_server_error', 'oauth_client_error',

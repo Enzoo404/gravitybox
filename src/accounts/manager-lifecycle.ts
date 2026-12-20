@@ -14,7 +14,7 @@ import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
 import {
   CodedAccountError,
   MISSING_OAUTH_CLIENT_PATTERN,
-  computeAccountRevision,
+  toAccountSummary,
   generateDeviceProfile,
   parseExplicitExpiryTimestamp,
   sanitizeJsonString,
@@ -134,23 +134,7 @@ export async function syncRemoteObservedQuota(
     };
     const accountPath = join(ctx.accountsDir, `${id}.json`);
     const index = await ctx.loadIndex();
-    const summary: AccountSummary = {
-      id: toSave.id,
-      email: toSave.email,
-      name: toSave.name,
-      disabled: toSave.disabled,
-      disabled_reason: toSave.disabled_reason,
-      disabled_at: toSave.disabled_at,
-      protected_models: toSave.protected_models ?? [],
-      created_at: toSave.created_at,
-      last_used: toSave.last_used,
-      custom_label: toSave.custom_label,
-      quota: toSave.quota,
-      quota_refresh_error: toSave.quota_refresh_error,
-      quota_refresh_error_code: toSave.quota_refresh_error_code,
-      revision: computeAccountRevision(toSave),
-      quota_last_updated: toSave.quota?.last_updated ?? 0,
-    };
+    const summary: AccountSummary = toAccountSummary(toSave);
     const existingIdx = index.accounts.findIndex(a => a.id === id);
     if (existingIdx >= 0) {
       index.accounts[existingIdx] = summary;

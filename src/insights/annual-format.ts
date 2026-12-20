@@ -61,21 +61,6 @@ export function formatHumanMonth(ym: string | null | undefined, locale: Insights
   return includeYear ? `${year}年${monthNum}月` : `${monthNum}月`;
 }
 
-export function formatHumanDate(iso: string | null | undefined, locale: InsightsLocale, includeYear = false): string {
-  if (!iso) return '—';
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return iso;
-  const year = m[1]!;
-  const monthNum = Number(m[2]);
-  const dayNum = Number(m[3]);
-  if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) return iso;
-  if (locale === 'en') {
-    const mon = EN_MONTH_SHORT[monthNum - 1]!;
-    return includeYear ? `${mon} ${dayNum}, ${year}` : `${mon} ${dayNum}`;
-  }
-  return includeYear ? `${year}年${monthNum}月${dayNum}日` : `${monthNum}月${dayNum}日`;
-}
-
 export function calendarDayDiff(startIso: string, endIso: string): number {
   const s = Date.parse(startIso);
   const e = Date.parse(endIso);

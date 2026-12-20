@@ -21,6 +21,7 @@ import { resolveQuotaStaleSeconds } from './quota-merge.js';
 import {
   CodedAccountError,
   computeAccountRevision,
+  toAccountSummary,
   sanitizeJsonString,
 } from './quota-errors.js';
 import type { Account, AccountIndex, AccountSummary } from './types.js';
@@ -398,23 +399,7 @@ export async function rebuildAccountsIndex(ctx: AccountsStorageContext): Promise
           continue;
         }
         if (acc && acc.id && acc.email) {
-          summaries.push({
-            id: acc.id,
-            email: acc.email,
-            name: acc.name,
-            disabled: acc.disabled ?? false,
-            disabled_reason: acc.disabled_reason,
-            disabled_at: acc.disabled_at,
-            protected_models: acc.protected_models ?? [],
-            created_at: acc.created_at ?? Date.now() / 1000,
-            last_used: acc.last_used ?? Date.now() / 1000,
-            custom_label: acc.custom_label,
-            quota: acc.quota,
-            quota_refresh_error: acc.quota_refresh_error,
-            quota_refresh_error_code: acc.quota_refresh_error_code ?? null,
-            revision: computeAccountRevision(acc),
-            quota_last_updated: acc.quota?.last_updated ?? 0,
-          });
+          summaries.push(toAccountSummary(acc));
         }
       } catch (err) {
         // H-31: If a single file suffered a transient read failure (not corrupt JSON), retain its prior summary.
@@ -619,23 +604,7 @@ export async function saveAccountToDisk(
 
     // Update index summary
     const index = await ctx.loadIndex();
-    const summary: AccountSummary = {
-      id: toSave.id,
-      email: toSave.email,
-      name: toSave.name,
-      disabled: toSave.disabled,
-      disabled_reason: toSave.disabled_reason,
-      disabled_at: toSave.disabled_at,
-      protected_models: toSave.protected_models ?? [],
-      created_at: toSave.created_at,
-      last_used: toSave.last_used,
-      custom_label: toSave.custom_label,
-      quota: toSave.quota,
-      quota_refresh_error: toSave.quota_refresh_error,
-      quota_refresh_error_code: toSave.quota_refresh_error_code ?? null,
-      revision: computeAccountRevision(toSave),
-      quota_last_updated: toSave.quota?.last_updated ?? 0,
-    };
+    const summary: AccountSummary = toAccountSummary(toSave);
 
     const existingIdx = index.accounts.findIndex(a => a.id === toSave.id);
     if (existingIdx >= 0) {

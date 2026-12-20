@@ -101,8 +101,3 @@ export function layoutFlexColumn(
     bottomMargin: Math.round(bottomMargin * 10) / 10,
   };
 }
-
-/** Linear interpolation helper for elastic internal spacing: base + fill × extra. */
-export function flex(base: number, extra: number, fill: number): number {
-  return base + extra * Math.max(0, Math.min(1, fill));
-}

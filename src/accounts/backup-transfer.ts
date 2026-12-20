@@ -10,7 +10,7 @@ import { atomicJson, commitFileSet } from '../files.js';
 import { isOwnedByCurrentUser, isWindows } from '../platform/index.js';
 import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
 import {
-  computeAccountRevision,
+  toAccountSummary,
   generateDeviceProfile,
   parseExplicitExpiryTimestamp,
   sanitizeJsonString,
@@ -428,23 +428,7 @@ export async function importAccountsFromJsonWithHost(
         toSave.token.expiry_timestamp <= now + 60;
       touchedEmailStatus.set(emailKey, !oauthConfigured && isExpiredOrMissingAccess);
 
-      const summary: AccountSummary = {
-        id: toSave.id,
-        email: toSave.email,
-        name: toSave.name,
-        disabled: toSave.disabled,
-        disabled_reason: toSave.disabled_reason,
-        disabled_at: toSave.disabled_at,
-        protected_models: toSave.protected_models ?? [],
-        created_at: toSave.created_at,
-        last_used: toSave.last_used,
-        custom_label: toSave.custom_label,
-        quota: toSave.quota,
-        quota_refresh_error: toSave.quota_refresh_error,
-        quota_refresh_error_code: toSave.quota_refresh_error_code ?? null,
-        revision: computeAccountRevision(toSave),
-        quota_last_updated: toSave.quota?.last_updated ?? 0,
-      };
+      const summary: AccountSummary = toAccountSummary(toSave);
       if (existingIdx >= 0) {
         index.accounts[existingIdx] = summary;
       } else {

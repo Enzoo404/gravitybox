@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -88,8 +87,4 @@ export async function resolveVerifiedWinBinaryHashes(projectRoot, winDigest) {
   } catch {
     return { winHelperSha256: null, desktopBinarySha256: null };
   }
-}
-
-export function sha256Buffer(buf) {
-  return createHash('sha256').update(buf).digest('hex');
 }

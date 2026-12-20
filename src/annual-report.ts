@@ -21,7 +21,6 @@ export {
 } from './insights/annual-types.js';
 
 export {
-  formatHumanDate,
   formatHumanMonth,
   resolveAnnualPrevYearBounds,
   resolveAnnualReportBounds,
