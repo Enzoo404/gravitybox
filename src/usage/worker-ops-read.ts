@@ -332,7 +332,7 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
         if (hasSeqCols && currentRevBeforePrune > 0) {
             // Backfill missing created_seq/updated_seq from event_revisions before pruning unchanged revisions
             // so pinned MVCC queries and event_index backfill always reconstruct exact event versions.
-            if (db.prepare('SELECT 1 AS hit FROM events WHERE updated_seq = 0 LIMIT 1').get()?.hit) {
+            if (db.prepare('SELECT 1 AS hit FROM events WHERE created_seq = 0 OR updated_seq = 0 LIMIT 1').get()?.hit) {
                 db.exec(`
                     UPDATE events
                     SET created_seq = CASE

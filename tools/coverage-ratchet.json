@@ -73,18 +73,18 @@
     },
     "release-integrity": {
       "label": "发布与范围完整性",
-      "minLinePct": 89,
-      "minBranchPct": 76,
+      "minLinePct": 95,
+      "minBranchPct": 86,
       "minFuncPct": 95,
       "files": {
         "tools/release-integrity.mjs": {
-          "minLinePct": 89,
-          "minBranchPct": 75,
+          "minLinePct": 95,
+          "minBranchPct": 86,
           "minFuncPct": 98
         },
         "tools/release-scope.mjs": {
-          "minLinePct": 89,
-          "minBranchPct": 79,
+          "minLinePct": 95,
+          "minBranchPct": 86,
           "minFuncPct": 92
         }
       }

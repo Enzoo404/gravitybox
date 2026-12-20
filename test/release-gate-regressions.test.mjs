@@ -10,15 +10,23 @@ import { promisify } from 'node:util';
 
 import {
   assertPeX64,
+  checkReleaseConsistency,
+  evaluateManualAcceptanceEvidence,
   fileSha256,
+  formatSha256Sidecar,
+  parseSha256Sidecar,
   PE_MACHINE_AMD64,
   PE_MACHINE_ARM64,
   PE_MACHINE_I386,
   readPeMachine,
+  renderReleaseConsistency,
   sourceDigest,
+  validateAcceptanceSummary,
+  verifySha256Sidecar,
   windowsSourceDigest,
   writeSha256Sidecar,
 } from '../tools/release-integrity.mjs';
+import { normalizeRecordedValidationScope } from '../tools/release-scope.mjs';
 import {
   buildNsisSilentInstallArgs,
   buildNsisSilentUninstallArgs,
@@ -785,4 +793,238 @@ test('01/08/09 contracts: Node proxy Keychain authRef loader, NSIS post-lock re-
   const tauriTs = await readFile(join(repoRoot, 'windows', 'app', 'src', 'lib', 'tauri.ts'), 'utf8');
   assert.match(tauriTs, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
   assert.match(tauriTs, /if \(rec\.ok !== true\)/);
+});
+
+test('TR2: release-integrity & release-scope fail-closed branches (sidecar, manual evidence, summary, consistency, PE headers, scope)', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-tr2-release-');
+
+  // 1) formatSha256Sidecar / parseSha256Sidecar / verifySha256Sidecar
+  const validHash = 'a'.repeat(64);
+  assert.equal(formatSha256Sidecar(validHash, 'GravityBox.dmg'), `${validHash}  GravityBox.dmg\n`);
+  assert.throws(() => formatSha256Sidecar('not-a-hash', 'a.dmg'), /64 位小写十六进制/);
+  assert.throws(() => formatSha256Sidecar(validHash, 'sub/a.dmg'), /不含路径/);
+  assert.throws(() => formatSha256Sidecar(validHash, ''), /不含路径/);
+
+  assert.deepEqual(parseSha256Sidecar(`${validHash.toUpperCase()} *GravityBox.dmg\n`, 'GravityBox.dmg'), {
+    hash: validHash,
+    fileName: 'GravityBox.dmg',
+  });
+  assert.throws(() => parseSha256Sidecar(''), /应只有一行/);
+  assert.throws(() => parseSha256Sidecar(`${validHash}  a.dmg\n${validHash}  b.dmg\n`), /应只有一行/);
+  assert.throws(() => parseSha256Sidecar('malformed-line'), /格式无效/);
+  assert.throws(() => parseSha256Sidecar(`${validHash}  other.dmg`, 'expected.dmg'), /文件名不符/);
+
+  const dmgPath = join(dir, 'sample.dmg');
+  await writeFile(dmgPath, 'release-artifact-bytes', 'utf8');
+  const sidecarRes = await writeSha256Sidecar(dmgPath);
+  const verifiedRes = await verifySha256Sidecar(dmgPath, { sidecarPath: sidecarRes.sidecarPath });
+  assert.equal(verifiedRes.ok, true);
+  assert.equal(verifiedRes.hash, sidecarRes.hash);
+
+  // Tampered file fails verifySha256Sidecar
+  await writeFile(dmgPath, 'tampered-artifact-bytes', 'utf8');
+  await assert.rejects(verifySha256Sidecar(dmgPath, { sidecarPath: sidecarRes.sidecarPath }), /sha256 校验失败/);
+
+  // 2) evaluateManualAcceptanceEvidence fail-closed branches
+  assert.deepEqual(evaluateManualAcceptanceEvidence(null), {
+    hasEvidence: false,
+    failed: false,
+    validSlots: [],
+    failedReasons: [],
+  });
+  const badSlotType = evaluateManualAcceptanceEvidence({ liveAcceptance: 'yes' });
+  assert.equal(badSlotType.failed, true);
+  assert.ok(badSlotType.failedReasons.some((r) => r.includes('必须为非空对象')));
+
+  for (const badStatus of ['failed', 'fail', 'rejected', 'error']) {
+    const res = evaluateManualAcceptanceEvidence({ preservation: { status: badStatus } });
+    assert.equal(res.failed, true, `status=${badStatus} must fail`);
+    assert.ok(res.failedReasons.some((r) => r.includes(badStatus)));
+  }
+  const emptyAndNotesOnly = evaluateManualAcceptanceEvidence({
+    liveAcceptance: {},
+    preservation: { notes: 'only notes' },
+    rollback: { count: 2, list: [1], meta: { ok: true } },
+  });
+  assert.equal(emptyAndNotesOnly.failed, false);
+  assert.equal(emptyAndNotesOnly.hasEvidence, true);
+  assert.deepEqual(emptyAndNotesOnly.validSlots, ['rollback']);
+
+  // 3) validateAcceptanceSummary fail-closed branches
+  const digestA = '1'.repeat(64);
+  const digestB = '2'.repeat(64);
+  const dmgHashA = '3'.repeat(64);
+  const dmgHashB = '4'.repeat(64);
+
+  const badBuildInfo = validateAcceptanceSummary(
+    {
+      version: '1.4.3',
+      dmgSHA256: dmgHashA,
+      buildInfo: { installed: 'bad-slot', staging: { version: '1.4.0', sourceDigest: digestB, revision: 'deadbeef' } },
+      validationScope: 'targeted',
+      targetAppVersions: ['2.42.0'],
+      historicalUnverified: ['2.40.0'],
+      liveAcceptance: { passed: true },
+      manualAcceptanceStatus: 'pending',
+      manualAcceptanceDmgSHA256: 'short',
+    },
+    {
+      version: '1.4.3',
+      currentDigest: digestA,
+      dmgHash: dmgHashA,
+      verified: {
+        validationScope: 'targeted',
+        targetAppVersions: ['2.41.1'],
+        historicalUnverified: ['2.39.0'],
+      },
+    },
+  );
+  const codes = new Set(badBuildInfo.map((w) => w.code));
+  assert.ok(codes.has('SUMMARY_BUILD_INFO_INVALID'));
+  assert.ok(codes.has('SUMMARY_BUILD_INFO_MISMATCH'));
+  assert.ok(codes.has('SUMMARY_SCOPE_MISMATCH'));
+  assert.ok(codes.has('SUMMARY_MANUAL_ACCEPTANCE_UNBOUND'));
+
+  const invalidVerifiedScope = validateAcceptanceSummary(
+    {
+      version: '1.4.3',
+      dmgSHA256: dmgHashA,
+      buildInfo: {},
+      validationScope: 'full',
+      liveAcceptance: { passed: true },
+      manualAcceptanceStatus: 'pending',
+      manualAcceptanceDmgSHA256: dmgHashA,
+    },
+    {
+      version: '1.4.3',
+      currentDigest: digestA,
+      dmgHash: dmgHashA,
+      verified: { validationScope: 'unknown-mode' },
+    },
+  );
+  const codes2 = new Set(invalidVerifiedScope.map((w) => w.code));
+  assert.ok(codes2.has('SUMMARY_BUILD_INFO_MISSING'));
+  assert.ok(codes2.has('SUMMARY_SCOPE_MISMATCH'));
+  assert.ok(codes2.has('SUMMARY_MANUAL_ACCEPTANCE_PENDING'));
+
+  const staleManualDmg = validateAcceptanceSummary(
+    {
+      version: '1.4.3',
+      dmgSHA256: dmgHashA,
+      buildInfo: { installed: { version: '1.4.3', sourceDigest: digestA, revision: digestA.slice(0, 8) } },
+      validationScope: 'full',
+      liveAcceptance: { passed: true },
+      manualAcceptanceStatus: 'verified',
+      manualAcceptanceDmgSHA256: dmgHashB,
+    },
+    { version: '1.4.3', currentDigest: digestA, dmgHash: dmgHashA, verified: { validationScope: 'full' } },
+  );
+  assert.ok(staleManualDmg.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_STALE'));
+
+  // 4) checkReleaseConsistency + renderReleaseConsistency on malformed verified-release.json
+  const fakeRoot = join(dir, 'repo');
+  await mkdir(join(fakeRoot, '.cache', 'gate'), { recursive: true });
+  await writeFile(join(fakeRoot, 'package.json'), JSON.stringify({ version: '1.4.3' }), 'utf8');
+  await writeFile(join(fakeRoot, '.cache', 'gate', 'verified-release.json'), JSON.stringify(['not-object']), 'utf8');
+  const consInvalid = await checkReleaseConsistency({
+    root: fakeRoot,
+    digest: digestA,
+    strict: true,
+    installedApp: join(dir, 'missing-app'),
+    stagingApp: join(dir, 'missing-stage'),
+  });
+  assert.equal(consInvalid.ok, false);
+  assert.ok(consInvalid.warnings.some((w) => w.code === 'VERIFIED_INVALID'));
+  assert.ok(renderReleaseConsistency(consInvalid).some((l) => l.includes('--strict')));
+
+  await writeFile(
+    join(fakeRoot, '.cache', 'gate', 'verified-release.json'),
+    JSON.stringify({ version: '1.4.2', digest: digestB }),
+    'utf8',
+  );
+  const consMismatch = await checkReleaseConsistency({
+    root: fakeRoot,
+    digest: digestA,
+    strict: false,
+    installedApp: join(dir, 'missing-app'),
+    stagingApp: join(dir, 'missing-stage'),
+  });
+  assert.equal(consMismatch.ok, true);
+  assert.ok(consMismatch.warnings.some((w) => w.code === 'VERIFIED_VERSION_MISMATCH'));
+  assert.ok(consMismatch.warnings.some((w) => w.code === 'VERIFIED_STALE'));
+  assert.ok(renderReleaseConsistency(consMismatch).some((l) => l.includes('开发阶段不阻断')));
+
+  await writeFile(
+    join(fakeRoot, '.cache', 'gate', 'verified-release.json'),
+    JSON.stringify({ version: '', digest: 'bad' }),
+    'utf8',
+  );
+  const consMissingFields = await checkReleaseConsistency({
+    root: fakeRoot,
+    digest: digestA,
+    strict: false,
+    installedApp: join(dir, 'missing-app'),
+    stagingApp: join(dir, 'missing-stage'),
+  });
+  assert.ok(consMissingFields.warnings.some((w) => w.code === 'VERIFIED_VERSION_MISSING'));
+  assert.ok(consMissingFields.warnings.some((w) => w.code === 'VERIFIED_DIGEST_MISSING'));
+
+  // 5) readPeMachine / assertPeX64 malformed PE headers & unknown machine formatting
+  const noMz = Buffer.alloc(160, 0);
+  const noMzPath = join(dir, 'no-mz.exe');
+  await writeFile(noMzPath, noMz);
+  await assert.rejects(readPeMachine(noMzPath), /DOS MZ/);
+
+  const badOff = Buffer.alloc(160, 0);
+  badOff[0] = 0x4d;
+  badOff[1] = 0x5a;
+  badOff.writeUInt32LE(32, 60); // < 64
+  const badOffPath = join(dir, 'bad-offset.exe');
+  await writeFile(badOffPath, badOff);
+  await assert.rejects(readPeMachine(badOffPath), /无效的 PE 头偏移/);
+
+  const badSig = Buffer.alloc(160, 0);
+  badSig[0] = 0x4d;
+  badSig[1] = 0x5a;
+  badSig.writeUInt32LE(80, 60);
+  badSig.write('NOPE', 80, 'ascii');
+  const badSigPath = join(dir, 'bad-sig.exe');
+  await writeFile(badSigPath, badSig);
+  await assert.rejects(readPeMachine(badSigPath), /PE\\0\\0/);
+
+  const unknownMach = Buffer.alloc(160, 0);
+  unknownMach[0] = 0x4d;
+  unknownMach[1] = 0x5a;
+  unknownMach.writeUInt32LE(80, 60);
+  unknownMach[80] = 0x50;
+  unknownMach[81] = 0x45;
+  unknownMach.writeUInt16LE(0x1234, 84);
+  const unknownMachPath = join(dir, 'unknown-mach.exe');
+  await writeFile(unknownMachPath, unknownMach);
+  assert.equal(await readPeMachine(unknownMachPath), 0x1234);
+  await assert.rejects(assertPeX64(unknownMachPath, 'unknown.exe'), /0x1234/);
+
+  // 6) normalizeRecordedValidationScope fail-closed branches
+  assert.equal(normalizeRecordedValidationScope(null).valid, false);
+  assert.equal(normalizeRecordedValidationScope([]).valid, false);
+  assert.equal(normalizeRecordedValidationScope({ validationScope: { mode: 'bogus' } }).valid, false);
+  assert.equal(normalizeRecordedValidationScope({ validationScopeMode: 'full' }).valid, true);
+  assert.equal(normalizeRecordedValidationScope({ validationScopeMode: 'bogus' }).valid, false);
+  assert.equal(normalizeRecordedValidationScope({ validationScope: 123 }).valid, false);
+  assert.equal(
+    normalizeRecordedValidationScope({ validationScope: 'targeted', targetAppVersions: ['not-semver'] }).valid,
+    false,
+  );
+  assert.equal(
+    normalizeRecordedValidationScope({ validationScope: 'targeted', targetAppVersions: ['2.42.0'], historicalUnverified: 'bad' }).valid,
+    false,
+  );
+  assert.equal(
+    normalizeRecordedValidationScope({ validationScope: 'targeted', targetAppVersions: [] }).valid,
+    false,
+  );
+  assert.equal(
+    normalizeRecordedValidationScope({ validationScope: 'full', historicalUnverified: ['2.40.0'] }).valid,
+    false,
+  );
 });

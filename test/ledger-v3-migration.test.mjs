@@ -28,7 +28,7 @@ import {
   hasPendingAppUpdateTransaction,
   isValidParityFingerprint,
 } from '../dist/usage/ledger-migrate-v3-verify.js';
-import { createV3BaseTables } from '../dist/usage/ledger-schema-v3.js';
+import { createV3BaseTables, normalizeV2EventRowForV3 } from '../dist/usage/ledger-schema-v3.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 
 function sha256File(filePath) {
@@ -1889,5 +1889,162 @@ test('v2 -> v3 parity fingerprint validation, diffing, and hasPendingAppUpdateTr
     const activeMtime = statSync(activeReceipt).mtimeMs;
     assert.equal(hasPendingAppUpdateTransaction(dir, activeMtime + 1000), true);
     assert.equal(hasPendingAppUpdateTransaction(dir, activeMtime + 25 * HOUR_MS), false);
+  }
+});
+
+test('TR3: v3 migration recovery fail-closed guards, corrupt JSON fallback, and SQLite B-tree integrity aborts', (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // Helper: corrupt B-tree page headers starting at page 2 while keeping page 1 (and the 100-byte SQLite header)
+  // intact so DatabaseSync opens and PRAGMA user_version succeeds, while PRAGMA quick_check / integrity_check fails.
+  const corruptSqliteDataPage = (filePath) => {
+    const buf = Buffer.from(readFileSync(filePath));
+    const rawPageSize = buf.readUInt16BE(16);
+    const pageSize = rawPageSize === 1 ? 65536 : rawPageSize;
+    assert.ok(buf.length >= pageSize * 2, `expected multi-page SQLite DB (>=${pageSize * 2}B), got ${buf.length}`);
+    // Bump SQLite file change counter (bytes 24..27) so any open connection invalidates its page cache on next read
+    buf.writeUInt32BE((buf.readUInt32BE(24) + 1) >>> 0, 24);
+    for (let off = pageSize; off < buf.length; off += pageSize) {
+      buf.fill(0xff, off, Math.min(off + 32, buf.length));
+    }
+    writeFileSync(filePath, buf);
+  };
+
+  // 1) normalizeV2EventRowForV3 gracefully falls back when payload JSON is corrupt
+  const fallbackRow = normalizeV2EventRowForV3({
+    event_key: 'corrupt-json-key',
+    timestamp: nowSec,
+    model: 'gemini-3-pro',
+    account_id: 'acc-fallback',
+    payload: '{not-valid-json',
+  });
+  assert.equal(fallbackRow.event_key, 'corrupt-json-key');
+  assert.equal(fallbackRow.timestamp_seconds, nowSec);
+  assert.equal(fallbackRow.model, 'gemini-3-pro');
+  assert.equal(fallbackRow.account_id, 'acc-fallback');
+  assert.equal(fallbackRow.total_tokens, 0);
+
+  // 2) Recovery fail-closed when local v2 backup exists but disagrees with journal expectedFromJournal
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-tr3-journal-mismatch-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const paths = getV3MigrationPaths(dbPath);
+    const ro = new DatabaseSync(dbPath, { readOnly: true });
+    const realFp = captureParityFingerprint(ro, 2);
+    ro.close();
+
+    // Run normal migration first, then simulate post-swap state where live=v3, backup=v2, and journal expectedFp mismatches
+    const backupCopy = readFileSync(dbPath);
+    migrateLedgerV2ToV3(dbPath);
+    writeFileSync(paths.backupPath, backupCopy);
+    const mismatchedFp = { ...realFp, businessDigest: 'f'.repeat(64) };
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        phase: 'swapped_live',
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        startedAtMs: Date.now(),
+        expectedFingerprint: mismatchedFp,
+      }),
+    );
+
+    // Must NOT delete backupPath when journal expected fingerprint contradicts local v2 backup; rolls back to v2
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), true);
+    const verify = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(Number(verify.prepare('PRAGMA user_version').get().user_version), 2, 'must roll back to intact v2 backup on journal mismatch');
+    } finally {
+      verify.close();
+    }
+  }
+
+  // 3) Recovery fail-closed when neither local v2 backup nor valid journal expectedFingerprint exists
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-tr3-no-baseline-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    migrateLedgerV2ToV3(dbPath);
+    const paths = getV3MigrationPaths(dbPath);
+    // Live is v3, backupPath is absent, journal lacks expectedFingerprint -> verifyV3CandidateMatchesBaseline returns false
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({
+        phase: 'swapped_live',
+        dbPath,
+        backupPath: paths.backupPath,
+        stagePath: paths.stagePath,
+        startedAtMs: Date.now(),
+      }),
+    );
+    assert.equal(recoverInterruptedV3MigrationIfNeeded(dbPath), false);
+    assert.equal(existsSync(paths.journalPath), true, 'must preserve journal when baseline cannot be verified');
+  }
+
+  // 4) Source v2 DB fails PRAGMA quick_check(1) -> migration aborts before modifying live DB
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-tr3-src-corrupt-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    // Inflate with extra rows so DB has multiple 4KB pages for B-tree page corruption
+    const db = new DatabaseSync(dbPath);
+    try {
+      const stmt = db.prepare(
+        'INSERT INTO events(event_key, timestamp, model, payload) VALUES(?, ?, ?, ?)',
+      );
+      for (let i = 0; i < 60; i++) {
+        stmt.run(`pad-key-${i}`, nowSec - i, 'gemini-3-pro', JSON.stringify({ event_key: `pad-key-${i}`, timestamp_seconds: nowSec - i, model: 'gemini-3-pro', total_tokens: 100 + i, pad: 'x'.repeat(200) }));
+      }
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+    corruptSqliteDataPage(dbPath);
+    assert.throws(() => migrateLedgerV2ToV3(dbPath), /quick_check|integrity|corrupt|malformed/i);
+  }
+
+  // 5) Stage v3 DB fails verifyDatabaseIntegrity -> migration aborts and leaves v2 intact
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-tr3-stage-corrupt-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterStageBuild: (stagePath) => {
+              corruptSqliteDataPage(stagePath);
+            },
+          },
+        }),
+      /integrity_check|malformed|corrupt/i,
+    );
+    assert.equal(sha256File(dbPath), hashBefore);
+  }
+
+  // 6) Post-swap live v3 DB fails verifyDatabaseIntegrity (not header open) -> rolls back to v2 backup
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-tr3-postswap-integrity-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(() =>
+      migrateLedgerV2ToV3(dbPath, {
+        hooks: {
+          afterSwapBeforeReopenVerify: ({ dbPath: live }) => {
+            corruptSqliteDataPage(live);
+          },
+        },
+      }),
+    );
+    assert.equal(sha256File(dbPath), hashBefore);
   }
 });
