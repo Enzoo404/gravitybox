@@ -72,6 +72,12 @@ export const CORE_COVERAGE_SUITES = [
       'test/proxy.test.mjs',
     ],
   },
+  {
+    id: 'ipc-and-ssh-rpc',
+    label: 'IPC 客户端传输与 SSH 远端 RPC 规范化',
+    include: ['dist/ipc/client.js', 'dist/ssh-remote-rpc-normalizers.js'],
+    tests: ['test/ipc-client.test.mjs', 'test/ssh-remote-rpc.test.mjs'],
+  },
 ];
 
 function isValidPct(value) {

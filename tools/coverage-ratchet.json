@@ -134,6 +134,24 @@
           "minFuncPct": 72
         }
       }
+    },
+    "ipc-and-ssh-rpc": {
+      "label": "IPC 客户端传输与 SSH 远端 RPC 规范化",
+      "minLinePct": 94,
+      "minBranchPct": 62,
+      "minFuncPct": 95,
+      "files": {
+        "dist/ipc/client.js": {
+          "minLinePct": 92,
+          "minBranchPct": 78,
+          "minFuncPct": 95
+        },
+        "dist/ssh-remote-rpc-normalizers.js": {
+          "minLinePct": 95,
+          "minBranchPct": 40,
+          "minFuncPct": 95
+        }
+      }
     }
   }
 }

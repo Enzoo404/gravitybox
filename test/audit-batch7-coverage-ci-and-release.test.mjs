@@ -372,6 +372,8 @@ test('[13] 覆盖率门禁全矩阵：拒绝空结果/缺域/缺必需测试/未
     'dist/usage/ledger-compact-backup.js',
     'dist/usage/worker-ops-save.js',
     'dist/proxy/stream-download.js',
+    'dist/ipc/client.js',
+    'dist/ssh-remote-rpc-normalizers.js',
   ]) {
     assert.ok(included.has(must), `核心域应包含 ${must}`);
   }
@@ -380,6 +382,8 @@ test('[13] 覆盖率门禁全矩阵：拒绝空结果/缺域/缺必需测试/未
   const spec = await covGate.inputs({ root: sandbox, options: {} });
   assert.ok(spec.files.includes('src/usage/ledger-compact.ts'));
   assert.ok(spec.files.includes('src/proxy/stream-download.ts'));
+  assert.ok(spec.files.includes('src/ipc/client.ts'));
+  assert.ok(spec.files.includes('src/ssh-remote-rpc-normalizers.ts'));
 
   // 在隔离沙盒验证改动新纳入文件后旧缓存失效
   const cacheSandbox = await mkdtemp(join(tmpdir(), 'gb-cov-cache-'));
