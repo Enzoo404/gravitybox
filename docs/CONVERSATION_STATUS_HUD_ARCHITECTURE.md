@@ -1,6 +1,6 @@
 # Conversation Status HUD 指标与展示合同
 
-适用版本：`v1.4.3` 发布标签；开发版见 `main`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.42.0`）。更新日期：2026-12-18。
+适用版本：`v1.4.4` 发布标签；开发版见 `main`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.42.0`）。更新日期：2026-12-20。
 
 ## 1. 统计范围与请求关联
 
@@ -41,7 +41,7 @@
 ## 5. 多栏隔离、BTW 与 SSH 远端合同
 
 - **分栏与 BTW（`2.34.0+`）**：`HudPaneKind = 'main' | 'subagent' | 'btw'`（`session.isBtwTrajectory`），以物理 DOM 槽位为键，携带 `paneSlotId`、会话代数与单调 `metricsSequence`（拒旧代/乱序包；无可靠多栏身份停绑，不借主 URL）；BTW 账本自动去重克隆前缀记录。
-- **SSH 远端（`2.33.0+`）**：仅经本机 CDP + 同源 RPC 获取指标（`sourceKind: 'remote'`、脱敏 `remoteHostLabel`），**严禁拉起外部 `ssh` 进程**；`HudDataAvailability` 显式区分 `remote_unbridged` 与 `remote_stale`，不用本机冒充远端。防部分远端失败/截断子轨迹污染缓存，采用令牌化轮询锁与会话切换解阻塞。
+- **SSH 远端（`2.33.0+`）**：仅经本机 CDP + 同源 RPC 获取指标（`sourceKind: 'remote'`、脱敏 `remoteHostLabel`），**严禁拉起外部 `ssh` 进程**；按连接唯一身份隔离同名远端会话（不按裸主机名互相代探测/回写，重连待核验窗口排除旧配额参与在线融合）；`HudDataAvailability` 显式区分 `remote_unbridged` 与 `remote_stale`，不用本机冒充远端。防部分远端失败/截断子轨迹污染缓存，采用令牌化轮询锁与会话切换解阻塞。
 - **汉化与 HUD 解耦**：独立开关；HUD-only 隔离世界不注册翻译器/项目名标记，`buildSig` 含 `runtimeId` 支持平滑切换；双关时断开连接。
 
 ## 6. 自适应主题、HR-01～HR-14 加固与 `2.36.0`～`2.42.0` 兼容
