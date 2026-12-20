@@ -8,14 +8,17 @@ import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { formatBytes, formatDetachedDaemonKinds, formatInteger, } from '../lib/format';
 import {
+  classifyCloseAntigravityFailure,
+  inspectAntigravityProcessState,
+} from '../lib/process-preflight';
+import {
   backendRequest,
-  getAntigravityRunning,
   launchAntigravity,
   openFolder,
   openRecycleBin,
   revealInExplorer,
 } from '../lib/tauri';
-import type { MaintenanceEntry, MaintenanceScanReply, SwitchPreflightReply } from '../lib/types';
+import type { MaintenanceEntry, MaintenanceScanReply } from '../lib/types';
 
 type DetailTab = 'runtime' | 'history' | 'protected' | 'snapshot' | null;
 
@@ -142,39 +145,11 @@ export function MaintenanceModal({
     snapshots.find((s) => s.restorable === true && s.id) ??
     null;
 
-  const inspectProcessState = async (): Promise<{
-    uiRunning: boolean;
-    detachedCount: number;
-    detachedKinds: string[];
-    detachedPids: number[];
-  }> => {
-    try {
-      const preflight = await backendRequest<SwitchPreflightReply>({
-        command: 'account_switch_preflight',
-      });
-      let uiRunning = Boolean(
-        preflight?.uiRunning ?? preflight?.stableRunning ?? preflight?.appRunning,
-      );
-      const detachedCount = Number(preflight?.detachedDaemonCount ?? 0);
-      if (!uiRunning && detachedCount === 0 && (await getAntigravityRunning())) {
-        uiRunning = true;
-      }
-      return {
-        uiRunning,
-        detachedCount,
-        detachedKinds: preflight?.detachedDaemonKinds ?? [],
-        detachedPids: preflight?.detachedDaemonPids ?? [],
-      };
-    } catch {
-      const fallbackRunning = (await getAntigravityRunning()) || scan?.running === true;
-      return {
-        uiRunning: fallbackRunning,
-        detachedCount: 0,
-        detachedKinds: [],
-        detachedPids: [],
-      };
-    }
-  };
+  const inspectProcessState = () =>
+    inspectAntigravityProcessState({
+      allowPreflightFailure: true,
+      fallbackRunning: scan?.running === true,
+    });
 
   const executeClean = async (scopes: string[], restartAfter: boolean) => {
     setBusy(true);
@@ -270,25 +245,16 @@ export function MaintenanceModal({
       }));
       if (!closeOutcome.closed) {
         setBusy(false);
-        if (closeOutcome.reason === 'user_cancelled') {
-          const cancelMsg = t('assistant.win_close.cancelled_toast');
-          setFeedback({ text: cancelMsg, error: false });
-          showToast(cancelMsg);
-          return;
-        }
-        const msg =
-          closeOutcome.reason === 'visible_window_open'
-            ? t('assistant.win_close.visible_clean')
-            : closeOutcome.reason === 'uipi_access_denied'
-            ? t('assistant.win_close.uipi_clean')
-            : detachedOnly
-            ? t('maintenance.error.detached_daemons_remaining', {
-                kinds: kindsLabel,
-                pids: detachedPids.join(', ') || '-',
-              })
-            : t('maintenance.error.quit_first_clear');
-        setFeedback({ text: msg, error: true });
-        showToast(msg, true);
+        const notice = classifyCloseAntigravityFailure({
+          reason: closeOutcome.reason,
+          context: 'clean',
+          detachedOnly,
+          kindsLabel,
+          detachedPids,
+          t,
+        });
+        setFeedback({ text: notice.message, error: notice.isError });
+        showToast(notice.message, notice.isError);
         return;
       }
       await executeClean(selectedScopes, uiRunning);
@@ -343,25 +309,16 @@ export function MaintenanceModal({
       }));
       if (!closeOutcome.closed) {
         setBusy(false);
-        if (closeOutcome.reason === 'user_cancelled') {
-          const cancelMsg = t('assistant.win_close.cancelled_toast');
-          setFeedback({ text: cancelMsg, error: false });
-          showToast(cancelMsg);
-          return;
-        }
-        const msg =
-          closeOutcome.reason === 'visible_window_open'
-            ? t('assistant.win_close.visible_restore')
-            : closeOutcome.reason === 'uipi_access_denied'
-            ? t('assistant.win_close.uipi_restore')
-            : detachedOnly
-            ? t('maintenance.error.detached_daemons_remaining', {
-                kinds: kindsLabel,
-                pids: detachedPids.join(', ') || '-',
-              })
-            : t('maintenance.restore.quit_body');
-        setFeedback({ text: msg, error: true });
-        showToast(msg, true);
+        const notice = classifyCloseAntigravityFailure({
+          reason: closeOutcome.reason,
+          context: 'restore',
+          detachedOnly,
+          kindsLabel,
+          detachedPids,
+          t,
+        });
+        setFeedback({ text: notice.message, error: notice.isError });
+        showToast(notice.message, notice.isError);
         return;
       }
       restartAfter = uiRunning;

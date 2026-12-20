@@ -23,16 +23,16 @@ import { type TrendBarPoint } from '../components/TrendChart';
 import { useApp } from '../context/AppContext';
 import {
   bucketDailyTrends,
+  bucketHourlyTrends,
   foldThinkingVariants,
-  parseHourIndex,
   sortModelsByUsage,
 } from '../lib/format';
 import { parseQuotaContract } from '../lib/quota';
 import {
   fuseAccountWithSshHosts,
-  normalizeSshEnvironment,
-  sshStateSortOrder,
-  type NormalizedSshEnv,
+  isReachableSshState,
+  normalizeAndSortSshHosts,
+  partitionSshHostsByAccount,
 } from '../lib/ssh';
 import { hideTrayWindow, quitApp, setTrayAutohideSuppressed, showMainWindow } from '../lib/tauri';
 import type { LanguageSetting, UsageSummaryReply } from '../lib/types';
@@ -95,44 +95,26 @@ export function TrayWindow() {
   const targetScopedKey = `${period}|${environmentId}`;
   const isScopedEnv = Boolean(environmentId && environmentId !== 'all');
 
-  const normalizedSshHosts = useMemo(() => {
-    const fallback = t('ssh.remote_fallback');
-    return sshEnvironments
-      .map((env) =>
-        normalizeSshEnvironment(env, fallback, {
-          masked: Boolean(config.privacyMaskAccounts),
-          locale,
-        }),
-      )
-      .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [config.privacyMaskAccounts, locale, sshEnvironments, t]);
+  const normalizedSshHosts = useMemo(
+    () =>
+      normalizeAndSortSshHosts(sshEnvironments, t('ssh.remote_fallback'), {
+        masked: Boolean(config.privacyMaskAccounts),
+        locale,
+      }),
+    [config.privacyMaskAccounts, locale, sshEnvironments, t],
+  );
   const onlineSshHosts = useMemo(
-    () => normalizedSshHosts.filter((h) => h.state === 'online' || h.state === 'auth_expired'),
+    () => normalizedSshHosts.filter((h) => isReachableSshState(h.state)),
     [normalizedSshHosts],
   );
   const selectedQuotaSshHost = useMemo(
     () => (quotaEnvId !== 'local' ? normalizedSshHosts.find((h) => h.id === quotaEnvId) ?? null : null),
     [normalizedSshHosts, quotaEnvId],
   );
-  const { sshByLocalId, unmanagedSshHosts } = useMemo(() => {
-    const byLocal = new Map<string, NormalizedSshEnv[]>();
-    const unmanaged: NormalizedSshEnv[] = [];
-    for (const host of normalizedSshHosts) {
-      const local = accounts.find(
-        (a) =>
-          (host.matchedLocalAccountId && a.id === host.matchedLocalAccountId) ||
-          (host.email && a.email.toLowerCase() === host.email.toLowerCase()),
-      );
-      if (local) {
-        const list = byLocal.get(local.id) ?? [];
-        list.push(host);
-        byLocal.set(local.id, list);
-      } else {
-        unmanaged.push(host);
-      }
-    }
-    return { sshByLocalId: byLocal, unmanagedSshHosts: unmanaged };
-  }, [accounts, normalizedSshHosts]);
+  const { sshByLocalId, unmanagedSshHosts } = useMemo(
+    () => partitionSshHostsByAccount(normalizedSshHosts, accounts),
+    [accounts, normalizedSshHosts],
+  );
 
   useEffect(() => {
     if (quotaEnvId !== 'local' && !normalizedSshHosts.some((h) => h.id === quotaEnvId)) {
@@ -292,28 +274,8 @@ export function TrayWindow() {
       const hourly = isScopedEnv
         ? (usageReport?.todayHourly ?? [])
         : (usageReport?.todayHourly ?? dashboard?.usage?.todayHourly ?? []);
-      const map = new Map<number, { tokens: number; requests: number }>();
-      for (const item of hourly) {
-        const h = parseHourIndex(item);
-        if (h !== null) {
-          const prev = map.get(h) ?? { tokens: 0, requests: 0 };
-          map.set(h, {
-            tokens: prev.tokens + (Number(item.totalTokens ?? item.total_tokens ?? 0) || 0),
-            requests: prev.requests + (Number(item.requestCount ?? item.request_count ?? 0) || 0),
-          });
-        }
-      }
-      const nowHour = new Date().getHours();
-      return Array.from({ length: 24 }, (_, hour) => {
-        const hh = String(hour).padStart(2, '0');
-        const row = map.get(hour);
-        const val = metric === 'requests' ? row?.requests ?? 0 : row?.tokens ?? 0;
-        return {
-          label: locale === 'en' ? `${hh}h` : `${hh}时`,
-          tooltipLabel: t('menu_panel.trend.today_key', { time: `${hh}:00` }),
-          value: val,
-          isFuture: val === 0 && hour > nowHour,
-        };
+      return bucketHourlyTrends(hourly, metric, locale, {
+        formatTooltip: (hh) => t('menu_panel.trend.today_key', { time: `${hh}:00` }),
       });
     }
     const daily = usageReport?.dailyTrends ?? [];

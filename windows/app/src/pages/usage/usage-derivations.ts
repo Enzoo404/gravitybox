@@ -3,11 +3,11 @@ import { allocateRoundedPercentages, getDonutPalette, type DonutSlice } from '..
 import type { TrendBarPoint } from '../../components/TrendChart';
 import {
   bucketDailyTrends,
+  bucketHourlyTrends,
   foldThinkingVariants,
   formatLocalIsoDate,
   localizedModelLabel,
   normalizeEffortModelRows,
-  parseHourIndex,
   sortModelsByUsage,
   thinkingEffortDisplayLabel,
 } from '../../lib/format';
@@ -131,30 +131,8 @@ export function useUsageVisualMetrics({
 
   const trendPoints = useMemo<TrendBarPoint[]>(() => {
     if (period === 'today') {
-      const hourly = report?.todayHourly ?? [];
-      const map = new Map<number, { tokens: number; requests: number }>();
-      for (const item of hourly) {
-        const h = parseHourIndex(item);
-        if (h !== null) {
-          const prev = map.get(h) ?? { tokens: 0, requests: 0 };
-          map.set(h, {
-            tokens: prev.tokens + (Number(item.totalTokens ?? item.total_tokens ?? 0) || 0),
-            requests: prev.requests + (Number(item.requestCount ?? item.request_count ?? 0) || 0),
-          });
-        }
-      }
-      const nowHour = new Date().getHours();
-      return Array.from({ length: 24 }, (_, hour) => {
-        const hh = String(hour).padStart(2, '0');
-        const row = map.get(hour);
-        const tokensVal = row?.tokens ?? 0;
-        const val = chartMetric === 'requests' ? row?.requests ?? 0 : tokensVal;
-        return {
-          label: locale === 'en' ? `${hh}h` : `${hh}时`,
-          tooltipLabel: t('menu_panel.trend.today_key', { time: `${hh}:00` }),
-          value: val,
-          isFuture: val === 0 && hour > nowHour,
-        };
+      return bucketHourlyTrends(report?.todayHourly ?? [], chartMetric, locale, {
+        formatTooltip: (hh) => t('menu_panel.trend.today_key', { time: `${hh}:00` }),
       });
     }
 
@@ -201,31 +179,10 @@ export function useUsageVisualMetrics({
         });
       }
       if (isSingleDay && !isExactTimestamp) {
-        const hourly = report?.todayHourly ?? [];
-        const map = new Map<number, { tokens: number; requests: number }>();
-        for (const item of hourly) {
-          const h = parseHourIndex(item);
-          if (h !== null) {
-            const prev = map.get(h) ?? { tokens: 0, requests: 0 };
-            map.set(h, {
-              tokens: prev.tokens + (Number(item.totalTokens ?? item.total_tokens ?? 0) || 0),
-              requests: prev.requests + (Number(item.requestCount ?? item.request_count ?? 0) || 0),
-            });
-          }
-        }
-        const nowHour = new Date().getHours();
         const isToday = resolvedStart === formatLocalIsoDate(new Date());
-        return Array.from({ length: 24 }, (_, hour) => {
-          const hh = String(hour).padStart(2, '0');
-          const row = map.get(hour);
-          const tokensVal = row?.tokens ?? 0;
-          const val = chartMetric === 'requests' ? row?.requests ?? 0 : tokensVal;
-          return {
-            label: locale === 'en' ? `${hh}h` : `${hh}时`,
-            tooltipLabel: `${resolvedStart || ''} ${hh}:00`.trim(),
-            value: val,
-            isFuture: isToday && val === 0 && hour > nowHour,
-          };
+        return bucketHourlyTrends(report?.todayHourly ?? [], chartMetric, locale, {
+          formatTooltip: (hh) => `${resolvedStart || ''} ${hh}:00`.trim(),
+          markFuture: isToday,
         });
       }
       const daily = report?.dailyTrends ?? [];

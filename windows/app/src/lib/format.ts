@@ -407,6 +407,51 @@ export function parseHourIndex(item: { hour?: number | string; label?: string })
   return Number.isInteger(parsed) && parsed >= 0 && parsed < 24 ? parsed : null;
 }
 
+export interface HourlyTrendRaw {
+  hour?: number | string;
+  label?: string;
+  totalTokens?: number;
+  total_tokens?: number;
+  requestCount?: number;
+  request_count?: number;
+}
+
+export function bucketHourlyTrends(
+  hourly: ReadonlyArray<HourlyTrendRaw>,
+  metric: 'tokens' | 'requests' | 'cost',
+  locale: ResolvedLocale,
+  options: {
+    formatTooltip: (hh: string) => string;
+    markFuture?: boolean;
+    nowHour?: number;
+  },
+): TrendBarPoint[] {
+  const byHour = new Map<number, { tokens: number; requests: number }>();
+  for (const item of hourly) {
+    const h = parseHourIndex(item);
+    if (h !== null) {
+      const prev = byHour.get(h) ?? { tokens: 0, requests: 0 };
+      byHour.set(h, {
+        tokens: prev.tokens + (Number(item.totalTokens ?? item.total_tokens ?? 0) || 0),
+        requests: prev.requests + (Number(item.requestCount ?? item.request_count ?? 0) || 0),
+      });
+    }
+  }
+  const markFuture = options.markFuture ?? true;
+  const nowHour = options.nowHour ?? new Date().getHours();
+  return Array.from({ length: 24 }, (_, hour) => {
+    const hh = String(hour).padStart(2, '0');
+    const row = byHour.get(hour);
+    const val = metric === 'requests' ? (row?.requests ?? 0) : (row?.tokens ?? 0);
+    return {
+      label: locale === 'en' ? `${hh}h` : `${hh}时`,
+      tooltipLabel: options.formatTooltip(hh),
+      value: val,
+      isFuture: markFuture && val === 0 && hour > nowHour,
+    };
+  });
+}
+
 export function formatDetachedDaemonKinds(
   kinds: string[] | undefined,
   t: (key: string) => string,

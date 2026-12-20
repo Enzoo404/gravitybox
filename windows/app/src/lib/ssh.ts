@@ -162,6 +162,44 @@ export function sshStateSortOrder(state: SshHostState): number {
   }
 }
 
+export function isReachableSshState(state: SshHostState): boolean {
+  return state === 'online' || state === 'auth_expired';
+}
+
+export function normalizeAndSortSshHosts(
+  environments: ReadonlyArray<EnvironmentNode>,
+  remoteFallback: string,
+  options?: { masked?: boolean; locale?: ResolvedLocale },
+): NormalizedSshEnv[] {
+  return environments
+    .map((env) => normalizeSshEnvironment(env, remoteFallback, options))
+    .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
+}
+
+export function partitionSshHostsByAccount(
+  hosts: ReadonlyArray<NormalizedSshEnv>,
+  accounts: ReadonlyArray<AccountRecord>,
+): { sshByLocalId: Map<string, NormalizedSshEnv[]>; unmanagedSshHosts: NormalizedSshEnv[] } {
+  const sshByLocalId = new Map<string, NormalizedSshEnv[]>();
+  const unmanagedSshHosts: NormalizedSshEnv[] = [];
+  for (const host of hosts) {
+    const hostEmailLower = host.email ? host.email.toLowerCase() : '';
+    const local = accounts.find(
+      (a) =>
+        (host.matchedLocalAccountId && a.id === host.matchedLocalAccountId) ||
+        (hostEmailLower !== '' && a.email.toLowerCase() === hostEmailLower),
+    );
+    if (local) {
+      const list = sshByLocalId.get(local.id) ?? [];
+      list.push(host);
+      sshByLocalId.set(local.id, list);
+    } else {
+      unmanagedSshHosts.push(host);
+    }
+  }
+  return { sshByLocalId, unmanagedSshHosts };
+}
+
 export function sshStatePillClass(state: SshHostState): string {
   switch (state) {
     case 'online':

@@ -1351,22 +1351,26 @@ test('v1.2.2 Windows 细节修复回归: EXDEV rmSync 重试参数、detachedOnl
   assert.equal(macRmCalls[0].opts.maxRetries, undefined);
   assert.equal(macRmCalls[0].opts.retryDelay, undefined);
 
-  // 2. 前端 closeAntigravitySafely 透传 detachedOnly，并补全 user_cancelled 与 uipi_access_denied 分支
-  const [appCtxText, actionsHookText, accountsPageText, maintModalText] = await Promise.all([
+  // 2. 前端 closeAntigravitySafely 透传 detachedOnly，并通过共享 process-preflight 补全 user_cancelled 与 uipi_access_denied 分支
+  const [appCtxText, actionsHookText, accountsPageText, maintModalText, preflightText] = await Promise.all([
     readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/context/useAccountAndSystemActions.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/pages/AccountsPage.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/MaintenanceModal.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/lib/process-preflight.ts', import.meta.url), 'utf8'),
   ]);
   const appCtxAll = appCtxText + '\n' + actionsHookText;
   assert.match(appCtxAll, /preConfirmedBackgroundExit\s*=\s*false/, 'AppContext closeAntigravitySafely 必须支持 preConfirmedBackgroundExit');
   assert.match(appCtxAll, /closeAntigravitySafely\(18_000,\s*'switch',\s*detachedOnly\)/, 'AppContext 切号必须透传 detachedOnly');
+  assert.match(actionsHookText, /classifyCloseAntigravityFailure\([\s\S]{0,160}context:\s*'switch'/, 'useAccountAndSystemActions 切号必须走 classifyCloseAntigravityFailure');
   assert.match(accountsPageText, /closeAntigravitySafely\(18_000,\s*'switch',\s*detachedOnly\)/, 'AccountsPage 撤销必须透传 detachedOnly');
-  assert.match(accountsPageText, /outcome\.reason\s*===\s*'user_cancelled'/, 'AccountsPage 撤销必须处理 user_cancelled');
-  assert.match(accountsPageText, /outcome\.reason\s*===\s*'uipi_access_denied'/, 'AccountsPage 撤销必须处理 uipi_access_denied');
+  assert.match(accountsPageText, /classifyCloseAntigravityFailure\([\s\S]{0,160}context:\s*'rollback'/, 'AccountsPage 撤销必须走 classifyCloseAntigravityFailure');
   assert.equal((maintModalText.match(/closeAntigravitySafely\(15_000,\s*'maintenance',\s*detachedOnly\)/g) ?? []).length, 2, 'MaintenanceModal 清理与还原均必须透传 detachedOnly');
-  assert.equal((maintModalText.match(/closeOutcome\.reason\s*===\s*'user_cancelled'/g) ?? []).length, 2, 'MaintenanceModal 清理与还原均必须处理 user_cancelled');
-  assert.equal((maintModalText.match(/closeOutcome\.reason\s*===\s*'uipi_access_denied'/g) ?? []).length, 2, 'MaintenanceModal 清理与还原均必须处理 uipi_access_denied');
+  assert.match(maintModalText, /classifyCloseAntigravityFailure\([\s\S]{0,160}context:\s*'clean'/, 'MaintenanceModal 清理必须走 classifyCloseAntigravityFailure');
+  assert.match(maintModalText, /classifyCloseAntigravityFailure\([\s\S]{0,160}context:\s*'restore'/, 'MaintenanceModal 还原必须走 classifyCloseAntigravityFailure');
+  assert.match(preflightText, /reason\s*===\s*'user_cancelled'/, 'process-preflight 必须处理 user_cancelled');
+  assert.match(preflightText, /reason\s*===\s*'uipi_access_denied'/, 'process-preflight 必须处理 uipi_access_denied');
+  assert.doesNotMatch(preflightText, /await\s+getAntigravityRunning\(\)\s*(?!\.catch)/, 'process-preflight 调用 getAntigravityRunning 必须兜底 catch 防止未捕获拒绝');
 
   // 3. AddAccountModal 内联错误与状态文案必须经过 maskEmailsInText 脱敏
   const addModalText =

@@ -20,15 +20,19 @@ import {
   maskEmailsInText,
 } from '../lib/format';
 import {
+  classifyCloseAntigravityFailure,
+  inspectAntigravityProcessState,
+} from '../lib/process-preflight';
+import {
   monitoredModelDisplayName,
 } from '../lib/quota';
 import {
   fuseAccountWithSshHosts,
-  normalizeSshEnvironment,
-  sshStateSortOrder,
+  normalizeAndSortSshHosts,
+  partitionSshHostsByAccount,
 } from '../lib/ssh';
-import { backendRequest, getAntigravityRunning, launchAntigravity } from '../lib/tauri';
-import type { AccountRecord, SwitchPreflightReply } from '../lib/types';
+import { backendRequest, launchAntigravity } from '../lib/tauri';
+import type { AccountRecord } from '../lib/types';
 import { AccountPolicyModal } from '../sheets/AccountPolicyModal';
 import { AddAccountModal } from '../sheets/AddAccountModal';
 import { RenameAccountModal } from '../sheets/RenameAccountModal';
@@ -140,30 +144,13 @@ export function AccountsPage() {
   };
 
   const handleRollback = async () => {
-    let preflight: SwitchPreflightReply | null = null;
-    try {
-      preflight = await backendRequest<SwitchPreflightReply>({ command: 'account_switch_preflight' });
-    } catch {
-      preflight = null;
-    }
-    if (preflight?.insidersRunning) {
+    const procState = await inspectAntigravityProcessState({ allowPreflightFailure: true });
+    if (procState.insidersRunning) {
       showToast(t('assistant_account.insiders_running'), true);
       return;
     }
 
-    let hasUiRunning = Boolean(
-      preflight?.uiRunning ?? preflight?.stableRunning ?? preflight?.appRunning,
-    );
-    const detachedCount = Number(preflight?.detachedDaemonCount ?? 0);
-    const detachedKinds = preflight?.detachedDaemonKinds ?? [];
-    const detachedPids = preflight?.detachedDaemonPids ?? [];
-    if (!preflight || (!hasUiRunning && detachedCount === 0)) {
-      if (await getAntigravityRunning().catch(() => false)) {
-        hasUiRunning = true;
-      }
-    }
-    const needClose = hasUiRunning || detachedCount > 0;
-    const detachedOnly = !hasUiRunning && detachedCount > 0;
+    const { uiRunning: hasUiRunning, detachedCount, detachedKinds, detachedPids, needClose, detachedOnly } = procState;
     const kindsLabel = formatDetachedDaemonKinds(detachedKinds, t, locale);
 
     const confirmed = await askConfirm({
@@ -184,23 +171,15 @@ export function AccountsPage() {
         reason: 'error',
       }));
       if (!outcome.closed) {
-        if (outcome.reason === 'user_cancelled') {
-          showToast(t('assistant.win_close.cancelled_toast'));
-          return;
-        }
-        showToast(
-          outcome.reason === 'visible_window_open'
-            ? t('assistant.win_close.visible_rollback')
-            : outcome.reason === 'uipi_access_denied'
-            ? t('assistant.win_close.uipi_rollback')
-            : detachedOnly
-            ? t('assistant_account.detached_daemons_remaining', {
-                kinds: kindsLabel,
-                pids: detachedPids.join(', ') || '-',
-              })
-            : t('assistant_account.quit_first'),
-          true,
-        );
+        const notice = classifyCloseAntigravityFailure({
+          reason: outcome.reason,
+          context: 'rollback',
+          detachedOnly,
+          kindsLabel,
+          detachedPids,
+          t,
+        });
+        showToast(notice.message, notice.isError);
         return;
       }
     }
@@ -329,33 +308,16 @@ export function AccountsPage() {
     : t('accounts.privacy.hide');
   const privacyLabel = `${privacyActionTitle} (Ctrl+Shift+M)`;
 
-  const normalizedSshHosts = useMemo(() => {
-    const fallback = t('ssh.remote_fallback');
-    return sshEnvironments
-      .map((env) => normalizeSshEnvironment(env, fallback, { masked, locale }))
-      .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [locale, masked, sshEnvironments, t]);
+  const normalizedSshHosts = useMemo(
+    () => normalizeAndSortSshHosts(sshEnvironments, t('ssh.remote_fallback'), { masked, locale }),
+    [locale, masked, sshEnvironments, t],
+  );
 
   // VC-P2-33: Merge matched SSH hosts onto local account cards; keep only unmanaged SSH hosts in bottom read-only section
-  const { sshByLocalId, unmanagedSshHosts } = useMemo(() => {
-    const byLocal = new Map<string, ReturnType<typeof normalizeSshEnvironment>[]>();
-    const unmanaged: ReturnType<typeof normalizeSshEnvironment>[] = [];
-    for (const host of normalizedSshHosts) {
-      const local = accounts.find(
-        (a) =>
-          (host.matchedLocalAccountId && a.id === host.matchedLocalAccountId) ||
-          (host.email && a.email.toLowerCase() === host.email.toLowerCase()),
-      );
-      if (local) {
-        const list = byLocal.get(local.id) ?? [];
-        list.push(host);
-        byLocal.set(local.id, list);
-      } else {
-        unmanaged.push(host);
-      }
-    }
-    return { sshByLocalId: byLocal, unmanagedSshHosts: unmanaged };
-  }, [accounts, normalizedSshHosts]);
+  const { sshByLocalId, unmanagedSshHosts } = useMemo(
+    () => partitionSshHostsByAccount(normalizedSshHosts, accounts),
+    [accounts, normalizedSshHosts],
+  );
 
   const staleAccountsCount = useMemo(
     () =>

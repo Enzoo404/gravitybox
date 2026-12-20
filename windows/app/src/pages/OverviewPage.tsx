@@ -16,23 +16,23 @@ import { TierBadge } from '../components/TierBadge';
 import { type TrendBarPoint } from '../components/TrendChart';
 import { useApp } from '../context/AppContext';
 import {
+  bucketHourlyTrends,
   displayAccountIdentity,
   foldThinkingVariants,
   formatBytes,
   formatShortDateTime,
   maskEmail,
   normalizeTier,
-  parseHourIndex,
   sortModelsByUsage,
 } from '../lib/format';
 import {
   parseQuotaContract,
 } from '../lib/quota';
 import {
-  normalizeSshEnvironment,
+  isReachableSshState,
+  normalizeAndSortSshHosts,
   sshStateI18nKey,
   sshStatePillClass,
-  sshStateSortOrder,
 } from '../lib/ssh';
 import { MaintenanceModal } from '../sheets/MaintenanceModal';
 import type { DashboardSummaryReply } from '../lib/types';
@@ -73,19 +73,16 @@ export function OverviewPage() {
   const envFetchSeqRef = useRef(0);
   const prevScopedEnvRef = useRef<string>('all');
 
-  const normalizedSshHosts = useMemo(() => {
-    const fallback = t('ssh.remote_fallback');
-    return sshEnvironments
-      .map((env) =>
-        normalizeSshEnvironment(env, fallback, {
-          masked: Boolean(config.privacyMaskAccounts),
-          locale,
-        }),
-      )
-      .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [config.privacyMaskAccounts, locale, sshEnvironments, t]);
+  const normalizedSshHosts = useMemo(
+    () =>
+      normalizeAndSortSshHosts(sshEnvironments, t('ssh.remote_fallback'), {
+        masked: Boolean(config.privacyMaskAccounts),
+        locale,
+      }),
+    [config.privacyMaskAccounts, locale, sshEnvironments, t],
+  );
   const onlineSshHosts = useMemo(
-    () => normalizedSshHosts.filter((h) => h.state === 'online' || h.state === 'auth_expired'),
+    () => normalizedSshHosts.filter((h) => isReachableSshState(h.state)),
     [normalizedSshHosts],
   );
   const offlineSshCount = normalizedSshHosts.length - onlineSshHosts.length;
@@ -225,29 +222,13 @@ export function OverviewPage() {
   }, [dashUsage, effectiveDashboard?.usageError, maskText, t]);
 
   // Build 24h hourly points
-  const hourlyPoints = useMemo<TrendBarPoint[]>(() => {
-    const rawHourly = dashUsage?.todayHourly ?? todayReport?.todayHourly ?? [];
-    const byHour = new Map<number, number>();
-    for (const item of rawHourly) {
-      const h = parseHourIndex(item);
-      if (h !== null) {
-        byHour.set(h, (byHour.get(h) ?? 0) + (Number(item.totalTokens ?? item.total_tokens ?? 0) || 0));
-      }
-    }
-    const nowHour = new Date().getHours();
-    return Array.from({ length: 24 }, (_, hour) => {
-      const hh = String(hour).padStart(2, '0');
-      const label = locale === 'en' ? `${hh}h` : `${hh}时`;
-      const tooltipLabel = t('menu_panel.trend.today_key', { time: `${hh}:00` });
-      const val = byHour.get(hour) ?? 0;
-      return {
-        label,
-        tooltipLabel,
-        value: val,
-        isFuture: val === 0 && hour > nowHour,
-      };
-    });
-  }, [dashUsage, todayReport, locale, t]);
+  const hourlyPoints = useMemo<TrendBarPoint[]>(
+    () =>
+      bucketHourlyTrends(dashUsage?.todayHourly ?? todayReport?.todayHourly ?? [], 'tokens', locale, {
+        formatTooltip: (hh) => t('menu_panel.trend.today_key', { time: `${hh}:00` }),
+      }),
+    [dashUsage, todayReport, locale, t],
+  );
 
   const peakPoint = useMemo(() => {
     let best: TrendBarPoint | null = null;

@@ -12,9 +12,9 @@ import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatBytes, } from '../lib/format';
 import {
-  normalizeSshEnvironment,
+  isReachableSshState,
+  normalizeAndSortSshHosts,
   redactProxyUrl,
-  sshStateSortOrder,
 } from '../lib/ssh';
 import { backendRequest, getAutostart, setAutostart } from '../lib/tauri';
 import type {
@@ -130,20 +130,17 @@ export function SettingsPage() {
     }
   }, [proxyInfo?.manualUrl, config.antigravityProxyManualUrl]);
 
-  const normalizedSshHosts = useMemo(() => {
-    const fallback = t('ssh.remote_fallback');
-    return sshEnvironments
-      .map((env) =>
-        normalizeSshEnvironment(env, fallback, {
-          masked: Boolean(config.privacyMaskAccounts),
-          locale,
-        }),
-      )
-      .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [config.privacyMaskAccounts, locale, sshEnvironments, t]);
+  const normalizedSshHosts = useMemo(
+    () =>
+      normalizeAndSortSshHosts(sshEnvironments, t('ssh.remote_fallback'), {
+        masked: Boolean(config.privacyMaskAccounts),
+        locale,
+      }),
+    [config.privacyMaskAccounts, locale, sshEnvironments, t],
+  );
 
   const onlineSshCount = useMemo(
-    () => normalizedSshHosts.filter((h) => h.state === 'online' || h.state === 'auth_expired').length,
+    () => normalizedSshHosts.filter((h) => isReachableSshState(h.state)).length,
     [normalizedSshHosts],
   );
 

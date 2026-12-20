@@ -13,10 +13,13 @@ import {
   maskEmailsInText,
 } from '../lib/format';
 import { getSystemLocales, type ResolvedLocale } from '../lib/i18n';
+import {
+  classifyCloseAntigravityFailure,
+  inspectAntigravityProcessState,
+} from '../lib/process-preflight';
 import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 import {
   backendRequest,
-  getAntigravityRunning,
   getAppInfo,
   launchAntigravity,
   quitAntigravityAndWait,
@@ -32,7 +35,6 @@ import type {
   LiveStatus,
   ProxyInfo,
   ProxyMode,
-  SwitchPreflightReply,
   ThemeMode,
   UiConfig,
 } from '../lib/types';
@@ -477,27 +479,14 @@ export function useAccountAndSystemActions({
       if (!acc.id || switchingAccount || !reachable) return;
       setSwitchingAccount(true);
       try {
-        const preflight = await backendRequest<SwitchPreflightReply>({
-          command: 'account_switch_preflight',
-          id: acc.id,
-        });
+        const procState = await inspectAntigravityProcessState({ accountId: acc.id });
+        const { preflight, insidersRunning, uiRunning: hasUiRunning, detachedCount, detachedKinds, detachedPids, needClose, detachedOnly } = procState;
 
-        if (preflight?.insidersRunning) {
+        if (insidersRunning) {
           showToast(t('assistant_account.insiders_running'), true);
           return;
         }
 
-        let hasUiRunning = Boolean(
-          preflight?.uiRunning ?? preflight?.stableRunning ?? preflight?.appRunning,
-        );
-        const detachedCount = Number(preflight?.detachedDaemonCount ?? 0);
-        const detachedKinds = preflight?.detachedDaemonKinds ?? [];
-        const detachedPids = preflight?.detachedDaemonPids ?? [];
-        if (!hasUiRunning && detachedCount === 0 && (await getAntigravityRunning())) {
-          hasUiRunning = true;
-        }
-        const needClose = hasUiRunning || detachedCount > 0;
-        const detachedOnly = !hasUiRunning && detachedCount > 0;
         const kindsLabel = formatDetachedDaemonKinds(detachedKinds, t, locale);
         const busy = preflight?.hasRunningTask === true || preflight?.safe === false;
         const masked = Boolean(configRef.current.privacyMaskAccounts);
@@ -557,23 +546,15 @@ export function useAccountAndSystemActions({
         if (needClose) {
           const outcome = await closeAntigravitySafely(18_000, 'switch', detachedOnly);
           if (!outcome.closed) {
-            if (outcome.reason === 'user_cancelled') {
-              showToast(t('assistant.win_close.cancelled_toast'));
-              return;
-            }
-            showToast(
-              outcome.reason === 'visible_window_open'
-                ? t('assistant.win_close.visible_switch')
-                : outcome.reason === 'uipi_access_denied'
-                ? t('assistant.win_close.uipi_switch')
-                : detachedOnly
-                ? t('assistant_account.detached_daemons_remaining', {
-                    kinds: kindsLabel,
-                    pids: detachedPids.join(', ') || '-',
-                  })
-                : t('assistant_account.quit_first'),
-              true,
-            );
+            const notice = classifyCloseAntigravityFailure({
+              reason: outcome.reason,
+              context: 'switch',
+              detachedOnly,
+              kindsLabel,
+              detachedPids,
+              t,
+            });
+            showToast(notice.message, notice.isError);
             return;
           }
         }
