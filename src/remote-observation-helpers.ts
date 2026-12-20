@@ -83,7 +83,10 @@ export function buildRemoteEnvironmentId(hostLabel: string, stableIdentity?: str
 }
 
 /**
- * 为会话解析远端环境 ID：优先使用可验证的 `machineId`；对缺少主机名的通用连接按 `remoteKey` 隔离。
+ * 为会话解析远端环境 ID：
+ * - 优先使用可验证的 `machineId`（可信同机身份，跨端口/多 SSH 别名统一归属）；
+ * - 未验证身份（无 `machineId`）时按精确 `remoteKey` 永久稳定隔离，绝不按同名展示标签合并或随其他窗口上下线抖动；
+ * - 仅在历史回退且既无 `machineId` 又无 `remoteKey` 时按规范化主机标签生成。
  */
 export function resolveSessionRemoteEnvironmentId(opts: {
   hostLabel?: string;
@@ -94,8 +97,9 @@ export function resolveSessionRemoteEnvironmentId(opts: {
   if (cleanMachine) {
     return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host', cleanMachine);
   }
-  if (isGenericRemoteHostLabel(opts.hostLabel) && opts.remoteKey?.trim()) {
-    return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host', `conn:${opts.remoteKey.trim()}`);
+  const cleanRemoteKey = typeof opts.remoteKey === 'string' ? opts.remoteKey.trim() : '';
+  if (cleanRemoteKey) {
+    return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host', `conn:${cleanRemoteKey}`);
   }
   return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host');
 }

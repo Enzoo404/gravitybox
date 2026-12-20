@@ -60,14 +60,15 @@ export async function getUsageEvents(
     snapshot = host.snapshots.get(refreshed.snapshot_id ?? '');
   }
   if (!snapshot || snapshot.expires < Date.now()) throw Error(bt('usage.err.snapshot_expired'));
-  if (pin) snapshot.pins++;
-  if (snapshot.pins > 0) snapshot.expires = Date.now() + 600000;
   const effectiveCustomRange = period === 'custom'
     ? (resolvedCustomRange ?? snapshot.ledger?.customRange ?? snapshot.summary.custom_range)
     : undefined;
   if (period === 'custom' && !effectiveCustomRange) {
     throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
   }
+  let ledgerEffectiveSnapshot = snapshot.ledger;
+  let ledgerEffectiveEnvironmentId = environmentId || 'all';
+  let ledgerTargetEmail: string | undefined;
   if (snapshot.ledger) {
     const snapshotAccountId = snapshot.ledger.accountId ?? 'all';
     if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
@@ -78,30 +79,51 @@ export async function getUsageEvents(
       throw Error(bt('usage.err.snapshot_account_mismatch'));
     }
     const effectiveAccountId = accountId || snapshotAccountId;
-    const effectiveEnvironmentId = environmentId || snapshotEnvId;
-    const targetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
+    ledgerEffectiveEnvironmentId = environmentId || snapshotEnvId;
+    ledgerTargetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
       ? snapshot.ledger.pinnedKnownAccounts.find(account => account.id === effectiveAccountId)?.email
       : host.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
-    const effectiveSnapshot = (effectiveAccountId === snapshotAccountId && effectiveEnvironmentId === snapshotEnvId)
+    ledgerEffectiveSnapshot = (effectiveAccountId === snapshotAccountId && ledgerEffectiveEnvironmentId === snapshotEnvId)
       ? snapshot.ledger
       : {
           ...snapshot.ledger,
           ...(effectiveAccountId !== snapshotAccountId ? { resolvedAccountEmail: undefined } : {}),
           accountId: effectiveAccountId,
-          environmentId: effectiveEnvironmentId,
+          environmentId: ledgerEffectiveEnvironmentId,
         };
+  }
+  const prevExpires = snapshot.expires;
+  const pinnedHere = Boolean(pin);
+  if (pinnedHere) {
+    snapshot.pins++;
+  }
+  const rollbackTempPin = () => {
+    if (!pinnedHere) return;
+    snapshot.pins = Math.max(0, snapshot.pins - 1);
+    if (snapshot.pins === 0) {
+      snapshot.expires = prevExpires;
+    }
+  };
+  if (ledgerEffectiveSnapshot) {
     const cleanCursor = typeof cursor === 'string' && cursor.trim().length > 0 ? cursor.trim() : undefined;
-    const page = await host.ledger.events({
-      snapshot: effectiveSnapshot,
-      period,
-      query: query.slice(0, 200),
-      offset: Math.max(0, Math.floor(offset) || 0),
-      limit: Math.min(500, Math.max(1, Math.floor(limit) || 200)),
-      ...(cleanCursor ? { cursor: cleanCursor } : {}),
-      targetEmail,
-      environmentId: effectiveEnvironmentId,
-      ...(effectiveCustomRange ? { customRange: effectiveCustomRange } : {}),
-    }, signal ? { signal } : undefined);
+    let page;
+    try {
+      page = await host.ledger.events({
+        snapshot: ledgerEffectiveSnapshot,
+        period,
+        query: query.slice(0, 200),
+        offset: Math.max(0, Math.floor(offset) || 0),
+        limit: Math.min(500, Math.max(1, Math.floor(limit) || 200)),
+        ...(cleanCursor ? { cursor: cleanCursor } : {}),
+        targetEmail: ledgerTargetEmail,
+        environmentId: ledgerEffectiveEnvironmentId,
+        ...(effectiveCustomRange ? { customRange: effectiveCustomRange } : {}),
+      }, signal ? { signal } : undefined);
+    } catch (err) {
+      rollbackTempPin();
+      throw err;
+    }
+    if (snapshot.pins > 0) snapshot.expires = Date.now() + 600000;
     return {
       ...page,
       generated_at: snapshot.summary.generated_at,
@@ -110,22 +132,29 @@ export async function getUsageEvents(
       scope: snapshot.summary.scan_scope_description,
     };
   }
-  const page = queryInMemoryUsageEventsPage({
-    snapshot,
-    period,
-    query,
-    offset,
-    limit,
-    accountId,
-    environmentId,
-    customRange: effectiveCustomRange,
-    cursor,
-    knownAccounts: host.knownAccounts,
-    memoryCursorKey: host.memoryCursorKey,
-    resolvePricing: (pricingSource, model, timestampSeconds) =>
-      host.resolvePricing(pricingSource, model, timestampSeconds),
-    resolveCost: (event, price) => host.lockedCost(event, price),
-  });
+  let page;
+  try {
+    page = queryInMemoryUsageEventsPage({
+      snapshot,
+      period,
+      query,
+      offset,
+      limit,
+      accountId,
+      environmentId,
+      customRange: effectiveCustomRange,
+      cursor,
+      knownAccounts: host.knownAccounts,
+      memoryCursorKey: host.memoryCursorKey,
+      resolvePricing: (pricingSource, model, timestampSeconds) =>
+        host.resolvePricing(pricingSource, model, timestampSeconds),
+      resolveCost: (event, price) => host.lockedCost(event, price),
+    });
+  } catch (err) {
+    rollbackTempPin();
+    throw err;
+  }
+  if (snapshot.pins > 0) snapshot.expires = Date.now() + 600000;
   if (host.rateLocksDirty) {
     host.rateLocksDirty = false;
     await host.saveRateLocks().catch(() => {});

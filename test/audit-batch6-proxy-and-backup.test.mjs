@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, chmodSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,6 +17,7 @@ import {
 } from '../dist/proxy/config.js';
 import { createProxyFetch } from '../dist/proxy/transport.js';
 import { downloadFileWithProxy } from '../dist/proxy/stream-download.js';
+import { ReleaseUpdateDownloader } from '../dist/release-update-downloader.js';
 import { exportAccountsBackupWithHost } from '../dist/accounts/backup-transfer.js';
 import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
 import { resolveOpensslBin } from './test-ipc.mjs';
@@ -205,8 +206,7 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
         signal: AbortSignal.timeout(abortMs),
       }),
     );
-    await new Promise((r) => setTimeout(r, 80));
-    assert.equal(existsSync(dest), false, `${scenario}: no leftover file allowed`);
+    assert.equal(existsSync(dest), false, `${scenario}: no leftover file allowed immediately on rejection`);
   }
 
   // B) Valid HTTP proxy handles external request via proxy server (0 direct calls, 1 tunnel/proxy call)
@@ -891,4 +891,302 @@ test('downloadFileWithProxy handles chunked maxBytes overflow, premature close, 
   assert.ok(chunkedEvents.length >= 1);
   assert.equal(chunkedEvents[chunkedEvents.length - 1].totalBytes, null);
   assert.equal(chunkedEvents[chunkedEvents.length - 1].percent, null);
+});
+
+test('F02: downloadFileWithProxy preserves pre-existing target file on EEXIST for both small and large responses without false success', async (t) => {
+  const dir = makeTempDir('gb-f02-eexist-');
+  let tlsServer = null;
+  t.after(() => {
+    if (tlsServer) {
+      tlsServer.closeAllConnections();
+      tlsServer.close();
+    }
+    setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const keyPath = join(dir, 'local.key');
+  const certPath = join(dir, 'local.crt');
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      '/CN=127.0.0.1',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  const cert = readFileSync(certPath);
+  const bigBody = Buffer.from('0123456789'.repeat(100_000));
+  tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
+    const payload = req.url === '/big' ? bigBody : Buffer.from('data');
+    res.writeHead(200, { 'Content-Length': payload.length });
+    res.end(payload);
+  });
+  await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
+  const tlsPort = tlsServer.address().port;
+  setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+
+  for (const route of ['/small', '/big']) {
+    const dest = join(dir, `keep-${route.slice(1)}.bin`);
+    writeFileSync(dest, 'KEEP');
+    await assert.rejects(
+      () =>
+        downloadFileWithProxy({
+          url: `https://127.0.0.1:${tlsPort}${route}`,
+          destinationPath: dest,
+          allowedHosts: new Set(['127.0.0.1']),
+          allowCustomPort: true,
+          tlsCa: cert,
+          maxBytes: 2_000_000,
+          timeoutMs: 3000,
+        }),
+      (err) => err && err.code === 'EEXIST',
+      `${route}: must reject with EEXIST and never falsely resolve`,
+    );
+    assert.equal(existsSync(dest), true, `${route}: pre-existing target must remain on disk`);
+    assert.equal(readFileSync(dest, 'utf8'), 'KEEP', `${route}: pre-existing content must stay intact`);
+  }
+
+  // ReleaseUpdateDownloader must not unlink pre-existing file if streamDownloadImpl fails with EEXIST
+  const cacheDir = join(dir, 'upd-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const fakeSha = 'a'.repeat(64);
+  const setupName = 'GravityBox-9.9.9-win-x64-setup.exe';
+  const shaName = `${setupName}.sha256`;
+  let passedTempPart = '';
+  const downloader = new ReleaseUpdateDownloader({
+    currentVersion: '1.0.0',
+    cacheDir,
+    allowCustomPort: true,
+    allowedDownloadHosts: new Set(['127.0.0.1']),
+    fetchImpl: async () => new Response(`${fakeSha}  ${setupName}\n`, { status: 200 }),
+    streamDownloadImpl: async ({ destinationPath }) => {
+      passedTempPart = destinationPath;
+      writeFileSync(destinationPath, 'KEEP_PART');
+      throw Object.assign(new Error('file exists'), { code: 'EEXIST' });
+    },
+  });
+  const startRes = downloader.startDownload({
+    version: '9.9.9',
+    installerUrl: `https://127.0.0.1:${tlsPort}/big`,
+    sha256Url: `https://127.0.0.1:${tlsPort}/${shaName}`,
+  });
+  assert.equal(startRes.ok, true);
+  await downloader.waitForIdle();
+  assert.equal(downloader.getStatus().phase, 'failed');
+  assert.ok(passedTempPart);
+  assert.equal(readFileSync(passedTempPart, 'utf8'), 'KEEP_PART');
+});
+
+test('F02b: stream-download covers ENOENT cleanup, EACCES retry + cleanupError attachment, and premature close cleanup', async (t) => {
+  const dir = makeTempDir('gb-f02b-cleanup-');
+  let tlsServer = null;
+  t.after(() => {
+    try {
+      chmodSync(join(dir, 'ro-sub'), 0o700);
+    } catch {}
+    if (tlsServer) {
+      tlsServer.closeAllConnections();
+      tlsServer.close();
+    }
+    setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const keyPath = join(dir, 'local.key');
+  const certPath = join(dir, 'local.crt');
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      '/CN=127.0.0.1',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  const cert = readFileSync(certPath);
+  tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
+    if (req.url === '/chunked-big') {
+      res.writeHead(200);
+      res.write('A'.repeat(256));
+      setTimeout(() => res.end('B'.repeat(256)), 10);
+      return;
+    }
+    if (req.url === '/half-drop') {
+      res.writeHead(200, { 'Content-Length': 10_000 });
+      res.write('partial');
+      setTimeout(() => req.socket.destroy(), 15);
+      return;
+    }
+    if (req.url === '/slow-close') {
+      res.writeHead(200, { 'Content-Length': 100 });
+      res.write('x');
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': 4 });
+    res.end('data');
+  });
+  await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
+  const tlsPort = tlsServer.address().port;
+  setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
+
+  // 1) ENOENT during cleanup (target already removed before rejection) succeeds cleanly without cleanupError
+  const vanishedDest = join(dir, 'vanished.bin');
+  let removedOnce = false;
+  let caughtVanished = null;
+  try {
+    await downloadFileWithProxy({
+      url: `https://127.0.0.1:${tlsPort}/chunked-big`,
+      destinationPath: vanishedDest,
+      allowedHosts: new Set(['127.0.0.1']),
+      allowCustomPort: true,
+      tlsCa: cert,
+      maxBytes: 300,
+      timeoutMs: 3000,
+      onProgress: () => {
+        if (!removedOnce && existsSync(vanishedDest)) {
+          removedOnce = true;
+          unlinkSync(vanishedDest);
+        }
+      },
+    });
+  } catch (err) {
+    caughtVanished = err;
+  }
+  assert.ok(caughtVanished);
+  assert.equal(caughtVanished.message, 'RESPONSE_TOO_LARGE');
+  assert.equal(caughtVanished.cleanupError, undefined);
+  assert.equal(existsSync(vanishedDest), false);
+
+  // 2) Premature socket drop after first chunk removes partial file immediately on rejection
+  const dropDest = join(dir, 'drop.bin');
+  await assert.rejects(() =>
+    downloadFileWithProxy({
+      url: `https://127.0.0.1:${tlsPort}/half-drop`,
+      destinationPath: dropDest,
+      allowedHosts: new Set(['127.0.0.1']),
+      allowCustomPort: true,
+      tlsCa: cert,
+      maxBytes: 100_000,
+      timeoutMs: 3000,
+    }),
+  );
+  assert.equal(existsSync(dropDest), false);
+
+  // 3) POSIX non-root: read-only parent dir forces EACCES retries in unlinkWithBoundedRetry and attaches cleanupError
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const roSub = join(dir, 'ro-sub');
+    mkdirSync(roSub, { recursive: true, mode: 0o700 });
+    const roDest = join(roSub, 'locked.bin');
+    let lockedOnce = false;
+    let caughtRo = null;
+    try {
+      await downloadFileWithProxy({
+        url: `https://127.0.0.1:${tlsPort}/chunked-big`,
+        destinationPath: roDest,
+        allowedHosts: new Set(['127.0.0.1']),
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 300,
+        timeoutMs: 3000,
+        onProgress: () => {
+          if (!lockedOnce && existsSync(roDest)) {
+            lockedOnce = true;
+            chmodSync(roSub, 0o500);
+          }
+        },
+      });
+    } catch (err) {
+      caughtRo = err;
+    } finally {
+      chmodSync(roSub, 0o700);
+    }
+    assert.ok(caughtRo);
+    assert.equal(caughtRo.message, 'RESPONSE_TOO_LARGE');
+    assert.ok(caughtRo.cleanupError instanceof Error, 'failed unlink must attach cleanupError');
+  }
+});
+
+test('F02c: ReleaseUpdateDownloader preserves foreign destination files on EEXIST/ETIMEDOUT/ABORT_ERR while still cleaning owned tempPart on verification failure', async (t) => {
+  const { ReleaseUpdateDownloader } = await import('../dist/release-update-downloader.js');
+  const { buildWindowsInstallerAssetNames } = await import('../dist/release-update-checker.js');
+
+  const version = '1.5.0';
+  const { setup } = buildWindowsInstallerAssetNames(version);
+
+  // 1) Stream failures (EEXIST / ETIMEDOUT / ABORT_ERR) where another writer created destinationPath:
+  // outer downloader never received ownership and must NOT unlink the foreign file.
+  for (const code of ['EEXIST', 'ETIMEDOUT', 'ABORT_ERR']) {
+    const cacheDir = makeTempDir(`gb-f02c-${code.toLowerCase()}-`);
+    t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+    let seenDest = '';
+    const d = new ReleaseUpdateDownloader({
+      currentVersion: '1.4.0',
+      cacheDir,
+      fetchImpl: async () => new Response(`${'a'.repeat(64)}  ${setup}\n`),
+      streamDownloadImpl: async (opts) => {
+        seenDest = opts.destinationPath;
+        writeFileSync(seenDest, `foreign-owner-${code}`, { flag: 'wx' });
+        throw Object.assign(new Error(code), { code });
+      },
+    });
+    d.startDownload({ version, silent: true });
+    await d.waitForIdle();
+    assert.equal(d.getStatus().phase, 'failed');
+    assert.equal(existsSync(seenDest), true, `${code}: outer downloader must not delete unowned file`);
+    assert.equal(readFileSync(seenDest, 'utf8'), `foreign-owner-${code}`);
+  }
+
+  // 2) Once streamDownloadImpl returns successfully (transferring ownership), SHA mismatch must clean up owned tempPart
+  const verifyFailDir = makeTempDir('gb-f02c-sha-cleanup-');
+  t.after(() => rmSync(verifyFailDir, { recursive: true, force: true }));
+  let ownedDest = '';
+  const dVerifyFail = new ReleaseUpdateDownloader({
+    currentVersion: '1.4.0',
+    cacheDir: verifyFailDir,
+    minInstallerBytes: 8,
+    requirePeHeader: false,
+    fetchImpl: async () => new Response(`${'b'.repeat(64)}  ${setup}\n`),
+    streamDownloadImpl: async (opts) => {
+      ownedDest = opts.destinationPath;
+      const buf = Buffer.from('owned-payload-bytes');
+      writeFileSync(ownedDest, buf, { flag: 'wx' });
+      return {
+        finalUrl: opts.url,
+        bytesWritten: buf.length,
+        sha256: 'c'.repeat(64),
+        fileOwned: true,
+      };
+    },
+  });
+  dVerifyFail.startDownload({ version, silent: true });
+  await dVerifyFail.waitForIdle();
+  assert.equal(dVerifyFail.getStatus().phase, 'failed');
+  assert.equal(dVerifyFail.getStatus().errorCode, 'sha_mismatch');
+  assert.equal(existsSync(ownedDest), false, 'owned tempPart must be cleaned up after post-download SHA failure');
 });

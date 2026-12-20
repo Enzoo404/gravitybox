@@ -4,6 +4,7 @@ import type { RemoteGenMetadataRecord, RemoteTrajectorySummary } from './upstrea
 import {
   RemoteAccountObservationStore,
   buildRemoteEnvironmentId,
+  resolveSessionRemoteEnvironmentId,
   buildRemoteTrajectorySourceId,
   normalizeRemoteAccountType,
   type RemoteAccountType,
@@ -47,7 +48,13 @@ export async function syncRemoteSessionUsage(
 ): Promise<SyncRemoteSessionUsageResult> {
   const { target, receipts = {}, observationStore } = options;
   const hostLabel = cleanHostLabel(target.hostLabel) || 'ssh-host';
-  const environmentId = target.environmentId || buildRemoteEnvironmentId(hostLabel);
+  const environmentId =
+    target.environmentId ||
+    resolveSessionRemoteEnvironmentId({
+      hostLabel,
+      machineId: target.machineId,
+      remoteKey: target.remoteKey,
+    });
   const nowMs = options.nowMs ?? Date.now();
   const nowSec = Math.floor(nowMs / 1000);
   const maxTrajectories = Math.max(1, Math.min(100, Math.floor(options.maxTrajectories ?? DEFAULT_MAX_TRAJECTORIES)));

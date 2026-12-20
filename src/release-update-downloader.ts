@@ -453,6 +453,7 @@ export class ReleaseUpdateDownloader {
     const targetSha = join(this.cacheDir, ctx.shaName);
     const verifiedMeta = join(this.cacheDir, 'verified-cache.json');
     const tempPart = join(this.cacheDir, `download-${randomUUID()}.exe.part`);
+    let ownsTempPart = false;
 
     try {
       await mkdir(this.cacheDir, { recursive: true, mode: 0o700 });
@@ -526,6 +527,8 @@ export class ReleaseUpdateDownloader {
         // 缓存不存在或校验未通过，继续重新下载
       }
 
+      // Stream implementation owns exclusive creation and failure cleanup of tempPart;
+      // ownership transfers to ReleaseUpdateDownloader only after a successful return.
       const dlResult = await this.streamDownloadImpl({
         url: ctx.installerUrl,
         destinationPath: tempPart,
@@ -546,8 +549,12 @@ export class ReleaseUpdateDownloader {
           };
         },
       });
+      ownsTempPart = dlResult.fileOwned !== false;
       if (!isCurrent()) {
-        await unlink(tempPart).catch(() => {});
+        if (ownsTempPart) {
+          ownsTempPart = false;
+          await unlink(tempPart).catch(() => {});
+        }
         return;
       }
 
@@ -569,12 +576,16 @@ export class ReleaseUpdateDownloader {
         throw Object.assign(new Error(appText('update.error.sha_mismatch')), { code: 'invalid_pe_header' });
       }
       if (!isCurrent()) {
-        await unlink(tempPart).catch(() => {});
+        if (ownsTempPart) {
+          ownsTempPart = false;
+          await unlink(tempPart).catch(() => {});
+        }
         return;
       }
 
       // 原子落盘：Windows 上刚写完并校验 PE 头的 .exe 易被 Defender 实时扫描短时锁定，统一走带重试的原子重命名。
       await atomicRenameWithRetry(tempPart, targetExe, { signal: ctx.signal });
+      ownsTempPart = false;
       await atomicWriteUtf8(targetSha, `${expectedSha}  ${ctx.setupName}\n`, ctx.signal);
       await atomicWriteUtf8(
         verifiedMeta,
@@ -609,7 +620,12 @@ export class ReleaseUpdateDownloader {
         errorCode: null,
       };
     } catch (error) {
-      await unlink(tempPart).catch(() => {});
+      if (ownsTempPart) {
+        ownsTempPart = false;
+        await unlink(tempPart).catch((cleanupErr) => {
+          warnThrottled('updater', 'cleanup download temp part failed', cleanupErr, { ignoreMissing: true });
+        });
+      }
       if (this.generation !== ctx.gen) return;
       if (ctx.signal.aborted) {
         if (this.status.phase !== 'cancelled') {

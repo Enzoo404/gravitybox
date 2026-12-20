@@ -2048,3 +2048,174 @@ test('TR3: v3 migration recovery fail-closed guards, corrupt JSON fallback, and 
     assert.equal(sha256File(dbPath), hashBefore);
   }
 });
+
+test('F01: v2 -> v3 migration rejects tampered project/trajectory, revision payload, extra_json, quota metadata, and non-standard v2 inputs', (t) => {
+  const nowSec = 1_760_000_000;
+
+  // 1) Post-stage mutations on previously unhashed fields must fail & leave original v2 intact
+  const stageTamperCases = [
+    ['project-and-trajectory', "UPDATE events SET project_id='WRONG_PROJ', trajectory_id='WRONG_TRAJ'"],
+    ['revision-payload', "UPDATE event_revisions SET payload='{}'"],
+    ['event-extra-json', "UPDATE events SET extra_json='{\"tampered\":true}' WHERE extra_json IS NOT NULL"],
+    ['quota-snapshot-meta', "UPDATE quota_cycle_snapshots SET pool_display_name='TAMPERED'"],
+    ['quota-obs-meta', "UPDATE quota_cycle_snapshot_observations SET subscription_tier='TAMPERED'"],
+    ['revision-watermark', "UPDATE sqlite_sequence SET seq = 999 WHERE name = 'event_revisions'"],
+  ];
+  for (const [label, sql] of stageTamperCases) {
+    const dir = mkdtempSync(join(tmpdir(), `gb-f01-${label}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterStageBuild(stagePath) {
+              const s = new DatabaseSync(stagePath);
+              try {
+                s.exec(sql);
+              } finally {
+                s.close();
+              }
+            },
+          },
+        }),
+      /parity mismatch|businessDigest/i,
+      `${label}: tampered stage must fail parity verification`,
+    );
+    assert.equal(sha256File(dbPath), hashBefore, `${label}: original v2 ledger must remain untouched`);
+    assert.equal(existsSync(getV3MigrationPaths(dbPath).stagePath), false, `${label}: stage tmp must be removed`);
+  }
+
+  // 2) Post-swap reopen verification catches revision payload tampering and rolls back to untouched v2 backup
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-f01-reopen-rev-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const hashBefore = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterSwapBeforeReopenVerify({ dbPath: live }) {
+              const s = new DatabaseSync(live);
+              try {
+                s.exec("UPDATE event_revisions SET payload='{}'");
+              } finally {
+                s.close();
+              }
+            },
+          },
+        }),
+      /parity mismatch|businessDigest/i,
+    );
+    assert.equal(sha256File(dbPath), hashBefore);
+  }
+
+  // 3) Non-standard v2 inputs (JSON array payload, corrupt JSON payload, unexpected extra table, unexpected extra column) must be refused
+  const nonStandardCases = [
+    ['json-array', (db) => db.prepare('UPDATE events SET payload = ?').run('[{"a":1}]'), /object|shape/i],
+    ['corrupt-json', (db) => {
+      db.exec('DROP INDEX IF EXISTS events_legacy_key; DROP INDEX IF EXISTS events_source_gen;');
+      db.prepare('UPDATE events SET payload = ?').run('{not-json');
+    }, /Corrupt|JSON/i],
+    ['extra-table', (db) => db.exec("CREATE TABLE plugin_data(id TEXT); INSERT INTO plugin_data VALUES('keep');"), /unexpected tables: plugin_data/i],
+    ['extra-column', (db) => db.exec("ALTER TABLE events ADD COLUMN extension_note TEXT DEFAULT 'keep-me';"), /unexpected columns: extension_note/i],
+    [
+      'standalone-source-observed-at-only',
+      (db) =>
+        db.exec(
+          "ALTER TABLE events ADD COLUMN source_observed_at INTEGER; UPDATE events SET source_observed_at = 1700000123, payload = json_remove(payload, '$.source_observed_at');",
+        ),
+      /unexpected columns: source_observed_at/i,
+    ],
+    [
+      'standalone-source-observed-at-match-json',
+      (db) =>
+        db.exec(
+          "ALTER TABLE events ADD COLUMN source_observed_at INTEGER; UPDATE events SET source_observed_at = 1700000123, payload = json_set(payload, '$.source_observed_at', 1700000123);",
+        ),
+      /unexpected columns: source_observed_at/i,
+    ],
+    [
+      'standalone-source-observed-at-conflict-json',
+      (db) =>
+        db.exec(
+          "ALTER TABLE events ADD COLUMN source_observed_at INTEGER; UPDATE events SET source_observed_at = 1700000999, payload = json_set(payload, '$.source_observed_at', 1700000123);",
+        ),
+      /unexpected columns: source_observed_at/i,
+    ],
+    [
+      'standalone-timestamp-seconds',
+      (db) => db.exec('ALTER TABLE events ADD COLUMN timestamp_seconds INTEGER; UPDATE events SET timestamp_seconds = timestamp;'),
+      /unexpected columns: timestamp_seconds/i,
+    ],
+  ];
+  for (const [label, mutate, expectedErr] of nonStandardCases) {
+    const dir = mkdtempSync(join(tmpdir(), `gb-f01-${label}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      mutate(db);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+    const hashBefore = sha256File(dbPath);
+    assert.throws(() => migrateLedgerV2ToV3(dbPath), expectedErr, `${label}: must fail closed`);
+    assert.equal(sha256File(dbPath), hashBefore, `${label}: original v2 must stay intact`);
+    assert.equal(existsSync(getV3MigrationPaths(dbPath).backupPath), false, `${label}: no stray backup left`);
+  }
+
+  // 3b) JSON-only payload.source_observed_at migrates losslessly into v3 events.source_observed_at column
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-f01-json-source-obs-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("UPDATE events SET payload = json_set(payload, '$.source_observed_at', 1700000123); PRAGMA wal_checkpoint(TRUNCATE);");
+    } finally {
+      db.close();
+    }
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+    const chk = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const kept = Number(chk.prepare('SELECT COUNT(*) AS n FROM events WHERE source_observed_at = 1700000123').get().n);
+      assert.equal(kept, 4, 'payload.source_observed_at must be preserved across all 4 rows');
+    } finally {
+      chk.close();
+    }
+  }
+
+  // 4) Corrupt historical event_revisions.payload is preserved verbatim AND surfaced as explicit migration diagnostic
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-f01-corrupt-rev-diag-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'ledger.db');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare('UPDATE event_revisions SET payload = ? WHERE seq = (SELECT MIN(seq) FROM event_revisions)').run('{broken-revision-json');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+    assert.ok(Array.isArray(res.diagnostics) && res.diagnostics.some((d) => /event_revisions.*1 non-JSON-object/i.test(d)));
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = verifyDb.prepare('SELECT payload FROM event_revisions ORDER BY seq ASC LIMIT 1').get();
+      assert.equal(row.payload, '{broken-revision-json', 'corrupt historical revision payload must be preserved verbatim');
+    } finally {
+      verifyDb.close();
+    }
+  }
+});

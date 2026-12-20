@@ -19,7 +19,7 @@ import vm from "node:vm";
 import { CDP } from "../dist/cdp.js";
 import { LocalizationCoordinator } from "../dist/controller/localization-coordinator.js";
 import { CdpSessionManager } from "../dist/controller/cdp-session-manager.js";
-import { buildRemoteEnvironmentId } from "../dist/remote-usage-sync.js";
+import { resolveSessionRemoteEnvironmentId } from "../dist/remote-usage-sync.js";
 import { resolveHudBootContext } from "../runtime/hud-bootstrap.js";
 import { resolveOpensslBin, sendBackendRpc, stopBackendChild, waitForBackendReady } from "./test-ipc.mjs";
 
@@ -1517,8 +1517,20 @@ describeContractGroup("连接与控制 · cdp-isolated-world & remote-origin", {
     assert.equal(session.verifiedOrigin, 'https://127.0.0.1:42002');
     assert.equal(session.hostLabel, 'beta.example.internal');
     assert.equal(session.remoteKey, 'ssh:beta.example.internal@https://127.0.0.1:42002');
-    assert.equal(session.environmentId, buildRemoteEnvironmentId('beta.example.internal'));
-    assert.notEqual(session.environmentId, buildRemoteEnvironmentId('alpha.example.internal'));
+    assert.equal(
+      session.environmentId,
+      resolveSessionRemoteEnvironmentId({
+        hostLabel: 'beta.example.internal',
+        remoteKey: 'ssh:beta.example.internal@https://127.0.0.1:42002',
+      })
+    );
+    assert.notEqual(
+      session.environmentId,
+      resolveSessionRemoteEnvironmentId({
+        hostLabel: 'alpha.example.internal',
+        remoteKey: 'ssh:alpha.example.internal@https://127.0.0.1:41001',
+      })
+    );
     assert.equal(
       mgr.remoteRegistry.remoteSessions.get('ssh:alpha.example.internal@https://127.0.0.1:41001')?.state,
       'disconnected',

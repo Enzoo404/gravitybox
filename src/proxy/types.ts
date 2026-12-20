@@ -63,6 +63,7 @@ export interface ProxyStreamDownloadResult {
   finalUrl: string;
   bytesWritten: number;
   sha256: string;
+  fileOwned?: boolean;
 }
 
 export function isProxyMode(value: unknown): value is ProxyMode {

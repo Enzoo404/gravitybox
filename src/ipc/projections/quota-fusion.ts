@@ -199,6 +199,7 @@ export interface RemoteQuotaCandidate {
   lifecycleState: EnvironmentLifecycleState;
   quota?: QuotaData | null;
   observedAtMs?: number | null;
+  needsIdentityVerify?: boolean;
 }
 
 export interface FusedAccountQuotaResult {
@@ -240,7 +241,7 @@ export function fuseAccountQuotaAcrossEnvironments(params: {
   if (emailLower && Array.isArray(params.remoteSessions)) {
     for (const r of params.remoteSessions) {
       if (!r || !r.environmentId) continue;
-      if (r.lifecycleState !== 'online') continue;
+      if (r.lifecycleState !== 'online' || r.needsIdentityVerify) continue;
       if ((r.email || '').trim().toLowerCase() !== emailLower) continue;
       activeRemoteEnvSet.add(r.environmentId);
     }
@@ -292,7 +293,7 @@ export function fuseAccountQuotaAcrossEnvironments(params: {
 
   if (emailLower && Array.isArray(params.remoteSessions)) {
     for (const r of params.remoteSessions) {
-      if (!r || !r.environmentId || r.lifecycleState !== 'online') continue;
+      if (!r || !r.environmentId || r.lifecycleState !== 'online' || r.needsIdentityVerify) continue;
       if ((r.email || '').trim().toLowerCase() !== emailLower) continue;
       if (!isValidQuotaPayload(r.quota)) continue;
       const candidateObsMs = Math.max(r.observedAtMs ?? 0, (r.quota.last_updated ?? 0) * 1000);

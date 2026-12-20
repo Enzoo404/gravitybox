@@ -3,7 +3,7 @@ import type { QuotaData, QuotaOverview } from '../../accounts.js';
 import type { EnvironmentLifecycleState, EnvironmentNode } from '../../usage-types.js';
 import { getActiveLocale } from '../../i18n.js';
 import { cleanHostLabel } from '../../ssh-context.js';
-import { buildRemoteEnvironmentId } from '../../remote-usage-sync.js';
+import { resolveSessionRemoteEnvironmentId } from '../../remote-usage-sync.js';
 import type { RemoteSessionState } from '../../controller/types.js';
 import { normalizeSubscriptionTier, projectQuotaContract } from './account-quota.js';
 import {
@@ -195,7 +195,13 @@ export class EnvironmentRegistry {
     const groupedByEnvId = new Map<string, GroupedRemote>();
     for (const s of input.remoteSessions) {
       const hostLabel = cleanHostLabel(s.hostLabel) || s.hostLabel || 'ssh-host';
-      const envId = s.environmentId || buildRemoteEnvironmentId(hostLabel);
+      const envId =
+        s.environmentId ||
+        resolveSessionRemoteEnvironmentId({
+          hostLabel,
+          machineId: s.machineId,
+          remoteKey: s.remoteKey,
+        });
       const lifecycleState: EnvironmentLifecycleState =
         s.state === 'disconnected'
           ? 'offline_recent'
@@ -251,12 +257,14 @@ export class EnvironmentRegistry {
     const remoteCandidates: RemoteQuotaCandidate[] = [];
     for (const grp of groupedByEnvId.values()) {
       if (grp.session.email) {
+        const pendingVerify = grp.session.needsIdentityVerify === true;
         remoteCandidates.push({
           environmentId: grp.envId,
           email: grp.session.email,
-          lifecycleState: grp.lifecycleState,
+          lifecycleState: pendingVerify ? 'offline_recent' : grp.lifecycleState,
           quota: grp.session.quota,
           observedAtMs: grp.session.observedAt,
+          ...(pendingVerify ? { needsIdentityVerify: true } : {}),
         });
       }
     }
@@ -266,13 +274,17 @@ export class EnvironmentRegistry {
 
     for (const grp of groupedByEnvId.values()) {
       const s = grp.session;
-      const matchedId = s.email && input.matchAccountId
-        ? input.matchAccountId(s.email)
-        : s.matchedLocalAccountId;
+      const pendingVerify = s.needsIdentityVerify === true;
+      const displayEmail = pendingVerify ? '' : s.email;
+      const displayName = pendingVerify ? '' : (s.name ?? '');
+      const displayQuota = pendingVerify ? null : s.quota;
+      const matchedId = displayEmail && input.matchAccountId
+        ? input.matchAccountId(displayEmail)
+        : (pendingVerify ? null : s.matchedLocalAccountId);
       // H-67: Always recompute SSH overview at current `nowMs` when getQuotaOverview is provided,
       // matching local environment freshness & expiration semantics instead of reusing a stale cached overview.
-      const overview = s.quota
-        ? (input.getQuotaOverview?.(s.quota, nowMs) ?? (s.quotaOverview as QuotaOverview | null) ?? null)
+      const overview = displayQuota
+        ? (input.getQuotaOverview?.(displayQuota, nowMs) ?? (s.quotaOverview as QuotaOverview | null) ?? null)
         : null;
       const contract = projectQuotaContract(overview ?? {
         familyWindows: null,
@@ -280,30 +292,32 @@ export class EnvironmentRegistry {
         carbonStatus: null,
         standaloneModels: [],
         projectedQuotaGroups: [],
-        refreshState: s.quota?.refresh_state ?? { complete: false },
+        refreshState: displayQuota?.refresh_state ?? { complete: false },
         quotaWarnings: [],
         quotaWarningCodes: [],
       });
-      const resolvedTier = s.tier || overview?.subscriptionTier
+      const resolvedTier = !pendingVerify && (s.tier || overview?.subscriptionTier)
         ? normalizeSubscriptionTier(
             input.resolveUnsavedTier
               ? input.resolveUnsavedTier({ tier: s.tier, accountType: s.accountType }, overview)
               : (overview?.subscriptionTier ?? s.tier)
           )
         : '';
-      const lastQuotaObservedAt = s.quota?.last_updated ?? (s.observedAt ? Math.floor(s.observedAt / 1000) : null);
+      const lastQuotaObservedAt = pendingVerify
+        ? null
+        : (displayQuota?.last_updated ?? (s.observedAt ? Math.floor(s.observedAt / 1000) : null));
       const lastUsageSyncedAt = input.receiptSyncTimes?.get(grp.envId) ?? null;
       const quotaFreshness = computeQuotaFreshness({
         lifecycleState: grp.lifecycleState,
-        hasQuota: Boolean(s.quota),
+        hasQuota: Boolean(displayQuota),
         lastError: s.lastError,
         lastQuotaObservedAtSec: lastQuotaObservedAt,
-        isStale: overview?.isStale,
+        isStale: pendingVerify ? true : overview?.isStale,
         staleAfterSeconds,
         nowMs,
       });
       const projectedQuota = buildProjectedQuotaPayload(
-        s.quota,
+        displayQuota,
         overview,
         resolvedTier,
         input.formatResetTime
@@ -321,9 +335,9 @@ export class EnvironmentRegistry {
         windowCount: grp.windowCount,
         focused: false,
         probing: grp.probing,
-        accountEmail: s.email || '',
-        accountName: s.name ?? '',
-        tier: resolvedTier || s.tier || '',
+        accountEmail: displayEmail || '',
+        accountName: displayName,
+        tier: resolvedTier || (pendingVerify ? '' : (s.tier || '')),
         quota: projectedQuota,
         quotaFreshness,
         lastFocusedAt: grp.lastFocusedAt,
@@ -345,10 +359,11 @@ export class EnvironmentRegistry {
           lifecycleState: grp.lifecycleState,
           windowCount: grp.windowCount,
           probing: grp.probing,
+          needsIdentityVerify: pendingVerify,
           quotaFreshness,
-          email: s.email,
-          name: s.name ?? '',
-          tier: resolvedTier || s.tier,
+          email: displayEmail,
+          name: displayName,
+          tier: resolvedTier || (pendingVerify ? '' : s.tier),
           subscription_tier: resolvedTier,
           activeTier: resolvedTier,
           accountType: s.accountType,

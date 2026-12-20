@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { Controller } from '../dist/controller.js';
 import { dictionaryFromEntries } from '../dist/dictionary.js';
 import { buildRemoteWindowKey } from '../dist/ssh-context.js';
-import { buildRemoteEnvironmentId } from '../dist/remote-usage-sync.js';
+import { buildRemoteEnvironmentId, resolveSessionRemoteEnvironmentId } from '../dist/remote-usage-sync.js';
+import { deduplicateRoundTargets } from '../dist/remote-usage-sync-helpers.js';
 import {
   EnvironmentRegistry,
   computeQuotaFreshness,
@@ -564,6 +565,7 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
         kind: 'remote',
         remoteKey: buildRemoteWindowKey('SSH: shared-gpu-host', new URL(url).origin),
         hostLabel: 'SSH: shared-gpu-host',
+        machineId: 'machine-shared-gpu-host',
         browserContextId,
         origin: new URL(url).origin,
         verifiedBy: 'process',
@@ -580,7 +582,7 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
     assert.deepEqual(controller.status.activeSshHosts, ['shared-gpu-host']);
     assert.equal(evalExprs.some(item => item.expr.includes('__GRAVITYBOX_BOOT__')), false, 'observeOnly 不得注入翻译或HUD引擎');
 
-    const expectedEnvId = buildRemoteEnvironmentId('shared-gpu-host');
+    const expectedEnvId = buildRemoteEnvironmentId('shared-gpu-host', 'machine-shared-gpu-host');
     assert.equal(controller.getEnvironmentWindowCounts().get(expectedEnvId), 2);
     assert.equal(controller.getEnvironmentWindowCounts().get('local'), 1);
 
@@ -852,6 +854,7 @@ test('重连换端口保留 environmentId 并触发 reconnected，buildDashboard
         kind: 'remote',
         remoteKey: buildRemoteWindowKey('reconn-host', new URL(url).origin),
         hostLabel: 'reconn-host',
+        machineId: 'machine-reconn-host',
         browserContextId,
         origin: new URL(url).origin,
         verifiedBy: 'process',
@@ -862,7 +865,7 @@ test('重连换端口保留 environmentId 并触发 reconnected，buildDashboard
 
   await controller.start();
   try {
-    const envId = buildRemoteEnvironmentId('reconn-host');
+    const envId = buildRemoteEnvironmentId('reconn-host', 'machine-reconn-host');
     assert.equal(controller.getConnectedRemoteRpcTargets()[0].reconnected, false);
 
     // 断线再以新端口重连
@@ -1206,4 +1209,304 @@ test('P1-12: SSH 部分配额（RetrieveUserQuotaSummary 超时/失败）保留�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('F05: 未验证同名异机 SSH 会话全链路按 remoteKey 稳定隔离、探测/回写零串写、1->2->1 零抖动，同 machineId 多别名仍合并去重', async () => {
+  const { RemoteSessionRegistry } = await import('../dist/controller/remote-session-registry.js');
+
+  // 1) quota.mjs regression: two unverified connections sharing hostLabel "build" with different accounts/quotas
+  const probeCalls = [];
+  const pages = new Map();
+  const reg = new RemoteSessionRegistry(() => pages);
+  for (const i of [1, 2]) {
+    const url = `https://127.0.0.1:${8900 + i}`;
+    const hostLabel = 'build';
+    const targetId = `t${i}`;
+    const s = {
+      sourceKind: 'remote',
+      targetId,
+      lastFocusedAt: i * 100, // connection 2 has newer focus than connection 1
+      contextId: i,
+      rpcClient: {
+        probeUserAndQuota: async () => {
+          probeCalls.push(i);
+          return {
+            ok: true,
+            data: {
+              email: `user${i}@example.invalid`,
+              tier: `tier${i}`,
+              quota: { models: [{ name: `model${i}`, percentage: i * 10 }], last_updated: 1_700_000_000 },
+            },
+          };
+        },
+      },
+      remoteKey: buildRemoteWindowKey(hostLabel, url),
+      hostLabel,
+      url,
+    };
+    pages.set(targetId, s);
+    reg.upsertConnectedRemoteSession(s);
+  }
+
+  const s1 = pages.get('t1');
+  const s2 = pages.get('t2');
+  assert.notEqual(s1.environmentId, s2.environmentId, 'unverified same-label sessions must receive distinct stable environmentIds at registration');
+
+  // 1a) Targeted refresh of connection 1 (even though connection 2 has newer focus) must ONLY call RPC 1 and write user1/model1 to s1
+  probeCalls.length = 0;
+  const afterOne = await reg.probeRemoteSessions({ remoteKey: s1.remoteKey, force: true, includeQuota: true });
+  assert.deepEqual(probeCalls, [1], 'targeted refresh for connection 1 must invoke RPC 1, never focused connection 2');
+  const snap1 = afterOne.find((x) => x.remoteKey === s1.remoteKey);
+  const snap2 = afterOne.find((x) => x.remoteKey === s2.remoteKey);
+  assert.equal(snap1.email, 'user1@example.invalid');
+  assert.equal(snap1.tier, 'tier1');
+  assert.equal(snap1.quota?.models?.[0]?.name, 'model1');
+  assert.equal(snap2.email, '', 'untargeted connection 2 must remain untouched');
+
+  // 1b) Refresh all must invoke both RPC 1 and RPC 2 once each, writing distinct accounts/quotas
+  probeCalls.length = 0;
+  const afterAll = await reg.probeRemoteSessions({ force: true, includeQuota: true });
+  assert.deepEqual([...probeCalls].sort((a, b) => a - b), [1, 2], 'full refresh must call RPC 1 and RPC 2 once each');
+  const all1 = afterAll.find((x) => x.remoteKey === s1.remoteKey);
+  const all2 = afterAll.find((x) => x.remoteKey === s2.remoteKey);
+  assert.equal(all1.email, 'user1@example.invalid');
+  assert.equal(all1.quota?.models?.[0]?.name, 'model1');
+  assert.equal(all2.email, 'user2@example.invalid');
+  assert.equal(all2.quota?.models?.[0]?.name, 'model2');
+
+  // 1c) Swap focus (s1 newer than s2) + refresh by environmentId of s2 must ONLY call RPC 2
+  reg.recordWindowFocus(s1, 9999);
+  probeCalls.length = 0;
+  await reg.probeRemoteSessions({ environmentId: s2.environmentId, force: true, includeQuota: true });
+  assert.deepEqual(probeCalls, [2], 'refresh by environmentId must strictly hit only connection 2');
+
+  // 1d) applyObservedRemoteIdentity with remoteKey must never bleed into another unverified same-label session
+  reg.applyObservedRemoteIdentity({
+    environmentId: s1.environmentId,
+    remoteKey: s1.remoteKey,
+    live: { email: 'updated1@example.invalid', name: 'One', tier: 'PRO', accountType: 'consumer', quota: null },
+    quotaIncluded: false,
+  });
+  const afterApply = reg.getRemoteSessionsSnapshot();
+  assert.equal(afterApply.find((x) => x.remoteKey === s1.remoteKey)?.email, 'updated1@example.invalid');
+  assert.equal(afterApply.find((x) => x.remoteKey === s2.remoteKey)?.email, 'user2@example.invalid');
+
+  // 2) session.mjs 1 -> 2 -> 1 stability: rpc targets & ui snapshot must share identical environmentIds without drifting
+  const lifePages = new Map();
+  const lifeReg = new RemoteSessionRegistry(() => lifePages);
+  const makeSession = (i) => {
+    const url = `https://127.0.0.1:${8950 + i}`;
+    return {
+      sourceKind: 'remote',
+      targetId: `lt${i}`,
+      rpcClient: {},
+      remoteKey: buildRemoteWindowKey('build', url),
+      hostLabel: 'build',
+      url,
+    };
+  };
+  const ls1 = makeSession(1);
+  lifePages.set(ls1.targetId, ls1);
+  lifeReg.upsertConnectedRemoteSession(ls1);
+  const expectedEnv1 = resolveSessionRemoteEnvironmentId({ hostLabel: 'build', remoteKey: ls1.remoteKey });
+  const rpcStage1 = deduplicateRoundTargets(lifeReg.getConnectedRemoteRpcTargets());
+  const uiStage1 = lifeReg.getRemoteSessionsSnapshot().filter((x) => x.state !== 'disconnected');
+  assert.deepEqual(rpcStage1.map((t) => t.environmentId), [expectedEnv1]);
+  assert.deepEqual(uiStage1.map((t) => t.environmentId), [expectedEnv1]);
+
+  const ls2 = makeSession(2);
+  lifePages.set(ls2.targetId, ls2);
+  lifeReg.upsertConnectedRemoteSession(ls2);
+  const expectedEnv2 = resolveSessionRemoteEnvironmentId({ hostLabel: 'build', remoteKey: ls2.remoteKey });
+  assert.notEqual(expectedEnv1, expectedEnv2);
+  const rpcStage2 = deduplicateRoundTargets(lifeReg.getConnectedRemoteRpcTargets());
+  const uiStage2 = lifeReg.getRemoteSessionsSnapshot().filter((x) => x.state !== 'disconnected');
+  assert.deepEqual(rpcStage2.map((t) => [t.origin, t.environmentId]).sort(), [
+    ['https://127.0.0.1:8951', expectedEnv1],
+    ['https://127.0.0.1:8952', expectedEnv2],
+  ]);
+  assert.deepEqual(uiStage2.map((t) => [t.origin, t.environmentId]).sort(), [
+    ['https://127.0.0.1:8951', expectedEnv1],
+    ['https://127.0.0.1:8952', expectedEnv2],
+  ]);
+
+  // Disconnect ls2 -> ls1's environmentId must remain expectedEnv1 (no A -> B -> A drift),
+  // and a brand new unverified connection ls3 must NOT retire ls2's disconnected entry by label.
+  lifePages.delete(ls2.targetId);
+  lifeReg.markRemoteSessionDisconnected(ls2);
+  const rpcStage3 = deduplicateRoundTargets(lifeReg.getConnectedRemoteRpcTargets());
+  const uiStage3 = lifeReg.getRemoteSessionsSnapshot().filter((x) => x.state !== 'disconnected');
+  assert.deepEqual(rpcStage3.map((t) => t.environmentId), [expectedEnv1]);
+  assert.deepEqual(uiStage3.map((t) => t.environmentId), [expectedEnv1]);
+
+  const ls3 = makeSession(3);
+  lifePages.set(ls3.targetId, ls3);
+  lifeReg.upsertConnectedRemoteSession(ls3);
+  assert.equal(
+    lifeReg.remoteSessions.get(ls2.remoteKey)?.state,
+    'disconnected',
+    'new unverified same-label connection must not retire another disconnected unverified session',
+  );
+  assert.equal(lifeReg.remoteSessions.get(ls3.remoteKey)?.needsIdentityVerify, false);
+
+  // 3) Same verified machineId across two different SSH aliases collapses into 1 target
+  const aliasPages = new Map([
+    [
+      'a1',
+      {
+        targetId: 'a1',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('gpu-alias-a', 'https://127.0.0.1:8911'),
+        hostLabel: 'gpu-alias-a',
+        machineId: 'machine-same-box',
+        url: 'https://127.0.0.1:8911/',
+        contextId: undefined,
+        lastFocusedAt: 999,
+      },
+    ],
+    [
+      'a2',
+      {
+        targetId: 'a2',
+        sourceKind: 'remote',
+        rpcClient: {},
+        remoteKey: buildRemoteWindowKey('gpu-alias-b', 'https://127.0.0.1:8912'),
+        hostLabel: 'gpu-alias-b',
+        machineId: 'machine-same-box',
+        url: 'https://127.0.0.1:8912/',
+        contextId: 7,
+        lastFocusedAt: 500,
+      },
+    ],
+  ]);
+  const aliasRegistry = new RemoteSessionRegistry(() => aliasPages);
+  for (const s of aliasPages.values()) aliasRegistry.upsertConnectedRemoteSession(s);
+  const aliasTargets = aliasRegistry.getConnectedRemoteRpcTargets();
+  assert.equal(aliasTargets.length, 1, 'same verified machineId across aliases must merge');
+  assert.equal(aliasTargets[0].origin, 'https://127.0.0.1:8912', 'must pick healthy contextId window');
+  assert.equal(aliasTargets[0].identityVerified, true);
+  assert.equal(aliasTargets[0].machineId, 'machine-same-box');
+  assert.equal(aliasTargets[0].windowCount, 2);
+
+  // 4) Same remoteKey reconnect pending identity verification: old account A's quota must NOT
+  // participate as an online source in quota fusion until re-probed (including timeout / no auto-refresh).
+  const { toRemoteQuotaCandidates } = await import('../dist/remote-env-coordinator.js');
+  const { fuseAccountQuotaAcrossEnvironments } = await import('../dist/ipc/projections/quota-fusion.js');
+  const reconnPages = new Map();
+  const reconnReg = new RemoteSessionRegistry(() => reconnPages);
+  const hostLabel = 'build';
+  const url = 'https://127.0.0.1:8991';
+  const sameKey = buildRemoteWindowKey(hostLabel, url);
+  let failNextProbe = false;
+  const makePage = (id) => ({
+    targetId: id,
+    remoteKey: sameKey,
+    url,
+    sourceKind: 'remote',
+    hostLabel,
+    rpcClient: {
+      probeUserAndQuota: async () => {
+        if (failNextProbe) return { ok: false, reason: 'timeout' };
+        return {
+          ok: true,
+          data: {
+            email: `${id}@example.invalid`,
+            tier: id,
+            quota: {
+              models: [{ name: id, percentage: 55, percentage_known: true }],
+              last_updated: Math.floor(Date.now() / 1000),
+            },
+          },
+        };
+      },
+    },
+  });
+
+  const pageA = makePage('A');
+  reconnPages.set('A', pageA);
+  reconnReg.upsertConnectedRemoteSession(pageA);
+  await reconnReg.probeRemoteSessions({ force: true, includeQuota: true });
+  const initialFused = fuseAccountQuotaAcrossEnvironments({
+    email: 'A@example.invalid',
+    remoteSessions: toRemoteQuotaCandidates(reconnReg.getRemoteSessionsSnapshot()),
+  });
+  assert.equal(initialFused.activeRemoteEnvIds.length, 1);
+  assert.equal(initialFused.quota?.models?.[0]?.name, 'A');
+
+  // Disconnect A, then reconnect B on the same remoteKey
+  reconnPages.delete('A');
+  reconnReg.markRemoteSessionDisconnected(pageA);
+  const pageB = makePage('B');
+  reconnPages.set('B', pageB);
+  reconnReg.upsertConnectedRemoteSession(pageB);
+
+  const beforeSnap = reconnReg.getRemoteSessionsSnapshot()[0];
+  assert.equal(beforeSnap.needsIdentityVerify, true);
+  assert.equal(beforeSnap.observedAt, null);
+  assert.equal(reconnReg.getConnectedRemoteRpcTargets()[0].email, '', 'reconnected unverified target must not expose stale email');
+  assert.equal(reconnReg.getConnectedRemoteRpcTargets()[0].reconnected, true);
+
+  const pendingCandidates = toRemoteQuotaCandidates(reconnReg.getRemoteSessionsSnapshot());
+  assert.equal(pendingCandidates[0].lifecycleState, 'offline_recent');
+  const pendingFusedA = fuseAccountQuotaAcrossEnvironments({
+    email: 'A@example.invalid',
+    remoteSessions: pendingCandidates,
+  });
+  assert.deepEqual(pendingFusedA.activeRemoteEnvIds, [], 'pending-verify reconnect must not count old account A as online');
+  assert.equal(pendingFusedA.quotaSourceEnvironmentId, null);
+  assert.equal(pendingFusedA.quota, null);
+
+  // EnvironmentRegistry display projection must also withhold stale account A email & fresh badge while verifying
+  const envReg = new EnvironmentRegistry();
+  const pendingDisplaySnap = envReg.buildSnapshot({
+    remoteSessions: reconnReg.getRemoteSessionsSnapshot(),
+    localWindowCount: 0,
+    localFocusedAt: 0,
+    focusedEnvironmentId: 'local',
+    remoteSyncRevision: 0,
+  });
+  assert.equal(pendingDisplaySnap.remoteSessions[0].email, '');
+  assert.equal(pendingDisplaySnap.remoteSessions[0].quotaFreshness, 'stale');
+  assert.equal(pendingDisplaySnap.remoteSessions[0].probing, true);
+  assert.equal(pendingDisplaySnap.remoteSessions[0].needsIdentityVerify, true);
+
+  // Even if the first re-verification probe times out, old account A must remain isolated
+  failNextProbe = true;
+  await reconnReg.probeRemoteSessions({ force: true, includeQuota: true });
+  const afterTimeoutFusedA = fuseAccountQuotaAcrossEnvironments({
+    email: 'A@example.invalid',
+    remoteSessions: toRemoteQuotaCandidates(reconnReg.getRemoteSessionsSnapshot()),
+  });
+  assert.deepEqual(afterTimeoutFusedA.activeRemoteEnvIds, []);
+  assert.equal(afterTimeoutFusedA.quota, null);
+  const timeoutDisplaySnap = envReg.buildSnapshot({
+    remoteSessions: reconnReg.getRemoteSessionsSnapshot(),
+    localWindowCount: 0,
+    localFocusedAt: 0,
+    focusedEnvironmentId: 'local',
+    remoteSyncRevision: 0,
+  });
+  assert.equal(timeoutDisplaySnap.remoteSessions[0].email, '');
+  assert.equal(timeoutDisplaySnap.remoteSessions[0].quotaFreshness, 'error_fallback');
+
+  // Once re-verification succeeds, session switches cleanly to B
+  failNextProbe = false;
+  await reconnReg.probeRemoteSessions({ force: true, includeQuota: true });
+  const verifiedFusedB = fuseAccountQuotaAcrossEnvironments({
+    email: 'B@example.invalid',
+    remoteSessions: toRemoteQuotaCandidates(reconnReg.getRemoteSessionsSnapshot()),
+  });
+  assert.equal(verifiedFusedB.activeRemoteEnvIds.length, 1);
+  assert.equal(verifiedFusedB.quota?.models?.[0]?.name, 'B');
+  const verifiedDisplaySnap = envReg.buildSnapshot({
+    remoteSessions: reconnReg.getRemoteSessionsSnapshot(),
+    localWindowCount: 0,
+    localFocusedAt: 0,
+    focusedEnvironmentId: 'local',
+    remoteSyncRevision: 0,
+  });
+  assert.equal(verifiedDisplaySnap.remoteSessions[0].email, 'B@example.invalid');
+  assert.equal(verifiedDisplaySnap.remoteSessions[0].quotaFreshness, 'fresh');
+  assert.equal(verifiedDisplaySnap.remoteSessions[0].needsIdentityVerify, false);
 });

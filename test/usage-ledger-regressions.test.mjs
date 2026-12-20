@@ -2585,3 +2585,74 @@ test('readQuotaCycleSnapshotsForInsights query count stays O(pages) on 2,500 sna
     db.close();
   }
 });
+
+test('F06: getUsageEvents only retains snapshot pins on successful queries and never leaks pins on validation or read failures', async () => {
+  const { getUsageEvents } = await import('../dist/usage/manager-collect-summary.js');
+  const { releaseSnapshotOnState } = await import('../dist/usage/manager-state-caches.js');
+
+  const initialExpires = Date.now() + 5_000;
+  const snap = {
+    pins: 0,
+    expires: initialExpires,
+    ledger: { accountId: 'acc-a', environmentId: 'local' },
+    summary: { generated_at: 1, snapshot_id: 's1', availability: 'live', scan_scope_description: 'test' },
+  };
+  let shouldThrow = true;
+  const host = {
+    getSummaryCacheKey: () => '',
+    snapshots: new Map([['s1', snap]]),
+    cachedSummariesByAccount: new Map(),
+    knownAccounts: [],
+    ledger: {
+      events: async () => {
+        if (shouldThrow) throw new Error('ledger read failed');
+        return { rows: [], total: 0, next_cursor: null };
+      },
+    },
+  };
+
+  await assert.rejects(() => getUsageEvents(host, 'today', '', 0, 50, 's1', true, false, 'acc-b'), /账号范围|mismatch/i);
+  assert.equal(snap.pins, 0);
+  assert.equal(snap.expires, initialExpires);
+
+  await assert.rejects(() => getUsageEvents(host, 'today', '', 0, 50, 's1', true, false, 'acc-a', 'ssh:other'), /mismatch|范围/i);
+  assert.equal(snap.pins, 0);
+  assert.equal(snap.expires, initialExpires);
+
+  await assert.rejects(() => getUsageEvents(host, 'custom', '', 0, 50, 's1', true, false, 'acc-a'), /range|日期/i);
+  assert.equal(snap.pins, 0);
+  assert.equal(snap.expires, initialExpires);
+
+  await assert.rejects(() => getUsageEvents(host, 'today', '', 0, 50, 's1', true, false, 'acc-a'), /ledger read failed/);
+  assert.equal(snap.pins, 0);
+  assert.equal(snap.expires, initialExpires);
+
+  shouldThrow = false;
+  await getUsageEvents(host, 'today', '', 0, 50, 's1', true, false, 'acc-a');
+  assert.equal(snap.pins, 1);
+  assert.ok(snap.expires > Date.now() + 500_000);
+  releaseSnapshotOnState(host, 's1');
+  assert.equal(snap.pins, 0);
+
+  const memExpires = Date.now() + 5_000;
+  const memSnap = {
+    pins: 0,
+    expires: memExpires,
+    events: [],
+    prices: {},
+    rawPricing: {},
+    summary: { generated_at: 1, snapshot_id: 'm1', availability: 'live', scan_scope_description: 'test' },
+  };
+  const memHost = {
+    ...host,
+    snapshots: new Map([['m1', memSnap]]),
+    memoryCursorKey: 'secret',
+    resolvePricing: () => null,
+    lockedCost: () => null,
+    rateLocksDirty: false,
+    saveRateLocks: async () => {},
+  };
+  await assert.rejects(() => getUsageEvents(memHost, 'today', '', 0, 50, 'm1', true, false, undefined, undefined, undefined, 'invalid-cursor'));
+  assert.equal(memSnap.pins, 0);
+  assert.equal(memSnap.expires, memExpires);
+});

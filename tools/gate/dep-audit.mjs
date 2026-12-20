@@ -392,86 +392,170 @@ export function runDependencyAudit(
   const notes = [];
   const npmReports = [];
   const rustReports = [];
+  const skippedChecks = [];
+  let npmComplete = true;
+  let rustComplete = true;
 
-  if (online) {
-    const rootRes = runNpmAuditForDir(rootDir, 'package-lock.json', allow.activeEntries, {
-      requireComplete: strict || requireExternal,
-      spawnImpl,
-    });
-    npmReports.push({
-      manifest: rootRes.manifest,
-      status: rootRes.status,
-      exitCode: rootRes.exitCode,
-      findingsCount: rootRes.findings.length,
-      ...(rootRes.reason ? { reason: rootRes.reason } : {}),
-    });
-    findings.push(...rootRes.findings);
-    notes.push(`root-npm(${rootRes.status})`);
+  const npmTargets = [
+    { dir: rootDir, pkgManifest: 'package.json', manifest: 'package-lock.json', label: 'root-npm' },
+    {
+      dir: join(rootDir, 'windows', 'app'),
+      pkgManifest: 'windows/app/package.json',
+      manifest: 'windows/app/package-lock.json',
+      label: 'win-npm',
+    },
+  ];
 
-    const winAppDir = join(rootDir, 'windows', 'app');
-    if (existsSync(join(winAppDir, 'package-lock.json'))) {
-      const winRes = runNpmAuditForDir(winAppDir, 'windows/app/package-lock.json', allow.activeEntries, {
+  for (const target of npmTargets) {
+    const hasLock = existsSync(join(rootDir, target.manifest));
+    const hasPkg = existsSync(join(rootDir, target.pkgManifest));
+    if (!hasLock) {
+      if (hasPkg) {
+        npmComplete = false;
+        skippedChecks.push(target.manifest);
+        npmReports.push({
+          manifest: target.manifest,
+          status: 'missing_lockfile',
+          exitCode: null,
+          findingsCount: 0,
+          reason: `missing lockfile for existing ${target.pkgManifest}`,
+        });
+        notes.push(`${target.label}(missing_lockfile)`);
+        if (strict || requireExternal) {
+          findings.push({
+            ruleId: 'dep-audit/npm-lockfile-missing',
+            file: target.pkgManifest,
+            line: 1,
+            level: 'error',
+            message: `严格依赖审计发现 ${target.pkgManifest} 但缺少对应锁文件 ${target.manifest}，拒绝标记为完整通过`,
+          });
+        }
+      }
+      continue;
+    }
+    if (online) {
+      const res = runNpmAuditForDir(target.dir, target.manifest, allow.activeEntries, {
         requireComplete: strict || requireExternal,
         spawnImpl,
       });
+      if (res.status === 'incomplete') {
+        npmComplete = false;
+        skippedChecks.push(target.manifest);
+      }
       npmReports.push({
-        manifest: winRes.manifest,
-        status: winRes.status,
-        exitCode: winRes.exitCode,
-        findingsCount: winRes.findings.length,
-        ...(winRes.reason ? { reason: winRes.reason } : {}),
+        manifest: res.manifest,
+        status: res.status,
+        exitCode: res.exitCode,
+        findingsCount: res.findings.length,
+        ...(res.reason ? { reason: res.reason } : {}),
       });
-      findings.push(...winRes.findings);
-      notes.push(`win-npm(${winRes.status})`);
+      findings.push(...res.findings);
+      notes.push(`${target.label}(${res.status})`);
+    } else {
+      npmComplete = false;
+      skippedChecks.push(target.manifest);
+      npmReports.push({
+        manifest: target.manifest,
+        status: 'skipped_offline',
+        exitCode: null,
+        findingsCount: 0,
+        reason: 'offline mode (npm audit not executed)',
+      });
+      notes.push(`${target.label}(skipped_offline)`);
+      if (strict || requireExternal) {
+        findings.push({
+          ruleId: 'dep-audit/npm-audit-skipped',
+          file: target.manifest,
+          line: 1,
+          level: 'error',
+          message: `严格依赖审计未联网执行 npm audit（${target.manifest}），拒绝标记为通过`,
+        });
+      }
     }
-  } else {
-    notes.push('offline(allowlist-only)');
+  }
+  if (!online) {
+    notes.unshift('offline(allowlist-only)');
   }
 
+  const rustCrateRels = ['windows/win-helper', 'windows/app/src-tauri'];
+  const presentRustCrates = rustCrateRels.filter((crateRel) => existsSync(join(rootDir, crateRel, 'Cargo.toml')));
   const denyConfig = join(rootDir, 'windows', 'deny.toml');
-  if (existsSync(denyConfig)) {
-    const denyProbe = probeBinaryVersion('cargo-deny', ['--version'], { spawnImpl });
-    if (denyProbe.available) {
-      for (const crateRel of ['windows/win-helper', 'windows/app/src-tauri']) {
-        const crateDir = join(rootDir, crateRel);
-        if (!existsSync(join(crateDir, 'Cargo.toml'))) continue;
-        const crateRes = runCargoDenyForCrate(crateDir, crateRel, denyConfig, denyProbe.version, { spawnImpl });
-        rustReports.push({
-          crate: crateRes.crate,
-          version: crateRes.version,
-          scope: crateRes.scope,
-          exitCode: crateRes.exitCode,
-          status: crateRes.status,
-        });
-        if (crateRes.finding) {
-          findings.push(crateRes.finding);
-        }
-        notes.push(`cargo-deny(${crateRel.split('/').pop()}:${crateRes.status})`);
-      }
-    } else {
+  const hasDenyConfig = existsSync(denyConfig);
+  if (hasDenyConfig || presentRustCrates.length > 0) {
+    if (!hasDenyConfig) {
+      rustComplete = false;
+      skippedChecks.push('windows/deny.toml');
       rustReports.push({
         crate: 'windows/*',
         version: null,
         scope: 'advisories,licenses,bans,sources',
         exitCode: null,
-        status: 'missing',
+        status: 'config_missing',
       });
-      if (requireExternal) {
+      notes.push('cargo-deny(config_missing)');
+      if (strict || requireExternal) {
         findings.push({
-          ruleId: 'dep-audit/cargo-deny-missing',
+          ruleId: 'dep-audit/deny-config-missing',
           file: 'windows/deny.toml',
           line: 1,
           level: 'error',
-          message: `已启用 --require-external，但环境中未安装或无法运行 cargo-deny（${denyProbe.error}），Rust 供应链审计未执行`,
+          message: `发现 Rust crate 清单（${presentRustCrates.join(', ')}）但缺少 windows/deny.toml 策略配置，Rust 供应链审计无法执行`,
         });
+      }
+    } else {
+      const denyProbe = probeBinaryVersion('cargo-deny', ['--version'], { spawnImpl });
+      if (denyProbe.available) {
+        for (const crateRel of presentRustCrates) {
+          const crateDir = join(rootDir, crateRel);
+          const crateRes = runCargoDenyForCrate(crateDir, crateRel, denyConfig, denyProbe.version, { spawnImpl });
+          if (crateRes.status === 'tool_error') {
+            rustComplete = false;
+            skippedChecks.push(`${crateRel}/Cargo.lock`);
+          }
+          rustReports.push({
+            crate: crateRes.crate,
+            version: crateRes.version,
+            scope: crateRes.scope,
+            exitCode: crateRes.exitCode,
+            status: crateRes.status,
+          });
+          if (crateRes.finding) {
+            findings.push(crateRes.finding);
+          }
+          notes.push(`cargo-deny(${crateRel.split('/').pop()}:${crateRes.status})`);
+        }
       } else {
-        notes.push('cargo-deny(not-installed)');
+        rustComplete = false;
+        skippedChecks.push('cargo-deny');
+        rustReports.push({
+          crate: 'windows/*',
+          version: null,
+          scope: 'advisories,licenses,bans,sources',
+          exitCode: null,
+          status: 'missing',
+        });
+        if (strict || requireExternal) {
+          findings.push({
+            ruleId: 'dep-audit/cargo-deny-missing',
+            file: 'windows/deny.toml',
+            line: 1,
+            level: 'error',
+            message: `严格依赖审计要求完整覆盖 Rust 供应链，但环境中未安装或无法运行 cargo-deny（${denyProbe.error}），Rust 审计未执行`,
+          });
+        } else {
+          notes.push('cargo-deny(not-installed)');
+        }
       }
     }
   }
 
+  const ok = findings.length === 0;
   return {
-    ok: findings.length === 0,
+    ok,
+    complete: ok && skippedChecks.length === 0,
+    npmComplete,
+    rustComplete,
+    skippedChecks,
     mode: online ? 'online' : 'offline',
     findings,
     notes,

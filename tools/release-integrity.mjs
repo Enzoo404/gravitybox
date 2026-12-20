@@ -5,6 +5,9 @@ import { basename, join } from 'node:path';
 import { releaseDmgName } from './native-target.mjs';
 import { normalizeRecordedValidationScope } from './release-scope.mjs';
 import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
+import { evaluateManualAcceptanceEvidence } from './lib/manual-acceptance.mjs';
+
+export { evaluateManualAcceptanceEvidence };
 
 /** Dictionary maintenance files are neither release inputs nor packaged resources. */
 export function includeDictionaryPath(path) {
@@ -217,62 +220,6 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 function isPlainRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-const MANUAL_EVIDENCE_SLOTS = ['liveAcceptance', 'preservation', 'rollback'];
-
-function isNonEmptyEvidenceValue(value) {
-  if (value === null || value === undefined) return false;
-  if (typeof value === 'string') return value.trim().length > 0;
-  if (typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'object') return Object.keys(value).length > 0;
-  return false;
-}
-
-/**
- * 校验人工实机验收证据块（liveAcceptance / preservation / rollback）：
- * - 空对象 `{}` 不计为有效证据；
- * - 任意块中出现 `passed: false` / `ok: false` / `status: "failed" | "rejected"` 即判失败，绝不得提升或通过。
- */
-export function evaluateManualAcceptanceEvidence(record) {
-  if (!isPlainRecord(record)) {
-    return { hasEvidence: false, failed: false, validSlots: [], failedReasons: [] };
-  }
-  const validSlots = [];
-  const failedReasons = [];
-  for (const slot of MANUAL_EVIDENCE_SLOTS) {
-    const block = record[slot];
-    if (block === undefined || block === null) continue;
-    if (!isPlainRecord(block)) {
-      failedReasons.push(`${slot} 必须为非空对象`);
-      continue;
-    }
-    const entries = Object.entries(block);
-    if (entries.length === 0) {
-      continue;
-    }
-    if (block.passed === false || block.ok === false) {
-      failedReasons.push(`${slot} 明确标记为未通过（passed/ok=false）`);
-      continue;
-    }
-    const rawStatus = typeof block.status === 'string' ? block.status.trim().toLowerCase() : '';
-    if (rawStatus === 'failed' || rawStatus === 'fail' || rawStatus === 'rejected' || rawStatus === 'error') {
-      failedReasons.push(`${slot}.status=${rawStatus}`);
-      continue;
-    }
-    const hasSubstantiveField = entries.some(([k, v]) => k !== 'notes' && isNonEmptyEvidenceValue(v));
-    if (hasSubstantiveField) {
-      validSlots.push(slot);
-    }
-  }
-  return {
-    hasEvidence: validSlots.length > 0,
-    failed: failedReasons.length > 0,
-    validSlots,
-    failedReasons,
-  };
 }
 
 /**

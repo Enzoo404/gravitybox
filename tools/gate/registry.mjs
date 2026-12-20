@@ -297,7 +297,7 @@ export function buildGateRegistry() {
           'tools/gate/dep-audit.mjs',
         ],
         extra: {
-          online: process.env.CI === 'true',
+          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
           strict: Boolean(ctx.options?.strict),
           requireExternal: Boolean(ctx.options?.requireExternal),
           utcDay: new Date().toISOString().slice(0, 10),
@@ -307,18 +307,28 @@ export function buildGateRegistry() {
       run: async (ctx) => {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
         const res = runDependencyAudit(ctx.root, {
-          online: process.env.CI === 'true',
+          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
           strict: ctx.options?.strict,
           requireExternal: Boolean(ctx.options?.requireExternal),
         });
         const sarifRun = { toolName: 'GravityBox Dependency Audit', findings: res.findings };
-        if (!res.ok) {
-          const err = new Error(`依赖安全审计未通过（${res.findings.length} 项）`);
-          err.detail = res.findings.map((f) => `[${f.ruleId}] ${f.file} — ${f.message}`).join('\n');
+        if (!res.ok || (ctx.options?.strict && !res.complete)) {
+          const reason = !res.ok
+            ? `依赖安全审计未通过（${res.findings.length} 项）`
+            : `严格依赖安全审计未完整执行（跳过：${res.skippedChecks.join(', ')}）`;
+          const err = new Error(reason);
+          err.detail = res.findings.length
+            ? res.findings.map((f) => `[${f.ruleId}] ${f.file} — ${f.message}`).join('\n')
+            : `skippedChecks=${res.skippedChecks.join(', ')}`;
           err.sarifRun = sarifRun;
           throw err;
         }
-        return { note: `${res.mode === 'online' ? '在线扫描' : '仅离线豁免校验'}：${res.notes.join(', ')}`, sarifRun };
+        const prefix = !res.complete
+          ? `未完整审计（跳过：${res.skippedChecks.join(', ')}）`
+          : res.mode === 'online'
+            ? '在线扫描完整通过'
+            : '仅离线豁免校验';
+        return { note: `${prefix}：${res.notes.join(', ')}`, sarifRun };
       },
     },
     {
@@ -332,6 +342,7 @@ export function buildGateRegistry() {
         files: [
           'test/release-contracts.test.mjs',
           'tools/release-integrity.mjs',
+          'tools/lib/manual-acceptance.mjs',
           'tools/release-scope.mjs',
           'tools/check-docs.mjs',
           'tools/package-mac.mjs',

@@ -481,11 +481,17 @@ test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audi
     process.env.PATH = dir;
     delete process.env.CI;
 
-    // 默认不启用 requireExternal 时，缺少外部 CLI 仍放行本地开发流程
+    // 本地开发模式（strict: false, requireExternal: false）下缺少外部 CLI 放行并明确标注未安装
     const wfLocal = await wfGate.run({ root: dir, options: { requireExternal: false } });
     assert.ok(wfLocal.note.includes('工作流通过'));
-    const depLocal = await depGate.run({ root: dir, options: { strict: true, requireExternal: false } });
+    const depLocal = await depGate.run({ root: dir, options: { strict: false, requireExternal: false } });
     assert.ok(depLocal.note.includes('cargo-deny(not-installed)'));
+
+    // F07: strict 模式下即使未显式传 requireExternal，缺少 cargo-deny 也必须失败关闭
+    await assert.rejects(
+      () => depGate.run({ root: dir, options: { strict: true, requireExternal: false } }),
+      (err) => err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
+    );
 
     // 启用 requireExternal 时，缺少外部 CLI 必须失败关闭
     await assert.rejects(

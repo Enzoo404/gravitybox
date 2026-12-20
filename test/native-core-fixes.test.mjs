@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1005,4 +1005,232 @@ struct NativeCoreFixesDriver {
     env: { ...process.env, GRAVITYBOX_UI_RESOURCES: join(root, 'assets') },
   });
   assert.match(stdout, /NATIVE_CORE_FIXES_ALL_PASSED/);
+});
+
+test('F04: scheduleUIBootstrapSave real-disk write failure keeps clear latch, blocks stale merge, and guards generation reset', { timeout: NATIVE_TEST_TIMEOUT_MS }, async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'gb-f04-disk-clear-'));
+  t.after(async () => {
+    try {
+      await run('chmod', ['-R', 'u+w', temp]);
+    } catch {}
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  const src = await readFile(join(root, 'native/AssistantAccountUsage.swift'), 'utf8');
+  const startMarker = '    static let uiBootstrapCacheSchemaVersion = 2';
+  const endMarker = '\n    func ingestUsagePeriods(';
+  const startIdx = src.indexOf(startMarker);
+  const endIdx = src.indexOf(endMarker);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'must locate bootstrap cache methods in AssistantAccountUsage.swift');
+  const extracted = src.slice(startIdx, endIdx);
+
+  const probePath = join(temp, 'InsightsClearProbe.swift');
+  const probeBin = join(temp, 'InsightsClearProbe');
+  const driver = `
+import Foundation
+
+struct L10n { static let shared = L10n(); let currentLocale = "zh-Hans" }
+enum InsightsPage { static let ranges = ["30d", "90d"] }
+final class Assistant {
+    var state = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    var cachedDashboardBootstrapSummary: [String: Any]?
+    var cachedAccountsBootstrapPayload: [String: Any]?
+    var cachedUsageReportsByPeriod: [String: [String: Any]] = [:]
+    var cachedInsightsBootstrapReports: [String: [String: Any]] = [:]
+    var bootstrappedUsagePeriods = Set<String>()
+    var activeAccountId = ""
+    var cachedAccounts: [[String: Any]] = []
+    var bootstrappedAccounts = false
+    var insightsSelectedRangeIndex = 1
+    var insightsSelectedAccount = "all"
+    var insightsSelectedEnvironment = "all"
+    var pendingClearInsightsOnDisk = false
+    var insightsDiskClearGeneration: Int = 0
+    var insightsDiskClearRetryCount: Int = 0
+    var uiBootstrapSaveWorkItem: DispatchWorkItem?
+    let uiBootstrapQueue = DispatchQueue(label: "probe.ui-bootstrap")
+}
+
+extension Assistant {
+${extracted}
+}
+
+func fail(_ msg: String) -> Never {
+    fputs("FAIL: \\(msg)\\n", stderr)
+    exit(1)
+}
+func flush(_ a: Assistant, clear: Bool) {
+    a.scheduleUIBootstrapSave(clearInsightsOnDisk: clear)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+    a.uiBootstrapQueue.sync {}
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+}
+
+let mode = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "inproc"
+let a = Assistant()
+try FileManager.default.createDirectory(at: a.state, withIntermediateDirectories: true)
+let url = a.state.appendingPathComponent("ui-bootstrap-cache-v1.json")
+let key = a.defaultInsightsBootstrapCacheKey()
+
+if mode == "store-fail" {
+    // Process 1: persist old insights, then fail clear write under 0o500 and exit immediately
+    a.activeAccountId = "acc-old"
+    a.cachedInsightsBootstrapReports[key] = ["cards": ["old": true]]
+    flush(a, clear: false)
+    guard FileManager.default.fileExists(atPath: url.path) else { fail("store-fail: initial snapshot missing") }
+    a.cachedInsightsBootstrapReports.removeAll()
+    chmod(a.state.path, 0o500)
+    flush(a, clear: true)
+    guard a.pendingClearInsightsOnDisk else { fail("store-fail: pendingClearInsightsOnDisk must remain true") }
+    print("F04_PROC1_STORED")
+    exit(0)
+} else if mode == "read-after-fail" {
+    // Process 2: fresh process after chmod 0o700 must NOT load stale old insights from disk
+    a.loadUIBootstrapSnapshot()
+    guard a.cachedInsightsBootstrapReports[key] == nil else { fail("read-after-fail: stale insights leaked across process restart") }
+    guard a.pendingClearInsightsOnDisk else { fail("read-after-fail: pending clear must stay armed until disk scrub succeeds") }
+    // Allow deferred scrub to finish, then save fresh account insights and confirm valid reuse
+    RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+    a.uiBootstrapQueue.sync {}
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    guard !a.pendingClearInsightsOnDisk else { fail("read-after-fail: deferred scrub should clear latch") }
+    a.activeAccountId = "acc-new"
+    a.cachedInsightsBootstrapReports[key] = ["cards": ["fresh": true]]
+    flush(a, clear: false)
+    print("F04_PROC2_CLEAN")
+    exit(0)
+} else if mode == "read-same-account" {
+    // Process 3: same account restart must load valid cached insights
+    a.loadUIBootstrapSnapshot()
+    guard let loaded = a.cachedInsightsBootstrapReports[key],
+          let cards = loaded["cards"] as? [String: Any],
+          (cards["fresh"] as? Bool) == true else {
+        fail("read-same-account: valid same-account insights should reload across restart")
+    }
+    print("F04_PROC3_RELOADED")
+    exit(0)
+} else if mode == "read-account-mismatch" {
+    // Process 4: accounts.json switched to another account -> must refuse old account's cached insights
+    a.loadUIBootstrapSnapshot()
+    guard a.cachedInsightsBootstrapReports[key] == nil else {
+        fail("read-account-mismatch: insights bound to acc-new must not load when accounts.json active is acc-third")
+    }
+    print("F04_PROC4_MISMATCH_BLOCKED")
+    exit(0)
+} else if mode == "context-matrix" {
+    // Verify independent accounts.json context matrix (A / B / null / missing / malformed) + anonymous cold start
+    for scenario in ["A", "B", "null", "missing", "malformed"] {
+        let dir = a.state.appendingPathComponent("ctx-\\(scenario)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let writer = Assistant()
+        writer.state = dir
+        writer.activeAccountId = "A"
+        let sk = writer.defaultInsightsBootstrapCacheKey()
+        writer.cachedInsightsBootstrapReports[sk] = ["cards": ["old": true]]
+        writer.cachedAccountsBootstrapPayload = ["accounts": [["id": "A"]], "activeId": "A"]
+        flush(writer, clear: false)
+
+        let idxURL = dir.appendingPathComponent("accounts.json")
+        if scenario != "missing" {
+            let body: String
+            switch scenario {
+            case "malformed": body = "{"
+            case "null": body = "{\\"accounts\\":[],\\"current_account_id\\":null}"
+            default: body = "{\\"current_account_id\\":\\"\\(scenario)\\"}"
+            }
+            try Data(body.utf8).write(to: idxURL)
+        }
+
+        let reader = Assistant()
+        reader.state = dir
+        reader.loadUIBootstrapSnapshot()
+        let loaded = reader.cachedInsightsBootstrapReports[sk] != nil
+        let expectedLoaded = (scenario == "A")
+        guard loaded == expectedLoaded else {
+            fail("context-matrix[\\(scenario)]: expected loaded=\\(expectedLoaded), got \\(loaded)")
+        }
+    }
+    // Legitimate anonymous cold-start (no account bound, no accounts.json) must still reload
+    let anonDir = a.state.appendingPathComponent("ctx-anon", isDirectory: true)
+    try FileManager.default.createDirectory(at: anonDir, withIntermediateDirectories: true)
+    let anonWriter = Assistant()
+    anonWriter.state = anonDir
+    let ak = anonWriter.defaultInsightsBootstrapCacheKey()
+    anonWriter.cachedInsightsBootstrapReports[ak] = ["cards": ["anon": true]]
+    flush(anonWriter, clear: false)
+    let anonReader = Assistant()
+    anonReader.state = anonDir
+    anonReader.loadUIBootstrapSnapshot()
+    guard anonReader.cachedInsightsBootstrapReports[ak] != nil else {
+        fail("context-matrix[anon]: legitimate anonymous cache must reload")
+    }
+    print("F04_CONTEXT_MATRIX_OK")
+    exit(0)
+}
+
+// In-process checks (retry latch, normal save merge blocking, generation guard)
+a.cachedInsightsBootstrapReports[key] = ["cards": ["old": true]]
+flush(a, clear: false)
+guard FileManager.default.fileExists(atPath: url.path) else { fail("initial snapshot missing") }
+
+a.cachedInsightsBootstrapReports.removeAll()
+chmod(a.state.path, 0o500)
+flush(a, clear: true)
+guard a.pendingClearInsightsOnDisk else { fail("pendingClearInsightsOnDisk must remain true after write failure") }
+guard a.insightsDiskClearRetryCount >= 1 else { fail("retry counter must advance on write failure") }
+
+chmod(a.state.path, 0o700)
+flush(a, clear: false)
+guard !a.pendingClearInsightsOnDisk else { fail("pendingClearInsightsOnDisk must reset after clear write succeeds") }
+guard a.insightsDiskClearRetryCount == 0 else { fail("retry counter must reset after successful clear") }
+a.loadUIBootstrapSnapshot()
+guard a.cachedInsightsBootstrapReports[key] == nil else { fail("stale insights were resurrected after failed clear") }
+
+a.cachedInsightsBootstrapReports[key] = ["cards": ["v2": true]]
+flush(a, clear: false)
+a.cachedInsightsBootstrapReports.removeAll()
+a.scheduleUIBootstrapSave(clearInsightsOnDisk: true)
+let firstGen = a.insightsDiskClearGeneration
+a.scheduleUIBootstrapSave(clearInsightsOnDisk: true)
+guard a.insightsDiskClearGeneration == firstGen + 1 else { fail("generation must increment on each clear") }
+RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+a.uiBootstrapQueue.sync {}
+RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+guard !a.pendingClearInsightsOnDisk else { fail("latest clear write should release latch") }
+a.loadUIBootstrapSnapshot()
+guard a.cachedInsightsBootstrapReports[key] == nil else { fail("control clear failed") }
+
+print("F04_REAL_DISK_OK")
+`;
+  await writeFile(probePath, driver, 'utf8');
+  await run('/usr/bin/swiftc', ['-warnings-as-errors', probePath, '-o', probeBin], { timeout: NATIVE_TEST_TIMEOUT_MS });
+
+  // Isolated HOME so UserDefaults plist stays inside temp sandbox
+  const isolatedHome = join(temp, 'home');
+  await mkdir(isolatedHome, { recursive: true });
+  const env = { ...process.env, HOME: isolatedHome, CFFIXED_USER_HOME: isolatedHome };
+
+  // 1) In-process verification
+  const stateDir = join(temp, 'state');
+  const { stdout } = await run(probeBin, [stateDir, 'inproc'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(stdout, /F04_REAL_DISK_OK/);
+
+  // 2) Cross-process verification (Process 1 fails clear under 0o500 -> Process 2 restarts -> Process 3 reloads valid -> Process 4 blocks account switch)
+  const crossState = join(temp, 'cross-state');
+  const proc1 = await run(probeBin, [crossState, 'store-fail'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(proc1.stdout, /F04_PROC1_STORED/);
+  await run('chmod', ['0700', crossState]);
+  const proc2 = await run(probeBin, [crossState, 'read-after-fail'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(proc2.stdout, /F04_PROC2_CLEAN/);
+  await writeFile(join(crossState, 'accounts.json'), JSON.stringify({ current_account_id: 'acc-new', accounts: [{ id: 'acc-new' }] }), 'utf8');
+  const proc3 = await run(probeBin, [crossState, 'read-same-account'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(proc3.stdout, /F04_PROC3_RELOADED/);
+  await writeFile(join(crossState, 'accounts.json'), JSON.stringify({ current_account_id: 'acc-third', accounts: [] }), 'utf8');
+  const proc4 = await run(probeBin, [crossState, 'read-account-mismatch'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(proc4.stdout, /F04_PROC4_MISMATCH_BLOCKED/);
+
+  // 3) Independent account context matrix (A / B / null / missing / malformed + anonymous)
+  const matrixState = join(temp, 'context-matrix');
+  const proc5 = await run(probeBin, [matrixState, 'context-matrix'], { timeout: NATIVE_TEST_TIMEOUT_MS, env });
+  assert.match(proc5.stdout, /F04_CONTEXT_MATRIX_OK/);
 });
