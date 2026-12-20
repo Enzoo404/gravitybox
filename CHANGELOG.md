@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-20
+
+### Added
+- **模型目录与定价自动识别升级（PR `#123`、`#125`、`#127`、`#186`）**：补齐 `gemini-helium`（含 `gemini-4-helium` / `M556` 别名）计价与无版本号 Gemini 代号自动预发布识别；`tools/pricing-watch/` 新增 `detectDisplayNameDrift` 改名漂移检测与唯一无版本号代号反查，并修复运行时观测展示名的新鲜度时间戳裁决。
+- **Antigravity `2.42.0` 词条与 `manifest` 补全（PR `#121`）**：补齐 `2.42.0` 新增词条、同步 `assets/ui-extraction-manifest.json` 摘要并恢复发布自动同步链路。
+
+### Changed
+- **全端模型展示名与官方保持一致（PR `#122`、`#186`、`#189`）**：更新目录与定价 Feed 中的去版本号 Gemini 官方展示名；用量页、菜单栏/托盘用量列表、总览主力模型与请求明细卡片（macOS + Windows）主视觉统一显示官方 `displayName`，同时保留底层原始 `model_id`（账本主键、复制按钮、无障碍/`title`、CSV `model_id` 与白名单实验变体原样保留）；泛化 HUD 与模型短标签以适配无版本号与未来新模型。
+- **跨栈性能优化与模块化重构（PR `#149`–`#151`、`#155`、`#157`–`#163`、`#165`–`#172`、`#177`–`#185`、`#188`、`#190`–`#196`）**：
+  - **后端与运行时**：优化内存账本索引、无变更分页 `v3` 列式索引复用、批量事件探针与无变更远端空闲指标复用；优化 IPC 换行流式扫描、限定 DOM 移除对账作用域并线性化插件目录扫描；统一错误脱敏与摘要哈希分批计算，拆分近上限模块并清理死代码及 161 个未用 i18n 键。
+  - **macOS 与 Windows**：抽取 `UsageFilterSupport`、`ScopeDropdownMenu`、`ui-config-defaults`、`AppContext` 选择器与 `useUsageScopedReport`，统一品牌推断、SSH 胶囊与 semver 解析。
+  - **CI 与门禁**：加固发布预检与 provenance 校验、覆盖率棘轮（非法/非数值阈值 fail-closed 及新增 `ipc-and-ssh-rpc` 域）并补充直接单测套件。
+
+### Fixed
+- **安全性、代理、CSV 与跨端稳定性修复（PR `#156`、`#174`、`#179`、`#196` 等）**：规范化代理回环与绕过主机校验的尾部 DNS 点，加固 `stream-download` 中止清理竞态，修复 Windows CSV 双重脱敏与 SSH 别名漂移、SSH RPC 分页偏移，以及 Helium/OpenAI 品牌推断与洞察详情非有限值格式化。
+
 ## [1.4.3] - 2026-12-18
 ### Added
 - **Antigravity `2.42.0` 完整适配**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面与设置页中文词条，确保用户个人词典优先级高于 `2.41.1+` 官中叠层，同步扩展对话状态栏 HUD 对 `2.42` 附件胶囊与待批准状态的识别，并完善代码块与多行按钮排版保护。
@@ -420,7 +436,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.3...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.4...HEAD
+[1.4.4]: https://github.com/Enzoo404/gravitybox/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/Enzoo404/gravitybox/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...v1.4.1

@@ -31,7 +31,7 @@ function buildShowcaseHtml({ locale, dark, compactBarOnly }) {
     ? ' — all 36 unit tests passed with 96.7% cache hit rate.'
     : ' 的并发事务拆分与回归校验，36 个单元测试全部通过，缓存命中率保持在 96.7%。';
   const draftPlaceholder = isEn ? '@ledger.ts Add boundary tests' : '@ledger.ts 补充边界测试';
-  const modelPillLabel = 'Gemini 4 Hydrogen';
+  const modelPillLabel = 'Gemini Hydrogen';
 
   const bgGradient = dark
     ? 'linear-gradient(155deg, #0f131a 0%, #090c11 100%)'
@@ -321,7 +321,7 @@ function buildMetricsPayload(scenario, locale = 'zh-Hans') {
 
   const useCompactExecLabel = locale === 'en' && scenario === 'context';
   const execModelId = useCompactExecLabel ? 'gemini-3.8-flash' : 'gemini-4-hydrogen';
-  const execDisplayName = useCompactExecLabel ? 'Gemini 3.8 Flash' : 'Gemini 4 Hydrogen';
+  const execDisplayName = useCompactExecLabel ? 'Gemini 3.8 Flash' : 'Gemini Hydrogen';
   const execShortLabel = useCompactExecLabel ? 'Flash' : 'Hydrogen';
   const execCompactLabel = useCompactExecLabel ? 'F' : 'H';
 
@@ -373,7 +373,7 @@ function buildMetricsPayload(scenario, locale = 'zh-Hans') {
         role: 'planner',
         section: 'primary',
         modelId: 'gemini-4-neon',
-        modelDisplayName: 'Gemini 4 Neon',
+        modelDisplayName: 'Gemini Neon',
         shortLabel: 'Neon',
         compactLabel: 'N',
         hasUsageData: true,
