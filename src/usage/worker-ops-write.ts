@@ -35,7 +35,7 @@ import {
     hasRateProfilesTable,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
-    selectFirstEventSeq,
+    selectMinFirstEventSeq,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
 import {
@@ -596,12 +596,9 @@ export function handleSaveLocksOp(
     const hasSeqCols = hasEventSeqColumns(db);
     const hasProfiles = hasRateProfilesTable(db);
     const rateEncoder = createRateProfileEncoder(db);
-    const sequence = db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
-    const sequenceFromEvents = hasSeqCols ? db.prepare('SELECT created_seq AS seq FROM events WHERE event_key=?') : null;
     const put = db.prepare('INSERT INTO rate_locks VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET unit_price=excluded.unit_price,usd=excluded.usd');
     const remove = db.prepare('DELETE FROM rate_locks WHERE event_key=?');
-    let minSeq = Number.POSITIVE_INFINITY;
-    let changed = false;
+    const changedKeys = new Set<string>();
     db.exec('BEGIN IMMEDIATE');
     try {
         const entryList = Object.entries<unknown>(options.entries);
@@ -637,30 +634,19 @@ export function handleSaveLocksOp(
             const price = JSON.stringify(compactUnitPrice(entry.price));
             const prev = getPrevLock(key);
             if (!prev || prev.unit_price !== price || prev.usd !== Number(entry.usd)) {
-                changed = true;
-                const seq = selectFirstEventSeq(db, key, {
-                    fromEvents: sequenceFromEvents,
-                    fromRevisions: sequence,
-                });
-                if (typeof seq === 'number')
-                    minSeq = Math.min(minSeq, seq);
+                changedKeys.add(key);
                 put.run(key, rateEncoder.encode(price), entry.usd);
             }
         }
         for (const key of removeKeys) {
             if (!Object.hasOwn(options.entries, key) && getPrevLock(key)) {
                 remove.run(key);
-                changed = true;
-                const seq = selectFirstEventSeq(db, key, {
-                    fromEvents: sequenceFromEvents,
-                    fromRevisions: sequence,
-                });
-                if (typeof seq === 'number')
-                    minSeq = Math.min(minSeq, seq);
+                changedKeys.add(key);
             }
         }
-        if (changed) {
-            const effectiveMinSeq = Number.isFinite(minSeq) ? minSeq : 0;
+        if (changedKeys.size > 0) {
+            const minSeq = selectMinFirstEventSeq(db, changedKeys, { hasSeqCols });
+            const effectiveMinSeq = typeof minSeq === 'number' && Number.isFinite(minSeq) ? minSeq : 0;
             db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(effectiveMinSeq);
         }
         db.exec('COMMIT');
@@ -668,7 +654,7 @@ export function handleSaveLocksOp(
         safeRollback(db);
         throw error;
     }
-    if (changed) {
+    if (changedKeys.size > 0) {
         invalidateAggregateIndexCache(getDbIdentity(path));
     }
     return { saved: Object.keys(options.entries).length };
