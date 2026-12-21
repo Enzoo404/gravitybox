@@ -56,11 +56,14 @@ test('resolveWin32HelperCandidates / resolveWin32HelperPath: 去重、剥离 ver
     const missing = resolveWin32HelperPath('C:\\Custom\\missing.exe', () => false);
     assert.equal(missing, null);
 
-    // 未找到任何 helper 时抛 HELPER_NOT_FOUND
+    // 未找到任何 helper 时抛 HELPER_NOT_FOUND；若仓库已编译真实 helper（如 Windows CI），则回退调用真实 helper 并返回非 HELPER_NOT_FOUND 的 Win32HelperError
     delete process.env.GRAVITYBOX_WIN_HELPER_PATH;
+    const hasCompiledFallback = resolveWin32HelperPath('/nonexistent/path/gravitybox-win-helper.exe') !== null;
     await assert.rejects(
       () => peVersion('C:\\fake.exe', { helperPath: '/nonexistent/path/gravitybox-win-helper.exe' }),
-      (err) => err instanceof Win32HelperError && err.code === 'HELPER_NOT_FOUND',
+      (err) =>
+        err instanceof Win32HelperError &&
+        (hasCompiledFallback ? err.code !== 'HELPER_NOT_FOUND' : err.code === 'HELPER_NOT_FOUND'),
     );
   } finally {
     if (prevEnv === undefined) delete process.env.GRAVITYBOX_WIN_HELPER_PATH;
