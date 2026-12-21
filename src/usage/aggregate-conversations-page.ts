@@ -17,9 +17,11 @@ import {
 } from './aggregate-index-query.js';
 import {
   accumulateConversationEvent,
-  finalizeConversationsPage,
+  materializeConversationEntries,
   queryInMemoryUsageConversationsPage,
+  sliceMaterializedConversationsPage,
   type ConversationAccumulator,
+  type MaterializedConversationEntry,
   type UsageConversationRow,
   type UsageConversationsPage,
 } from './conversation-aggregator.js';
@@ -29,7 +31,7 @@ import {
   normalizePublicConversationIdFilter,
   type UsageConversationSortBy,
 } from './conversation-id.js';
-import { loadConversationMetadataIndex } from './conversation-metadata.js';
+import { loadConversationMetadataIndex, type ConversationMetadataIndex } from './conversation-metadata.js';
 import { V3_EVENTS_SELECT_EVENT_COLS, resolveActiveEventsSource, v3RowToLedgerEvent } from './ledger-schema-v3.js';
 import {
   buildPinnedRevisionCte,
@@ -50,6 +52,53 @@ export {
   type UsageConversationSortBy,
   type UsageConversationsPage,
 };
+
+interface CachedConversationScope {
+  metadataIndex: ConversationMetadataIndex;
+  entries: MaterializedConversationEntry[];
+}
+
+const MAX_CACHED_CONVERSATION_SCOPES_PER_DB = 8;
+let conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
+
+function getCachedConversationScope(
+  db: DatabaseSync,
+  scopeKey: string,
+  metadataIndex: ConversationMetadataIndex,
+): MaterializedConversationEntry[] | null {
+  const dbCache = conversationScopeCacheByDb.get(db);
+  if (!dbCache) return null;
+  const hit = dbCache.get(scopeKey);
+  if (!hit || hit.metadataIndex !== metadataIndex) return null;
+  // Refresh LRU order
+  dbCache.delete(scopeKey);
+  dbCache.set(scopeKey, hit);
+  return hit.entries;
+}
+
+function setCachedConversationScope(
+  db: DatabaseSync,
+  scopeKey: string,
+  metadataIndex: ConversationMetadataIndex,
+  entries: MaterializedConversationEntry[],
+): void {
+  let dbCache = conversationScopeCacheByDb.get(db);
+  if (!dbCache) {
+    dbCache = new Map<string, CachedConversationScope>();
+    conversationScopeCacheByDb.set(db, dbCache);
+  }
+  if (dbCache.has(scopeKey)) {
+    dbCache.delete(scopeKey);
+  } else if (dbCache.size >= MAX_CACHED_CONVERSATION_SCOPES_PER_DB) {
+    const oldestKey = dbCache.keys().next().value;
+    if (oldestKey !== undefined) dbCache.delete(oldestKey);
+  }
+  dbCache.set(scopeKey, { metadataIndex, entries });
+}
+
+export function clearLedgerConversationsCacheForTests(): void {
+  conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
+}
 
 export function ledgerConversationsPage(
   db: DatabaseSync,
@@ -165,6 +214,32 @@ export function ledgerConversationsPage(
     }
     return rawEffectiveEmail;
   })();
+
+  const metadataIndex = loadConversationMetadataIndex(options.summariesDbPath);
+  const scopeCacheKey = JSON.stringify([
+    snapshot.snapshotId ?? '',
+    snapshot.revision,
+    snapshot.rateRevision,
+    snapshot.generatedAt,
+    options.period,
+    options.period === 'custom'
+      ? [effectiveCustomRange?.startSec ?? 0, effectiveCustomRange?.endExclusiveSec ?? 0]
+      : null,
+    effectiveAccountId,
+    effectiveTargetEmail,
+    effectiveEnvId,
+    effectiveLiveFiles,
+  ]);
+  const cachedEntries = getCachedConversationScope(db, scopeCacheKey, metadataIndex);
+  if (cachedEntries) {
+    return sliceMaterializedConversationsPage(
+      cachedEntries,
+      normalizeConversationSortBy(options.sortBy),
+      options.offset,
+      options.limit,
+      options.query,
+    );
+  }
 
   let rowIterable: Iterable<Record<string, unknown>>;
   if (useColumnarIndex) {
@@ -291,7 +366,6 @@ export function ledgerConversationsPage(
       .iterate(...params) as Iterable<Record<string, unknown>>;
   }
 
-  const metadataIndex = loadConversationMetadataIndex(options.summariesDbPath);
   const selectLegacyLock = selectRateLockByKeyStmt(db, hasProfiles);
   const parseUnitPriceCached = createCachedUnitPriceParser(256);
   const legacyLockVerifier = createLegacyRateLockVerifier(db);
@@ -341,14 +415,14 @@ export function ledgerConversationsPage(
     accumulateConversationEvent(buckets, event, resolvedModel, cost, metadataIndex);
   }
 
-  return finalizeConversationsPage(
-    buckets,
+  const materializedEntries = materializeConversationEntries(buckets, metadataIndex);
+  setCachedConversationScope(db, scopeCacheKey, metadataIndex, materializedEntries);
+
+  return sliceMaterializedConversationsPage(
+    materializedEntries,
     normalizeConversationSortBy(options.sortBy),
     options.offset,
     options.limit,
-    {
-      query: options.query,
-      metadataIndex,
-    },
+    options.query,
   );
 }

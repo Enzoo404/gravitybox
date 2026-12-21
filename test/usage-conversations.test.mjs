@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -685,4 +685,295 @@ test('陈旧固定快照在后续更新/覆写事件后，对话视图与事件�
   assert.equal(convPage.rows[0].output_tps, undefined, '陈旧快照下对话视图不得读取快照后覆写的 streaming_duration_seconds');
   assert.equal(evPage.total, 1);
   assert.equal(evPage.rows[0].total_tokens, 1_500);
+});
+
+test('内存路径 period=custom 缺失 customRange 时严格失败关闭，有 snapshot.summary.custom_range 时正确继承', () => {
+  const nowSec = fixedLocalMiddaySec();
+  const events = [
+    {
+      event_key: 'mem-custom-1',
+      timestamp_seconds: nowSec - 600,
+      source_id: 'antigravity/11111111-1111-1111-1111-111111111111.db',
+      db_file: '11111111-1111-1111-1111-111111111111.db',
+      model: 'claude-sonnet-4-6',
+      input_tokens: 1000,
+      cached_tokens: 0,
+      output_tokens: 200,
+      total_tokens: 1200,
+    },
+    {
+      event_key: 'mem-custom-2',
+      timestamp_seconds: nowSec - 7200,
+      source_id: 'antigravity/22222222-2222-2222-2222-222222222222.db',
+      db_file: '22222222-2222-2222-2222-222222222222.db',
+      model: 'gemini-3-flash',
+      input_tokens: 800,
+      cached_tokens: 0,
+      output_tokens: 100,
+      total_tokens: 900,
+    },
+  ];
+  const baseSnapshot = {
+    summary: { generated_at: nowSec, snapshot_id: 'mem-snap-1' },
+    events,
+    prices: {},
+    rawPricing: DEFAULT_API_PRICES,
+  };
+  assert.throws(
+    () =>
+      queryInMemoryUsageConversationsPage({
+        snapshot: baseSnapshot,
+        period: 'custom',
+        query: '',
+        sortBy: 'cost',
+        offset: 0,
+        limit: 50,
+        knownAccounts: [],
+        resolvePricing: () => null,
+        resolveCost: () => 0.1,
+      }),
+    /custom|自定义|日期|时间/i,
+  );
+  assert.throws(
+    () =>
+      queryInMemoryUsageEventsPage({
+        snapshot: baseSnapshot,
+        period: 'custom',
+        query: '',
+        offset: 0,
+        limit: 50,
+        knownAccounts: [],
+        memoryCursorKey: randomBytes(32),
+        resolvePricing: () => null,
+        resolveCost: () => 0.1,
+      }),
+    /custom|自定义|日期|时间/i,
+  );
+
+  // 若快照摘要本身携带 custom_range，省略显式参数时应自动继承且按区间过滤
+  const inheritedSnapshot = {
+    ...baseSnapshot,
+    summary: {
+      ...baseSnapshot.summary,
+      custom_range: {
+        startDate: '2026-06-15',
+        endDate: '2026-06-15',
+        startSec: nowSec - 1800,
+        endExclusiveSec: nowSec + 60,
+      },
+    },
+  };
+  const convInherited = queryInMemoryUsageConversationsPage({
+    snapshot: inheritedSnapshot,
+    period: 'custom',
+    query: '',
+    sortBy: 'tokens',
+    offset: 0,
+    limit: 50,
+    knownAccounts: [],
+    resolvePricing: () => null,
+    resolveCost: () => 0.1,
+  });
+  const evInherited = queryInMemoryUsageEventsPage({
+    snapshot: inheritedSnapshot,
+    period: 'custom',
+    query: '',
+    offset: 0,
+    limit: 50,
+    knownAccounts: [],
+    memoryCursorKey: randomBytes(32),
+    resolvePricing: () => null,
+    resolveCost: () => 0.1,
+  });
+  assert.equal(convInherited.total, 1, '应仅命中继承自定义区间内的 1 个会话');
+  assert.equal(evInherited.total, 1, '应仅命中继承自定义区间内的 1 条事件');
+});
+
+test('对话分组缓存跨排序/搜索/分页结果严格一致，并在快照更新或摘要库变更后立即失效', async (t) => {
+  const dir = makeTempDir('gb-conv-cache-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    clearConversationMetadataCacheForTests();
+    await ledger.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const nowSec = fixedLocalMiddaySec();
+  const uuidA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1';
+  const uuidB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2';
+  const summariesPath = join(dir, 'conversation_summaries.db');
+  const sumDb = new DatabaseSync(summariesPath);
+  sumDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT);');
+  sumDb
+    .prepare('INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?, ?, ?)')
+    .run(uuidA, '旧标题 Alpha', JSON.stringify(['file:///Users/demo/alpha']));
+  sumDb.close();
+
+  const makeEv = (key, dbFile, ts, model, inTok, outTok, turn) => ({
+    event_key: key,
+    timestamp_seconds: ts,
+    source_id: `antigravity/${dbFile}`,
+    db_file: dbFile,
+    account_id: 'acc-1',
+    account_email: 'dev@example.invalid',
+    account_confidence: 'observed',
+    environment_kind: 'local',
+    environment_id: 'local',
+    environment_label: '',
+    model,
+    input_tokens: inTok,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    output_tokens: outTok,
+    total_tokens: inTok + outTok,
+    turn_index: turn,
+  });
+
+  await ledger.save(
+    [
+      makeEv('cache-a-1', `${uuidA}.db`, nowSec - 300, 'claude-sonnet-4-6', 2000, 500, 1),
+      makeEv('cache-a-2', `${uuidA}.db`, nowSec - 200, 'claude-sonnet-4-6', 1000, 500, 2),
+      makeEv('cache-a-3', `${uuidA}.db`, nowSec - 100, 'claude-sonnet-4-6', 1000, 500, 3),
+      makeEv('cache-b-1', `${uuidB}.db`, nowSec - 50, 'gemini-3-flash', 9000, 1000, 1),
+    ],
+    { billingPrices: DEFAULT_API_PRICES },
+  );
+
+  const agg1 = await ledger.aggregate({
+    prices: DEFAULT_API_PRICES,
+    accountId: 'all',
+    environmentId: 'all',
+    accounts: [{ id: 'acc-1', email: 'dev@example.invalid' }],
+    now: nowSec + 60,
+  });
+  const snap1 = agg1.ledger_snapshot;
+
+  // 多次以不同 sortBy / query / offset / limit 查询同一快照，命中对话分组缓存
+  const byTokens = await ledger.conversations({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    sortBy: 'tokens',
+    offset: 0,
+    limit: 10,
+    summariesDbPath: summariesPath,
+  });
+  const byRequests = await ledger.conversations({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    sortBy: 'requests',
+    offset: 0,
+    limit: 10,
+    summariesDbPath: summariesPath,
+  });
+  const byQuery = await ledger.conversations({
+    snapshot: snap1,
+    period: 'today',
+    query: '旧标题',
+    sortBy: 'cost',
+    offset: 0,
+    limit: 10,
+    summariesDbPath: summariesPath,
+  });
+  const page2 = await ledger.conversations({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    sortBy: 'tokens',
+    offset: 1,
+    limit: 1,
+    summariesDbPath: summariesPath,
+  });
+
+  assert.equal(byTokens.total, 2);
+  assert.equal(byTokens.rows[0].total_tokens, 10_000, 'tokens 降序首位应为 uuidB');
+  assert.equal(byRequests.rows[0].request_count, 3, 'requests 降序首位应为 uuidA');
+  assert.equal(byQuery.total, 1);
+  assert.equal(byQuery.rows[0].title, '旧标题 Alpha');
+  assert.equal(page2.total, 2);
+  assert.equal(page2.rows.length, 1);
+  assert.equal(page2.has_more, false);
+
+  // 单次扫描对话下钻：首页分页 + next_cursor 续页 + 越界 offset 一致性
+  const convAId = byRequests.rows[0].conversation_id;
+  const drill1 = await ledger.events({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    offset: 0,
+    limit: 2,
+    conversationId: convAId,
+    summariesDbPath: summariesPath,
+  });
+  assert.equal(drill1.total, 3);
+  assert.equal(drill1.rows.length, 2);
+  assert.equal(drill1.has_more, true);
+  assert.ok(drill1.next_cursor);
+
+  const drill2 = await ledger.events({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    offset: 0,
+    limit: 2,
+    cursor: drill1.next_cursor,
+    conversationId: convAId,
+    summariesDbPath: summariesPath,
+  });
+  assert.equal(drill2.total, 3);
+  assert.equal(drill2.rows.length, 1);
+  assert.equal(drill2.has_more, false);
+  assert.equal(drill2.next_cursor, null);
+
+  const drillOutOfBounds = await ledger.events({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    offset: 10,
+    limit: 2,
+    conversationId: convAId,
+    summariesDbPath: summariesPath,
+  });
+  assert.equal(drillOutOfBounds.total, 3, '越界 offset 仍须返回准确 total');
+  assert.equal(drillOutOfBounds.rows.length, 0);
+  assert.equal(drillOutOfBounds.has_more, false);
+
+  // 修改 conversation_summaries.db 标题后，元数据缓存与对话分组缓存应同时失效并立即看到新标题
+  const sumDb2 = new DatabaseSync(summariesPath);
+  sumDb2.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run('新标题 Alpha v2', uuidA);
+  sumDb2.close();
+  // 推进 mtime 避免低精度文件系统下同毫秒写入与缓存命中冲突，同时清理主线程缓存
+  const bumped = new Date(Date.now() + 5000);
+  utimesSync(summariesPath, bumped, bumped);
+  clearConversationMetadataCacheForTests();
+  const afterMetaUpdate = await ledger.conversations({
+    snapshot: snap1,
+    period: 'today',
+    query: '新标题',
+    sortBy: 'cost',
+    offset: 0,
+    limit: 10,
+    summariesDbPath: summariesPath,
+  });
+  assert.equal(afterMetaUpdate.total, 1, 'summaries.db 变更后对话分组缓存必须失效');
+  assert.equal(afterMetaUpdate.rows[0].title, '新标题 Alpha v2');
+
+  // 覆写既有事件强制走非 columnar pinned CTE 路径，验证 pinned CTE 单次扫描下钻同样准确
+  await ledger.save([
+    makeEv('cache-a-1', `${uuidA}.db`, nowSec - 300, 'claude-sonnet-4-6', 2000, 500, 9),
+  ]);
+  const pinnedDrill = await ledger.events({
+    snapshot: snap1,
+    period: 'today',
+    query: '',
+    offset: 1,
+    limit: 1,
+    conversationId: convAId,
+    summariesDbPath: summariesPath,
+  });
+  assert.equal(pinnedDrill.total, 3);
+  assert.equal(pinnedDrill.rows.length, 1);
+  assert.equal(pinnedDrill.has_more, true);
+  assert.ok(pinnedDrill.next_cursor);
 });
