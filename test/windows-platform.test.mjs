@@ -1958,7 +1958,10 @@ test('Win-P2 静态契约：tauri.conf.json minWidth 为 880、NSIS 首次备份
     /Rename "\$INSTDIR\\resources" "\$INSTDIR\\\.gb-upgrade-backup\\resources"[\s\S]*?MessageBox MB_OK\|MB_ICONSTOP "\$\(ERR_AppRunning\)" \/SD IDOK\s+Abort/,
   );
 
-  const quotaSrc = await readFile(new URL('../windows/app/src/lib/quota.ts', import.meta.url), 'utf8');
+  const quotaSrc =
+    (await readFile(new URL('../windows/app/src/lib/quota.ts', import.meta.url), 'utf8')) +
+    '\n' +
+    (await readFile(new URL('../windows/app/src/lib/quota-contract.ts', import.meta.url), 'utf8'));
   assert.match(quotaSrc, /return countdown \? `\$\{staleWord\} · \$\{countdown\}` : staleWord;/);
 });
 

@@ -66,13 +66,28 @@ export function sanitizeHostLabel(raw: unknown): string {
 }
 
 /**
- * 清洗主机显示名为纯主机名（剥离 UI 层可能拼接的 `SSH:` / `SSH · ` 前缀并规整空白）。
+ * 清洗主机显示名为纯主机名（与 macOS/Windows 三端统一：剥离 `SSH:` / `SSH · ` / `SSH - ` / `host:` 前缀、离线后缀并拒绝裸 `ssh`）。
  */
 export function cleanHostLabel(raw: unknown): string {
   const sanitized = sanitizeHostLabel(raw);
   if (!sanitized) return '';
-  const stripped = sanitized.replace(/^(?:SSH\s*(?:[:·]|-\s)\s*)+/i, '').trim();
-  return stripped.slice(0, 256);
+  let result = sanitized;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const withoutSuffix = result.replace(/(?:\s*(?:（离线）|\(离线\)|\(Offline\)))+$/i, '').trim();
+    if (withoutSuffix !== result) {
+      result = withoutSuffix;
+      changed = true;
+    }
+    const withoutPrefix = result.replace(/^(?:ssh\s*(?:[:·]|-\s)\s*|host:\s*)+/i, '').trim();
+    if (withoutPrefix !== result) {
+      result = withoutPrefix;
+      changed = true;
+    }
+  }
+  if (!result || result.toLowerCase() === 'ssh') return '';
+  return result.slice(0, 256);
 }
 
 /**

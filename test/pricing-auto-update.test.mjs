@@ -31,6 +31,7 @@ import {
   verifyOfficialPromoEvidence,
   verifyOfficialTierEvidence,
 } from '../tools/auto-update-pricing.mjs';
+import { findActiveIntervalWithGapTolerance } from '../tools/pricing-watch/evidence-and-intervals.mjs';
 import { MODERN_RADAR_MODEL_RE, UNVERSIONED_GEMINI_CODENAME_RE } from '../tools/pricing-watch/constants.mjs';
 import { buildPricingFeed } from '../tools/sync-pricing-feed.mjs';
 import * as pricingMod from '../dist/pricing.js';
@@ -3755,5 +3756,23 @@ test('detectDisplayNameDrift 检测活跃模型改名漂移，跳过 RAW_RESPONS
   const updatedFeed = JSON.parse(await readFile(feedPath, 'utf8'));
   assert.equal(updatedCatalog.names['gemini-4-neon'], 'Gemini Neon');
   assert.equal(updatedFeed.models['gemini-4-neon'].displayName, 'Gemini Neon');
+});
+
+test('findActiveIntervalWithGapTolerance 仅桥接真实相邻区间缝隙，孤立过期区间严格返回 null', () => {
+  const isolated = [
+    { validFrom: '2026-06-01T00:00:00Z', validUntil: '2026-06-15T23:59:59Z', input: 1, output: 2, cached: 0.1 },
+  ];
+  const untilMs = Date.parse('2026-06-15T23:59:59Z');
+  assert.equal(findActiveIntervalWithGapTolerance(isolated, untilMs - 1), isolated[0]);
+  assert.equal(findActiveIntervalWithGapTolerance(isolated, untilMs), null, '孤立过期区间在 validUntil 边界不得容错命中');
+  assert.equal(findActiveIntervalWithGapTolerance(isolated, untilMs + 500), null, '孤立过期区间在 validUntil+500ms 不得容错命中');
+
+  const adjacent = [
+    { validFrom: '2026-06-01T00:00:00Z', validUntil: '2026-06-15T23:59:59Z', input: 1, output: 2, cached: 0.1 },
+    { validFrom: '2026-06-16T00:00:00Z', validUntil: null, input: 2, output: 4, cached: 0.2 },
+  ];
+  assert.equal(findActiveIntervalWithGapTolerance(adjacent, untilMs), adjacent[0], '相邻 1 秒缝隙起点应归属前一段');
+  assert.equal(findActiveIntervalWithGapTolerance(adjacent, untilMs + 500), adjacent[0], '相邻 1 秒缝隙中点应归属前一段');
+  assert.equal(findActiveIntervalWithGapTolerance(adjacent, untilMs + 1000), adjacent[1], '后继区间起点应切换到后一段');
 });
 

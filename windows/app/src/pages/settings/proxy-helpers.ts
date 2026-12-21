@@ -1,6 +1,7 @@
 import { splitProxyAuthority, splitProxyScheme } from '../../lib/proxy-url';
 
-const DISALLOWED_BARE_PROXY_SCHEMES = /^(?:socks5h?|socks4a?|socks|https?|ftp|file):/i;
+const DISALLOWED_BARE_PROXY_SCHEMES =
+  /^(?:javascript|vbscript|data|file|ftp|mailto|socks|socks4|socks4a|socks5|socks5h|ws|wss|about|blob|https?):/i;
 
 export function decodeProxyUserInfoSafe(raw: string): string {
   try {

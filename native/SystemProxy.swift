@@ -232,7 +232,9 @@ enum SystemProxyResolver {
                 message: L10n.t("proxy.error.empty_url", fallback: "请输入代理地址，例如 http://127.0.0.1:7890")
             ))
         }
-        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+        let hasInvalidControlOrSpace = trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+            || trimmed.unicodeScalars.contains { $0.value <= 0x1F || $0.value == 0x7F }
+        guard !hasInvalidControlOrSpace else {
             return .failure(BackendFailure(
                 message: L10n.t("proxy.error.invalid_url", fallback: "代理地址格式无效，请使用 http://host:port 格式")
             ))
@@ -251,6 +253,17 @@ enum SystemProxyResolver {
             }
             remainder = String(trimmed[schemeRange.upperBound...])
         } else {
+            let disallowedBareSchemes = [
+                "javascript:", "vbscript:", "data:", "file:", "ftp:", "mailto:",
+                "socks:", "socks4:", "socks4a:", "socks5:", "socks5h:",
+                "ws:", "wss:", "about:", "blob:", "http:", "https:",
+            ]
+            let lowerTrimmed = trimmed.lowercased()
+            if disallowedBareSchemes.contains(where: { lowerTrimmed.hasPrefix($0) }) {
+                return .failure(BackendFailure(
+                    message: L10n.t("proxy.error.unsupported_scheme", fallback: "仅支持 http:// 或 https:// 代理地址")
+                ))
+            }
             hadScheme = false
             scheme = "http"
             remainder = trimmed

@@ -203,14 +203,24 @@ export function findActiveIntervalWithGapTolerance(intervals, nowMs) {
     return nowMs >= f && nowMs < u;
   });
   if (direct) return direct;
-  // 1 秒缝隙容错保护（与 src/pricing.ts 对齐：23:59:59.000Z ~ 23:59:59.999Z 归属前一段）
-  const gapMatch = intervals.find((iv) => {
-    if (!iv?.validUntil) return false;
+  // 1 秒缝隙容错保护（与 src/pricing/temporal-pricing.ts 对齐：仅当存在间隔 <= 1000ms 的真实后继区间时桥接，孤立过期区间严格返回 null）
+  for (let i = 0; i < intervals.length; i += 1) {
+    const iv = intervals[i];
+    if (!iv?.validUntil) continue;
     const f = iv?.validFrom ? Date.parse(iv.validFrom) : -Infinity;
     const u = Date.parse(iv.validUntil);
-    return Number.isFinite(u) && nowMs >= f && nowMs >= u && nowMs <= u + 1000;
-  });
-  return gapMatch ?? null;
+    if (!Number.isFinite(u) || nowMs < f || nowMs < u || nowMs > u + 1000) continue;
+    for (let j = 0; j < intervals.length; j += 1) {
+      if (j === i) continue;
+      const next = intervals[j];
+      if (!next?.validFrom) continue;
+      const nextFromMs = Date.parse(next.validFrom);
+      if (Number.isFinite(nextFromMs) && nextFromMs > u && nextFromMs - u <= 1000 && nowMs < nextFromMs) {
+        return iv;
+      }
+    }
+  }
+  return null;
 }
 
 export function resolveCurrentRate(entry, nowMs = Date.now()) {
