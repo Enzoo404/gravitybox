@@ -13,6 +13,7 @@ import { createModelQueryMatcher } from './aggregate-events-page.js';
 import { collectConflictingEmailsFromEvents, matchesUsageAccountFilter } from './aggregate-identity.js';
 import {
   derivePublicConversationId,
+  derivePublicConversationIdForRootUuid,
   extractLocalConversationUuid,
   normalizeConversationSortBy,
   resolveConversationSourceKind,
@@ -105,7 +106,9 @@ export function accumulateConversationEvent(
   const localUuid = extractLocalConversationUuid(event as LedgerEvent);
   const rootUuid = localUuid ? metadataIndex.resolveRootUuid(localUuid) : null;
   const isSubagent = Boolean(localUuid && rootUuid && rootUuid !== localUuid);
-  const convId = derivePublicConversationId(event as LedgerEvent, parentMap);
+  const convId = rootUuid
+    ? derivePublicConversationIdForRootUuid(rootUuid)
+    : derivePublicConversationId(event as LedgerEvent, parentMap);
   const sourceKind = resolveConversationSourceKind(event as LedgerEvent);
   const env = normalizeEventEnvironment(event);
   const ts =
@@ -213,9 +216,14 @@ export function accumulateConversationEvent(
   }
 }
 
+export interface MaterializedConversationEntry {
+  row: UsageConversationRow;
+  modelEfforts: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
 function matchesConversationSearchQuery(
   row: UsageConversationRow,
-  acc: ConversationAccumulator,
+  modelEfforts: ReadonlyMap<string, ReadonlySet<string>>,
   rawQuery: string,
   modelMatcher: (candidate: string, candidateEffort?: string | null) => boolean,
 ): boolean {
@@ -230,7 +238,7 @@ function matchesConversationSearchQuery(
   if (row.workspace_name && row.workspace_name.toLowerCase().includes(qLower)) return true;
   if (row.environment_kind === 'ssh' && row.environment_label.toLowerCase().includes(qLower)) return true;
   if (row.source_kind === 'cli' && (qLower === 'cli' || qLower === 'agy')) return true;
-  for (const [modelName, efforts] of acc.modelEfforts.entries()) {
+  for (const [modelName, efforts] of modelEfforts.entries()) {
     if (efforts.size === 0) {
       if (modelMatcher(modelName, undefined)) return true;
     } else {
@@ -242,21 +250,11 @@ function matchesConversationSearchQuery(
   return false;
 }
 
-export function finalizeConversationsPage(
+export function materializeConversationEntries(
   buckets: Map<string, ConversationAccumulator>,
-  sortBy: UsageConversationSortBy,
-  offset: number,
-  limit: number,
-  options?: {
-    query?: string;
-    metadataIndex?: ConversationMetadataIndex;
-  },
-): UsageConversationsPage {
-  const metadataIndex = options?.metadataIndex ?? EMPTY_CONVERSATION_METADATA_INDEX;
-  const rawQuery = options?.query ?? '';
-  const modelMatcher = createModelQueryMatcher(rawQuery);
-  const rows: UsageConversationRow[] = [];
-
+  metadataIndex: ConversationMetadataIndex = EMPTY_CONVERSATION_METADATA_INDEX,
+): MaterializedConversationEntry[] {
+  const entries: MaterializedConversationEntry[] = [];
   for (const acc of buckets.values()) {
     let primaryModel = '';
     let primaryTokens = -1;
@@ -321,8 +319,23 @@ export function finalizeConversationsPage(
       account_confidence: acc.accountConfidence,
       ...(outputTps !== null ? { output_tps: outputTps } : {}),
     };
-    if (!matchesConversationSearchQuery(row, acc, rawQuery, modelMatcher)) continue;
-    rows.push(row);
+    entries.push({ row, modelEfforts: acc.modelEfforts });
+  }
+  return entries;
+}
+
+export function sliceMaterializedConversationsPage(
+  entries: readonly MaterializedConversationEntry[],
+  sortBy: UsageConversationSortBy,
+  offset: number,
+  limit: number,
+  rawQuery = '',
+): UsageConversationsPage {
+  const modelMatcher = createModelQueryMatcher(rawQuery);
+  const rows: UsageConversationRow[] = [];
+  for (const entry of entries) {
+    if (!matchesConversationSearchQuery(entry.row, entry.modelEfforts, rawQuery, modelMatcher)) continue;
+    rows.push(entry.row);
   }
 
   rows.sort((a, b) => {
@@ -370,6 +383,20 @@ export function finalizeConversationsPage(
   };
 }
 
+export function finalizeConversationsPage(
+  buckets: Map<string, ConversationAccumulator>,
+  sortBy: UsageConversationSortBy,
+  offset: number,
+  limit: number,
+  options?: {
+    query?: string;
+    metadataIndex?: ConversationMetadataIndex;
+  },
+): UsageConversationsPage {
+  const entries = materializeConversationEntries(buckets, options?.metadataIndex ?? EMPTY_CONVERSATION_METADATA_INDEX);
+  return sliceMaterializedConversationsPage(entries, sortBy, offset, limit, options?.query ?? '');
+}
+
 export function queryInMemoryUsageConversationsPage(input: {
   snapshot: {
     summary: {
@@ -379,6 +406,7 @@ export function queryInMemoryUsageConversationsPage(input: {
       scan_scope_description?: string;
       selected_account_id?: string;
       selected_environment_id?: string;
+      custom_range?: CustomDateRange;
     };
     events: readonly GenerationEvent[];
     prices: Record<string, ApiPricing>;
@@ -428,11 +456,22 @@ export function queryInMemoryUsageConversationsPage(input: {
   }
   const effectiveAccountId = accountId ?? snapshotAccountId;
   const effectiveEnvironmentId = environmentId ?? snapshotEnvId;
+  const effectiveCustomRange = period === 'custom' ? (customRange ?? summary.custom_range) : undefined;
+  if (period === 'custom' && !effectiveCustomRange) {
+    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
+  }
   const bounds = resolveLocalPeriodBounds(summary.generated_at * 1000);
   const start = period === '7d' ? bounds.sevenDaysDate : period === '30d' ? bounds.thirtyDaysDate : bounds.todayDate;
   const cutoff =
-    period === 'custom' && customRange ? customRange.startSec : period === 'all' ? 0 : start.getTime() / 1000;
-  const upper = period === 'custom' && customRange ? customRange.endExclusiveSec : bounds.tomorrowDate.getTime() / 1000;
+    period === 'custom' && effectiveCustomRange
+      ? effectiveCustomRange.startSec
+      : period === 'all'
+        ? 0
+        : start.getTime() / 1000;
+  const upper =
+    period === 'custom' && effectiveCustomRange
+      ? effectiveCustomRange.endExclusiveSec
+      : bounds.tomorrowDate.getTime() / 1000;
 
   let targetEmail = '';
   const filterBySpecificAccount = Boolean(

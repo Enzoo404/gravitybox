@@ -77,6 +77,25 @@ export function extractLocalConversationUuid(ev: ConversationIdentityLike): stri
   return null;
 }
 
+const MAX_HASH_CACHE_ENTRIES = 8192;
+const CONVERSATION_HASH_CACHE = new Map<string, string>();
+
+function sha256ConversationIdCached(hashInput: string): string {
+  const hit = CONVERSATION_HASH_CACHE.get(hashInput);
+  if (hit !== undefined) return hit;
+  const id = createHash('sha256').update(hashInput).digest('hex').slice(0, 12);
+  if (CONVERSATION_HASH_CACHE.size >= MAX_HASH_CACHE_ENTRIES) {
+    const oldest = CONVERSATION_HASH_CACHE.keys().next().value;
+    if (oldest !== undefined) CONVERSATION_HASH_CACHE.delete(oldest);
+  }
+  CONVERSATION_HASH_CACHE.set(hashInput, id);
+  return id;
+}
+
+export function derivePublicConversationIdForRootUuid(rootUuid: string): string {
+  return sha256ConversationIdCached(`gb-conv-v1\0group\0local\0uuid:${rootUuid}`);
+}
+
 /**
  * 派生 Zero-PII 匿名会话短 ID（12 位 hex）。
  * 绝不暴露原始路径、db_file、source_id 或 trajectory_id。
@@ -89,7 +108,7 @@ export function derivePublicConversationId(
   const localUuid = extractLocalConversationUuid(ev);
   if (localUuid) {
     const rootUuid = parentMap?.get(localUuid) ?? localUuid;
-    return createHash('sha256').update(`gb-conv-v1\0group\0local\0uuid:${rootUuid}`).digest('hex').slice(0, 12);
+    return derivePublicConversationIdForRootUuid(rootUuid);
   }
   const groupKey = resolveCanonicalSessionGroupKey({
     env_kind: ev.env_kind ?? ev.environment_kind,
@@ -99,10 +118,11 @@ export function derivePublicConversationId(
     source_id: ev.source_id,
     db_file: ev.db_file,
   });
-  const seed = groupKey
-    ? `group\0${groupKey}`
-    : `anon\0${String(ev.event_key ?? '')}\0${String(ev.timestamp_seconds ?? 0)}\0${String(ev.model ?? '')}\0${String(ev.total_tokens ?? 0)}`;
-  return createHash('sha256').update(`gb-conv-v1\0${seed}`).digest('hex').slice(0, 12);
+  if (groupKey) {
+    return sha256ConversationIdCached(`gb-conv-v1\0group\0${groupKey}`);
+  }
+  const anonSeed = `anon\0${String(ev.event_key ?? '')}\0${String(ev.timestamp_seconds ?? 0)}\0${String(ev.model ?? '')}\0${String(ev.total_tokens ?? 0)}`;
+  return createHash('sha256').update(`gb-conv-v1\0${anonSeed}`).digest('hex').slice(0, 12);
 }
 
 export function derivePublicConversationIdFromPayloadJson(
@@ -134,6 +154,8 @@ export function derivePublicConversationIdFromPayloadJson(
 }
 
 export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: ReadonlyMap<string, string>): void {
+  const rowIdentityCache = new Map<string, string | null>();
+  const MAX_ROW_IDENTITY_CACHE = 4096;
   db.function(
     'gb_conv_id',
     { deterministic: false },
@@ -148,8 +170,40 @@ export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: Re
       ts: unknown,
       model: unknown,
       totalTok: unknown,
-    ) =>
-      derivePublicConversationId(
+    ) => {
+      const hasSessionFields = Boolean(dbFile || sourceId || trajId);
+      if (hasSessionFields) {
+        const cacheKey = `${String(envKind ?? '')}\0${String(envId ?? '')}\0${String(envLabel ?? '')}\0${String(trajId ?? '')}\0${String(sourceId ?? '')}\0${String(dbFile ?? '')}`;
+        const hit = rowIdentityCache.get(cacheKey);
+        if (hit !== undefined) {
+          if (hit !== null) return hit;
+        } else {
+          const identity = {
+            env_kind: envKind,
+            env_id: envId,
+            env_label: envLabel,
+            trajectory_id: trajId,
+            source_id: sourceId,
+            db_file: dbFile,
+          };
+          const localUuid = extractLocalConversationUuid(identity);
+          let resolved: string | null = null;
+          if (localUuid) {
+            const rootUuid = parentMap?.get(localUuid) ?? localUuid;
+            resolved = derivePublicConversationIdForRootUuid(rootUuid);
+          } else {
+            const groupKey = resolveCanonicalSessionGroupKey(identity);
+            if (groupKey) {
+              resolved = sha256ConversationIdCached(`gb-conv-v1\0group\0${groupKey}`);
+            }
+          }
+          if (rowIdentityCache.size < MAX_ROW_IDENTITY_CACHE) {
+            rowIdentityCache.set(cacheKey, resolved);
+          }
+          if (resolved !== null) return resolved;
+        }
+      }
+      return derivePublicConversationId(
         {
           env_kind: envKind,
           env_id: envId,
@@ -163,7 +217,8 @@ export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: Re
           total_tokens: totalTok,
         },
         parentMap,
-      ),
+      );
+    },
   );
   db.function('gb_conv_id_payload', { deterministic: false }, (payload: unknown, evKey: unknown) =>
     derivePublicConversationIdFromPayloadJson(payload, evKey, parentMap),

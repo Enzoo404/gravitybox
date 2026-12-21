@@ -82,18 +82,22 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
 
   const effectiveAccountId = accountId ?? snapshotAccountId;
   const effectiveEnvironmentId = environmentId ?? snapshotEnvId;
+  const effectiveCustomRange = period === 'custom' ? (customRange ?? summary.custom_range) : undefined;
+  if (period === 'custom' && !effectiveCustomRange) {
+    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
+  }
   const bounds = resolveLocalPeriodBounds(summary.generated_at * 1000);
   const start = period === '7d'
     ? bounds.sevenDaysDate
     : period === '30d'
       ? bounds.thirtyDaysDate
       : bounds.todayDate;
-  const cutoff = period === 'custom' && customRange
-    ? customRange.startSec
+  const cutoff = period === 'custom' && effectiveCustomRange
+    ? effectiveCustomRange.startSec
     : (period === 'all' ? 0 : start.getTime() / 1000);
   const end = bounds.tomorrowDate;
-  const upper = period === 'custom' && customRange
-    ? customRange.endExclusiveSec
+  const upper = period === 'custom' && effectiveCustomRange
+    ? effectiveCustomRange.endExclusiveSec
     : (end.getTime() / 1000);
 
   const matcher = createModelQueryMatcher(query);

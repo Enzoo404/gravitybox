@@ -189,6 +189,26 @@ function decodeEventPageCursor(raw: string): EncodedEventPageCursor {
     throw Error(bt('usage.err.snapshot_expired'));
 }
 
+function collectSinglePassEventPage(
+    iter: Iterable<Record<string, unknown>>,
+    offset: number,
+    limit: number,
+): { rows: Array<Record<string, unknown>>; total: number; hasMore: boolean } {
+    const rows: Array<Record<string, unknown>> = [];
+    let matchedCount = 0;
+    let hasMore = false;
+    for (const row of iter) {
+        const idx = matchedCount;
+        matchedCount += 1;
+        if (idx >= offset && rows.length < limit) {
+            rows.push({ ...row });
+        } else if (idx === offset + limit) {
+            hasMore = true;
+        }
+    }
+    return { rows, total: matchedCount, hasMore };
+}
+
 export function ledgerEventPage(db: DatabaseSync, options: {
     snapshot: LedgerSnapshot;
     period: string;
@@ -474,14 +494,6 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             }
         }
         const where = conditions.join(' AND ');
-        total = reusableCursorTotal !== null
-            ? reusableCursorTotal
-            : Number(
-                (colSrc.isV3 || !effectiveConversationId
-                    ? db.prepare(`SELECT COUNT(*) AS count FROM ${colSrc.table} ei WHERE ${where}`).get(...params)
-                    : db.prepare(`SELECT COUNT(*) AS count FROM event_index ei JOIN events e ON e.event_key=ei.event_key WHERE ${where}`).get(...params)
-                )?.count ?? 0
-            );
         const seqCol = colSrc.seqCol;
         const pageSelectSql = colSrc.isV3
             ? `SELECT ${V3_EVENTS_SELECT_EVENT_COLS('ei')}, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.${seqCol} AS _cur_seq, ei.event_key AS _cur_key
@@ -493,25 +505,46 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                  ${profileJoin}`;
-        if (decodedCursor) {
-            const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.${seqCol} < ? OR (ei.${seqCol} = ? AND ei.event_key < ?))))`;
-            const fetched = db.prepare(
-                `${pageSelectSql}
-                 WHERE ${pageWhere}
-                 ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
-                 LIMIT ?`
-            ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
-            hasMore = fetched.length > options.limit;
-            rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
-        } else {
-            const fetched = db.prepare(
+        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId) {
+            // Single-pass conversation drill-down: avoids running gb_conv_id() full-table scan twice (COUNT + SELECT).
+            const iter = db.prepare(
                 `${pageSelectSql}
                  WHERE ${where}
-                 ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
-                 LIMIT ? OFFSET ?`
-            ).all(...params, options.limit + 1, options.offset) as Array<Record<string, unknown>>;
-            hasMore = fetched.length > options.limit;
-            rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+                 ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC`
+            ).iterate(...params) as Iterable<Record<string, unknown>>;
+            const collected = collectSinglePassEventPage(iter, options.offset, options.limit);
+            total = collected.total;
+            hasMore = collected.hasMore;
+            rawPageRows = collected.rows;
+        } else {
+            total = reusableCursorTotal !== null
+                ? reusableCursorTotal
+                : Number(
+                    (colSrc.isV3 || !effectiveConversationId
+                        ? db.prepare(`SELECT COUNT(*) AS count FROM ${colSrc.table} ei WHERE ${where}`).get(...params)
+                        : db.prepare(`SELECT COUNT(*) AS count FROM event_index ei JOIN events e ON e.event_key=ei.event_key WHERE ${where}`).get(...params)
+                    )?.count ?? 0
+                );
+            if (decodedCursor) {
+                const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.${seqCol} < ? OR (ei.${seqCol} = ? AND ei.event_key < ?))))`;
+                const fetched = db.prepare(
+                    `${pageSelectSql}
+                     WHERE ${pageWhere}
+                     ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
+                     LIMIT ?`
+                ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
+                hasMore = fetched.length > options.limit;
+                rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+            } else {
+                const fetched = db.prepare(
+                    `${pageSelectSql}
+                     WHERE ${where}
+                     ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
+                     LIMIT ? OFFSET ?`
+                ).all(...params, options.limit + 1, options.offset) as Array<Record<string, unknown>>;
+                hasMore = fetched.length > options.limit;
+                rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+            }
         }
         if (hasMore && rawPageRows.length > 0) {
             const last = rawPageRows[rawPageRows.length - 1]!;
@@ -616,36 +649,53 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             params.push(effectiveConversationId);
         }
         const where = conditions.join(' AND ');
-        total = reusableCursorTotal !== null
-            ? reusableCursorTotal
-            : Number(db.prepare(`${pinnedCte!.cteSql} SELECT COUNT(*) AS count FROM _pinned_revs r WHERE ${where}`).get(...params)?.count ?? 0);
-        if (decodedCursor) {
-            const pageWhere = `${where} AND (r.timestamp < ? OR (r.timestamp = ? AND (r.seq < ? OR (r.seq = ? AND r.event_key < ?))))`;
-            const fetched = db.prepare(
-                `${pinnedCte!.cteSql}
-                 SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
-                 FROM _pinned_revs r
-                 LEFT JOIN rate_locks l ON l.event_key=r.event_key
-                 ${profileJoin}
-                 WHERE ${pageWhere}
-                 ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
-                 LIMIT ?`
-            ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
-            hasMore = fetched.length > options.limit;
-            rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
-        } else {
-            const fetched = db.prepare(
+        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId) {
+            // Single-pass pinned conversation drill-down: avoids evaluating pinned CTE + gb_conv_id_payload() twice.
+            const iter = db.prepare(
                 `${pinnedCte!.cteSql}
                  SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
                  FROM _pinned_revs r
                  LEFT JOIN rate_locks l ON l.event_key=r.event_key
                  ${profileJoin}
                  WHERE ${where}
-                 ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
-                 LIMIT ? OFFSET ?`
-            ).all(...params, options.limit + 1, options.offset) as Array<Record<string, unknown>>;
-            hasMore = fetched.length > options.limit;
-            rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+                 ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC`
+            ).iterate(...params) as Iterable<Record<string, unknown>>;
+            const collected = collectSinglePassEventPage(iter, options.offset, options.limit);
+            total = collected.total;
+            hasMore = collected.hasMore;
+            rawPageRows = collected.rows;
+        } else {
+            total = reusableCursorTotal !== null
+                ? reusableCursorTotal
+                : Number(db.prepare(`${pinnedCte!.cteSql} SELECT COUNT(*) AS count FROM _pinned_revs r WHERE ${where}`).get(...params)?.count ?? 0);
+            if (decodedCursor) {
+                const pageWhere = `${where} AND (r.timestamp < ? OR (r.timestamp = ? AND (r.seq < ? OR (r.seq = ? AND r.event_key < ?))))`;
+                const fetched = db.prepare(
+                    `${pinnedCte!.cteSql}
+                     SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
+                     FROM _pinned_revs r
+                     LEFT JOIN rate_locks l ON l.event_key=r.event_key
+                     ${profileJoin}
+                     WHERE ${pageWhere}
+                     ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
+                     LIMIT ?`
+                ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
+                hasMore = fetched.length > options.limit;
+                rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+            } else {
+                const fetched = db.prepare(
+                    `${pinnedCte!.cteSql}
+                     SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
+                     FROM _pinned_revs r
+                     LEFT JOIN rate_locks l ON l.event_key=r.event_key
+                     ${profileJoin}
+                     WHERE ${where}
+                     ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
+                     LIMIT ? OFFSET ?`
+                ).all(...params, options.limit + 1, options.offset) as Array<Record<string, unknown>>;
+                hasMore = fetched.length > options.limit;
+                rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+            }
         }
         if (hasMore && rawPageRows.length > 0) {
             const last = rawPageRows[rawPageRows.length - 1]!;
