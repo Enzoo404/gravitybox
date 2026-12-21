@@ -17,6 +17,7 @@ import {
   findBarrelBoundaryViolations,
   findStronglyConnectedComponents,
   scanArchitectureMetrics,
+  tightenRatchet,
 } from '../tools/check-arch.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -296,4 +297,28 @@ test('check-arch: evaluateArchitectureGate 对非数值或负数棘轮上限 fai
       `expected arch/invalid-ratchet finding for ${JSON.stringify(badRatchet)}, got ${JSON.stringify(res.findings)}`,
     );
   }
+});
+
+test('check-arch: tightenRatchet 仅向下收紧上限，绝不放松既有棘轮', () => {
+  const current = {
+    schemaVersion: 2,
+    maxFileLines: 800,
+    maxCycles: 2,
+    maxExplicitAny: 5,
+    fileLineLimits: { 'src/a.ts': 900, 'src/b.ts': 850 },
+    explicitAnyLimits: { 'src/a.ts': 3, 'src/b.ts': 2 },
+  };
+  const next = {
+    schemaVersion: 2,
+    maxFileLines: 800,
+    maxCycles: 0,
+    maxExplicitAny: 1,
+    fileLineLimits: { 'src/a.ts': 840, 'src/c.ts': 820 },
+    explicitAnyLimits: { 'src/a.ts': 1 },
+  };
+  const tightened = tightenRatchet(current, next);
+  assert.equal(tightened.maxCycles, 0);
+  assert.equal(tightened.maxExplicitAny, 1);
+  assert.deepEqual(tightened.fileLineLimits, { 'src/a.ts': 840 });
+  assert.deepEqual(tightened.explicitAnyLimits, { 'src/a.ts': 1 });
 });
