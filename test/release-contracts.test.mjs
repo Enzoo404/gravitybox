@@ -280,14 +280,21 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(ciYml, /node tools\/gate\.mjs pr --only "\$ONLY" --no-cache --strict --require-external --sarif/);
     assert.match(ciYml, /name:\s*security-cli-sarif/);
     assert.match(ciYml, /check_required "security-clis"/);
-    const gateRegistrySrc = await readFile(new URL('../tools/gate/registry.mjs', import.meta.url), 'utf8');
+    const platformRegistrySrc = await readFile(
+      new URL('../tools/gate/registry-platform.mjs', import.meta.url),
+      'utf8',
+    );
+    const governanceRegistrySrc = await readFile(
+      new URL('../tools/gate/registry-governance.mjs', import.meta.url),
+      'utf8',
+    );
     assert.match(ciYml, /node tools\/gate\.mjs pr --only[^\n]*release-contracts/);
     assert.match(ciYml, /node tools\/gate\.mjs pr --only swift-ui-typecheck --no-cache/);
-    const swiftUiTypecheckBlock = /id:\s*'swift-ui-typecheck'[\s\S]*?^    \},/m.exec(gateRegistrySrc)?.[0] ?? '';
-    assert.ok(swiftUiTypecheckBlock, 'tools/gate/registry.mjs 必须定义 swift-ui-typecheck 门禁');
+    const swiftUiTypecheckBlock = /id:\s*'swift-ui-typecheck'[\s\S]*?^    \},/m.exec(platformRegistrySrc)?.[0] ?? '';
+    assert.ok(swiftUiTypecheckBlock, 'tools/gate/registry-platform.mjs 必须定义 swift-ui-typecheck 门禁');
     assert.match(swiftUiTypecheckBlock, /tools\/native-build\.mjs'\),\s*'--typecheck',\s*'--ui-test',/);
     assert.match(swiftUiTypecheckBlock, /tools\/native-build\.mjs'\),\s*'--typecheck',\s*\]/);
-    assert.match(gateRegistrySrc, /test\/release-contracts\.test\.mjs/);
+    assert.match(governanceRegistrySrc, /test\/release-contracts\.test\.mjs/);
     assert.match(changeScopeSrc, /assets\\\/ui-extraction-manifest\\\.json/);
 
     const pkg = JSON.parse(await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
