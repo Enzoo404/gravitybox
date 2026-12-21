@@ -301,6 +301,7 @@ extension CachePage {
         }
         recoveryTitleLabel.toolTip = nil
         recoverySubtitleLabel.toolTip = nil
+        recoveryTitleLabel.setAccessibilityLabel(recoveryTitleLabel.stringValue)
         syncLocalizedTriggerLabels()
     }
 

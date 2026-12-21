@@ -92,7 +92,13 @@
 .gb-page-scroll {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 16px 22px 24px;
+}
+
+.gb-page-scroll[data-modal-scroll-lock="1"],
+.gb-tray-content[data-modal-scroll-lock="1"] {
+  overflow-y: hidden;
 }
 
 .gb-page-scroll[data-fade-top="1"] {
@@ -136,10 +142,19 @@
   color: var(--text);
 }
 
+.gb-page-title:focus {
+  outline: none;
+}
+
 .gb-bento-row-hover {
   border-radius: 9px;
   margin: 0 -6px;
   padding: 9px 8px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   transition: background-color var(--dur-hover) var(--ease-hover);
 }
 
@@ -152,7 +167,7 @@
   top: -16px;
   z-index: 20;
   margin: -16px -22px 0;
-  padding: 16px 22px 8px;
+  padding: 16px 22px 6px;
   background: transparent;
   border-bottom: 1px solid transparent;
   isolation: isolate;
@@ -186,7 +201,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
+  min-height: 36px;
   flex-wrap: nowrap;
 }
 
@@ -450,9 +465,81 @@
   font-weight: 600;
 }
 
+/* C16: Unified secondary filter chips for tray environment & trend metric toggles */
+.gb-tray-env-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--tray-segment-bg);
+  border: 0.5px solid var(--border);
+}
+
+.gb-tray-env-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 21px;
+  padding: 0 7px;
+  border: 0.5px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover);
+}
+
+.gb-tray-env-chip:hover:not(.active) {
+  background: var(--nav-hover-bg);
+  color: var(--text);
+}
+
+.gb-tray-env-chip.active {
+  background: var(--blue-soft);
+  border-color: var(--blue-border);
+  color: var(--blue-text);
+  font-weight: 600;
+}
+
+.gb-tray-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 0.5px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover);
+}
+
+.gb-tray-metric-chip:hover:not(.active) {
+  background: var(--nav-hover-bg);
+  color: var(--text);
+}
+
+.gb-tray-metric-chip.active {
+  background: var(--blue-soft);
+  border-color: var(--blue-border);
+  color: var(--blue-text);
+  font-weight: 600;
+}
+
 .gb-tray-content {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 8px 14px 10px;
   display: flex;
   flex-direction: column;

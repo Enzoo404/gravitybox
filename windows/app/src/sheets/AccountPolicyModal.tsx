@@ -31,11 +31,40 @@ export function AccountPolicyModal({
   const [reserve, setReserve] = useState('10');
   const [candidateMin, setCandidateMin] = useState('30');
   const [error, setError] = useState('');
+  const [invalidField, setInvalidField] = useState<'reserve' | 'candidate' | null>(null);
+  const [validatedOnce, setValidatedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const reserveInputRef = useRef<HTMLInputElement | null>(null);
+  const candidateInputRef = useRef<HTMLInputElement | null>(null);
   const prevOpenRef = useRef(false);
   const initialRawMonitoredRef = useRef('');
   const userChangedMonitoredRef = useRef(false);
+
+  const parseStrictDecimalInt = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  };
+
+  const validateThresholds = (
+    reserveRaw: string,
+    candidateRaw: string,
+  ): { low: number; min: number; errorMsg: string; field: 'reserve' | 'candidate' | null } => {
+    const low = parseStrictDecimalInt(reserveRaw);
+    if (low === null || low < 1 || low > 98) {
+      return { low: 0, min: 0, errorMsg: t('policy.error.reserve_range'), field: 'reserve' };
+    }
+    const min = parseStrictDecimalInt(candidateRaw);
+    if (min === null || min < 2 || min > 100) {
+      return { low, min: 0, errorMsg: t('policy.error.candidate_range'), field: 'candidate' };
+    }
+    if (min <= low) {
+      return { low, min, errorMsg: t('policy.error.candidate_le_reserve'), field: 'candidate' };
+    }
+    return { low, min, errorMsg: '', field: null };
+  };
 
   const activeAccount =
     accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null;
@@ -50,6 +79,8 @@ export function AccountPolicyModal({
       setReserve(String(autoSwitchConfig.reserve_percentage ?? 10));
       setCandidateMin(String(autoSwitchConfig.candidate_min_percentage ?? 30));
       setError('');
+      setInvalidField(null);
+      setValidatedOnce(false);
     }
     prevOpenRef.current = open;
   }, [open, autoSwitchConfig]);
@@ -60,23 +91,47 @@ export function AccountPolicyModal({
     initialRawMonitoredRef.current,
   );
 
+  const handleReserveChange = (nextVal: string) => {
+    setReserve(nextVal);
+    if (validatedOnce) {
+      const check = validateThresholds(nextVal, candidateMin);
+      setError(check.errorMsg);
+      setInvalidField(check.field);
+    } else if (error) {
+      setError('');
+      setInvalidField(null);
+    }
+  };
+
+  const handleCandidateChange = (nextVal: string) => {
+    setCandidateMin(nextVal);
+    if (validatedOnce) {
+      const check = validateThresholds(reserve, nextVal);
+      setError(check.errorMsg);
+      setInvalidField(check.field);
+    } else if (error) {
+      setError('');
+      setInvalidField(null);
+    }
+  };
+
   const handleSave = async () => {
     if (saving) return;
-    const low = Number.parseInt(reserve.trim(), 10);
-    if (!Number.isInteger(low) || low < 1 || low > 98) {
-      setError(t('policy.error.reserve_range'));
+    setValidatedOnce(true);
+    const check = validateThresholds(reserve, candidateMin);
+    if (check.errorMsg) {
+      setError(check.errorMsg);
+      setInvalidField(check.field);
+      if (check.field === 'reserve') {
+        reserveInputRef.current?.focus();
+      } else if (check.field === 'candidate') {
+        candidateInputRef.current?.focus();
+      }
       return;
     }
-    const min = Number.parseInt(candidateMin.trim(), 10);
-    if (!Number.isInteger(min) || min < 2 || min > 100) {
-      setError(t('policy.error.candidate_range'));
-      return;
-    }
-    if (min <= low) {
-      setError(t('policy.error.candidate_le_reserve'));
-      return;
-    }
+    const { low, min } = check;
     setError('');
+    setInvalidField(null);
     setSaving(true);
     try {
       const effectiveMonitored =
@@ -190,15 +245,16 @@ export function AccountPolicyModal({
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <input
-                type="number"
-                min={1}
-                max={98}
+                ref={reserveInputRef}
+                type="text"
+                inputMode="numeric"
                 className="gb-input tabular"
                 style={{ width: 68, textAlign: 'center' }}
                 aria-label={t('policy.reserve.a11y')}
+                aria-invalid={invalidField === 'reserve'}
                 disabled={saving}
                 value={reserve}
-                onChange={(e) => setReserve(e.target.value)}
+                onChange={(e) => handleReserveChange(e.target.value)}
               />
               <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>%</span>
             </div>
@@ -215,15 +271,16 @@ export function AccountPolicyModal({
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <input
-                type="number"
-                min={2}
-                max={100}
+                ref={candidateInputRef}
+                type="text"
+                inputMode="numeric"
                 className="gb-input tabular"
                 style={{ width: 68, textAlign: 'center' }}
                 aria-label={t('policy.candidate.a11y')}
+                aria-invalid={invalidField === 'candidate'}
                 disabled={saving}
                 value={candidateMin}
-                onChange={(e) => setCandidateMin(e.target.value)}
+                onChange={(e) => handleCandidateChange(e.target.value)}
               />
               <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>%</span>
             </div>

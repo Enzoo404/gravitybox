@@ -42,23 +42,25 @@ final class StoryProgressSegmentButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = bounds.height / 2
+        let barHeight: CGFloat = min(4, bounds.height)
+        let barRect = NSRect(x: 0, y: floor((bounds.height - barHeight) / 2), width: bounds.width, height: barHeight)
+        let radius = barHeight / 2
         switch segmentState {
         case .active:
             Design.track.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius).fill()
             let clamped = max(0, min(1, fillFraction))
             if clamped > 0 {
                 Design.blue.setFill()
-                let fillRect = NSRect(x: 0, y: 0, width: bounds.width * clamped, height: bounds.height)
+                let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: barRect.width * clamped, height: barRect.height)
                 NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
             }
         case .visited:
             Design.blue.withAlphaComponent(0.50).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius).fill()
         case .upcoming:
             Design.track.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius).fill()
         }
     }
 }

@@ -57,6 +57,7 @@ extension UsagePage {
             let slice = Array(daily.suffix(count))
             trendChart.points = UsageTrendChartView.dailyPoints(slice)
         }
+        trendChart.emptyStateReason = (trendChart.points.isEmpty && totalTokens > 0) ? .trendUnavailable : .noSessions
         let maxPoint = trendChart.points.max(by: { $0.tokens < $1.tokens })
         let peakText = (maxPoint != nil && maxPoint!.tokens > 0) ? L10n.t("usage.chart.peak_suffix", ["label": maxPoint!.label, "tokens": formatCompactTokens(maxPoint!.tokens)]) : ""
         trendChart.setAccessibilityElement(true)

@@ -1349,8 +1349,8 @@ extension FixtureContext {
             }
             dynAccountsPage.toggleCollapseAllAccounts(); pump()
             let dynAccountsTexts = allTextValues(dynAccountsPage.cardsStack)
-            check(dynAccountsTexts.contains { $0.contains("Gemini 64%") && $0.contains("Claude/GPT 100%") && !$0.contains("Argon") }, "Ultra account summary omits Argon/Carbon")
-            check(dynAccountsTexts.contains { $0.contains("Gemini 53%") && $0.contains("Claude/GPT 76%") && $0.contains("Argon 64%") }, "Pro account summary includes Argon 64%")
+            check(dynAccountsTexts.contains { $0.contains("Gemini") && $0.contains("64%") && $0.contains("Claude/GPT") && $0.contains("100%") && !$0.contains("Argon") }, "Ultra account summary omits Argon/Carbon")
+            check(dynAccountsTexts.contains { $0.contains("Gemini") && $0.contains("53%") && $0.contains("Claude/GPT") && $0.contains("76%") && $0.contains("Argon") && $0.contains("64%") }, "Pro account summary includes Argon 64%")
 
             let dynMenu = MenuPanelController(app: dynAccountsHost)
             dynMenu.loadViewIfNeeded()
@@ -1967,7 +1967,10 @@ extension FixtureContext {
                 syncAccountsPage.toggleCollapseAllAccounts(); pump()
             }
             let partialCollapsedTexts = allTextValues(syncAccountsPage.cardsStack)
-            check(partialCollapsedTexts.contains { $0.contains("Gemini 88% (已过期)") }, "Collapsed summary in Main App must disclose (已过期) when any window in the group is stale: \(partialCollapsedTexts)")
+            check(
+                partialCollapsedTexts.contains { $0.contains("Gemini 5h 88%") && $0.contains("另有周期已过期") && !$0.contains("88% (已过期)") },
+                "Collapsed summary in Main App must disclose separate partial-stale note without mislabeling fresh 5h window as (已过期): \(partialCollapsedTexts)"
+            )
 
             // 2. Simulate in-flight account_list race: old account_list starts while backup is still stale, then backup updates before old account_list returns
             currentBackup = makeBackupAccount(true, true, false, staleTs, "rev-stale:ready")
@@ -2004,7 +2007,7 @@ extension FixtureContext {
             check(!(backupCardInMenu?.quotaRowViews.first?.resetLabel.stringValue.contains("过期") ?? true), "Menu backup account 5h resetLabel must clear 数据已过期 after Main App refresh")
             check(!(backupCardInMenu?.quotaRowViews.last?.resetLabel.stringValue.contains("过期") ?? true), "Menu backup account weekly resetLabel must clear 数据已过期 after Main App refresh")
             let refreshedCollapsedTexts = allTextValues(syncAccountsPage.cardsStack)
-            check(refreshedCollapsedTexts.contains { $0.contains("Gemini 88%") && !$0.contains("已过期") }, "Main App collapsed summary must also clear (已过期) after refresh: \(refreshedCollapsedTexts)")
+            check(refreshedCollapsedTexts.contains { $0.contains("Gemini 5h 88%") && !$0.contains("已过期") }, "Main App collapsed summary must also clear (已过期) after refresh: \(refreshedCollapsedTexts)")
 
             // 3. Verify opening MenuPanelController on Tab 2 when lastAccountListFetchAt is >= 15s old proactively refetches account_list
             currentBackup = makeBackupAccount(false, false, true, nowTs + 10, "rev-fresh-2:ready")
@@ -2149,6 +2152,123 @@ extension FixtureContext {
             let designSeg = DesignSegmentedControl(labels: ["One", "Two", "Three"])
             designSeg.moveSelection(by: 2)
             check(designSeg.selectedSegment == 2, "OPT-16: DesignSegmentedControl right arrow moves selection to index 2")
+        }
+
+        // R01 + R02 + R03: Continuous multi-frame SSH quota summary refresh, standalone model parity, and all-stale disclosure
+        do {
+            L10n.shared.setLanguage("zh-Hans", notify: false)
+            let regHost = Assistant(state: state.appendingPathComponent("r01-r03-quota-regression"))
+            regHost.configuration = try ConfigurationStore(state: regHost.state)
+            regHost.bridge = BackendBridge(resources: state, state: regHost.state)
+            regHost.reachable = true
+            regHost.cachedAccounts = [
+                ["id": "acc-local", "email": "local@example.invalid", "subscription_tier": "PRO"]
+            ]
+            regHost.activeAccountId = "acc-local"
+
+            let nowTs = Date().timeIntervalSince1970 * 1000
+            func makeRemoteSession(
+                fiveHourPct: Double,
+                weeklyPct: Double,
+                fiveHourStale: Bool = false,
+                weeklyStale: Bool = false,
+                standalonePct: Double? = nil
+            ) -> [String: Any] {
+                var groups: [[String: Any]] = [
+                    [
+                        "key": "gemini",
+                        "displayName": "Gemini",
+                        "summaryLabel": "Gemini",
+                        "brands": ["gemini"],
+                        "isStandalone": false,
+                        "availability": "available",
+                        "quotaState": "known",
+                        "windows": [
+                            ["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": fiveHourPct / 100.0, "stale": fiveHourStale, "resetCountdown": "3 小时后重置"],
+                            ["id": "weekly", "period": "weekly", "label": "每周", "known": true, "remaining": weeklyPct / 100.0, "stale": weeklyStale, "resetCountdown": "5 天后重置"]
+                        ]
+                    ]
+                ]
+                if let standalonePct {
+                    groups.append([
+                        "key": "argon",
+                        "displayName": "Argon",
+                        "summaryLabel": "Argon",
+                        "brands": ["gemini"],
+                        "isStandalone": true,
+                        "availability": "available",
+                        "quotaState": "known",
+                        "windows": [
+                            ["id": "weekly", "period": "weekly", "label": "每周", "known": true, "remaining": standalonePct / 100.0, "stale": false, "resetCountdown": "6 天后重置"]
+                        ]
+                    ])
+                }
+                return [
+                    "remoteKey": "rk-r01",
+                    "environmentId": "host:gpu-r01",
+                    "hostLabel": "gpu-r01",
+                    "state": "connected",
+                    "email": "remote@example.invalid",
+                    "subscription_tier": "PRO",
+                    "quotaLastUpdated": nowTs,
+                    "quotaGroups": groups
+                ]
+            }
+
+            let regMenu = regHost.ensureMenuPanelController()
+            let regMenuWin = makeHeadlessHostWindow(width: MenuPanelController.panelWidth, height: MenuPanelController.defaultPanelHeight)
+            regMenuWin.contentViewController = regMenu
+            let regDash = DashboardPage(app: regHost)
+            let regDashWin = makeHeadlessHostWindow(width: 960, height: 680)
+            regDashWin.contentView = regDash.view
+
+            // R01 Frame 1: 5h=82%, weekly=74% -> both MenuPanel & Dashboard show 周 74%
+            regHost.remoteSessions = [makeRemoteSession(fiveHourPct: 82, weeklyPct: 74)]
+            regMenu.selectTab(2, persist: false); regMenu.syncAccountsTab()
+            regDash.syncCompanionSection(localEmail: "local@example.invalid"); pump()
+            let menuFrame1 = allTextValues(regMenu.accountsRemoteSectionStack)
+            let dashFrame1 = allTextValues(regDash.companionRowsStack)
+            check(menuFrame1.contains { $0.contains("周 74%") }, "R01 Frame 1: MenuPanel SSH row must show 周 74%: \(menuFrame1)")
+            check(dashFrame1.contains { $0.contains("周 74%") }, "R01 Frame 1: Dashboard companion row must show 周 74%: \(dashFrame1)")
+
+            // R01 Frame 2: 5h stays 82%, weekly drops to 4% -> MenuPanel must NOT stick on stale 周 74%
+            regHost.remoteSessions = [makeRemoteSession(fiveHourPct: 82, weeklyPct: 4)]
+            regMenu.syncAccountsTab()
+            regDash.syncCompanionSection(localEmail: "local@example.invalid"); pump()
+            let menuFrame2 = allTextValues(regMenu.accountsRemoteSectionStack)
+            let dashFrame2 = allTextValues(regDash.companionRowsStack)
+            check(menuFrame2.contains { $0.contains("周 4%") } && !menuFrame2.contains { $0.contains("74%") }, "R01 Frame 2: MenuPanel SSH row must immediately update to 周 4% when 5h stays 82%: \(menuFrame2)")
+            check(dashFrame2.contains { $0.contains("周 4%") }, "R01 Frame 2: Dashboard companion row must update to 周 4%: \(dashFrame2)")
+
+            // R01 Frame 3: swap 5h=4%, weekly=82% -> Dashboard companion must update period badge from 周 4% to 5h 4%
+            regHost.remoteSessions = [makeRemoteSession(fiveHourPct: 4, weeklyPct: 82)]
+            regMenu.syncAccountsTab()
+            regDash.syncCompanionSection(localEmail: "local@example.invalid"); pump()
+            let menuFrame3 = allTextValues(regMenu.accountsRemoteSectionStack)
+            let dashFrame3 = allTextValues(regDash.companionRowsStack)
+            check(menuFrame3.contains { $0.contains("5h 4%") }, "R01 Frame 3: MenuPanel SSH row must swap period to 5h 4%: \(menuFrame3)")
+            check(dashFrame3.contains { $0.contains("5h 4%") }, "R01 Frame 3: Dashboard companion row must swap period from 周 4% to 5h 4%: \(dashFrame3)")
+
+            // R02: Standalone Argon weekly 2% vs Core 70% -> both Dashboard and MenuPanel agree on Argon 周 2%
+            regHost.remoteSessions = [makeRemoteSession(fiveHourPct: 70, weeklyPct: 80, standalonePct: 2)]
+            regMenu.syncAccountsTab()
+            regDash.syncCompanionSection(localEmail: "local@example.invalid"); pump()
+            let menuR02 = allTextValues(regMenu.accountsRemoteSectionStack)
+            let dashR02 = allTextValues(regDash.companionRowsStack)
+            check(menuR02.contains { $0.contains("Argon 周 2%") }, "R02: MenuPanel SSH row must report standalone Argon 周 2%: \(menuR02)")
+            check(dashR02.contains { $0.contains("Argon 周 2%") }, "R02: Dashboard companion row must match MenuPanel with Argon 周 2%: \(dashR02)")
+
+            // R03: All windows stale -> both Dashboard and MenuPanel explicitly disclose 已过期
+            regHost.remoteSessions = [makeRemoteSession(fiveHourPct: 60, weeklyPct: 50, fiveHourStale: true, weeklyStale: true)]
+            regMenu.syncAccountsTab()
+            regDash.syncCompanionSection(localEmail: "local@example.invalid"); pump()
+            let menuR03 = allTextValues(regMenu.accountsRemoteSectionStack)
+            let dashR03 = allTextValues(regDash.companionRowsStack)
+            check(menuR03.contains { $0.contains("周 50%") && $0.contains("已过期") }, "R03: MenuPanel SSH row must disclose 已过期 when all windows are stale: \(menuR03)")
+            check(dashR03.contains { $0.contains("周 50%") && $0.contains("已过期") }, "R03: Dashboard companion row must disclose 已过期 when all windows are stale: \(dashR03)")
+
+            regMenuWin.orderOut(nil)
+            regDashWin.orderOut(nil)
         }
 
     }

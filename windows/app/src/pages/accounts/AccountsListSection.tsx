@@ -273,6 +273,9 @@ export function AccountsListSection({
                     <button
                       type="button"
                       className="gb-btn gb-btn-ghost gb-icon-btn"
+                      data-account-menu-trigger={acc.id}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenuId === acc.id}
                       onClick={() => setOpenMenuId((cur) => (cur === acc.id ? null : acc.id))}
                       aria-label={t('accounts.a11y.actions', { account: displayName || displayEmail })}
                     >

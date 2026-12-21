@@ -54,7 +54,7 @@ final class PolicyNumberField: NSTextField {
     }
 }
 
-final class AccountPolicySheet: NSObject {
+final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
     static let sheetWidth: CGFloat = 520
 
     private weak var app: Assistant?
@@ -81,6 +81,7 @@ final class AccountPolicySheet: NSObject {
     private var candidateSubLabel: NSTextField!
     private let initialRawMonitoredModel: String
     private var userChangedMonitoredScope = false
+    private var validatedOnce = false
     private var saving = false
     private let cancelButton = button(L10n.t("common.cancel", fallback: "取消"), target: nil, action: #selector(cancel))
     let saved: () -> Void
@@ -209,9 +210,11 @@ final class AccountPolicySheet: NSObject {
         let monitoredRow = policyFormRow(title: L10n.t("policy.row.monitored.title", fallback: "监测模型范围"), subtitle: initialSubtitle, subtitleLabel: monitoredSubLabel, control: modelPopup)
         monitoredTitleLabel = monitoredRow.titleLbl
         let reserveRow = policyFormRow(title: L10n.t("policy.row.reserve.title", fallback: "触发切换阈值"), subtitle: L10n.t("policy.row.reserve.sub", fallback: "当前配额 ≤ 此值时提示切换"), control: percentControl(reserve))
+        reserve.delegate = self
         reserveTitleLabel = reserveRow.titleLbl
         reserveSubLabel = reserveRow.subLbl
         let candidateRow = policyFormRow(title: L10n.t("policy.row.candidate.title", fallback: "候选准入下限"), subtitle: L10n.t("policy.row.candidate.sub", fallback: "备用配额 ≥ 此值才参与推荐"), control: percentControl(candidate))
+        candidate.delegate = self
         candidateTitleLabel = candidateRow.titleLbl
         candidateSubLabel = candidateRow.subLbl
 
@@ -403,29 +406,53 @@ final class AccountPolicySheet: NSObject {
         candidate.isEnabled = enabled
     }
 
-    @objc func save() {
-        guard !isClosed, !saving, let app else { return }
+    private func validateThresholdInputs() -> (low: Int, min: Int, errorMessage: String?, focusTarget: NSTextField?) {
         guard let low = Int(reserve.stringValue.trimmingCharacters(in: .whitespaces)), (1...98).contains(low) else {
-            errorLabel.stringValue = L10n.t("policy.error.reserve_range", fallback: "触发阈值请输入 1–98 之间的整数。")
-            errorLabel.isHidden = false
-            resizeSheetToFit()
-            return
+            return (0, 0, L10n.t("policy.error.reserve_range", fallback: "触发阈值请输入 1–98 之间的整数。"), reserve)
         }
         guard let min = Int(candidate.stringValue.trimmingCharacters(in: .whitespaces)), (2...100).contains(min) else {
-            errorLabel.stringValue = L10n.t("policy.error.candidate_range", fallback: "候选下限请输入 2–100 之间的整数。")
-            errorLabel.isHidden = false
-            resizeSheetToFit()
-            return
+            return (low, 0, L10n.t("policy.error.candidate_range", fallback: "候选下限请输入 2–100 之间的整数。"), candidate)
         }
         guard min > low else {
-            errorLabel.stringValue = L10n.t("policy.error.candidate_le_reserve", fallback: "候选准入下限必须大于触发切换阈值。")
-            errorLabel.isHidden = false
+            return (low, min, L10n.t("policy.error.candidate_le_reserve", fallback: "候选准入下限必须大于触发切换阈值。"), candidate)
+        }
+        return (low, min, nil, nil)
+    }
+
+    private func applyValidationFeedback(_ message: String?) {
+        let nextMessage = message ?? ""
+        let nextHidden = nextMessage.isEmpty
+        if errorLabel.stringValue != nextMessage || errorLabel.isHidden != nextHidden {
+            errorLabel.stringValue = nextMessage
+            errorLabel.isHidden = nextHidden
             resizeSheetToFit()
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard !isClosed, !saving else { return }
+        if validatedOnce {
+            let check = validateThresholdInputs()
+            applyValidationFeedback(check.errorMessage)
+        } else if !errorLabel.isHidden {
+            applyValidationFeedback(nil)
+        }
+    }
+
+    @objc func save() {
+        guard !isClosed, !saving, let app else { return }
+        validatedOnce = true
+        let check = validateThresholdInputs()
+        if let errMsg = check.errorMessage {
+            applyValidationFeedback(errMsg)
+            if let target = check.focusTarget {
+                window.makeFirstResponder(target)
+            }
             return
         }
-        errorLabel.stringValue = ""
-        errorLabel.isHidden = true
-        resizeSheetToFit()
+        let low = check.low
+        let min = check.min
+        applyValidationFeedback(nil)
         let strat = strategyPopup.selectedItem?.representedObject as? String ?? "priority"
         let selectedModel = modelPopup.selectedItem?.representedObject as? String ?? "all"
         let model = (!userChangedMonitoredScope && !initialRawMonitoredModel.isEmpty) ? initialRawMonitoredModel : selectedModel

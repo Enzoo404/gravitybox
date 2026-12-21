@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 
 export interface ToastMessage {
@@ -17,7 +18,7 @@ export function ToastBanner({
 }) {
   if (!toast) return null;
   const displayMessage = maskText ? maskText(toast.message) : toast.message;
-  return (
+  const node = (
     <div
       role="status"
       aria-live={toast.error ? 'assertive' : 'polite'}
@@ -57,4 +58,7 @@ export function ToastBanner({
       </button>
     </div>
   );
+  return typeof document !== 'undefined' && document.body
+    ? createPortal(node, document.body)
+    : node;
 }

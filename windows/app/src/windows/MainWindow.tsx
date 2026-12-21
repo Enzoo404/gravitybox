@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDownCircle,
   BarChart2,
@@ -99,6 +99,8 @@ export function MainWindow() {
     : 'var(--text-tertiary)';
 
   const pageScrollRef = useRef<HTMLDivElement>(null);
+  const pageScrollPositionsRef = useRef<Record<string, number>>({});
+  const prevActivePageRef = useRef<string>(activePage);
   const syncPageScrollEdge = useCallback(() => {
     const el = pageScrollRef.current;
     if (!el) return;
@@ -114,8 +116,51 @@ export function MainWindow() {
     }
   }, [activePage]);
 
-  useEffect(() => {
+  const handlePageScroll = useCallback(() => {
+    const el = pageScrollRef.current;
+    if (!el) return;
+    pageScrollPositionsRef.current[activePage] = el.scrollTop;
     syncPageScrollEdge();
+  }, [activePage, syncPageScrollEdge]);
+
+  useLayoutEffect(() => {
+    const el = pageScrollRef.current;
+    if (!el) return;
+    if (prevActivePageRef.current !== activePage) {
+      prevActivePageRef.current = activePage;
+      el.scrollTop = pageScrollPositionsRef.current[activePage] ?? 0;
+    }
+    syncPageScrollEdge();
+  }, [activePage, syncPageScrollEdge]);
+
+  useEffect(() => {
+    const el = pageScrollRef.current;
+    if (!el) return;
+    // C04: When navigating from an unmounted in-page trigger (e.g. Overview KPI / model row),
+    // prevent focus from dropping to document.body by landing it cleanly on the new page heading.
+    let focusTimer: number | undefined;
+    const focusHeadingIfDropped = (attempt: number) => {
+      if (document.querySelector('.gb-modal-overlay')) return;
+      const activeEl = document.activeElement;
+      const focusDropped = !activeEl || activeEl === document.body || !document.contains(activeEl);
+      if (!focusDropped) return;
+      const heading = el.querySelector<HTMLElement>('.gb-page-title');
+      if (heading) {
+        if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+        heading.focus({ preventScroll: true });
+      } else if (attempt < 5) {
+        focusTimer = window.setTimeout(() => focusHeadingIfDropped(attempt + 1), 60);
+      }
+    };
+    focusTimer = window.setTimeout(() => focusHeadingIfDropped(0), 20);
+    const raf = window.requestAnimationFrame(syncPageScrollEdge);
+    const ro = new ResizeObserver(syncPageScrollEdge);
+    ro.observe(el);
+    return () => {
+      if (focusTimer !== undefined) window.clearTimeout(focusTimer);
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [activePage, syncPageScrollEdge]);
 
   useEffect(() => {
@@ -154,7 +199,16 @@ export function MainWindow() {
                 key={key}
                 type="button"
                 className={`gb-nav-item ${active ? 'active' : ''}`}
-                onClick={() => setActivePage(key)}
+                onClick={() => {
+                  if (active) {
+                    const el = pageScrollRef.current;
+                    if (el) el.scrollTop = 0;
+                    pageScrollPositionsRef.current[key] = 0;
+                    syncPageScrollEdge();
+                  } else {
+                    setActivePage(key);
+                  }
+                }}
               >
                 <Icon size={16} strokeWidth={active ? 2.2 : 1.8} />
                 <span>{t(labelKey)}</span>
@@ -256,7 +310,7 @@ export function MainWindow() {
 
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
-        <div ref={pageScrollRef} className="gb-page-scroll" onScroll={syncPageScrollEdge}>
+        <div ref={pageScrollRef} className="gb-page-scroll" onScroll={handlePageScroll}>
           <ErrorBoundary key={activePage} locale={locale}>
             <Suspense fallback={<PageSkeleton />}>
               {activePage === 'overview' && <OverviewPage />}

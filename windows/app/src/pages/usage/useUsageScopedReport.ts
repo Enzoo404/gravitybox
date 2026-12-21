@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppContextValue } from '../../context/AppContext';
+import { buildUsageCacheKey } from '../../context/useBackendQueries';
 import { countInclusiveDays } from '../../lib/date';
 import type { FixedUsagePeriodKey, UsagePeriodKey, UsageSummaryReply } from '../../lib/types';
 import type { UsageQuotaCycleOption } from '../../lib/usage-cycles';
@@ -16,7 +17,7 @@ export interface UseUsageScopedReportParams {
   reachable: boolean;
   usageByPeriod: Partial<Record<FixedUsagePeriodKey, UsageSummaryReply>>;
   usageLoading: Partial<Record<UsagePeriodKey, boolean>>;
-  usageErrors: Partial<Record<UsagePeriodKey, string>>;
+  usageErrors: Partial<Record<string, string>>;
   fetchUsage: AppContextValue['fetchUsage'];
 }
 
@@ -35,6 +36,7 @@ export function useUsageScopedReport({
 }: UseUsageScopedReportParams) {
   const [scopedReport, setScopedReport] = useState<UsageSummaryReply | null>(null);
   const [scopedQueryKey, setScopedQueryKey] = useState<string>('');
+  const [scopedFailedKey, setScopedFailedKey] = useState<string>('');
   const fetchSeqRef = useRef(0);
   const prevNonDateScopeRef = useRef<string>('');
   const lastSuccessAtByKeyRef = useRef<Map<string, Date>>(new Map());
@@ -92,9 +94,13 @@ export function useUsageScopedReport({
             }
           : undefined,
       ).then((res) => {
-        if (fetchSeqRef.current === seq && res) {
+        if (fetchSeqRef.current !== seq) return;
+        if (res) {
           setScopedReport(res);
           setScopedQueryKey(targetKey);
+          setScopedFailedKey('');
+        } else {
+          setScopedFailedKey(targetKey);
         }
       });
     },
@@ -122,6 +128,7 @@ export function useUsageScopedReport({
 
     setScopedReport(null);
     setScopedQueryKey('');
+    setScopedFailedKey('');
     if (!isScoped) {
       dispatchUsageFetch(false, seq, currentQueryKey);
       return;
@@ -149,7 +156,24 @@ export function useUsageScopedReport({
 
   const report = isScoped ? (scopedQueryKey === currentQueryKey ? scopedReport : undefined) : usageByPeriod[period];
   const loading = Boolean(usageLoading[period]);
-  const readError = usageErrors[period];
+  const usageErrorKey = buildUsageCacheKey(
+    period,
+    environmentId,
+    accountId,
+    period === 'custom' ? customStartDate : undefined,
+    period === 'custom' ? customEndDate : undefined,
+    hasExactCycle
+      ? {
+          startSec: activeQuotaCycle!.startSec!,
+          endExclusiveSec: activeQuotaCycle!.endExclusiveSec!,
+        }
+      : undefined,
+  );
+  const readError = isScoped
+    ? scopedFailedKey === currentQueryKey
+      ? usageErrors[usageErrorKey]
+      : undefined
+    : usageErrors[period];
   const lastSuccessAt = lastSuccessAtByKeyRef.current.get(currentQueryKey) ?? null;
 
   useEffect(() => {

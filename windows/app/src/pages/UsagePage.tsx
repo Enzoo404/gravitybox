@@ -218,7 +218,9 @@ export function UsagePage() {
     [environmentId, normalizedSshHosts],
   );
   const summary = report?.summary ?? {};
-  const isUnavailable = summary.availability === 'unavailable';
+  const isInitialLoading = !report && !readError && (loading || !reachable);
+  const isDbUnavailable = summary.availability === 'unavailable';
+  const isUnavailable = isDbUnavailable || (!report && Boolean(readError));
 
   // VC-P2-43: Align account dropdown with macOS Usage.swift (exclude 'unattributed' option)
   const availableAccountOptions = useMemo<AvailableAccountUsageOption[]>(() => {
@@ -380,7 +382,7 @@ export function UsagePage() {
   const hasScopeIssue =
     failedDbs > 0 || skippedRecs > 0 || unknownRecs > 0 || (discoveredDbs > 0 && scannedDbs < discoveredDbs);
   const hasFooterNotice =
-    isUnavailable ||
+    isDbUnavailable ||
     summary.availability === 'cached' ||
     hasScopeIssue ||
     effectiveUnpricedCount > 0 ||
@@ -555,8 +557,10 @@ export function UsagePage() {
       <UsageMetricsAndModels
         period={period}
         report={report}
+        readError={readError}
         summary={summary}
         isUnavailable={isUnavailable}
+        isInitialLoading={isInitialLoading}
         isCustomInvalid={isCustomInvalid}
         isAllUnpriced={isAllUnpriced}
         isPartialCost={isPartialCost}
@@ -611,7 +615,7 @@ export function UsagePage() {
             color: 'var(--warning)',
           }}
         >
-          {isUnavailable
+          {isDbUnavailable
             ? t('usage.unavailable.banner')
             : [
                 summary.availability === 'cached' ? t('usage.status.cached_record') : '',

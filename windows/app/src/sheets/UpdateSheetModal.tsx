@@ -58,19 +58,24 @@ export function UpdateSheetModal() {
   const isFailed = updateCheck.status === 'failed';
 
   const [viewMode, setViewMode] = useState<'notes' | 'progress'>('notes');
+  const [cancelling, setCancelling] = useState(false);
 
   // 显式下载、安装自动进入进度视图；后台静默预下载绝不顶走要点视图；失败时退回要点视图展示错误与重试
   useEffect(() => {
     if (!updateModalOpen) {
       setViewMode('notes');
+      setCancelling(false);
       return;
+    }
+    if (updateCheck.status !== 'downloading' && updateCheck.status !== 'verifying') {
+      setCancelling(false);
     }
     if (isInstalling || isExplicitDownloading) {
       setViewMode('progress');
     } else if (isFailed) {
       setViewMode('notes');
     }
-  }, [updateModalOpen, isInstalling, isExplicitDownloading, isFailed]);
+  }, [updateModalOpen, updateCheck.status, isInstalling, isExplicitDownloading, isFailed]);
 
   const latestTag = updateCheck.latestVersion
     ? updateCheck.latestVersion.startsWith('v')
@@ -112,6 +117,10 @@ export function UpdateSheetModal() {
       void installDownloadedUpdate();
       return;
     }
+    if (isSilentDownloading) {
+      setViewMode('progress');
+      return;
+    }
     setViewMode('progress');
     void startUpdateDownload({ silent: false });
   }, [
@@ -122,6 +131,7 @@ export function UpdateSheetModal() {
     openReleasePage,
     closeUpdateModal,
     isReady,
+    isSilentDownloading,
     installDownloadedUpdate,
     startUpdateDownload,
   ]);
@@ -170,6 +180,7 @@ export function UpdateSheetModal() {
     if (!canAutoInstall) return t('update.sheet.download_on_github');
     if (isFailed) return t('update.sheet.retry');
     if (isReady) return t('update.sheet.restart_install');
+    if (isSilentDownloading) return t('update.sheet.view_progress');
     return t('about.install_now');
   })();
 
@@ -238,9 +249,6 @@ export function UpdateSheetModal() {
                 {!showProgressView && latestTag && (
                   <span className="gb-pill gb-pill-blue tabular">{latestTag}</span>
                 )}
-                {showProgressView && isReady && (
-                  <span className="gb-pill gb-pill-green">{t('update.sheet.ready_badge')}</span>
-                )}
               </div>
             </div>
 
@@ -267,6 +275,7 @@ export function UpdateSheetModal() {
               <button
                 type="button"
                 className="gb-focusable"
+                disabled={cancelling}
                 onClick={() => setViewMode('notes')}
                 style={{
                   border: 'none',
@@ -275,7 +284,8 @@ export function UpdateSheetModal() {
                   color: 'var(--blue-text)',
                   fontSize: 12,
                   fontWeight: 500,
-                  cursor: 'pointer',
+                  cursor: cancelling ? 'default' : 'pointer',
+                  opacity: cancelling ? 0.5 : 1,
                   padding: '2px 4px',
                   flexShrink: 0,
                 }}
@@ -321,7 +331,7 @@ export function UpdateSheetModal() {
                 )}
               </div>
 
-              {/* 后台预下载进行中：不顶走更新要点，仅底部轻提示 */}
+              {/* 后台预下载进行中：不顶走更新要点，仅底部轻提示（主按钮已切为「查看进度」，遵守一处一主操作） */}
               {isSilentDownloading && (
                 <div
                   style={{
@@ -340,22 +350,6 @@ export function UpdateSheetModal() {
                         ? `${t('update.sheet.bg_downloading')} ${pct}%`
                         : t('update.sheet.bg_fetching')}
                   </span>
-                  <button
-                    type="button"
-                    className="gb-focusable"
-                    onClick={() => setViewMode('progress')}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'var(--blue-text)',
-                      fontSize: 11.5,
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                      padding: 0,
-                    }}
-                  >
-                    {t('about.view_progress')}
-                  </button>
                 </div>
               )}
 
@@ -411,50 +405,64 @@ export function UpdateSheetModal() {
                   {isReady && <CheckCircle2 size={15} style={{ color: 'var(--success)', flexShrink: 0 }} />}
                 </div>
 
-                <div
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={isIndeterminate ? undefined : progressBarPct}
-                  style={{
-                    height: 6,
-                    borderRadius: 999,
-                    background: 'var(--pill-neutral-bg)',
-                    overflow: 'hidden',
-                    position: 'relative',
-                  }}
-                >
-                  {isIndeterminate ? (
-                    <div className="gb-progress-indeterminate" />
-                  ) : (
-                    <div
-                      style={{
-                        height: '100%',
-                        width: `${progressBarPct}%`,
-                        borderRadius: 999,
-                        background: isReady ? 'var(--success)' : 'var(--blue)',
-                        transition: 'width 180ms ease-out',
-                      }}
-                    />
-                  )}
-                </div>
+                {!isReady && (
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={isIndeterminate ? undefined : progressBarPct}
+                    style={{
+                      height: 6,
+                      borderRadius: 999,
+                      background: 'var(--pill-neutral-bg)',
+                      overflow: 'hidden',
+                      position: 'relative',
+                    }}
+                  >
+                    {isIndeterminate ? (
+                      <div className="gb-progress-indeterminate" />
+                    ) : (
+                      <div
+                        style={{
+                          height: '100%',
+                          width: `${progressBarPct}%`,
+                          borderRadius: 999,
+                          background: 'var(--blue)',
+                          transition: 'width 180ms ease-out',
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
 
               <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: updateCheck.status === 'downloading' ? 'space-between' : 'flex-end',
+                  justifyContent:
+                    updateCheck.status === 'downloading' || updateCheck.status === 'verifying'
+                      ? 'space-between'
+                      : 'flex-end',
                   gap: 8,
                 }}
               >
-                {updateCheck.status === 'downloading' && (
+                {(updateCheck.status === 'downloading' || updateCheck.status === 'verifying') && (
                   <button
                     type="button"
                     className="gb-btn gb-btn-ghost"
-                    onClick={() => void cancelUpdateDownload()}
+                    disabled={cancelling}
+                    onClick={() => {
+                      if (cancelling) return;
+                      setCancelling(true);
+                      void cancelUpdateDownload().finally(() => setCancelling(false));
+                    }}
                   >
-                    {t('about.cancel_download')}
+                    {cancelling
+                      ? t('update.sheet.cancelling')
+                      : updateCheck.status === 'verifying'
+                        ? t('update.sheet.cancel_update')
+                        : t('about.cancel_download')}
                   </button>
                 )}
 
@@ -463,6 +471,7 @@ export function UpdateSheetModal() {
                     <button
                       type="button"
                       className="gb-btn"
+                      disabled={cancelling}
                       onClick={demoteUpdateDownloadToBackground}
                     >
                       {t('update.sheet.continue_background')}

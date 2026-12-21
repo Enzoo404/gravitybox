@@ -528,24 +528,17 @@ extension DashboardPage {
         }
     }
 
+    func tightestCoreQuotaSummary(_ contract: QuotaPresentation.Contract, at now: Date = Date()) -> QuotaPresentation.QuotaGroup.CompactWindowSummary? {
+        contract.tightestHostQuotaSummary(at: now)
+    }
+
     func isLowCoreQuota(_ contract: QuotaPresentation.Contract) -> Bool {
-        for group in contract.coreGroups {
-            for win in group.windows {
-                if let pct = win.percentage, pct <= 20 {
-                    return true
-                }
-            }
-        }
-        return false
+        guard let summary = tightestCoreQuotaSummary(contract) else { return false }
+        return summary.severity == .warning || summary.severity == .danger
     }
 
     func primaryCoreQuotaPercentage(_ contract: QuotaPresentation.Contract) -> Int? {
-        for group in contract.coreGroups {
-            if let pct = group.windows.compactMap(\.percentage).min() {
-                return pct
-            }
-        }
-        return nil
+        tightestCoreQuotaSummary(contract)?.percentage
     }
 
     @objc func inspectCompanionHost(_ sender: NSButton) {

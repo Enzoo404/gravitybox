@@ -103,13 +103,19 @@ export function UsageLogModal({
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setExportMenuOpen(false);
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setExportMenuOpen(false);
+        const trigger = exportMenuRef.current?.querySelector<HTMLButtonElement>('button');
+        trigger?.focus();
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [exportMenuOpen]);
   const openRef = useRef<boolean>(open);
@@ -612,6 +618,9 @@ export function UsageLogModal({
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, mode: 'conversations', sortBy });
             }}
             handleJumpPage={handleJumpPage}
+            onRetry={() => {
+              void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, mode: 'conversations', sortBy, force: true });
+            }}
             onClose={onClose}
           />
         ) : (
@@ -647,6 +656,9 @@ export function UsageLogModal({
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, ...modeParams });
             }}
             handleJumpPage={handleJumpPage}
+            onRetry={() => {
+              void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, ...modeParams, force: true });
+            }}
             onClose={onClose}
           />
         )}

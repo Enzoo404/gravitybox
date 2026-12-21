@@ -60,8 +60,8 @@ final class CachePage: NSObject, NSPopoverDelegate {
     weak var app: Assistant?
     let view: NSView
 
-    // Header & Primary Action Controls
-    let pageTitleLabel = text(L10n.t("maintenance.title"), size: 22, weight: .semibold)
+    // Header & Primary Action Controls (C12: Workspace sheet title tier = 18pt)
+    let pageTitleLabel = text(L10n.t("maintenance.title"), size: 18, weight: .semibold)
     let scanButton: InlineRefreshButton
     let clearButton: NSButton
     let sheetDoneButton: NSButton
@@ -234,13 +234,20 @@ final class CachePage: NSObject, NSPopoverDelegate {
         for lbl in [
             reclaimableTitleLabel, heroSubtitleLabel,
             safeLegendLabel, statefulLegendLabel, protectedLegendLabel,
-            runtimeTitleLabel, runtimeSubtitleLabel,
-            historyTitleLabel, historySubtitleLabel,
-            recoveryTitleLabel, recoverySubtitleLabel, feedbackLabel
+            runtimeTitleLabel, historyTitleLabel, feedbackLabel
         ] {
             lbl.maximumNumberOfLines = 1
             lbl.lineBreakMode = .byTruncatingTail
             lbl.cell?.wraps = false
+            lbl.cell?.truncatesLastVisibleLine = true
+            lbl.toolTip = nil
+            lbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            lbl.setContentCompressionResistancePriority(textCompressionPriority, for: .horizontal)
+        }
+        for lbl in [runtimeSubtitleLabel, historySubtitleLabel, recoveryTitleLabel, recoverySubtitleLabel] {
+            lbl.maximumNumberOfLines = 2
+            lbl.lineBreakMode = .byWordWrapping
+            lbl.cell?.wraps = true
             lbl.cell?.truncatesLastVisibleLine = true
             lbl.toolTip = nil
             lbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -362,10 +369,10 @@ final class CachePage: NSObject, NSPopoverDelegate {
         let scopeCard = group([scopeStack], inset: 14)
         scopeCard.cornerRadius = Design.Radius.card
 
-        // 3. Safety & Single-Click Undo Footer Card (0pt horizontal trigger wrapper preserves full width budget)
-        recoveryTitleLabel.lineBreakMode = .byTruncatingTail
+        // 3. Safety & Single-Click Undo Footer Card (allow 2-line wrapping so English timestamps never truncate)
+        recoveryTitleLabel.lineBreakMode = .byWordWrapping
         recoveryTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        recoverySubtitleLabel.lineBreakMode = .byTruncatingTail
+        recoverySubtitleLabel.lineBreakMode = .byWordWrapping
         recoverySubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let recoveryTextCol = vertical([recoveryTitleLabel, recoverySubtitleLabel], spacing: 2)
         recoveryTextCol.alignment = .leading

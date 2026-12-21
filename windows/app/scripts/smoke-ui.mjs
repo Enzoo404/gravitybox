@@ -1283,6 +1283,18 @@ async function runSmoke({ screenshotDir = null } = {}) {
         5000,
         'silent pre-download does not displace release notes',
       );
+      const updatePreloadCheck = await main.evaluate(`(() => {
+        const primary = document.querySelector('[data-testid="win-update-sheet"] [data-update-primary="true"]');
+        const toast = document.querySelector('[role="status"]');
+        return {
+          primaryText: primary?.textContent?.trim() || '',
+          toastInBody: toast ? toast.parentElement === document.body : null,
+        };
+      })()`);
+      assert.equal(updatePreloadCheck.primaryText, '查看进度', `UX-18: 静默预下载期间更新弹窗主按钮应为「查看进度」，实际 ${updatePreloadCheck.primaryText}`);
+      if (updatePreloadCheck.toastInBody !== null) {
+        assert.equal(updatePreloadCheck.toastInBody, true, 'P1-1: 弹窗打开期间 ToastBanner 必须通过 Portal 挂在 document.body，避免被 #root.inert 锁死');
+      }
       await captureShot(main, screenshotDir, '08d-update-sheet-preloading-light.png');
 
       // 推进后台下载完成进入 readyToInstall：标题变为「更新已就绪」，主按钮变为「重启并安装」
@@ -1569,7 +1581,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       const trayLightWcag = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
         const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
-        const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
+        const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-tray-metric-chip, .gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,
           metricContrast: activeMetric ? contrastRatio(activeMetric) : 0,
@@ -1618,7 +1630,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       const trayDarkWcag = await trayDark.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
         const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
-        const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
+        const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-tray-metric-chip, .gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,
           metricContrast: activeMetric ? contrastRatio(activeMetric) : 0,
@@ -1734,6 +1746,222 @@ async function runSmoke({ screenshotDir = null } = {}) {
       })()`);
       await waitUntil(async () => trayObs.evaluate(`document.body.innerText.includes('采样时间未知')`), 5000, 'tray unknown_time fallback visible');
       await assertViewHealthy(trayObs, 'Win-P2-5-托盘采样时间兜底', trayObsErrs);
+
+      // 4. UX Audit Regressions (UX-02 Portal/inert, UX-04 Strict Int + UX-08 Live Clear, UX-05 Scroll Isolation, UX-12 EN Calendar Year, UX-13 Trend Chart Keyboard)
+      const { cdp: uxMain, errors: uxMainErrs } = await openMockedPage({
+        hash: '#main',
+        width: 880,
+        height: 580,
+        initialTheme: 'dark',
+        initialLanguage: 'en',
+      });
+      await waitUntil(async () => uxMain.evaluate(`Boolean(document.querySelector('.gb-page-scroll'))`), 5000, 'ux main ready');
+      // UX-05: Scroll on Settings must survive switching to short About page and back, and must not bleed into Usage
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Settings/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Settings')`), 5000, 'ux settings page');
+      await uxMain.evaluate(`(() => { const el = document.querySelector('.gb-page-scroll'); if (el) { el.scrollTop = 120; el.dispatchEvent(new Event('scroll')); } })()`);
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /About/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('About')`), 5000, 'ux about page');
+      const aboutArrivalScroll = await uxMain.evaluate(`document.querySelector('.gb-page-scroll')?.scrollTop ?? -1`);
+      assert.equal(aboutArrivalScroll, 0, `UX-05: 切至关于页不应继承设置页滚动位置，实际 scrollTop=${aboutArrivalScroll}`);
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Settings/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Settings')`), 5000, 'ux settings page return');
+      const settingsReturnScroll = await uxMain.evaluate(`document.querySelector('.gb-page-scroll')?.scrollTop ?? -1`);
+      assert.ok(settingsReturnScroll >= 100, `UX-05: 从短页返回设置页后应恢复原滚动位置 (>=100)，实际 scrollTop=${settingsReturnScroll}`);
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Usage/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Usage')`), 5000, 'ux usage page');
+      const usageArrivalScroll = await uxMain.evaluate(`document.querySelector('.gb-page-scroll')?.scrollTop ?? -1`);
+      assert.equal(usageArrivalScroll, 0, `UX-05: 切至用量页不应继承设置页滚动位置，实际 scrollTop=${usageArrivalScroll}`);
+
+      // UX-02: Scroll Usage, open Request Log -> modal overlay is portaled to document.body, covers full 880px width, and #root is inert
+      await uxMain.evaluate(`(() => { const el = document.querySelector('.gb-page-scroll'); if (el) { el.scrollTop = 64; el.dispatchEvent(new Event('scroll')); } })()`);
+      await uxMain.evaluate(`document.querySelector('[data-testid="win-usage-request-details-btn"]')?.click()`);
+      await waitUntil(async () => uxMain.evaluate(`Boolean(document.querySelector('.gb-modal-overlay'))`), 5000, 'ux request log modal');
+      const modalLayout = await uxMain.evaluate(`(() => {
+        const ov = document.querySelector('.gb-modal-overlay');
+        const root = document.getElementById('root');
+        const r = ov ? ov.getBoundingClientRect() : null;
+        return {
+          inBody: ov ? ov.parentElement === document.body : false,
+          left: r ? Math.round(r.left) : -1,
+          width: r ? Math.round(r.width) : 0,
+          rootInert: Boolean(root && root.inert),
+        };
+      })()`);
+      assert.equal(modalLayout.inBody, true, 'UX-02: Modal overlay 必须通过 Portal 挂载到 document.body');
+      assert.equal(modalLayout.left, 0, `UX-02: Modal overlay 左边界必须为 0，实际 ${modalLayout.left}`);
+      assert.ok(modalLayout.width >= 878, `UX-02: Modal overlay 应覆盖整个窗口宽度，实际 ${modalLayout.width}`);
+      assert.equal(modalLayout.rootInert, true, 'UX-02: 打开弹窗时 #root 必须设为 inert 防穿透');
+      await uxMain.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await waitUntil(async () => uxMain.evaluate(`!document.querySelector('.gb-modal-overlay')`), 5000, 'ux request log closed');
+
+      // UX-12: English calendar header must not truncate year in 224px grid
+      await uxMain.evaluate(`document.querySelector('[data-testid="win-usage-custom-trigger"]')?.click()`);
+      await waitUntil(async () => uxMain.evaluate(`Boolean(document.querySelector('[data-testid="win-calendar-title-btn"]'))`), 5000, 'ux calendar open');
+      const calTitleCheck = await uxMain.evaluate(`(() => {
+        const txt = document.querySelector('.gb-calendar-title-text');
+        return {
+          text: txt?.textContent || '',
+          truncated: txt ? txt.scrollWidth > txt.clientWidth + 1 : true,
+        };
+      })()`);
+      assert.equal(calTitleCheck.truncated, false, `UX-12: 英文日历标题不应截断年份: ${JSON.stringify(calTitleCheck)}`);
+      assert.match(calTitleCheck.text, /\b20\d{2}\b/, `UX-12: 英文日历标题应包含完整年份: ${calTitleCheck.text}`);
+      await uxMain.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+      // UX-04 + UX-08: Policy modal must reject "10.9" and "1e1" without sending auto_switch_set, and clear error on valid edit
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Accounts/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Accounts')`), 5000, 'ux accounts page');
+      await uxMain.evaluate(`(() => { const b = Array.from(document.querySelectorAll('button')).find((el) => /Configure/i.test(el.textContent || '')); b?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`Boolean(document.getElementById('gb-policy-modal-title'))`), 5000, 'ux policy modal');
+      const policyCheck = await uxMain.evaluate(`(async () => {
+        const beforeCount = window.__GB_SMOKE_STATE__.backendCommands.filter((c) => c === 'auto_switch_set').length;
+        const inputs = Array.from(document.querySelectorAll('.gb-modal-panel input'));
+        const saveBtn = Array.from(document.querySelectorAll('.gb-modal-panel button')).find((b) => /Save/i.test(b.textContent || ''));
+        const setInput = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          setter?.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setInput(inputs[0], '10.9');
+        setInput(inputs[1], '50');
+        saveBtn?.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const errAfterDecimal = document.querySelector('.gb-modal-panel')?.textContent?.includes('1–98') || document.querySelector('.gb-modal-panel [aria-invalid="true"]') !== null;
+        setInput(inputs[0], '1e1');
+        saveBtn?.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const errAfterExp = document.querySelector('.gb-modal-panel [aria-invalid="true"]') !== null;
+        const afterInvalidCount = window.__GB_SMOKE_STATE__.backendCommands.filter((c) => c === 'auto_switch_set').length;
+        // UX-08: Fix value to valid 20 -> error must clear immediately without pressing Save
+        setInput(inputs[0], '20');
+        await new Promise((r) => setTimeout(r, 60));
+        const invalidAfterFix = document.querySelector('.gb-modal-panel [aria-invalid="true"]') !== null;
+        return { beforeCount, afterInvalidCount, errAfterDecimal, errAfterExp, invalidAfterFix };
+      })()`);
+      assert.equal(policyCheck.errAfterDecimal, true, 'UX-04: 输入 10.9 必须拦截并标记错误');
+      assert.equal(policyCheck.errAfterExp, true, 'UX-04: 输入 1e1 必须拦截并标记错误');
+      assert.equal(policyCheck.afterInvalidCount, policyCheck.beforeCount, 'UX-04: 非法阈值输入不得触发 auto_switch_set 请求');
+      assert.equal(policyCheck.invalidAfterFix, false, 'UX-08: 修正为合法阈值后错误态应实时清除');
+      await uxMain.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+      // C04 + C09 + R05: Overview KPI cards & active model rows are native <button>, model row has no inline background blocking :hover,
+      // and clicking KPI card to navigate to Usage lands focus on the new page heading instead of BODY
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Overview/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Overview')`), 5000, 'c04 overview page');
+      const overviewA11y = await uxMain.evaluate(`(() => {
+        const kpiBtns = Array.from(document.querySelectorAll('.gb-overview-kpi-grid > button'));
+        const modelRowBtn = document.querySelector('button.gb-bento-row-hover');
+        const scrollEl = document.querySelector('.gb-page-scroll');
+        const gutter = scrollEl ? getComputedStyle(scrollEl).scrollbarGutter : '';
+        return {
+          kpiBtnCount: kpiBtns.length,
+          gutter,
+          hasModelRowBtn: Boolean(modelRowBtn),
+          modelRowInlineBg: modelRowBtn ? modelRowBtn.style.background : '',
+        };
+      })()`);
+      assert.equal(overviewA11y.kpiBtnCount, 3, `C04: 总览三张 KPI 卡必须为原生 button，实际 ${overviewA11y.kpiBtnCount}`);
+      assert.ok(overviewA11y.gutter.includes('stable'), `C09: .gb-page-scroll 必须设置 scrollbar-gutter: stable，实际 ${overviewA11y.gutter}`);
+      if (overviewA11y.hasModelRowBtn) {
+        assert.equal(overviewA11y.modelRowInlineBg, '', `R05: 总览模型行按钮不得设置内联 background 覆盖 :hover 悬停底色，实际 ${overviewA11y.modelRowInlineBg}`);
+      }
+      // C04 focus check: focus & click KPI button -> Usage page heading receives focus (not BODY)
+      const c04FocusCheck = await uxMain.evaluate(`(async () => {
+        const kpi = document.querySelector('.gb-overview-kpi-grid > button');
+        if (!kpi) return { ok: false, reason: 'no-kpi' };
+        kpi.focus();
+        kpi.click();
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 40));
+          const title = document.querySelector('.gb-page-title');
+          if (title && /Usage/i.test(title.textContent || '') && document.activeElement === title) {
+            return { ok: true, activeTag: document.activeElement?.tagName, activeClass: document.activeElement?.className };
+          }
+        }
+        return { ok: false, activeTag: document.activeElement?.tagName, title: document.querySelector('.gb-page-title')?.textContent };
+      })()`);
+      assert.equal(c04FocusCheck.ok, true, `C04: 总览 KPI 跳转用量页后焦点应落在新页标题而非 BODY: ${JSON.stringify(c04FocusCheck)}`);
+
+      // R06 + C11: Usage TrendChart requests mode a11y label must not say Token Usage; Usage & Insights header h1 top aligned within 1px
+      const usageR06AndHeader = await uxMain.evaluate(`(async () => {
+        const reqBtn = Array.from(document.querySelectorAll('.gb-segmented-btn')).find((b) => /Requests|请求/i.test(b.textContent || ''));
+        reqBtn?.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const chartGroup = document.querySelector('[role="group"][tabindex="0"]');
+        const h1 = document.querySelector('.gb-page-title');
+        return {
+          chartAriaLabel: chartGroup?.getAttribute('aria-label') || '',
+          usageH1Top: h1 ? Math.round(h1.getBoundingClientRect().top) : -1,
+        };
+      })()`);
+      if (usageR06AndHeader.chartAriaLabel) {
+        assert.equal(/Token Usage|Token 用量/i.test(usageR06AndHeader.chartAriaLabel), false, `R06: 请求数模式下趋势图 aria-label 不得仍强调 Token: ${usageR06AndHeader.chartAriaLabel}`);
+      }
+      // UX-13: TrendChart keyboard traversal (focus -> ArrowRight -> End -> Escape) updates aria-label and polite live region
+      const ux13ChartKbd = await uxMain.evaluate(`(async () => {
+        const chartGroup = document.querySelector('[role="group"][tabindex="0"]');
+        if (!chartGroup) return { skipped: true };
+        chartGroup.focus();
+        await new Promise((r) => setTimeout(r, 40));
+        const liveEl = chartGroup.querySelector('[aria-live="polite"]');
+        const afterFocus = liveEl?.textContent?.trim() || '';
+        chartGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+        const afterEnd = liveEl?.textContent?.trim() || '';
+        chartGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+        const afterHome = liveEl?.textContent?.trim() || '';
+        chartGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+        const afterEsc = liveEl?.textContent?.trim() || '';
+        return { skipped: false, afterFocus, afterEnd, afterHome, afterEsc };
+      })()`);
+      if (!ux13ChartKbd.skipped) {
+        assert.ok(ux13ChartKbd.afterFocus.length > 0, `UX-13: 聚焦趋势图后应选中首个非零柱并写入 aria-live: ${JSON.stringify(ux13ChartKbd)}`);
+        assert.notEqual(ux13ChartKbd.afterEnd, ux13ChartKbd.afterHome, `UX-13: End 与 Home 键应切换不同时间槽: ${JSON.stringify(ux13ChartKbd)}`);
+        assert.equal(ux13ChartKbd.afterEsc, '', `UX-13: Escape 应清除当前键盘高亮并清空播报: ${JSON.stringify(ux13ChartKbd)}`);
+      }
+
+      // C02 + C06 + C11 + R04: Insights range tablist supports ArrowRight; header top matches Usage within 1px;
+      // Year-End card outer edge hit-tests main button and dismiss does not open modal
+      await uxMain.evaluate(`(() => { Array.from(document.querySelectorAll('.gb-nav-item')).find((b) => /Insights/i.test(b.textContent || ''))?.click(); })()`);
+      await waitUntil(async () => uxMain.evaluate(`document.querySelector('.gb-page-title')?.textContent?.includes('Insights')`), 5000, 'c02 insights page');
+      await uxMain.evaluate(`new Promise((r) => setTimeout(r, 220))`);
+      const insightsH1Top = await uxMain.evaluate(`Math.round(document.querySelector('.gb-page-title')?.getBoundingClientRect().top ?? -1)`);
+      assert.ok(Math.abs(usageR06AndHeader.usageH1Top - insightsH1Top) <= 1, `C11: 用量页与洞察页主标题顶对齐偏差须 <= 1px (usage=${usageR06AndHeader.usageH1Top}, insights=${insightsH1Top})`);
+      const c06RangeCheck = await uxMain.evaluate(`(async () => {
+        const tabs = Array.from(document.querySelectorAll('[role="tablist"] [role="tab"]'));
+        if (tabs.length < 2) return { ok: false, count: tabs.length };
+        const beforeSelected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true');
+        tabs[beforeSelected]?.focus();
+        tabs[beforeSelected]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 60));
+        const afterTabs = Array.from(document.querySelectorAll('[role="tablist"] [role="tab"]'));
+        const afterSelected = afterTabs.findIndex((t) => t.getAttribute('aria-selected') === 'true');
+        return { ok: beforeSelected >= 0 && afterSelected !== beforeSelected, beforeSelected, afterSelected };
+      })()`);
+      assert.equal(c06RangeCheck.ok, true, `C06: 洞察时间分段控件必须支持 ArrowRight 键盘切换: ${JSON.stringify(c06RangeCheck)}`);
+      const r04AndC02Check = await uxMain.evaluate(`(() => {
+        const card = document.querySelector('[data-testid="insights-year-end-card"]');
+        const openBtn = document.querySelector('[data-testid="insights-year-end-open-btn"]');
+        const dismissBtn = document.querySelector('[data-testid="insights-year-end-dismiss-btn"]');
+        if (!card || !openBtn || !dismissBtn) return { skipped: true };
+        const outerIsButtonRole = card.getAttribute('role') === 'button';
+        const cardRect = card.getBoundingClientRect();
+        const edgeHit = document.elementFromPoint(cardRect.left + 6, cardRect.top + 6);
+        const edgeHitsOpenBtn = Boolean(edgeHit && (edgeHit === openBtn || openBtn.contains(edgeHit)));
+        dismissBtn.focus();
+        dismissBtn.click();
+        const modalOpened = Boolean(document.querySelector('[data-testid="win-annual-report-modal"]'));
+        return { skipped: false, outerIsButtonRole, edgeHitsOpenBtn, modalOpened };
+      })()`);
+      if (!r04AndC02Check.skipped) {
+        assert.equal(r04AndC02Check.outerIsButtonRole, false, 'C02: 年度邀请卡外层不得保留 role=button 嵌套按钮');
+        assert.equal(r04AndC02Check.edgeHitsOpenBtn, true, 'R04: 年度邀请卡左上边缘 6px 处必须直接命中主打开按钮，无点击死区');
+        assert.equal(r04AndC02Check.modalOpened, false, 'C02: 触发暂不提示不得反向打开年度回顾');
+      }
+      await assertViewHealthy(uxMain, 'UX-Audit-Regressions', uxMainErrs);
     });
 
     const invokedSummary = await main.evaluate(`({

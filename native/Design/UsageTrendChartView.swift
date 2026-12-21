@@ -199,6 +199,18 @@ final class UsageTrendChartView: NSView {
     private let revealMotion = DesignMotion()
     private let hoverMotion = DesignMotion()
     private var animatedHoverX: CGFloat? = nil
+    enum EmptyStateReason: Equatable {
+        case noSessions
+        case readFailed
+        case trendUnavailable
+    }
+
+    var emptyStateReason: EmptyStateReason = .noSessions {
+        didSet {
+            if oldValue != emptyStateReason { needsDisplay = true }
+        }
+    }
+
     var onHoverPoint: ((Point?) -> Void)?
     var points: [Point] = [] {
         didSet {
@@ -342,6 +354,73 @@ final class UsageTrendChartView: NSView {
         }
     }
 
+    override var acceptsFirstResponder: Bool { !points.isEmpty }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+
+    private func focusPoint(at index: Int) {
+        guard points.indices.contains(index) else { return }
+        let leftPad: CGFloat = axisGutter, rightPad: CGFloat = 6
+        let usableWidth = max(40, bounds.width - leftPad - rightPad)
+        let slotWidth = usableWidth / CGFloat(points.count)
+        let targetX = leftPad + (CGFloat(index) + 0.5) * slotWidth
+        hoverMotion.cancel()
+        animatedHoverX = targetX
+        hoveredIndex = index
+        let item = points[index]
+        let announcement = Self.capsuleText(for: item)
+        setAccessibilityValue(announcement)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        onHoverPoint?(item)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok, !points.isEmpty {
+            let initialIdx = points.firstIndex(where: { $0.tokens > 0 }) ?? 0
+            focusPoint(at: initialIdx)
+        }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok {
+            resetHoverState()
+        }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard !points.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 123: // Left arrow
+            let next = hoveredIndex.map { max(0, $0 - 1) } ?? (points.count - 1)
+            focusPoint(at: next)
+        case 124: // Right arrow
+            let next = hoveredIndex.map { min(points.count - 1, $0 + 1) } ?? 0
+            focusPoint(at: next)
+        case 115: // Home
+            focusPoint(at: 0)
+        case 119: // End
+            focusPoint(at: points.count - 1)
+        case 53: // Escape
+            if hoveredIndex != nil {
+                resetHoverState()
+            } else {
+                super.keyDown(with: event)
+            }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
     override func mouseExited(with event: NSEvent) {
         resetHoverState()
     }
@@ -366,7 +445,15 @@ final class UsageTrendChartView: NSView {
         ]
 
         guard !points.isEmpty else {
-            let emptyStr = L10n.t("component.chart.no_sessions", fallback: "暂无该时段会话记录") as NSString
+            let emptyStr: NSString
+            switch emptyStateReason {
+            case .readFailed:
+                emptyStr = L10n.t("component.chart.read_failed", fallback: "用量数据读取失败，请点击重试") as NSString
+            case .trendUnavailable:
+                emptyStr = L10n.t("component.chart.trend_unavailable", fallback: "当前汇总暂无可用趋势分布") as NSString
+            case .noSessions:
+                emptyStr = L10n.t("component.chart.no_sessions", fallback: "暂无该时段会话记录") as NSString
+            }
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 12),
                 .foregroundColor: Design.secondary

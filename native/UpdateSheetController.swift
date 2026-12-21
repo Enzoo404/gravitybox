@@ -5,6 +5,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     static let notesSheetHeight: CGFloat = 312
     static let notesBgProgressExtraHeight: CGFloat = 34
     static let progressSheetHeight: CGFloat = 178
+    static let progressReadySheetHeight: CGFloat = 148
 
     static let starWarmForeground = Design.color(0xC96A00, 0xFFB340)
 
@@ -56,6 +57,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     let progressSubtitleLabel = text("", size: 11.5, weight: .regular, color: Design.secondary)
     let progressBar = UpdateProgressBar()
     var progressBarView: NSView { progressBar }
+    private var sepTopToProgressBarConstraint: NSLayoutConstraint?
+    private var sepTopToHeaderConstraint: NSLayoutConstraint?
     let progressBackToNotesBtn = UpdateLinkButton(title: L10n.t("update.sheet.view_notes", fallback: "查看更新内容"), target: nil, action: #selector(switchBackToNotes))
     let progressSecondaryBtn = button(L10n.t("update.sheet.continue_background", fallback: "后台继续"), target: nil, action: #selector(handleProgressSecondaryAction))
     let progressActionBtn = button(L10n.t("about.cancel_download", fallback: "取消下载"), target: nil, action: #selector(handleProgressAction))
@@ -309,6 +312,11 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         progressContainer.addSubview(sep)
         progressContainer.addSubview(footerRow)
 
+        let sepTopToBar = sep.topAnchor.constraint(greaterThanOrEqualTo: progressBar.bottomAnchor, constant: 16)
+        let sepTopToHeader = sep.topAnchor.constraint(greaterThanOrEqualTo: headerRow.bottomAnchor, constant: 16)
+        sepTopToProgressBarConstraint = sepTopToBar
+        sepTopToHeaderConstraint = sepTopToHeader
+
         NSLayoutConstraint.activate([
             headerRow.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 20),
             headerRow.trailingAnchor.constraint(equalTo: progressContainer.trailingAnchor, constant: -20),
@@ -321,7 +329,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
 
             sep.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 20),
             sep.trailingAnchor.constraint(equalTo: progressContainer.trailingAnchor, constant: -20),
-            sep.topAnchor.constraint(greaterThanOrEqualTo: progressBar.bottomAnchor, constant: 16),
+            sepTopToBar,
             sep.bottomAnchor.constraint(equalTo: footerRow.topAnchor, constant: -14),
 
             footerRow.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 20),
@@ -464,11 +472,13 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 progressContainer.isHidden = false
                 progressTitleLabel.stringValue = L10n.t("about.status.ready", ["tag": rel.tagName], fallback: "\(rel.tagName) 更新包已就绪")
                 progressPercentLabel.isHidden = true
-                progressReadyPill.title = L10n.t("update.sheet.ready_badge", fallback: "已就绪")
-                progressReadyPill.isHidden = false
+                progressReadyPill.isHidden = true
                 progressSubtitleLabel.stringValue = L10n.t("update.sheet.subtitle_ready", fallback: "点击重启后将自动完成安装")
                 progressBar.indeterminate = false
                 progressBar.progress = 1.0
+                progressBar.isHidden = true
+                sepTopToProgressBarConstraint?.isActive = false
+                sepTopToHeaderConstraint?.isActive = true
                 progressBackToNotesBtn.title = L10n.t("update.sheet.view_notes", fallback: "查看更新内容")
                 progressBackToNotesBtn.isEnabled = true
                 progressBackToNotesBtn.isHidden = false
@@ -478,7 +488,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 progressActionBtn.title = L10n.t("update.sheet.restart_install", fallback: "重启并安装")
                 progressActionBtn.bezelColor = Design.blue
                 progressActionBtn.isEnabled = true
-                targetHeight = Self.progressSheetHeight
+                targetHeight = Self.progressReadySheetHeight
             } else {
                 displayMode = .notesPreDownloadedReady
                 notesContainer.isHidden = false
@@ -519,7 +529,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                     notesBgProgressBar.indeterminate = true
                 }
                 notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
-                notesPrimaryBtn.title = L10n.t("about.install_now", fallback: "立即更新")
+                notesPrimaryBtn.title = L10n.t("update.sheet.view_progress", fallback: "查看进度")
                 notesPrimaryBtn.isEnabled = true
                 targetHeight = Self.notesSheetHeight + Self.notesBgProgressExtraHeight
             } else {
@@ -528,6 +538,9 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 notesContainer.isHidden = true
                 progressContainer.isHidden = false
                 progressReadyPill.isHidden = true
+                progressBar.isHidden = false
+                sepTopToHeaderConstraint?.isActive = false
+                sepTopToProgressBarConstraint?.isActive = true
                 if app.updateManager.downloadVerifying {
                     progressTitleLabel.stringValue = L10n.t("update.sheet.title_verifying", ["tag": rel.tagName], fallback: "正在校验 \(rel.tagName)…")
                     progressPercentLabel.stringValue = ""
@@ -552,13 +565,18 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                     )
                 }
                 let isCancelling = app.updateManager.downloadCancelling
+                let isVerifying = app.updateManager.downloadVerifying
                 progressBackToNotesBtn.title = L10n.t("update.sheet.view_notes", fallback: "查看更新内容")
                 progressBackToNotesBtn.isEnabled = !isCancelling
                 progressBackToNotesBtn.isHidden = false
                 progressSecondaryBtn.title = L10n.t("update.sheet.continue_background", fallback: "后台继续")
                 progressSecondaryBtn.isEnabled = !isCancelling
                 progressSecondaryBtn.isHidden = false
-                progressActionBtn.title = L10n.t("about.cancel_download", fallback: "取消下载")
+                progressActionBtn.title = isCancelling
+                    ? L10n.t("update.sheet.cancelling", fallback: "正在取消…")
+                    : (isVerifying
+                        ? L10n.t("update.sheet.cancel_update", fallback: "取消本次更新")
+                        : L10n.t("about.cancel_download", fallback: "取消下载"))
                 progressActionBtn.bezelColor = nil
                 progressActionBtn.isEnabled = !isCancelling
                 targetHeight = Self.progressSheetHeight
@@ -573,6 +591,9 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             progressPercentLabel.isHidden = true
             progressReadyPill.isHidden = true
             progressSubtitleLabel.stringValue = L10n.t("update.sheet.subtitle_installing", fallback: "正在替换应用并准备重启…")
+            progressBar.isHidden = false
+            sepTopToHeaderConstraint?.isActive = false
+            sepTopToProgressBarConstraint?.isActive = true
             progressBar.indeterminate = false
             progressBar.progress = 1.0
             progressBackToNotesBtn.isHidden = true

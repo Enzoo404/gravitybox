@@ -80,7 +80,7 @@ export function AnnualReportStage({
       {hasData && (
         <div
           style={{
-            padding: '0 14px 10px',
+            padding: '0 14px 4px',
             display: 'grid',
             gridTemplateColumns: `repeat(${totalSlides}, 1fr)`,
             gap: 5,
@@ -97,6 +97,7 @@ export function AnnualReportStage({
               <button
                 key={idx}
                 type="button"
+                className="gb-focusable"
                 disabled={!clickable}
                 onClick={() => {
                   if (clickable) navigateToSlide(idx);
@@ -108,27 +109,39 @@ export function AnnualReportStage({
                   title: slideTitle,
                 })}
                 style={{
-                  height: 4,
+                  height: 18,
                   border: 'none',
-                  borderRadius: 999,
-                  padding: 0,
+                  borderRadius: 6,
+                  padding: '7px 0',
                   cursor: clickable ? 'pointer' : 'default',
-                  background: 'var(--track)',
-                  overflow: 'hidden',
+                  background: 'transparent',
                   position: 'relative',
+                  display: 'flex',
+                  alignItems: 'center',
                 }}
               >
                 <span
                   style={{
                     display: 'block',
-                    height: '100%',
+                    width: '100%',
+                    height: 4,
                     borderRadius: 999,
-                    background: 'var(--blue)',
-                    opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0,
-                    width: activeSeg || visitedSeg ? '100%' : '0%',
-                    transition: 'width 140ms ease, opacity 140ms ease',
+                    background: 'var(--track)',
+                    overflow: 'hidden',
                   }}
-                />
+                >
+                  <span
+                    style={{
+                      display: 'block',
+                      height: '100%',
+                      borderRadius: 999,
+                      background: 'var(--blue)',
+                      opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0,
+                      width: activeSeg || visitedSeg ? '100%' : '0%',
+                      transition: 'width 140ms ease, opacity 140ms ease',
+                    }}
+                  />
+                </span>
               </button>
             );
           })}

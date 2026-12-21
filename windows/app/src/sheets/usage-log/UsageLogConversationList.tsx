@@ -50,6 +50,7 @@ export interface UsageLogConversationListProps {
   handleSelectConversation: (conversationId: string, shortCode: string, title?: string) => void;
   handlePageStep: (nextOffset: number) => void;
   handleJumpPage: () => void;
+  onRetry: () => void;
   onClose: () => void;
 }
 
@@ -77,6 +78,7 @@ export function UsageLogConversationList({
   handleSelectConversation,
   handlePageStep,
   handleJumpPage,
+  onRetry,
   onClose,
 }: UsageLogConversationListProps) {
   return (
@@ -92,8 +94,16 @@ export function UsageLogConversationList({
         }}
       >
         {error ? (
-          <div style={{ textAlign: 'center', color: 'var(--danger)', padding: 40 }}>
-            {t('usage_log.status.read_failed', { error: maskText(error) })}
+          <div style={{ textAlign: 'center', color: 'var(--danger)', padding: 40, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div>{t('usage_log.status.read_failed', { error: maskText(error) })}</div>
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              disabled={loading || exporting}
+              onClick={onRetry}
+            >
+              {t('usage.error.retry')}
+            </button>
           </div>
         ) : loading && rows.length === 0 ? (
           <div style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 40 }}>
@@ -264,55 +274,59 @@ export function UsageLogConversationList({
 
       {/* Footer / Pagination */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-          {rows.length > 0
-            ? t('usage_log.conv.status_page', {
-                scope: scope || t('usage_log.scope.default'),
-                total: formatInteger(total, locale),
-                start: formatInteger(offset + 1, locale),
-                end: formatInteger(offset + rows.length, locale),
-              })
-            : loading
-              ? t('usage_log.loading')
-              : hasActiveFilters
-                ? t('usage_log.status.no_match')
-                : t('usage_log.conv.empty')}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || offset <= 0}
-              onClick={() => handlePageStep(Math.max(0, offset - pageSize))}
-            >
-              {t('usage_log.prev_page')}
-            </button>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || offset + rows.length >= total}
-              onClick={() => handlePageStep(offset + pageSize)}
-            >
-              {t('usage_log.next_page')}
-            </button>
-            <input
-              type="text"
-              className="gb-input tabular"
-              aria-label={t('usage_log.page_a11y')}
-              style={{ width: 48, height: 28, textAlign: 'center', padding: '0 6px' }}
-              value={pageInput}
-              disabled={loading || exporting || total === 0}
-              onChange={(e) => setPageInput(e.target.value)}
-              onBlur={handleJumpPage}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleJumpPage();
-              }}
-            />
-            <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              {t('usage_log.page_count', { pages: formatInteger(totalPages, locale) })}
-            </span>
+        {!error && (
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+            {rows.length > 0
+              ? t('usage_log.conv.status_page', {
+                  scope: scope || t('usage_log.scope.default'),
+                  total: formatInteger(total, locale),
+                  start: formatInteger(offset + 1, locale),
+                  end: formatInteger(offset + rows.length, locale),
+                })
+              : loading
+                ? t('usage_log.loading')
+                : hasActiveFilters
+                  ? t('usage_log.status.no_match')
+                  : t('usage_log.conv.empty')}
           </div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: error ? 'flex-end' : 'space-between', gap: 8 }}>
+          {!error && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={loading || exporting || offset <= 0}
+                onClick={() => handlePageStep(Math.max(0, offset - pageSize))}
+              >
+                {t('usage_log.prev_page')}
+              </button>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={loading || exporting || offset + rows.length >= total}
+                onClick={() => handlePageStep(offset + pageSize)}
+              >
+                {t('usage_log.next_page')}
+              </button>
+              <input
+                type="text"
+                className="gb-input tabular"
+                aria-label={t('usage_log.page_a11y')}
+                style={{ width: 48, height: 28, textAlign: 'center', padding: '0 6px' }}
+                value={pageInput}
+                disabled={loading || exporting || total === 0}
+                onChange={(e) => setPageInput(e.target.value)}
+                onBlur={handleJumpPage}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleJumpPage();
+                }}
+              />
+              <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                {t('usage_log.page_count', { pages: formatInteger(totalPages, locale) })}
+              </span>
+            </div>
+          )}
           <button type="button" className="gb-btn gb-btn-primary" disabled={exporting} onClick={onClose}>
             {t('usage_log.done')}
           </button>

@@ -118,7 +118,7 @@ export interface AccountsContextValue {
 export interface UsageContextValue {
   usageByPeriod: Partial<Record<FixedUsagePeriodKey, UsageSummaryReply>>;
   usageLoading: Partial<Record<UsagePeriodKey, boolean>>;
-  usageErrors: Partial<Record<UsagePeriodKey, string>>;
+  usageErrors: Partial<Record<string, string>>;
 }
 
 export interface AppActionsContextValue {

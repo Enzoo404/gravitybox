@@ -50,18 +50,29 @@ export function OverviewUsageBentoRow({
 }: OverviewUsageBentoRowProps) {
   return (
     <>
-      {/* 3 KPI Metric Cards */}
+      {/* 3 KPI Metric Cards (C04: native buttons matching InsightBentoCard keyboard focus & activation) */}
       <div className="gb-overview-kpi-grid">
-        <div
-          className="gb-card gb-card-interactive"
-          style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+        <button
+          type="button"
+          className="gb-card gb-card-interactive gb-focusable"
+          style={{
+            padding: '14px 16px',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            textAlign: 'left',
+            font: 'inherit',
+            color: 'inherit',
+            width: '100%',
+          }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
             <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_tokens')}
             </span>
-            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatCompactTokens(todayTokens, locale, true)}
@@ -71,18 +82,29 @@ export function OverviewUsageBentoRow({
               ? t('overview.metric.total_tokens', { tokens: formatCompactTokens(totalTokens, locale) })
               : t('overview.metric.total_tokens_placeholder')}
           </div>
-        </div>
+        </button>
 
-        <div
-          className="gb-card gb-card-interactive"
-          style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+        <button
+          type="button"
+          className="gb-card gb-card-interactive gb-focusable"
+          style={{
+            padding: '14px 16px',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            textAlign: 'left',
+            font: 'inherit',
+            color: 'inherit',
+            width: '100%',
+          }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
             <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_cost')}
             </span>
-            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatUsd(todayCost)}
@@ -92,18 +114,29 @@ export function OverviewUsageBentoRow({
               ? t('overview.metric.total_cost', { cost: formatUsd(totalCost) })
               : t('overview.metric.total_cost_placeholder')}
           </div>
-        </div>
+        </button>
 
-        <div
-          className="gb-card gb-card-interactive"
-          style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+        <button
+          type="button"
+          className="gb-card gb-card-interactive gb-focusable"
+          style={{
+            padding: '14px 16px',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            textAlign: 'left',
+            font: 'inherit',
+            color: 'inherit',
+            width: '100%',
+          }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
             <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_requests')}
             </span>
-            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatInteger(todayReqs, locale)}
@@ -113,7 +146,7 @@ export function OverviewUsageBentoRow({
               ? t('overview.metric.total_requests', { count: formatInteger(totalReqs, locale) })
               : t('overview.metric.total_requests_placeholder')}
           </div>
-        </div>
+        </button>
       </div>
 
       {/* 2-Column Bento Row: Hourly Trend + Active Models */}
@@ -152,6 +185,7 @@ export function OverviewUsageBentoRow({
             metric="tokens"
             locale={locale}
             height={118}
+            ariaTitle={t('overview.trend.title')}
             onHover={setHoveredPt}
           />
         </div>
@@ -207,13 +241,15 @@ export function OverviewUsageBentoRow({
                 return (
                   <div key={item.model}>
                     {idx > 0 && <div className="gb-divider" />}
-                    <div
-                      className="gb-bento-row-hover"
+                    <button
+                      type="button"
+                      className="gb-bento-row-hover gb-focusable"
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 5,
                         cursor: 'pointer',
+                        width: 'calc(100% + 12px)',
                       }}
                       onClick={() => setActivePage('usage')}
                     >
@@ -261,7 +297,7 @@ export function OverviewUsageBentoRow({
                               cost: costStr,
                             })}
                       </div>
-                    </div>
+                    </button>
                   </div>
                 );
               })

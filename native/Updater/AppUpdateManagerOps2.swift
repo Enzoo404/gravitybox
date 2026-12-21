@@ -2,6 +2,48 @@ import Cocoa
 import CFNetwork
 import CryptoKit
 
+private final class CancellableVerifyProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func attachRunning(_ process: Process) -> Bool {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            if process.isRunning {
+                process.terminate()
+            }
+            return false
+        }
+        self.process = process
+        lock.unlock()
+        return true
+    }
+
+    func detach() {
+        lock.lock()
+        self.process = nil
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let proc = process
+        lock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+}
+
 extension AppUpdateManager {
 
     func preDownloadRelease(_ release: AppReleaseInfo, silent: Bool, completion: ((Result<URL, Error>) -> Void)? = nil) {
@@ -42,6 +84,7 @@ extension AppUpdateManager {
                     }
                 }
             }
+            let verifyProcessBox = CancellableVerifyProcessBox()
             let preparation = Task.detached(priority: .utility) { () -> Result<(URL, String?), Error> in
             let result: Result<(URL, String?), Error>
             do {
@@ -108,13 +151,21 @@ extension AppUpdateManager {
                     try Task.checkCancellation()
                     reportVerifying()
                     try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
+                    try Task.checkCancellation()
                     let verify = Process()
                     verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                     verify.arguments = ["verify", "-quiet", tempDMG.path]
                     Self.configureSilentProcess(verify)
-                    try verify.run(); verify.waitUntilExit()
-                    guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
+                    guard !verifyProcessBox.isCancelled else { throw CancellationError() }
+                    try verify.run()
+                    guard verifyProcessBox.attachRunning(verify) else {
+                        verify.waitUntilExit()
+                        throw CancellationError()
+                    }
+                    defer { verifyProcessBox.detach() }
+                    verify.waitUntilExit()
                     try Task.checkCancellation()
+                    guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
                     guard rename(tempDMG.path, targetFile.path) == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法保存已校验安装包，请稍后重试。")) }
                     // A crash between these writes leaves an unusable cache, never an unchecked ready state.
                     try Data("\(expected)  \(expectedDMGName)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
@@ -151,7 +202,10 @@ extension AppUpdateManager {
             } catch { result = .failure(error) }
             return result
             }
-            let result = await withTaskCancellationHandler { await preparation.value } onCancel: { preparation.cancel() }
+            let result = await withTaskCancellationHandler { await preparation.value } onCancel: {
+                verifyProcessBox.cancel()
+                preparation.cancel()
+            }
                 let wasSilent = self.downloadIsSilent
                 self.downloadInFlight = false
                 self.downloadIsSilent = false

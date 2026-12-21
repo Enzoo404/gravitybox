@@ -63,7 +63,7 @@ final class MaintenanceSheetController: NSObject, NSWindowDelegate {
             footerDivider.bottomAnchor.constraint(equalTo: footerRow.topAnchor, constant: -10),
             footerRow.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 22),
             footerRow.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -22),
-            footerRow.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -12),
+            footerRow.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -14),
         ])
         sheet.isOpaque = false
         sheet.backgroundColor = .clear

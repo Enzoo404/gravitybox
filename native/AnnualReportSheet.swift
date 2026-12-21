@@ -7,9 +7,9 @@ import UniformTypeIdentifiers
 final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     static let maxNicknameLength = 24
     static let topBarHeight: CGFloat = 42
-    static let progressTopGap: CGFloat = 2
-    static let progressHeight: CGFloat = 4
-    static let stageTopGap: CGFloat = 10
+    static let progressTopGap: CGFloat = 0
+    static let progressHeight: CGFloat = 14
+    static let stageTopGap: CGFloat = 2
     static let stageHorizontalInset: CGFloat = 14
     static let navGutterWidth: CGFloat = 42
     static let stageBottomInset: CGFloat = 14

@@ -21,6 +21,7 @@ import { Modal } from '../components/Modal';
 import { ToastBanner } from '../components/Toast';
 import { type TrendBarPoint } from '../components/TrendChart';
 import { useApp } from '../context/AppContext';
+import { buildUsageCacheKey } from '../context/useBackendQueries';
 import {
   bucketDailyTrends,
   bucketHourlyTrends,
@@ -56,6 +57,7 @@ export function TrayWindow() {
     autoSwitchPreview,
     usageByPeriod,
     usageLoading,
+    usageErrors,
     sshEnvironments,
     remoteSyncing,
     quotaRefreshing,
@@ -82,12 +84,14 @@ export function TrayWindow() {
   const [quotaEnvId, setQuotaEnvId] = useState<string>('local');
   const [scopedUsage, setScopedUsage] = useState<UsageSummaryReply | null>(null);
   const [scopedKey, setScopedKey] = useState<string>('');
+  const [scopedFailedKey, setScopedFailedKey] = useState<string>('');
   const [metric, setMetric] = useState<'tokens' | 'requests'>(config.menuTrendMetric ?? 'tokens');
   const [showAllModels, setShowAllModels] = useState(false);
   const [expandedAccountIds, setExpandedAccountIds] = useState<Set<string>>(() => new Set());
   const [moreOpen, setMoreOpen] = useState(false);
   const [hoveredPt, setHoveredPt] = useState<TrendBarPoint | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const initializedExpandedRef = useRef(false);
   const usageRefreshSeqRef = useRef(0);
 
@@ -144,16 +148,22 @@ export function TrayWindow() {
     if (!isScopedEnv) {
       setScopedUsage(null);
       setScopedKey('');
+      setScopedFailedKey('');
       void fetchUsage(period, false);
     } else {
       let active = true;
       setScopedUsage(null);
       setScopedKey('');
+      setScopedFailedKey('');
       const key = targetScopedKey;
       void fetchUsage(period, false, environmentId).then((res) => {
-        if (active && usageRefreshSeqRef.current === seq && res) {
+        if (!active || usageRefreshSeqRef.current !== seq) return;
+        if (res) {
           setScopedUsage(res);
           setScopedKey(key);
+          setScopedFailedKey('');
+        } else {
+          setScopedFailedKey(key);
         }
       });
       return () => {
@@ -163,14 +173,27 @@ export function TrayWindow() {
   }, [tab, period, environmentId, isScopedEnv, targetScopedKey, reachable, fetchUsage]);
 
   useEffect(() => {
+    if (!moreOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
         setMoreOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMoreOpen(false);
+        moreBtnRef.current?.focus();
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [moreOpen]);
 
   useEffect(() => {
     const busyOrConfirm = Boolean(confirmDialog || switchingAccount || relaunching);
@@ -212,9 +235,13 @@ export function TrayWindow() {
       } else {
         const key = targetScopedKey;
         void fetchUsage(period, true, environmentId).then((res) => {
-          if (usageRefreshSeqRef.current === seq && res) {
+          if (usageRefreshSeqRef.current !== seq) return;
+          if (res) {
             setScopedUsage(res);
             setScopedKey(key);
+            setScopedFailedKey('');
+          } else {
+            setScopedFailedKey(key);
           }
         });
       }
@@ -237,14 +264,23 @@ export function TrayWindow() {
       ? quotaRefreshing || refreshingAccountIds.has(activeAccountId)
       : quotaRefreshing;
 
-  // Usage tab data (VC-P1-33: never fall back to full usageByPeriod[period] or full todayHourly when scoped)
+  // Usage tab data (never fall back to full usageByPeriod[period] or dashboard.usage.todayHourly on failure)
   const usageReport = isScopedEnv
     ? scopedKey === targetScopedKey
       ? scopedUsage
       : undefined
     : usageByPeriod[period];
+  const scopedErrorCacheKey = isScopedEnv ? buildUsageCacheKey(period, environmentId) : period;
+  const usageReadError = isScopedEnv
+    ? scopedFailedKey === targetScopedKey
+      ? (usageErrors[scopedErrorCacheKey] || t('common.unavailable'))
+      : undefined
+    : usageErrors[period];
   const usageSummary = usageReport?.summary ?? {};
   const usageUnavailable = usageSummary.availability === 'unavailable';
+  const usageReadFailedNoData = !usageReport && Boolean(usageReadError);
+  const usageInitialLoading = !usageReport && !usageReadError && (Boolean(usageLoading[period]) || !reachable);
+  const usageHideMetrics = usageUnavailable || usageReadFailedNoData || usageInitialLoading;
   const totalTokens = usageSummary.totalTokens ?? 0;
   const reqCount = usageSummary.requestCount ?? 0;
   const estUsd = usageSummary.estimatedUsd ?? 0;
@@ -252,10 +288,10 @@ export function TrayWindow() {
   const lastScannedAt = usageSummary.lastScannedAt ?? 0;
 
   const modelRows = useMemo(() => {
-    if (usageUnavailable) return [];
+    if (usageHideMetrics) return [];
     const raw = usageReport?.byModel ?? usageReport?.models ?? [];
     return sortModelsByUsage(foldThinkingVariants(raw)).filter((m) => m.totalTokens > 0 || m.requestCount > 0);
-  }, [usageReport, usageUnavailable]);
+  }, [usageReport, usageHideMetrics]);
   const maxModelTokens = modelRows[0]?.totalTokens ?? 1;
   const visibleModels = showAllModels ? modelRows : modelRows.slice(0, 3);
 
@@ -268,20 +304,19 @@ export function TrayWindow() {
       : modelRows.filter((m) => m.priced || m.partiallyPriced).length;
   const isAllUnpriced = (summaryUnpricedCount > 0 || displayUnpricedCount > 0) && pricedCount === 0 && estUsd === 0;
 
-  // VC-P1-24 (PE-03) & VC-P1-33: Bucket long daily trends (>90d monthly, 32..90d weekly); never leak full hourly into SSH scope
+  // Keep KPIs, model breakdown, and trend chart strictly bound to the same usageReport state
   const trendPoints = useMemo<TrendBarPoint[]>(() => {
+    if (usageHideMetrics || !usageReport) return [];
     if (period === 'today') {
-      const hourly = isScopedEnv
-        ? (usageReport?.todayHourly ?? [])
-        : (usageReport?.todayHourly ?? dashboard?.usage?.todayHourly ?? []);
+      const hourly = usageReport.todayHourly ?? [];
       return bucketHourlyTrends(hourly, metric, locale, {
         formatTooltip: (hh) => t('menu_panel.trend.today_key', { time: `${hh}:00` }),
       });
     }
-    const daily = usageReport?.dailyTrends ?? [];
+    const daily = usageReport.dailyTrends ?? [];
     const sliced = period === '7d' ? daily.slice(-7) : period === '30d' ? daily.slice(-30) : daily;
     return bucketDailyTrends(sliced, metric);
-  }, [period, isScopedEnv, usageReport, dashboard, metric, locale, t]);
+  }, [period, usageHideMetrics, usageReport, metric, locale, t]);
 
   // Quota tab data
   const activeAccount = useMemo(() => {
@@ -418,18 +453,21 @@ export function TrayWindow() {
             <button
               type="button"
               className="gb-btn gb-btn-sm gb-btn-pill"
-              style={{ minWidth: 68 }}
+              style={{ minWidth: 74 }}
               disabled={!reachable || isRefreshing}
               onClick={handleRefresh}
             >
-              {isRefreshing && <RotateCw size={11} className="gb-spin" />}
+              <RotateCw size={11} className={isRefreshing ? 'gb-spin' : undefined} aria-hidden="true" />
               <span>{t('common.refresh')}</span>
             </button>
             <button
+              ref={moreBtnRef}
               type="button"
               className="gb-btn gb-btn-sm gb-btn-pill"
               style={{ width: 30, padding: 0 }}
               aria-label={t('menu.more_actions')}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
               onClick={() => setMoreOpen((v) => !v)}
             >
               <MoreHorizontal size={14} />
@@ -512,7 +550,26 @@ export function TrayWindow() {
         </div>
 
         {/* 3 Primary Tabs */}
-        <div className="gb-tray-primary-tabs">
+        <div
+          className="gb-tray-primary-tabs"
+          role="tablist"
+          aria-label={t('nav.accessibility')}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+            e.preventDefault();
+            const nextIdx =
+              e.key === 'Home'
+                ? 0
+                : e.key === 'End'
+                ? 2
+                : e.key === 'ArrowRight'
+                ? (tab + 1) % 3
+                : (tab + 2) % 3;
+            selectTab(nextIdx);
+            const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+            buttons[nextIdx]?.focus();
+          }}
+        >
           {[
             t('menu_panel.tab.usage'),
             t('menu_panel.tab.quota'),
@@ -521,6 +578,9 @@ export function TrayWindow() {
             <button
               key={label}
               type="button"
+              role="tab"
+              aria-selected={tab === idx}
+              tabIndex={tab === idx ? 0 : -1}
               className={`gb-segmented-btn ${tab === idx ? 'active' : ''}`}
               onClick={() => selectTab(idx)}
             >
@@ -552,6 +612,14 @@ export function TrayWindow() {
             selectEnvironment={selectEnvironment}
             normalizedSshHosts={normalizedSshHosts}
             usageUnavailable={usageUnavailable}
+            usageHideMetrics={usageHideMetrics}
+            usageInitialLoading={usageInitialLoading}
+            usageReadError={usageReadError}
+            hasUsageReport={Boolean(usageReport)}
+            isRefreshing={isRefreshing}
+            reachable={reachable}
+            onRetry={handleRefresh}
+            maskText={maskText}
             totalTokens={totalTokens}
             reqCount={reqCount}
             estUsd={estUsd}

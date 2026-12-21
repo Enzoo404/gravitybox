@@ -117,6 +117,25 @@ export function InsightsHeaderBar({
               className="gb-segmented gb-usage-period-seg"
               role="tablist"
               aria-label={t('insights.ui.range_a11y')}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+                e.preventDefault();
+                const curIdx = Math.max(0, RANGE_OPTIONS.findIndex((o) => o.id === range));
+                const nextIdx =
+                  e.key === 'Home'
+                    ? 0
+                    : e.key === 'End'
+                    ? RANGE_OPTIONS.length - 1
+                    : e.key === 'ArrowRight'
+                    ? (curIdx + 1) % RANGE_OPTIONS.length
+                    : (curIdx + RANGE_OPTIONS.length - 1) % RANGE_OPTIONS.length;
+                const nextOpt = RANGE_OPTIONS[nextIdx];
+                if (nextOpt) {
+                  setRange(nextOpt.id);
+                  const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                  tabs[nextIdx]?.focus();
+                }
+              }}
             >
               {RANGE_OPTIONS.map((opt) => {
                 const active = range === opt.id;
@@ -126,6 +145,7 @@ export function InsightsHeaderBar({
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     className={`gb-segmented-btn${active ? ' active' : ''}`}
                     onClick={() => setRange(opt.id)}
                   >

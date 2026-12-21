@@ -76,9 +76,31 @@ export function UsageLogToolbar({
           <h3 id="gb-usage-log-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
             {t('usage_log.title')}
           </h3>
-          <div className="gb-segmented" role="group" aria-label={t('usage_log.mode.a11y')}>
+          <div
+            className="gb-segmented"
+            role="tablist"
+            aria-label={t('usage_log.mode.a11y')}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+              e.preventDefault();
+              const nextMode: 'events' | 'conversations' =
+                e.key === 'Home'
+                  ? 'events'
+                  : e.key === 'End'
+                  ? 'conversations'
+                  : viewMode === 'events'
+                  ? 'conversations'
+                  : 'events';
+              onViewModeChange(nextMode);
+              const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+              tabs[nextMode === 'events' ? 0 : 1]?.focus();
+            }}
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={viewMode === 'events'}
+              tabIndex={viewMode === 'events' ? 0 : -1}
               data-testid="win-usage-log-mode-events"
               className={`gb-segmented-btn ${viewMode === 'events' ? 'active' : ''}`}
               disabled={exporting}
@@ -88,6 +110,9 @@ export function UsageLogToolbar({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={viewMode === 'conversations'}
+              tabIndex={viewMode === 'conversations' ? 0 : -1}
               data-testid="win-usage-log-mode-conversations"
               className={`gb-segmented-btn ${viewMode === 'conversations' ? 'active' : ''}`}
               disabled={exporting}
@@ -200,27 +225,31 @@ export function UsageLogToolbar({
             className="gb-pill gb-pill-blue tabular"
             data-testid="win-usage-log-drill-pill"
             aria-label={t('usage_log.conv.drill_a11y', { code: drillConversation.code })}
+            title={
+              !privacyMaskAccounts && drillConversation.title
+                ? `${t('usage_log.conv.back_to_list')} · ${drillConversation.title}`
+                : t('usage_log.conv.drill_a11y', { code: drillConversation.code })
+            }
             style={{
               height: 26,
               fontSize: 11,
               padding: '0 9px',
               cursor: 'pointer',
               border: 'none',
-              maxWidth: 220,
+              maxWidth: 260,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
             }}
             onClick={onClearDrilldown}
           >
-            {!privacyMaskAccounts && drillConversation.title
-              ? t('usage_log.conv.drill_pill_named', {
-                  label:
-                    drillConversation.title.length > 26
-                      ? `${drillConversation.title.slice(0, 25)}…`
-                      : drillConversation.title,
-                })
-              : t('usage_log.conv.drill_pill', { code: drillConversation.code })}
+            {`${t('usage_log.conv.back_to_list')} · ${
+              !privacyMaskAccounts && drillConversation.title
+                ? drillConversation.title.length > 22
+                  ? `${drillConversation.title.slice(0, 21)}…`
+                  : drillConversation.title
+                : `#${drillConversation.code}`
+            }`}
           </button>
         )}
         {viewMode === 'conversations' && (
@@ -247,12 +276,13 @@ export function UsageLogToolbar({
             {customRange.label || `${customRange.startDate} – ${customRange.endDate}`}
           </span>
         )}
-        <div className="gb-segmented">
+        <div className="gb-segmented" role="group" aria-label={t('usage.period_a11y')}>
           {PERIODS.map((p) => (
             <button
               key={p}
               type="button"
-              className={`gb-segmented-btn ${!usingCustomRange && period === p ? 'active' : ''}`}
+              aria-pressed={!usingCustomRange && period === p}
+              className={`gb-segmented-btn gb-focusable ${!usingCustomRange && period === p ? 'active' : ''}`}
               disabled={exporting}
               onClick={() => onPeriodChange(p)}
             >
@@ -263,7 +293,8 @@ export function UsageLogToolbar({
             <button
               type="button"
               data-testid="win-usage-log-custom-period"
-              className={`gb-segmented-btn ${usingCustomRange ? 'active' : ''}`}
+              aria-pressed={usingCustomRange}
+              className={`gb-segmented-btn gb-focusable ${usingCustomRange ? 'active' : ''}`}
               disabled={exporting}
               onClick={onReturnToCustomRange}
             >

@@ -194,13 +194,12 @@ export function InsightBentoCard({
           cursor: 'pointer',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
           gap: 10,
           minWidth: 0,
           minHeight: 148,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 22 }}>
           <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {card.title}
           </span>
@@ -269,6 +268,7 @@ export function InsightBentoCard({
 
         <div
           style={{
+            marginTop: 'auto',
             fontSize: 11.5,
             color: 'var(--text-secondary)',
             overflow: 'hidden',
@@ -296,75 +296,99 @@ export function InsightYearEndCard({
   dismissYearEndCard,
 }: InsightYearEndCardProps) {
   const showYearEndCard = true;
+  const handleDismiss = () => {
+    dismissYearEndCard();
+    window.requestAnimationFrame(() => {
+      const nextTarget =
+        document.querySelector<HTMLElement>('[data-testid="insights-annual-report-btn"]') ??
+        document.querySelector<HTMLElement>('[data-testid^="insight-card-"]');
+      nextTarget?.focus();
+    });
+  };
+
   return (
     <>
       {showYearEndCard && (
         <div
-          role="button"
-          tabIndex={0}
           data-testid="insights-year-end-card"
-          className="gb-card gb-insight-tile gb-year-end-tile gb-focusable"
-          onClick={() => openAnnualReport(seasonalYear)}
-          onKeyDown={(ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              openAnnualReport(seasonalYear);
-            }
-          }}
+          className="gb-card gb-insight-tile gb-year-end-tile"
           style={{
-            padding: '12px 14px 12px 16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 14,
-            cursor: 'pointer',
+            position: 'relative',
+            padding: 0,
             ['--insight-accent-border' as string]: 'var(--blue-border)',
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <Sparkles size={13.5} style={{ color: 'var(--icon-indigo)', flexShrink: 0 }} />
-              <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {t('insights.ui.year_end_card.title', { year: String(seasonalYear) })}
-              </span>
-              <span
-                className="gb-pill"
-                style={{
-                  background: 'var(--icon-indigo-bg)',
-                  color: 'var(--icon-indigo)',
-                  border: '0.5px solid var(--icon-indigo-border)',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: '1.5px 7px',
-                  flexShrink: 0,
-                }}
-              >
-                {t('insights.ui.year_end_card.badge')}
-              </span>
+          <button
+            type="button"
+            data-testid="insights-year-end-open-btn"
+            className="gb-focusable"
+            onClick={() => openAnnualReport(seasonalYear)}
+            style={{
+              width: '100%',
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 14,
+              background: 'transparent',
+              border: 'none',
+              padding: '12px 48px 12px 16px',
+              textAlign: 'left',
+              color: 'inherit',
+              font: 'inherit',
+              cursor: 'pointer',
+              borderRadius: 'inherit',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <Sparkles size={13.5} style={{ color: 'var(--icon-indigo)', flexShrink: 0 }} />
+                <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t('insights.ui.year_end_card.title', { year: String(seasonalYear) })}
+                </span>
+                <span
+                  className="gb-pill"
+                  style={{
+                    background: 'var(--icon-indigo-bg)',
+                    color: 'var(--icon-indigo)',
+                    border: '0.5px solid var(--icon-indigo-border)',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    padding: '1.5px 7px',
+                    flexShrink: 0,
+                  }}
+                >
+                  {t('insights.ui.year_end_card.badge')}
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {t('insights.ui.year_end_card.subtitle')}
+              </div>
             </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.year_end_card.subtitle')}
-            </div>
-          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <span className="gb-year-end-cta-pill">
+            <span className="gb-year-end-cta-pill" style={{ flexShrink: 0 }}>
               <span>{t('insights.ui.year_end_card.cta')}</span>
               <ChevronRight size={12.5} className="gb-insight-chevron" style={{ color: 'var(--blue-text)' }} />
             </span>
-            <button
-              type="button"
-              className="gb-year-end-dismiss gb-focusable"
-              title={t('insights.ui.year_end_card.dismiss')}
-              aria-label={t('insights.ui.year_end_card.dismiss')}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                dismissYearEndCard();
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="insights-year-end-dismiss-btn"
+            className="gb-year-end-dismiss gb-focusable"
+            title={t('insights.ui.year_end_card.dismiss')}
+            aria-label={t('insights.ui.year_end_card.dismiss')}
+            style={{
+              position: 'absolute',
+              right: 14,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 2,
+            }}
+            onClick={handleDismiss}
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
     </>

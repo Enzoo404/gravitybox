@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import {
   Check,
   ChevronDown,
@@ -82,7 +82,6 @@ export function AddAccountBackupAndOAuth({
   handleReopenOAuthUrl,
   handleCopyOAuthUrl,
   handleAddRefreshToken,
-  handleCancelOAuthOrClose,
 }: Omit<
   AddAccountBackupAndOAuthProps,
   | 'locale'
@@ -96,6 +95,18 @@ export function AddAccountBackupAndOAuth({
   | 'toggleExportAccount'
   | 'handleConfirmExport'
 >) {
+  const manualTokenInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!showManualToken) return;
+    const raf = window.requestAnimationFrame(() => {
+      const input = manualTokenInputRef.current;
+      if (!input) return;
+      input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      input.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [showManualToken]);
   return (
     <>
       {/* Backup & Transfer (Apple Inset Grouped Card: Import pull-down + inset divider + Export) */}
@@ -343,9 +354,11 @@ export function AddAccountBackupAndOAuth({
         {showManualToken && (
           <div style={{ display: 'flex', gap: 8, paddingTop: 6, borderTop: '1px solid var(--divider)' }}>
             <input
+              ref={manualTokenInputRef}
               type="password"
               className="gb-input"
               style={{ flex: 1 }}
+              aria-label={t('add_account.oauth.manual_token_btn')}
               placeholder={t('add_account.oauth.manual_token_placeholder')}
               value={refreshToken}
               disabled={busy}
@@ -381,17 +394,6 @@ export function AddAccountBackupAndOAuth({
           <span>{maskText(errorMsg || statusMsg)}</span>
         </div>
       )}
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
-        <button
-          type="button"
-          className="gb-btn"
-          disabled={busy && !oauthSessionId}
-          onClick={() => void handleCancelOAuthOrClose()}
-        >
-          {t('common.cancel')}
-        </button>
-      </div>
     </>
   );
 }

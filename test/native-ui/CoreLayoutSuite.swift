@@ -1396,10 +1396,10 @@ extension FixtureContext {
             check(updateSheet.fullNotesLinkBtn.focusRingType == .default && updateSheet.progressBackToNotesBtn.focusRingType == .default, "UpdateLinkButton must preserve system focus ring for Full Keyboard Access")
             check(updateSheet.notesPrimaryBtn.title == "立即更新" && updateSheet.notesPrimaryBtn.keyEquivalent == "\r" && updateSheet.notesLaterBtn.keyEquivalent == "\u{1b}", "UpdateSheet notesAvailable must bind Return to primary CTA and Esc to Later")
 
-            // State 2: Silent background pre-download stays inside Notes view with inline progress strip
+            // State 2: Silent background pre-download stays inside Notes view with inline progress strip and "查看进度" CTA (UX-18)
             assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 48, completedBytes: 20_132_659, totalBytes: 41_943_040, silent: true)
             pump()
-            check(updateSheet.displayMode == .notesBackgroundDownloading && updateSheet.notesBgProgressPercentLabel.stringValue == "48%" && updateSheet.notesPrimaryBtn.title == "立即更新", "Silent background pre-download must keep release notes visible with inline progress strip")
+            check(updateSheet.displayMode == .notesBackgroundDownloading && updateSheet.notesBgProgressPercentLabel.stringValue == "48%" && updateSheet.notesPrimaryBtn.title == "查看进度", "Silent background pre-download must keep release notes visible with inline progress strip and 查看进度 CTA")
 
             // State 3: Explicit downloading (and verifying phase) -> progress view with View Notes + Continue in Background + Cancel
             assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 60, completedBytes: 25_165_824, totalBytes: 41_943_040, silent: false)
@@ -1408,12 +1408,12 @@ extension FixtureContext {
 
             assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 100, completedBytes: 41_943_040, totalBytes: 41_943_040, silent: false, verifying: true)
             pump()
-            check(updateSheet.displayMode == .progressDownloading && updateSheet.progressTitleLabel.stringValue == "正在校验 v1.1.0…" && updateSheet.progressSubtitleLabel.stringValue == "正在校验 SHA-256 与 DMG 映像完整性…", "Verifying phase in progress sheet must display verifying title and SHA-256/DMG subtitle")
+            check(updateSheet.displayMode == .progressDownloading && updateSheet.progressTitleLabel.stringValue == "正在校验 v1.1.0…" && updateSheet.progressSubtitleLabel.stringValue == "正在校验 SHA-256 与 DMG 映像完整性…" && updateSheet.progressActionBtn.title == "取消本次更新", "Verifying phase in progress sheet must display verifying title, SHA-256/DMG subtitle, and 取消本次更新 CTA")
 
-            // State 4: Download completed while sheet in progress flow -> progressReady with View Notes + Later (Esc) + Restart & Install (Return)
+            // State 4: Download completed while sheet in progress flow -> progressReady without redundant badge/bar (UX-19)
             assistant.updateManager.simulateReadyToInstall(sampleRelease, dmgURL: fakeReadyDMG)
             pump()
-            check(updateSheet.displayMode == .progressReady && !updateSheet.progressReadyPill.isHidden && !updateSheet.progressBackToNotesBtn.isHidden && !updateSheet.progressSecondaryBtn.isHidden && updateSheet.progressSecondaryBtn.title == "稍后再说" && updateSheet.progressSecondaryBtn.keyEquivalent == "\u{1b}" && updateSheet.progressActionBtn.title == "重启并安装" && updateSheet.progressActionBtn.keyEquivalent == "\r", "Completed download in progress sheet must show 已就绪 pill, 查看更新内容, 稍后再说 (Esc), and 重启并安装 (Return)")
+            check(updateSheet.displayMode == .progressReady && updateSheet.progressReadyPill.isHidden && updateSheet.progressBar.isHidden && abs(updateSheet.sheet.contentRect(forFrameRect: updateSheet.sheet.frame).height - UpdateSheetController.progressReadySheetHeight) <= 1 && !updateSheet.progressBackToNotesBtn.isHidden && !updateSheet.progressSecondaryBtn.isHidden && updateSheet.progressSecondaryBtn.title == "稍后再说" && updateSheet.progressSecondaryBtn.keyEquivalent == "\u{1b}" && updateSheet.progressActionBtn.title == "重启并安装" && updateSheet.progressActionBtn.keyEquivalent == "\r", "Completed download in progress sheet must hide redundant 已就绪 pill and full bar, tighten height to progressReadySheetHeight, and keep 查看更新内容, 稍后再说 (Esc), and 重启并安装 (Return)")
 
             // Switching back to notes from progressReady enters notesPreDownloadedReady cleanly
             updateSheet.switchBackToNotes(); pump()
@@ -1551,7 +1551,7 @@ extension FixtureContext {
         let collapsedFirstCardHeight = accPage.cardsStack.arrangedSubviews.first?.bounds.height ?? 0
         check(collapsedFirstCardHeight > 40 && collapsedFirstCardHeight < expandedFirstCardHeight - 100, "Collapsed account card height must shrink by >100pt (got \(collapsedFirstCardHeight) vs \(expandedFirstCardHeight))")
         let collapsedTexts = allTextValues(accPage.cardsStack)
-        check(collapsedTexts.contains { $0.contains("Gemini 91%") && $0.contains("Claude/GPT 0%") }, "Collapsed account card must display inline quota summary")
+        check(collapsedTexts.contains { $0.contains("Gemini 周 33%") && $0.contains("Claude/GPT 5h 0%") }, "Collapsed account card must display tightest inline quota summary with explicit period (got \(collapsedTexts))")
         verifyAccountsCardsGeometry(accPage, context: "accounts-all-collapsed")
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)

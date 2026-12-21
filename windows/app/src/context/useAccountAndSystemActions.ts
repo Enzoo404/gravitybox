@@ -13,6 +13,7 @@ import {
   maskEmailsInText,
 } from '../lib/format';
 import { getSystemLocales, type ResolvedLocale } from '../lib/i18n';
+import { cleanSshHostLabel, displaySshHostLabel } from '../lib/ssh';
 import {
   classifyCloseAntigravityFailure,
   inspectAntigravityProcessState,
@@ -310,15 +311,50 @@ export function useAccountAndSystemActions({
     [askBackgroundExitConfirmation],
   );
 
+  const formatSshHostsForConfirm = useCallback(
+    (hosts: string[], masked: boolean): string => {
+      if (!hosts.length) return 'SSH';
+      const fallback = t('ssh.remote_fallback');
+      const seen = new Set<string>();
+      const mapped: string[] = [];
+      for (const rawHost of hosts) {
+        const trimmed = String(rawHost ?? '').trim();
+        if (!trimmed) continue;
+        const cleanedLower = cleanSshHostLabel(trimmed, '').toLowerCase();
+        const matchedEnv = sshEnvironments.find((e) => {
+          const envId = String(e.environmentId ?? e.id ?? e.remoteKey ?? '').trim();
+          const envHost = String(e.hostLabel ?? e.host_label ?? e.label ?? '').trim();
+          return (
+            (envId && envId.toLowerCase() === trimmed.toLowerCase()) ||
+            (envHost && cleanSshHostLabel(envHost, '').toLowerCase() === cleanedLower)
+          );
+        });
+        const matchedEnvId = matchedEnv
+          ? String(matchedEnv.environmentId ?? matchedEnv.id ?? matchedEnv.remoteKey ?? '').trim() || undefined
+          : undefined;
+        const label = displaySshHostLabel(trimmed, matchedEnvId, masked, locale, fallback);
+        if (label && !seen.has(label)) {
+          seen.add(label);
+          mapped.push(label);
+        }
+      }
+      const sep = locale === 'en' ? ', ' : '、';
+      return mapped.length > 0 ? mapped.join(sep) : 'SSH';
+    },
+    [locale, sshEnvironments, t],
+  );
+
   const triggerSafeRelaunch = useCallback(async () => {
     if (relaunching) return;
     const hasSsh = sshWindowsCount > 0;
+    const masked = Boolean(configRef.current.privacyMaskAccounts);
+    const hostsSummary = formatSshHostsForConfirm(activeSshHosts, masked);
     const confirmed = await askConfirm({
       title: hasSsh ? t('ssh.relaunch.confirm_title') : t('assistant.safe_relaunch_title'),
       body: hasSsh
         ? `${t('assistant.safe_relaunch_body')}\n\n${t('ssh.relaunch.active_windows_warning', {
             count: sshWindowsCount,
-            hosts: activeSshHosts.join(', ') || 'SSH',
+            hosts: hostsSummary,
           })}`
         : t('assistant.safe_relaunch_body'),
       confirmLabel: hasSsh ? t('ssh.relaunch.confirm_btn') : t('assistant.safe_relaunch_confirm'),
@@ -357,6 +393,7 @@ export function useAccountAndSystemActions({
     askBackgroundExitConfirmation,
     askConfirm,
     fetchProxy,
+    formatSshHostsForConfirm,
     locale,
     refreshAll,
     relaunching,
@@ -523,11 +560,12 @@ export function useAccountAndSystemActions({
           Array.isArray(preflight?.activeSshHosts) && preflight.activeSshHosts.length > 0
             ? preflight.activeSshHosts
             : activeSshHosts;
+        const sshHostsSummary = formatSshHostsForConfirm(effectiveSshHosts, masked);
         const bodyWithSsh =
           effectiveSshCount > 0
             ? `${baseBody}\n\n${t('ssh.preflight.active_windows_warning', {
                 count: effectiveSshCount,
-                hosts: effectiveSshHosts.join(', ') || 'SSH',
+                hosts: sshHostsSummary,
               })}`
             : baseBody;
 
@@ -597,7 +635,7 @@ export function useAccountAndSystemActions({
         setSwitchingAccount(false);
       }
     },
-    [activeSshHosts, askConfirm, closeAntigravitySafely, locale, reachable, refreshAll, showToast, sshWindowsCount, switchingAccount, t],
+    [activeSshHosts, askConfirm, closeAntigravitySafely, formatSshHostsForConfirm, locale, reachable, refreshAll, showToast, sshWindowsCount, switchingAccount, t],
   );
 
   const reconnectBackend = useCallback(async () => {

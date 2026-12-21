@@ -244,6 +244,7 @@ extension UsagePage {
         cacheTrack.update(percent: .nan)
         modelRows = []; effortModelRows = []; hasThinkingEffortVariants = false
         syncContextBarVisibility()
+        trendChart.emptyStateReason = .readFailed
         trendChart.points = []; donutChart.slices = []
         donutChart.isHidden = true
         donutLegendStack.arrangedSubviews.forEach { donutLegendStack.removeArrangedSubview($0); $0.removeFromSuperview() }

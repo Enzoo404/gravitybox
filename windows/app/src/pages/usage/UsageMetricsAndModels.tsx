@@ -29,8 +29,10 @@ import type {
 export interface UsageMetricsAndModelsProps {
   period: UsagePeriodKey;
   report: UsageSummaryReply | null | undefined;
+  readError?: string | null;
   summary: UsagePeriodSummaryData;
   isUnavailable: boolean;
+  isInitialLoading: boolean;
   isCustomInvalid: boolean;
   isAllUnpriced: boolean;
   isPartialCost: boolean;
@@ -78,7 +80,9 @@ export interface UsageMetricsAndModelsProps {
 export function UsageMetricsAndModels({
   period,
   report,
+  readError,
   isUnavailable,
+  isInitialLoading,
   isCustomInvalid,
   isAllUnpriced,
   isPartialCost,
@@ -121,6 +125,8 @@ export function UsageMetricsAndModels({
   isDark,
   t,
 }: UsageMetricsAndModelsProps) {
+  const hideNumericValues = isUnavailable || isInitialLoading;
+  const isReadFailedNoData = !report && Boolean(readError);
   return (
     <>
       {/* Full-width Token Usage & Trend Card */}
@@ -132,11 +138,22 @@ export function UsageMetricsAndModels({
                 {t('usage.section.token_usage')}
               </span>
             </div>
-            <div className="gb-display-num" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, marginTop: 3 }}>
-              {isUnavailable ? '—' : formatCompactTokens(totalTokens, locale, true)}
+            <div
+              className="gb-display-num"
+              style={{
+                fontSize: 30,
+                fontWeight: 700,
+                lineHeight: 1.15,
+                marginTop: 3,
+                opacity: isInitialLoading ? 0.45 : 1,
+              }}
+            >
+              {hideNumericValues ? '—' : formatCompactTokens(totalTokens, locale, true)}
             </div>
             <div className="tabular" style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-              {isUnavailable
+              {isInitialLoading
+                ? t('usage_log.loading')
+                : isUnavailable
                 ? t('usage.unavailable.tokens')
                 : report
                 ? t('usage.tokens.summary', {
@@ -150,38 +167,26 @@ export function UsageMetricsAndModels({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5, flexShrink: 0, maxWidth: '58%' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <button
-                type="button"
-                data-testid="win-usage-quota-est-btn"
-                className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
-                title={t('usage.quota_est.entry_tooltip')}
-                onClick={() => setQuotaEstOpen(true)}
-              >
-                <Gauge size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
-                <span>{t('usage.quota_est.entry_btn')}</span>
-                <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
-              </button>
-              <div className="gb-segmented">
-                <button
-                  type="button"
-                  className={`gb-segmented-btn ${chartMetric === 'tokens' ? 'active' : ''}`}
-                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                  onClick={() => setChartMetric('tokens')}
-                >
-                  {t('menu_panel.dim.tokens')}
-                </button>
-                <button
-                  type="button"
-                  className={`gb-segmented-btn ${chartMetric === 'requests' ? 'active' : ''}`}
-                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                  onClick={() => setChartMetric('requests')}
-                >
-                  {t('menu_panel.dim.requests')}
-                </button>
-              </div>
-            </div>
-            {period === 'custom' && (
+            <button
+              type="button"
+              data-testid="win-usage-quota-est-btn"
+              className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
+              title={t('usage.quota_est.entry_tooltip')}
+              onClick={() => setQuotaEstOpen(true)}
+            >
+              <Gauge size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
+              <span>{t('usage.quota_est.entry_btn')}</span>
+              <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="gb-divider" />
+
+        {/* C08: Independent Trend Subheader + Metric Toggle so switching to Requests never clashes with Token Usage heading */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+            {period === 'custom' ? (
               <button
                 type="button"
                 data-testid="win-usage-trend-heading"
@@ -192,30 +197,82 @@ export function UsageMetricsAndModels({
                   borderRadius: 4,
                   background: 'transparent',
                   padding: 0,
-                  color: 'var(--text-secondary)',
-                  fontSize: 11.5,
-                  fontWeight: 500,
+                  color: 'var(--text)',
+                  fontSize: 12.5,
+                  fontWeight: 600,
                   cursor: 'pointer',
-                  textAlign: 'right',
+                  textAlign: 'left',
                 }}
               >
                 {trendHeadingText}
               </button>
+            ) : (
+              <span
+                data-testid="win-usage-trend-heading"
+                style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text)' }}
+              >
+                {trendHeadingText}
+              </span>
             )}
             {trendRangeSubtext && (
-              <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)', textAlign: 'right' }}>
+              <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                 {trendRangeSubtext}
-              </div>
+              </span>
             )}
+          </div>
+          <div className="gb-segmented" role="group" aria-label={trendHeadingText}>
+            <button
+              type="button"
+              aria-pressed={chartMetric === 'tokens'}
+              className={`gb-segmented-btn ${chartMetric === 'tokens' ? 'active' : ''}`}
+              style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+              onClick={() => setChartMetric('tokens')}
+            >
+              {t('menu_panel.dim.tokens')}
+            </button>
+            <button
+              type="button"
+              aria-pressed={chartMetric === 'requests'}
+              className={`gb-segmented-btn ${chartMetric === 'requests' ? 'active' : ''}`}
+              style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+              onClick={() => setChartMetric('requests')}
+            >
+              {t('menu_panel.dim.requests')}
+            </button>
           </div>
         </div>
 
-        <TrendChart
-          points={trendPoints}
-          metric={chartMetric}
-          locale={locale}
-          height={138}
-        />
+        {isInitialLoading ? (
+          <div
+            data-testid="win-usage-trend-loading"
+            style={{
+              width: '100%',
+              height: 156,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--text-secondary)',
+              fontSize: 12,
+            }}
+          >
+            {t('usage_log.loading')}
+          </div>
+        ) : (
+          <TrendChart
+            points={trendPoints}
+            metric={chartMetric}
+            locale={locale}
+            height={138}
+            ariaTitle={trendHeadingText}
+            emptyTextOverride={
+              isReadFailedNoData
+                ? t('component.chart.read_failed')
+                : !isUnavailable && trendPoints.length === 0 && totalTokens > 0
+                  ? t('component.chart.trend_unavailable')
+                  : undefined
+            }
+          />
+        )}
       </div>
 
       {/* Middle 2-Column Row: API Cost Donut + Requests & Cache */}
@@ -241,8 +298,8 @@ export function UsageMetricsAndModels({
                 <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
               </button>
             </div>
-            <span className="gb-display-num" style={{ fontSize: 23, fontWeight: 700 }}>
-              {isUnavailable
+            <span className="gb-display-num" style={{ fontSize: 23, fontWeight: 700, opacity: isInitialLoading ? 0.45 : 1 }}>
+              {hideNumericValues
                 ? '—'
                 : isAllUnpriced
                 ? t('menu_panel.usage.unpriced')
@@ -299,7 +356,9 @@ export function UsageMetricsAndModels({
             </div>
           ) : (
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '24px 0', textAlign: 'center' }}>
-              {isUnavailable
+              {isInitialLoading
+                ? t('usage_log.loading')
+                : isUnavailable
                 ? t('usage.unavailable.cost')
                 : modelRows.length === 0
                 ? t('usage.donut.empty_calls')
@@ -353,20 +412,22 @@ export function UsageMetricsAndModels({
                 <div>
                   <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('usage.section.cache_hit_rate')}</div>
                   <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                    {isUnavailable
+                    {isInitialLoading
+                      ? t('usage_log.loading')
+                      : isUnavailable
                       ? t('usage.unavailable.cache')
                       : t('usage.cache.read_detail', {
                           count: formatCompactTokens(cachedTokens, locale, true),
                         })}
                   </div>
                 </div>
-                <div className="gb-display-num" style={{ fontSize: 22, fontWeight: 700 }}>
-                  {isUnavailable ? '—' : `${cacheHitRate.toFixed(1)}%`}
+                <div className="gb-display-num" style={{ fontSize: 22, fontWeight: 700, opacity: isInitialLoading ? 0.45 : 1 }}>
+                  {hideNumericValues ? '—' : `${cacheHitRate.toFixed(1)}%`}
                 </div>
               </div>
 
               <div style={{ height: 7, borderRadius: 999, background: 'var(--track)', overflow: 'hidden' }}>
-                {!isUnavailable && (
+                {!hideNumericValues && (
                   <div
                     className="gb-quota-fill"
                     style={{
@@ -397,8 +458,8 @@ export function UsageMetricsAndModels({
                 <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {t('usage.section.total_requests')}
                 </div>
-                <div className="tabular" style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {isUnavailable ? (
+                <div className="tabular" style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', opacity: isInitialLoading ? 0.45 : 1 }}>
+                  {hideNumericValues ? (
                     '—'
                   ) : (
                     <>
@@ -412,7 +473,9 @@ export function UsageMetricsAndModels({
                   )}
                 </div>
                 <div className="tabular" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {isUnavailable
+                  {isInitialLoading
+                    ? t('usage_log.loading')
+                    : isUnavailable
                     ? t('usage.unavailable.requests')
                     : requestCount > 0
                     ? t('usage.requests.avg_per_call', {
@@ -484,11 +547,12 @@ export function UsageMetricsAndModels({
               <div
                 className="gb-segmented"
                 data-testid="win-usage-effort-segment"
-                role="tablist"
+                role="group"
                 aria-label={t('usage.model_view.a11y')}
               >
                 <button
                   type="button"
+                  aria-pressed={!effortSplit}
                   className={`gb-segmented-btn ${!effortSplit ? 'active' : ''}`}
                   style={{ height: 21, padding: '0 9px', fontSize: 11.5 }}
                   onClick={() => setEffortSplit(false)}
@@ -497,6 +561,7 @@ export function UsageMetricsAndModels({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={effortSplit}
                   className={`gb-segmented-btn ${effortSplit ? 'active' : ''}`}
                   style={{ height: 21, padding: '0 9px', fontSize: 11.5 }}
                   onClick={() => setEffortSplit(true)}
@@ -520,7 +585,13 @@ export function UsageMetricsAndModels({
             }}
           >
             <BarChart2 size={22} />
-            <span style={{ fontSize: 13 }}>{t('usage.models.empty')}</span>
+            <span style={{ fontSize: 13 }}>
+              {isInitialLoading
+                ? t('usage_log.loading')
+                : isReadFailedNoData
+                ? t('component.chart.read_failed')
+                : t('usage.models.empty')}
+            </span>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
