@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -156,7 +156,8 @@ test('A3: 磁盘与账本指纹未变化时，即使 UsageLedger Worker 已回�
   const workerExited = await waitFor(() => !manager.ledger.hasActiveWorkerForTest(), 3000);
   assert.equal(workerExited, true, '空闲超过测试 TTL 后 UsageLedger Worker 应已回收');
 
-  // 模拟 30s 内存热缓存过期，但磁盘与状态指纹保持完全一致
+  // 模拟只读连接池超时关闭后 SQLite 自动删除 0 字节 -wal 占位文件，且 30s 内存热缓存过期
+  await unlink(`${manager.ledger.path}-wal`).catch(() => {});
   for (const entry of manager.cachedSummariesByAccount.values()) {
     entry.expiresAt = 0;
   }
