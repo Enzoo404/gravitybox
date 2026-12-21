@@ -12,7 +12,7 @@
  *   4. 专有名词必须原样保留（运行时表 ∪ 覆盖率门禁表）
  *   5. 术语表一致性（conversation=对话、token=Token 等）
  *   6. 与已有词典层的冲突检查（默认拒绝覆盖，`--force` 才允许）
- * 基础校验集中在本文件的 validateWithRuntime，额外约束由 validateTranslations 处理。
+ * 所有校验规则统一集中在 validateTranslations 单遍执行。
  *
  * 用法：
  *   node tools/merge-translations.mjs --version 2.23.0 --input filled.json --dry-run
@@ -30,17 +30,44 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeText as normalize } from '../dist/bundle.js';
 import { validateEntries } from '../dist/dictionary.js';
 import { atomicJson } from '../dist/files.js';
-import { preservedIdentifier, PROPER_NOUNS, GLOSSARY_RULES } from '../dist/coverage.js';
+import {
+  preservedIdentifier,
+  PROPER_NOUNS,
+  GLOSSARY_RULES,
+  stripScopedPrefix,
+  findDroppedProperNoun,
+} from '../dist/coverage.js';
 export { PROPER_NOUNS, GLOSSARY_RULES };
 
 const placeholderTokens = (text) => (text.match(/\{\{?[a-zA-Z0-9_.-]+\}?\}|\$\{[^}]+\}|\$\d+|%(?:\d+\$)?[sdifu]/g) ?? []).sort().join('|');
 const hasCJK = (text) => /[\u3400-\u9fff]/.test(text);
-const inKeyAsWord = (key, noun) => new RegExp(`(?:^|[^A-Za-z])${noun.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Za-z])`, 'i').test(key);
+const isAllowedIdentifier = (rawKey) =>
+  preservedIdentifier(rawKey) ||
+  /^(Alt|Ctrl|Cmd|Shift)\+/i.test(rawKey) ||
+  (/^[\w\-./\\]+$/.test(rawKey) && /[./\\_0-9-]/.test(rawKey));
 
-function validateWithRuntime(items, existing = {}) {
+const root = fileURLToPath(new URL('../', import.meta.url));
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const i = args.indexOf(name);
+  if (i < 0) return fallback;
+  const val = args[i + 1];
+  if (val === undefined || val === '' || val.startsWith('--')) {
+    throw new Error(`参数 ${name} 缺少有效值`);
+  }
+  return val;
+};
+
+/**
+ * 校验一批译文。返回 `{ accepted, rejected }`，不做任何写入。
+ * 统一单遍校验：基础格式、英文原文当译文（允许保留专名/快捷键/路径代码词元）、占位符、
+ * 已有词典冲突（`allowOverride` 时跳过，对应 `--force`）、专有名词保留与术语一致性。
+ */
+export function validateTranslations(items, existing = {}, { allowOverride = false } = {}) {
   const accepted = [];
   const rejected = [];
   const reject = (key, reason) => rejected.push({ key, reason });
+  const existingMap = allowOverride ? {} : (existing ?? {});
 
   for (const item of items) {
     const key = normalize(String(item.key ?? ''));
@@ -49,39 +76,35 @@ function validateWithRuntime(items, existing = {}) {
     const zh = normalize(item.zh);
     if (!zh) { reject(key, '译文为空'); continue; }
     if (zh.length > 4000) { reject(key, '译文超长'); continue; }
-    if (zh.toLowerCase() === key.toLowerCase() && !preservedIdentifier(key)) {
-      reject(key, '普通界面文案返回英文原文，未产生可应用的中文译文'); continue;
+
+    const rawKey = stripScopedPrefix(key);
+    const allowedIdentifier = isAllowedIdentifier(rawKey);
+    if ((zh.toLowerCase() === rawKey.toLowerCase() || zh.toLowerCase() === key.toLowerCase()) && !allowedIdentifier) {
+      reject(key, '普通界面文案返回英文原文，未产生可应用的中文译文');
+      continue;
     }
 
-    const originalPlaceholders = placeholderTokens(key);
+    const originalPlaceholders = placeholderTokens(rawKey);
     const translatedPlaceholders = placeholderTokens(zh);
     if (originalPlaceholders !== translatedPlaceholders) {
       reject(key, `占位符不匹配：原文 [${originalPlaceholders}]，译文 [${translatedPlaceholders}]`);
       continue;
     }
 
-    if (existing[key] && existing[key] !== zh) {
-      reject(key, `与现有词典冲突：已有 "${existing[key]}"`);
+    if (existingMap[key] && existingMap[key] !== zh) {
+      reject(key, `与现有词典冲突：已有 "${existingMap[key]}"`);
       continue;
     }
 
-    // 检查专有名词
-    let nounViolated;
-    for (const noun of PROPER_NOUNS) {
-      if (inKeyAsWord(key, noun) && !zh.toLowerCase().includes(noun.toLowerCase())) {
-        nounViolated = noun;
-        break;
-      }
-    }
-    if (nounViolated) {
-      reject(key, `篡改了专有名词 "${nounViolated}"，专有名词必须保持英文原样`);
+    const droppedNoun = findDroppedProperNoun(key, zh);
+    if (droppedNoun) {
+      reject(key, `篡改了专有名词 "${droppedNoun}"，专有名词必须保持英文原样`);
       continue;
     }
 
-    // 术语一致性
     let glossaryViolated;
     for (const rule of GLOSSARY_RULES) {
-      if (rule.en.test(key)) {
+      if (rule.en.test(rawKey)) {
         for (const forbid of rule.forbid) {
           if (zh.includes(forbid)) {
             glossaryViolated = `${rule.note}（译文错误包含了 "${forbid}"）`;
@@ -96,60 +119,14 @@ function validateWithRuntime(items, existing = {}) {
       continue;
     }
 
-    // 若原文包含英文单词且译文不含 CJK，检查是否是纯标识符/代码或已登记的保留专名
-    const hasWord = /[a-zA-Z]{2,}/.test(key);
-    if (hasWord && !hasCJK(zh)) {
-      const isIdentifierOrCode = /^[\w\-./\\]+$/.test(key) || /^(Alt|Ctrl|Cmd|Shift)\+/i.test(key) || preservedIdentifier(key);
-      if (!isIdentifierOrCode) {
-        reject(key, '译文缺少中文字符');
-        continue;
-      }
+    if (!allowedIdentifier && !hasCJK(zh)) {
+      reject(key, '译文缺少中文字符');
+      continue;
     }
 
     accepted.push({ key, zh });
   }
 
-  return { accepted, rejected };
-}
-
-const root = fileURLToPath(new URL('../', import.meta.url));
-const args = process.argv.slice(2);
-const option = (name, fallback) => {
-  const i = args.indexOf(name);
-  if (i < 0) return fallback;
-  const val = args[i + 1];
-  if (val === undefined || val === '' || val.startsWith('--')) {
-    throw new Error(`参数 ${name} 缺少有效值`);
-  }
-  return val;
-};
-
-// inKeyAsWord 已前置声明并统一忽略大小写匹配
-/** 保留本工具要求的专有名词，沿用现有大小写检查规则。 */
-const REQUIRED_PROPER_NOUNS = PROPER_NOUNS;
-
-/**
- * 校验一批译文。返回 `{ accepted, rejected }`，不做任何写入。
- * 基础格式规则由本文件的 validateWithRuntime 校验；
- * 在其之上额外拒绝：英文原文当译文（identity/纯英文）与任一侧要求保留的专有名词被译掉。
- * `existing` 是当前词典（键 -> 译文），用于冲突检查；`allowOverride` 时跳过冲突检查（--force）。
- */
-export function validateTranslations(items, existing, { allowOverride = false } = {}) {
-  const normalizedItems = items.map(item => ({ key: normalize(String(item.key ?? '')), zh: item.zh }));
-  const runtime = validateWithRuntime(normalizedItems, allowOverride ? {} : existing);
-  const accepted = [];
-  const rejected = [...runtime.rejected];
-  for (const row of runtime.accepted) {
-    const isAllowedIdentifier =
-      preservedIdentifier(row.key) ||
-      /^[\w\-./\\]+$/.test(row.key) ||
-      /^(Alt|Ctrl|Cmd|Shift)\+/i.test(row.key);
-    if (!isAllowedIdentifier && normalize(row.zh) === row.key) { rejected.push({ key: row.key, reason: '译文与原文相同（英文原文不能当译文）' }); continue; }
-    if (!isAllowedIdentifier && !hasCJK(row.zh)) { rejected.push({ key: row.key, reason: '译文缺少中文字符（英文原文不能当译文）' }); continue; }
-    const dropped = REQUIRED_PROPER_NOUNS.filter(noun => inKeyAsWord(row.key, noun) && !row.zh.toLowerCase().includes(noun.toLowerCase()));
-    if (dropped.length) { rejected.push({ key: row.key, reason: `专有名词被译掉：${dropped.join(', ')}` }); continue; }
-    accepted.push({ key: row.key, zh: normalize(row.zh) });
-  }
   return { accepted, rejected };
 }
 

@@ -145,6 +145,41 @@ describe('i18n 门禁与翻译合并校验', { concurrency: false }, () => {
     assert.equal(conflict.accepted.length, 0, '默认拒绝覆盖已有译文');
     const override = validateTranslations([{ key: 'Save changes', zh: '保存更改' }], { 'Save changes': '保存' }, { allowOverride: true });
     assert.equal(override.accepted.length, 1, '--force 才允许覆盖');
+
+    const scopedOk = validateTranslations([{ key: '@ui:git|title|Open', zh: '打开' }], {});
+    assert.deepEqual(scopedOk.accepted, [{ key: '@ui:git|title|Open', zh: '打开' }], '场景前缀中的 git 不得误触发 Git 专有名词拦截，且须保留完整 @ui: 键');
+    assert.equal(scopedOk.rejected.length, 0);
+
+    const scopedConflict = validateTranslations([{ key: '@ui:git|title|Open', zh: '打开' }], { '@ui:git|title|Open': '开启' });
+    assert.equal(scopedConflict.accepted.length, 0, '场景键冲突检查须按完整 @ui: 键匹配');
+    assert.match(scopedConflict.rejected[0].reason, /冲突/);
+
+    const urlOk = validateTranslations([{ key: 'Open https://github.com/org/repo', zh: '打开项目仓库' }], {});
+    assert.deepEqual(urlOk.accepted, [{ key: 'Open https://github.com/org/repo', zh: '打开项目仓库' }], 'URL 中的 github 不得误触发 GitHub 专有名词拦截');
+    assert.equal(urlOk.rejected.length, 0);
+
+    const scopedProperNounDrop = validateTranslations([{ key: '@ui:git|title|Open Git', zh: '打开仓库' }], {});
+    assert.equal(scopedProperNounDrop.accepted.length, 0, '剥离场景前缀后的可见原文包含 Git 时仍须拦截译掉专有名词');
+    assert.match(scopedProperNounDrop.rejected[0].reason, /Git/);
+
+    const exemptions = validateTranslations([
+      { key: 'Ctrl+K', zh: 'Ctrl+K' },
+      { key: 'foo/bar.json', zh: 'foo/bar.json' },
+    ], {});
+    assert.deepEqual(exemptions.accepted, [
+      { key: 'Ctrl+K', zh: 'Ctrl+K' },
+      { key: 'foo/bar.json', zh: 'foo/bar.json' },
+    ], '快捷键与路径代码词元应允许原样保留');
+    assert.equal(exemptions.rejected.length, 0);
+
+    const plainEnglish = validateTranslations([
+      { key: 'Save', zh: 'Save' },
+      { key: 'Save', zh: 'Store' },
+    ], {});
+    assert.equal(plainEnglish.accepted.length, 0, '纯英文单词 Save 不得命中路径/代码词元豁免');
+    assert.equal(plainEnglish.rejected.length, 2);
+    assert.match(plainEnglish.rejected[0].reason, /英文原文/);
+    assert.match(plainEnglish.rejected[1].reason, /缺少中文/);
   });
 
   test('I02 merge-translations CLI：英文批次整批拒绝且不写目标词典', async (t) => {
