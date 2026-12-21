@@ -30,20 +30,29 @@ extension SshEnvironmentResolver {
     }
 
     static func cleanHostLabel(_ raw: String) -> String {
-        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in ["（离线）", " (Offline)", "(Offline)"] {
-            if result.hasSuffix(suffix) {
-                result = String(result.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+        let sanitizedScalars = raw.unicodeScalars.map { scalar -> Character in
+            if scalar.value <= 0x1F || scalar.value == 0x7F { return " " }
+            return Character(scalar)
         }
-        let prefixes = ["ssh: ", "ssh · ", "ssh:", "ssh ·", "host:"]
-        var matched = true
-        while matched {
-            matched = false
-            let lower = result.lowercased()
-            for prefix in prefixes where lower.hasPrefix(prefix) {
+        var result = String(sanitizedScalars)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffixes = ["（离线）", "(离线)", "(offline)"]
+        let prefixes = ["ssh: ", "ssh · ", "ssh - ", "ssh:", "ssh ·", "host:"]
+        var changed = true
+        while changed {
+            changed = false
+            let lowerSuffix = result.lowercased()
+            for suffix in suffixes where lowerSuffix.hasSuffix(suffix) {
+                result = String(result.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+                break
+            }
+            let lowerPrefix = result.lowercased()
+            for prefix in prefixes where lowerPrefix.hasPrefix(prefix) {
                 result = String(result.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                matched = true
+                changed = true
                 break
             }
         }

@@ -1,7 +1,7 @@
 import { bt } from '../i18n.js';
 
 const DISALLOWED_BARE_SCHEMES =
-  /^(?:javascript|vbscript|data|file|ftp|mailto|socks|socks4|socks4a|socks5|ws|wss|about|blob):/i;
+  /^(?:javascript|vbscript|data|file|ftp|mailto|socks|socks4|socks4a|socks5|socks5h|ws|wss|about|blob|https?):/i;
 const REDACTED_MARKER = '[redacted]';
 const PROXY_RFC3986_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
 

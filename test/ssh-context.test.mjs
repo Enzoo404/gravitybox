@@ -186,6 +186,11 @@ test('sanitizeHostLabel 清理控制字符并限制长度', () => {
 
   assert.equal(cleanHostLabel('SSH: prod-gpu-01'), 'prod-gpu-01');
   assert.equal(cleanHostLabel('SSH · dev-box-02'), 'dev-box-02');
+  assert.equal(cleanHostLabel('SSH - prod-gpu-03 (Offline)'), 'prod-gpu-03');
+  assert.equal(cleanHostLabel('host: gpu-box-04（离线）'), 'gpu-box-04');
+  assert.equal(cleanHostLabel('SSH: host: dev-box-05 (offline)'), 'dev-box-05');
+  assert.equal(cleanHostLabel('ssh'), '');
+  assert.equal(cleanHostLabel('SSH: (Offline)'), '');
   assert.equal(cleanHostLabel('ssh-demo'), 'ssh-demo');
   assert.equal(cleanHostLabel('demo-ssh-host'), 'demo-ssh-host');
 });

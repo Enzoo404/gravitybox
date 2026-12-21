@@ -254,6 +254,7 @@ export interface AccountRecord {
   persisted_quota_last_updated?: number;
   quotaSourceEnvironmentId?: string | null;
   activeRemoteEnvIds?: string[];
+  quotaFreshness?: string;
   quota_refresh_error?: string;
   credentialReadiness?: {
     state?: string;

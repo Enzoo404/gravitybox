@@ -12,7 +12,7 @@ async function loadWindowsUsageCycleModules(t) {
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-win-usage-cycles-'));
   t.after(() => rm(tempDir, { recursive: true, force: true }));
 
-  const moduleNames = ['i18n', 'format-models', 'format', 'quota', 'usage-quota-equivalence', 'usage-cycles'];
+  const moduleNames = ['i18n', 'format-models', 'format', 'quota-contract', 'quota', 'proxy-url', 'ssh', 'usage-quota-equivalence', 'usage-cycles'];
   for (const name of moduleNames) {
     const src = await readFile(join(rootDir, `windows/app/src/lib/${name}.ts`), 'utf8');
     let js = ts.transpileModule(src, {
@@ -27,14 +27,15 @@ async function loadWindowsUsageCycleModules(t) {
         const fileUrl = pathToFileURL(join(rootDir, 'assets', rel)).href;
         return `from '${fileUrl}' with { type: 'json' }`;
       })
-      .replace(/from\s+['"]\.\/(i18n|format-models|format|quota|usage-quota-equivalence)['"]/g, "from './$1.mjs'");
+      .replace(/from\s+['"]\.\/(i18n|format-models|format|quota-contract|quota|proxy-url|ssh|usage-quota-equivalence)['"]/g, "from './$1.mjs'");
 
     await writeFile(join(tempDir, `${name}.mjs`), js, 'utf8');
   }
 
   const quota = await import(pathToFileURL(join(tempDir, 'quota.mjs')).href);
+  const ssh = await import(pathToFileURL(join(tempDir, 'ssh.mjs')).href);
   const usageCycles = await import(pathToFileURL(join(tempDir, 'usage-cycles.mjs')).href);
-  return { quota, usageCycles };
+  return { quota, ssh, usageCycles };
 }
 
 function makeContract(resetTime, { percentage = 75, period = '5h' } = {}) {
@@ -182,4 +183,109 @@ test('buildQuotaCycleOptions marks overdue numeric epoch resetTime as expired ra
   assert.ok(fiveHour);
   assert.equal(fiveHour.isAvailable, false);
   assert.equal(fiveHour.isExpired, true);
+});
+
+test('Windows SSH host label cleaning and quota fusion match macOS contract', async (t) => {
+  const { quota, ssh } = await loadWindowsUsageCycleModules(t);
+  const nowMs = Date.UTC(2026, 5, 15, 12, 0, 0);
+
+  // cleanSshHostLabel parity with macOS & Node
+  assert.equal(ssh.cleanSshHostLabel('SSH - prod-01 (Offline)', 'Remote'), 'prod-01');
+  assert.equal(ssh.cleanSshHostLabel('host: gpu-02（离线）', 'Remote'), 'gpu-02');
+  assert.equal(ssh.cleanSshHostLabel('SSH: host: dev-03 (offline)', 'Remote'), 'dev-03');
+  assert.equal(ssh.cleanSshHostLabel('ssh', 'Remote'), 'Remote');
+  assert.equal(ssh.cleanSshHostLabel('SSH: (Offline)', 'Remote'), 'Remote');
+  assert.equal(ssh.cleanSshHostLabel('ssh-demo', 'Remote'), 'ssh-demo');
+
+  // parseQuotaContract suppresses standbyMode when remote source is active
+  const remoteStandbyContract = quota.parseQuotaContract(
+    {
+      standbyRefreshStatus: { mode: 'snapshot_cooling' },
+      activeRemoteEnvIds: ['ssh:prod-01'],
+      quotaGroups: [
+        {
+          key: 'gemini',
+          displayName: 'Gemini',
+          windows: [
+            {
+              id: '5h',
+              period: '5h',
+              known: true,
+              remaining: 0.8,
+              stale: false,
+              resetTime: new Date(nowMs - 60_000).toISOString(),
+            },
+          ],
+        },
+      ],
+    },
+    'en',
+    { nowMs },
+  );
+  assert.equal(remoteStandbyContract.standbyMode, null, 'remote active env must suppress standbyMode');
+  assert.equal(remoteStandbyContract.displayGroups[0].windows[0].stale, true, 'overdue reset must mark stale when standby suppressed');
+
+  // parseQuotaContract synthesizes legacy standaloneModels / argonStatus / carbonStatus when quotaGroups absent
+  const legacyStandaloneContract = quota.parseQuotaContract(
+    {
+      familyWindows: {
+        gemini: { fiveHour: { known: true, remaining: 0.7 } },
+      },
+      argonStatus: {
+        availability: 'available',
+        quotaState: 'known',
+        period: 'weekly',
+        remaining: 0.45,
+        mode: 'standalone',
+      },
+      carbonStatus: {
+        availability: 'available',
+        quotaState: 'known',
+        period: 'weekly',
+        remaining: 0.9,
+        mode: 'unified',
+        pooledInFamily: 'gemini',
+      },
+    },
+    'en',
+    { nowMs },
+  );
+  assert.equal(legacyStandaloneContract.standaloneGroups.length, 1);
+  assert.equal(legacyStandaloneContract.standaloneGroups[0].key, 'argon');
+  assert.equal(legacyStandaloneContract.standaloneGroups[0].primaryPercentage, 45);
+  assert.equal(legacyStandaloneContract.carbonPooledInFamily, 'gemini');
+
+  // fuseAccountWithSshHosts merges activeRemoteEnvIds and propagates quotaFreshness
+  const host = ssh.normalizeSshEnvironment(
+    {
+      environmentId: 'ssh:prod-01',
+      hostLabel: 'SSH: prod-01',
+      lifecycleState: 'online',
+      quotaLastUpdated: nowMs,
+      quotaFreshness: 'stale',
+      quotaGroups: [
+        {
+          key: 'gemini',
+          displayName: 'Gemini',
+          windows: [{ id: '5h', period: '5h', known: true, remaining: 0.6 }],
+        },
+      ],
+    },
+    'Remote',
+  );
+  const { fused, quotaFromHost, hasOnlineHost } = ssh.fuseAccountWithSshHosts(
+    {
+      id: 'acc-1',
+      email: 'dev@example.invalid',
+      quota_last_updated: nowMs - 60_000,
+      standbyRefreshStatus: { mode: 'snapshot_cooling' },
+    },
+    [host],
+    'en',
+  );
+  assert.equal(hasOnlineHost, true);
+  assert.equal(quotaFromHost, 'prod-01');
+  assert.deepEqual(fused.activeRemoteEnvIds, ['ssh:prod-01']);
+  assert.equal(fused.quotaFreshness, 'stale');
+  assert.equal(fused.standbyRefreshStatus, undefined);
 });

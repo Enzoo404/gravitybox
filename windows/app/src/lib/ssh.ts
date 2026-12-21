@@ -16,6 +16,7 @@ export interface NormalizedSshEnv {
   matchedLocalAccountId?: string;
   lastError: string;
   quotaLastUpdated: number;
+  quotaFreshness?: string;
   lastUsageSyncedAt: number;
   focused: boolean;
   raw: EnvironmentNode;
@@ -35,11 +36,26 @@ export function normalizeSshState(env: EnvironmentNode): SshHostState {
 }
 
 export function cleanSshHostLabel(raw: string | undefined, fallback: string): string {
-  const cleaned = String(raw ?? '')
-    .trim()
-    .replace(/^(?:ssh\s*(?:[:·]|-\s)\s*|host:\s*)+/i, '')
+  let result = String(raw ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
-  return cleaned || fallback;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const withoutSuffix = result.replace(/(?:\s*(?:（离线）|\(离线\)|\(Offline\)))+$/i, '').trim();
+    if (withoutSuffix !== result) {
+      result = withoutSuffix;
+      changed = true;
+    }
+    const withoutPrefix = result.replace(/^(?:ssh\s*(?:[:·]|-\s)\s*|host:\s*)+/i, '').trim();
+    if (withoutPrefix !== result) {
+      result = withoutPrefix;
+      changed = true;
+    }
+  }
+  if (!result || result.toLowerCase() === 'ssh') return fallback;
+  return result;
 }
 
 const maskedSshIndexByKey = new Map<string, number>();
@@ -122,6 +138,7 @@ export function normalizeSshEnvironment(
   const lastUsageSyncedAt = toEpochMs(
     env.lastUsageSyncedAt ?? rec.last_synced_at ?? rec.lastSyncedAt,
   );
+  const quotaFreshness = String(rec.quotaFreshness ?? quotaObj?.quotaFreshness ?? '').trim() || undefined;
   const flattenedRaw: EnvironmentNode = quotaObj ? { ...quotaObj, ...env } : env;
 
   return {
@@ -143,6 +160,7 @@ export function normalizeSshEnvironment(
       String(env.matchedLocalAccountId ?? rec.matched_local_account_id ?? '').trim() || undefined,
     lastError: String(env.lastError ?? rec.last_error ?? '').trim(),
     quotaLastUpdated,
+    quotaFreshness,
     lastUsageSyncedAt,
     focused: env.focused === true,
     raw: flattenedRaw,
@@ -266,6 +284,18 @@ export function fuseAccountWithSshHosts(
     ? { ...acc, standbyRefreshStatus: undefined }
     : { ...acc };
 
+  const activeRemoteIds = matchedHosts
+    .filter((h) => h.state === 'online' || h.state === 'auth_expired' || h.state === 'offline_recent')
+    .map((h) => h.id)
+    .filter(Boolean);
+  if (activeRemoteIds.length > 0) {
+    const mergedIds = Array.isArray(acc.activeRemoteEnvIds) ? [...acc.activeRemoteEnvIds] : [];
+    for (const envId of activeRemoteIds) {
+      if (!mergedIds.includes(envId)) mergedIds.push(envId);
+    }
+    fused.activeRemoteEnvIds = mergedIds;
+  }
+
   if (bestHost && (bestHost.quotaLastUpdated > localTsMs || localTsMs <= 0)) {
     const remoteRaw = bestHost.raw as Record<string, unknown>;
     const fusedRec = fused as Record<string, unknown>;
@@ -285,6 +315,10 @@ export function fuseAccountWithSshHosts(
       fused.subscription_tier = bestHost.tier;
     }
     fused.quotaSourceEnvironmentId = bestHost.id;
+    fused.quotaFreshness =
+      bestHost.quotaFreshness && bestHost.quotaFreshness !== 'unknown'
+        ? bestHost.quotaFreshness
+        : 'fresh';
     delete fused.quota_refresh_error;
     delete fusedRec.quotaRefreshError;
     delete fused.stale_groups;
@@ -307,6 +341,9 @@ export function fuseAccountWithSshHosts(
       null;
   } else if (bestHost && bestHost.quotaLastUpdated > 0 && bestHost.quotaLastUpdated === localTsMs) {
     quotaFromHost = bestHost.hostLabel;
+    if (!sourceEnvId) {
+      fused.quotaSourceEnvironmentId = bestHost.id;
+    }
   }
 
   return { fused, quotaFromHost, hasOnlineHost };

@@ -178,6 +178,13 @@ test('normalizeManualProxyUrl validates and normalizes valid inputs and rejects 
     'ftp://proxy.example.test:21',
     'javascript:alert(1)',
     'javascript:1234',
+    'data:1234',
+    'ws:127.0.0.1:8080',
+    'blob:1234',
+    'socks5h:127.0.0.1:1080',
+    'http:127.0.0.1:7890',
+    'https:8443',
+    'http://127.0.0.1:7890\u0000',
     'file:///etc/passwd',
     'http://:7890',
     'http://127.0.0.1',
@@ -1096,6 +1103,25 @@ test('Windows proxy-url & proxy-helpers redact passwords containing unencoded /,
   assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://user:[REDACTED]/123@127.0.0.1:7890'), true);
   assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://127.0.0.1:7890/p?x=[REDACTED]@example.test'), false);
   assert.equal(winHelpers.stripProxyCredentials('http://user:pa/ss@127.0.0.1:7890'), 'http://127.0.0.1:7890');
+  // Cross-platform manual proxy validation parity (bare disallowed schemes & control chars)
+  assert.equal(winHelpers.validateManualProxyInput('http://127.0.0.1:7890'), true);
+  assert.equal(winHelpers.validateManualProxyInput('127.0.0.1:7890'), true);
+  for (const bad of [
+    'javascript:1234',
+    'vbscript:1234',
+    'data:1234',
+    'mailto:8080',
+    'ws:127.0.0.1:8080',
+    'wss:127.0.0.1:8443',
+    'about:8080',
+    'blob:8080',
+    'socks5h:127.0.0.1:1080',
+    'http:7890',
+    'https:8443',
+    'http://127.0.0.1:7890\u0000',
+  ]) {
+    assert.equal(winHelpers.validateManualProxyInput(bad), false, `Windows validateManualProxyInput must reject ${JSON.stringify(bad)}`);
+  }
 });
 
 test('sanitizeError redacts credentials in http, https, and socks proxy URLs', () => {

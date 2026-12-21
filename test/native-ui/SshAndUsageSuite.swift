@@ -1738,11 +1738,28 @@ extension FixtureContext {
             } else {
                 check(false, "Expected https://proxy.local:8443 to succeed")
             }
-            for invalidInput in ["socks5://127.0.0.1:1080", "not a url", "http://127.0.0.1:99999", ""] {
+            for invalidInput in [
+                "socks5://127.0.0.1:1080",
+                "javascript:1234",
+                "data:1234",
+                "ws:127.0.0.1:8080",
+                "socks5h:127.0.0.1:1080",
+                "http:7890",
+                "https:8443",
+                "http://127.0.0.1:7890\u{0000}",
+                "http://127.0.0.1:7890\u{001F}",
+                "not a url",
+                "http://127.0.0.1:99999",
+                "",
+            ] {
                 if case .success(let unexpected) = SystemProxyResolver.normalizeManualProxyUrl(invalidInput) {
                     check(false, "Invalid manual proxy '\(invalidInput)' must fail validation (unexpectedly got \(unexpected))")
                 }
             }
+            check(SshEnvironmentResolver.cleanHostLabel("SSH - prod-01 (Offline)") == "prod-01", "cleanHostLabel must strip SSH - prefix and (Offline) suffix")
+            check(SshEnvironmentResolver.cleanHostLabel("host: gpu-02（离线）") == "gpu-02", "cleanHostLabel must strip host: prefix and Chinese offline suffix")
+            check(SshEnvironmentResolver.cleanHostLabel("ssh") == "", "cleanHostLabel must return empty for bare ssh")
+            check(SshEnvironmentResolver.cleanHostLabel("ssh-demo") == "ssh-demo", "cleanHostLabel must preserve hyphenated hostnames like ssh-demo")
 
             // 3. ConfigurationStore round-trip persistence
             let proxyStateDir = state.appendingPathComponent("proxy-config-test", isDirectory: true)
