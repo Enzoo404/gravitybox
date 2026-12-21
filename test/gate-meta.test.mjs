@@ -209,22 +209,22 @@ test('gate-meta [14-15]: 产物取证拦截污染/隐私泄露，内容寻址缓
   assert.ok(emptyRes.errors.some((e) => e.includes('build-info.json')));
   assert.ok(emptyRes.errors.some((e) => e.includes('Contents/MacOS/GravityBox')));
 
-  // Audit-#14 & #15: Windows 打包目录完整校验与错摘要/空文件失败反例
-  const makeMinimalPeX64 = () => {
-    const buf = Buffer.alloc(0x88, 0);
+  // Audit-#14 & #15: Windows 打包目录完整校验与错摘要/空文件/非法 PE 头失败反例
+  const makeSyntheticPe = ({ size = 0x88, peOffset = 0x80, machine = 0x8664 } = {}) => {
+    const buf = Buffer.alloc(size, 0);
     buf[0] = 0x4d; // M
     buf[1] = 0x5a; // Z
-    buf.writeUInt32LE(0x80, 0x3c);
-    buf.write('PE\0\0', 0x80, 'ascii');
-    buf.writeUInt16LE(0x8664, 0x84);
+    buf.writeUInt32LE(peOffset, 0x3c);
+    buf.write('PE\0\0', peOffset, 'ascii');
+    buf.writeUInt16LE(machine, peOffset + 4);
     return buf;
   };
   const winPkg = join(dir, 'win-pkg');
   await mkdir(join(winPkg, 'resources/runtime'), { recursive: true });
   await mkdir(join(winPkg, 'resources/core/dist'), { recursive: true });
-  await writeFile(join(winPkg, 'GravityBox.exe'), makeMinimalPeX64());
-  await writeFile(join(winPkg, 'resources/gravitybox-win-helper.exe'), makeMinimalPeX64());
-  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeMinimalPeX64());
+  await writeFile(join(winPkg, 'GravityBox.exe'), makeSyntheticPe());
+  await writeFile(join(winPkg, 'resources/gravitybox-win-helper.exe'), makeSyntheticPe());
+  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeSyntheticPe());
   const mainJsBody = 'console.log(1);';
   const mainJsSha = createHash('sha256').update(mainJsBody).digest('hex');
   await writeFile(join(winPkg, 'resources/core/dist/main.js'), mainJsBody);
@@ -257,6 +257,35 @@ test('gate-meta [14-15]: 产物取证拦截污染/隐私泄露，内容寻址缓
   assert.equal(winBadDigest.ok, false);
   assert.ok(winBadDigest.errors.some((e) => e.includes('windowsSourceDigest')));
 
+  await writeFile(join(winPkg, 'GravityBox.exe'), makeSyntheticPe({ size: 0x80, peOffset: 8 }));
+  await writeFile(join(winPkg, 'resources/gravitybox-win-helper.exe'), makeSyntheticPe({ size: 0x60, peOffset: 0x40 }));
+  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeSyntheticPe({ machine: 0xaa64 }));
+  const winBadPe = await auditPackagedArtifact(winPkg, {
+    expectedPlatform: 'win32',
+    expectedArch: 'x64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+    expectedWindowsSourceDigest: 'b'.repeat(64),
+  });
+  assert.equal(winBadPe.ok, false);
+  assert.ok(winBadPe.errors.some((e) => e.includes('无效的 PE 头偏移 (8)')));
+  assert.ok(winBadPe.errors.some((e) => e.includes('PE 文件过小')));
+  assert.ok(winBadPe.errors.some((e) => e.includes('resources/runtime/node.exe') && e.includes('arm64 (0xaa64)')));
+
+  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeSyntheticPe({ machine: 0x014c }));
+  const winX86Pe = await auditPackagedArtifact(winPkg, {
+    expectedPlatform: 'win32',
+    expectedArch: 'x64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+    expectedWindowsSourceDigest: 'b'.repeat(64),
+  });
+  assert.equal(winX86Pe.ok, false);
+  assert.ok(winX86Pe.errors.some((e) => e.includes('resources/runtime/node.exe') && e.includes('x86 (I386, 0x014c)')));
+
+  await writeFile(join(winPkg, 'GravityBox.exe'), makeSyntheticPe());
+  await writeFile(join(winPkg, 'resources/gravitybox-win-helper.exe'), makeSyntheticPe());
+  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeSyntheticPe());
   await writeFile(join(winPkg, 'resources/core/dist/main.js'), '');
   const winZeroFile = await auditPackagedArtifact(winPkg, {
     expectedPlatform: 'win32',

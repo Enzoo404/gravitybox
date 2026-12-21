@@ -226,6 +226,99 @@ export function selectFirstEventSeq(
     return typeof revRow?.seq === 'number' && Number.isSafeInteger(revRow.seq) ? revRow.seq : undefined;
 }
 
+const FIRST_EVENT_SEQ_CHUNK_SIZE = 500;
+
+export function selectMinFirstEventSeq(
+    db: DatabaseSync,
+    eventKeys: Iterable<string>,
+    options?: {
+        hasSeqCols?: boolean;
+        stmts?: {
+            fromEvents?: ReturnType<DatabaseSync['prepare']> | null;
+            fromRevisions: ReturnType<DatabaseSync['prepare']>;
+        };
+    }
+): number | undefined {
+    const keys = eventKeys instanceof Set ? Array.from(eventKeys) : Array.from(new Set(eventKeys));
+    if (keys.length === 0) return undefined;
+
+    const hasSeqCols = options?.hasSeqCols ?? hasEventSeqColumns(db);
+    if (!hasSeqCols || keys.length === 1) {
+        const stmts = options?.stmts ?? {
+            fromEvents: hasSeqCols
+                ? db.prepare('SELECT created_seq AS seq FROM events WHERE event_key = ?')
+                : null,
+            fromRevisions: db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key = ?'),
+        };
+        let minSeq = Number.POSITIVE_INFINITY;
+        for (const key of keys) {
+            if (minSeq <= 1) break;
+            const seq = selectFirstEventSeq(db, key, stmts);
+            if (typeof seq === 'number' && seq < minSeq) {
+                minSeq = seq;
+            }
+        }
+        return Number.isFinite(minSeq) ? minSeq : undefined;
+    }
+
+    let minSeq = Number.POSITIVE_INFINITY;
+    let fullChunkPlaceholders: string | null = null;
+    let fullChunkEventsStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+    let fullChunkRevisionsStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+
+    for (let i = 0; i < keys.length && minSeq > 1; i += FIRST_EVENT_SEQ_CHUNK_SIZE) {
+        const chunk = keys.slice(i, i + FIRST_EVENT_SEQ_CHUNK_SIZE);
+        const isFullChunk = chunk.length === FIRST_EVENT_SEQ_CHUNK_SIZE;
+        let placeholders = '';
+        let eventsStmt: ReturnType<DatabaseSync['prepare']>;
+        if (isFullChunk) {
+            if (!fullChunkEventsStmt) {
+                fullChunkPlaceholders ??= Array(FIRST_EVENT_SEQ_CHUNK_SIZE).fill('?').join(',');
+                fullChunkEventsStmt = db.prepare(
+                    `SELECT MIN(created_seq) AS seq, COUNT(*) AS cnt FROM events WHERE event_key IN (${fullChunkPlaceholders}) AND created_seq > 0`
+                );
+            }
+            eventsStmt = fullChunkEventsStmt;
+        } else {
+            placeholders = chunk.map(() => '?').join(',');
+            eventsStmt = db.prepare(
+                `SELECT MIN(created_seq) AS seq, COUNT(*) AS cnt FROM events WHERE event_key IN (${placeholders}) AND created_seq > 0`
+            );
+        }
+
+        const evRow = eventsStmt.get(...chunk) as { seq?: unknown; cnt?: unknown } | undefined;
+        const evSeq = typeof evRow?.seq === 'number' && Number.isSafeInteger(evRow.seq) ? evRow.seq : undefined;
+        if (evSeq !== undefined && evSeq > 0 && evSeq < minSeq) {
+            minSeq = evSeq;
+        }
+        if (minSeq <= 1) break;
+
+        const evCount = Number(evRow?.cnt ?? 0);
+        if (evCount < chunk.length) {
+            let revisionsStmt: ReturnType<DatabaseSync['prepare']>;
+            if (isFullChunk) {
+                if (!fullChunkRevisionsStmt) {
+                    fullChunkPlaceholders ??= Array(FIRST_EVENT_SEQ_CHUNK_SIZE).fill('?').join(',');
+                    fullChunkRevisionsStmt = db.prepare(
+                        `SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key IN (${fullChunkPlaceholders})`
+                    );
+                }
+                revisionsStmt = fullChunkRevisionsStmt;
+            } else {
+                revisionsStmt = db.prepare(
+                    `SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key IN (${placeholders})`
+                );
+            }
+            const revRow = revisionsStmt.get(...chunk) as { seq?: unknown } | undefined;
+            const revSeq = typeof revRow?.seq === 'number' && Number.isSafeInteger(revRow.seq) ? revRow.seq : undefined;
+            if (revSeq !== undefined && revSeq < minSeq) {
+                minSeq = revSeq;
+            }
+        }
+    }
+    return Number.isFinite(minSeq) ? minSeq : undefined;
+}
+
 /**
  * Builds a CTE (`WITH _pinned_revs AS (...)`) exposing the exact event snapshot at `revision`.
  */

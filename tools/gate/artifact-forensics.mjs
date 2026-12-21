@@ -5,21 +5,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { scanDirectoryForPrivacy } from '../check-privacy.mjs';
 import { isDirectEntry } from '../lib/common.mjs';
-
-function assertPeX64Buffer(buf, relPath) {
-  if (buf.length < 0x40 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
-    return `${relPath} 不是有效的 PE 二进制（缺少 MZ 头）`;
-  }
-  const peOffset = buf.readUInt32LE(0x3c);
-  if (peOffset + 6 > buf.length || buf.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') {
-    return `${relPath} PE 签名无效`;
-  }
-  const machine = buf.readUInt16LE(peOffset + 4);
-  if (machine !== 0x8664) {
-    return `${relPath} PE 架构不匹配：期望 x64 (0x8664)，实际 0x${machine.toString(16)}`;
-  }
-  return null;
-}
+import { assertPeX64 } from '../release-integrity.mjs';
 
 const FORBIDDEN_PACKAGED_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|.*\.map|.*\.pdb|vendor|screenshots|__tests__)(?:\/|$)/i;
 
@@ -249,8 +235,11 @@ export async function auditPackagedArtifact(
     for (const peRel of ['GravityBox.exe', 'resources/gravitybox-win-helper.exe', 'resources/runtime/node.exe']) {
       const peAbs = join(absDir, peRel);
       if (!existsSync(peAbs)) continue;
-      const peErr = assertPeX64Buffer(await readFile(peAbs), peRel);
-      if (peErr) errors.push(peErr);
+      try {
+        await assertPeX64(peAbs, peRel);
+      } catch (err) {
+        errors.push(err?.message ?? String(err));
+      }
     }
   }
 

@@ -83,7 +83,7 @@ function asFraction(v: unknown): number | null {
   return n;
 }
 
-function parseResetDate(raw: string | null): Date | null {
+export function parseResetDate(raw: string | null): Date | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -96,7 +96,7 @@ function parseResetDate(raw: string | null): Date | null {
   return null;
 }
 
-function formatLocalCountdown(resetDate: Date, nowMs: number, locale: ResolvedLocale): string {
+export function formatLocalCountdown(resetDate: Date, nowMs: number, locale: ResolvedLocale): string {
   const diffSec = (resetDate.getTime() - nowMs) / 1000;
   if (diffSec <= 0) return translate(locale, 'quota.countdown.overdue');
   if (diffSec <= 60) return translate(locale, 'quota.countdown.soon');
