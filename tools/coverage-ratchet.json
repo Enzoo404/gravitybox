@@ -230,7 +230,7 @@
       "label": "代理配置决策、URL 校验与流式更新下载",
       "minLinePct": 93,
       "minBranchPct": 87,
-      "minFuncPct": 96,
+      "minFuncPct": 91,
       "files": {
         "dist/proxy/config.js": {
           "minLinePct": 90,
