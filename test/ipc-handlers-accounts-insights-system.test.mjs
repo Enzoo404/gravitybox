@@ -388,6 +388,31 @@ test('read-accounts handler covers account_list errors, preflight, remote refres
   const qrs = await runHandler(handleAccountsReadCommand, 'quota_refresh_start', {}, ctx);
   assert.equal(qrs.replyPayload.taskId, 'qtask-1');
 
+  // quota_refresh: remote SSH standby short-circuit (OS-independent callback coverage)
+  const { ctx: sshStandbyCtx, acc2: standbyAcc } = createFullMockCtx({
+    accountsManager: {
+      syncRemoteObservedQuota: async (_id, quota) => ({ ...makeAccount('acc-2', 'bob@example.invalid'), quota }),
+    },
+    controller: {
+      getRemoteSessionsSnapshot: () => [
+        {
+          environmentId: 'ssh:gpu-1',
+          state: 'connected',
+          email: 'bob@example.invalid',
+          tier: 'PRO',
+          quota: makeAccount('acc-2', 'bob@example.invalid').quota,
+        },
+      ],
+    },
+  });
+  const qrRemoteStandby = await runHandler(
+    handleAccountsReadCommand,
+    'quota_refresh',
+    { id: standbyAcc.id },
+    sshStandbyCtx,
+  );
+  assert.equal(qrRemoteStandby.replyPayload.ok, true);
+
   // quota_refresh: partial success, standbyDeferred missing_oauth_client, and rethrown error
   const qrPartial = await runHandler(
     handleAccountsReadCommand,
