@@ -19,15 +19,23 @@ extension UsageLogController {
         let requestedPeriod = requestedCustom ? "custom" : periods[max(0, min(periods.count - 1, period.selectedSegment))]
         let requestedEnv = selectedEnvironmentId
         let requestedAcc = selectedAccountId
+        let requestedConvMode = isConversationMode
+        let requestedPageSize = currentPageSize
+        let requestedDrillId = drillConversationId
         var payload: [String:Any] = [
-            "command": "usage_events",
+            "command": requestedConvMode ? "usage_conversations" : "usage_events",
             "period": requestedPeriod,
             "query": search.stringValue,
             "offset": offset,
-            "limit": 200,
+            "limit": requestedPageSize,
             "environmentId": requestedEnv,
             "accountId": requestedAcc
         ]
+        if requestedConvMode {
+            payload["sortBy"] = conversationSortBy
+        } else if let requestedDrillId, !requestedDrillId.isEmpty {
+            payload["conversationId"] = requestedDrillId
+        }
         if requestedCustom {
             if let sSec = customStartSec, let eSec = customEndExclusiveSec {
                 payload["startSec"] = sSec
@@ -54,7 +62,8 @@ extension UsageLogController {
                   revision == self.requestRevision,
                   currentPeriod == requestedPeriod,
                   self.selectedEnvironmentId == requestedEnv,
-                  self.selectedAccountId == requestedAcc else {
+                  self.selectedAccountId == requestedAcc,
+                  self.isConversationMode == requestedConvMode else {
                 if acquiring, case .success(let value) = response, let id = value["snapshot_id"] as? String { self.app?.bridge.send(["command":"usage_snapshot_release","snapshotId":id]) { _ in } }
                 return
             }
@@ -119,13 +128,13 @@ extension UsageLogController {
                 let rawScope = (value["scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 self.listScopeFromBackend = !rawScope.isEmpty
                 let scope = rawScope.isEmpty ? L10n.t("usage_log.scope.default") : rawScope
-                self.listScope = scope; self.pageNumber.stringValue = "\(self.offset / 200 + 1)"; self.pageNumber.isEnabled = self.total > 0; self.pageNumber.needsDisplay = true; self.pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(max(1, (self.total + 199) / 200))])
+                self.listScope = scope; self.pageNumber.stringValue = "\(self.offset / requestedPageSize + 1)"; self.pageNumber.isEnabled = self.total > 0; self.pageNumber.needsDisplay = true; self.pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(max(1, (self.total + requestedPageSize - 1) / requestedPageSize))])
                 if self.rows.isEmpty {
                     // F08: never print "N 个 · 0 条 · 当前 0–0"; the footer must match the empty state.
                     if self.filterActive {
                         self.status.stringValue = L10n.t("usage_log.status.no_match")
                     } else if self.total == 0 {
-                        self.status.stringValue = L10n.t("usage_log.status.no_records_period")
+                        self.status.stringValue = requestedConvMode ? L10n.t("usage_log.conv.empty") : L10n.t("usage_log.status.no_records_period")
                     } else if self.offset > 0 {
                         self.status.stringValue = L10n.t("usage_log.status.page_empty", ["total": InterfaceText.formatInteger(self.total)])
                     } else {
@@ -134,7 +143,7 @@ extension UsageLogController {
                 } else {
                     self.status.stringValue = self.pageStatus()
                 }
-                self.exportButton.isEnabled = self.total > 0 && self.snapshotID != nil && (value["availability"] as? String) != "unavailable"
+                self.exportButton.isEnabled = !requestedConvMode && self.total > 0 && self.snapshotID != nil && (value["availability"] as? String) != "unavailable"
                 self.updateEmptyState(); self.scroll.contentView.scroll(to:.zero); self.scroll.reflectScrolledClipView(self.scroll.contentView)
                 if force {
                     activeApp.usagePage?.update(force: false)
@@ -293,6 +302,9 @@ extension UsageLogController {
                 ]
                 if let cursor = loopState.nextCursor, !cursor.isEmpty {
                     payload["cursor"] = cursor
+                }
+                if let drillId = self.drillConversationId, !drillId.isEmpty {
+                    payload["conversationId"] = drillId
                 }
                 if chosenCustom {
                     if let sSec = customStartSec, let eSec = customEndExclusiveSec {
@@ -563,7 +575,7 @@ extension UsageLogController {
         } else {
             symbolName = "magnifyingglass"
             emptyIcon.contentTintColor = Design.secondary
-            emptyTitle.stringValue = L10n.t("usage_log.empty.none")
+            emptyTitle.stringValue = isConversationMode ? L10n.t("usage_log.conv.empty") : L10n.t("usage_log.empty.none")
         }
         emptyIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
         let showActions = filterActive && !failed && !loading
@@ -584,8 +596,6 @@ extension UsageLogController {
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
-        let card = (tableView.makeView(withIdentifier:NSUserInterfaceItemIdentifier("usage-event-card"),owner:self) as? UsageEventCard) ?? UsageEventCard(frame:.zero)
-        let showLocalBadge = selectedEnvironmentId != "local" && cachedHasSshRows
         var rowPayload = rows[row]
         if Self.isSshEventRow(rowPayload) {
             let cleanHost = UsageFilterSupport.cleanedHostLabel(
@@ -598,6 +608,15 @@ extension UsageLogController {
             rowPayload["environment_kind"] = "ssh"
             rowPayload["environment_label"] = resolvedCleanHost
         }
+        if isConversationMode {
+            let card = (tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier("usage-conversation-card"), owner: self) as? UsageConversationCard) ?? UsageConversationCard(frame: .zero)
+            card.configure(rowPayload) { [weak self] convId, shortCode, title in
+                self?.openConversationDrilldown(id: convId, code: shortCode, title: title)
+            }
+            return card
+        }
+        let card = (tableView.makeView(withIdentifier:NSUserInterfaceItemIdentifier("usage-event-card"),owner:self) as? UsageEventCard) ?? UsageEventCard(frame:.zero)
+        let showLocalBadge = selectedEnvironmentId != "local" && cachedHasSshRows
         card.configure(rowPayload, highlight: search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), showLocalEnvironmentBadge: showLocalBadge)
         return card
     }

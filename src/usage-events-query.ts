@@ -1,18 +1,22 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { bt } from './i18n.js';
 import { getUsageModelDisplayName } from './model-catalog.js';
-import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import type { ApiPricing, ApiPricingEntry } from './pricing.js';
 import {
   collectConflictingEmailsFromEvents,
   createModelQueryMatcher,
   matchesUsageAccountFilter,
 } from './usage-aggregate.js';
+import {
+  derivePublicConversationId,
+  normalizePublicConversationIdFilter,
+} from './usage/conversation-id.js';
+import { loadConversationMetadataIndex } from './usage/conversation-metadata.js';
+import { resolveHydratedModelInfo } from './usage/model-hydration-cache.js';
 import type { LedgerEvent } from './usage-ledger.js';
 import { computeEventOutputTps, resolveLocalPeriodBounds, roundOutputTps } from './usage-speed.js';
 import {
   normalizeEventEnvironment,
-  resolveDatabaseModelFullName,
   type CustomDateRange,
   type GenerationEvent,
   type TokenUsageSummary,
@@ -35,6 +39,8 @@ export interface InMemoryUsageEventsQueryInput {
   environmentId?: string;
   customRange?: CustomDateRange;
   cursor?: string;
+  conversationId?: string;
+  summariesDbPath?: string;
   knownAccounts: readonly { id: string; email?: string }[];
   memoryCursorKey: Buffer;
   resolvePricing: (
@@ -56,6 +62,8 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     environmentId,
     customRange,
     cursor,
+    conversationId,
+    summariesDbPath,
     knownAccounts,
     memoryCursorKey,
     resolvePricing,
@@ -101,26 +109,32 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     targetEmail = !effectiveIsEmailForm && rawEmail && conflictingEmails.has(rawEmail) ? '' : rawEmail;
   }
   const filterByEnv = Boolean(effectiveEnvironmentId && effectiveEnvironmentId !== 'all');
+  const effectiveConvId = normalizePublicConversationIdFilter(conversationId);
+  const hasInvalidConvId = typeof conversationId === 'string' && conversationId.trim().length > 0 && !effectiveConvId;
+  const convParentMap = effectiveConvId ? loadConversationMetadataIndex(summariesDbPath).parentMap : undefined;
   const events: GenerationEvent[] = [];
-  for (const e of snapshot.events) {
-    if (period !== 'all') {
-      if (period === 'custom' && e.timestamp_seconds <= 0) continue;
-      if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) continue;
+  if (!hasInvalidConvId) {
+    for (const e of snapshot.events) {
+      if (period !== 'all') {
+        if (period === 'custom' && e.timestamp_seconds <= 0) continue;
+        if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) continue;
+      }
+      if (
+        effectiveAccountId !== 'all' &&
+        !matchesUsageAccountFilter(
+          e.account_id,
+          typeof e.account_email === 'string' ? e.account_email.trim().toLowerCase() : '',
+          effectiveAccountId,
+          targetEmail,
+        )
+      ) {
+        continue;
+      }
+      if (filterByEnv && normalizeEventEnvironment(e).id !== effectiveEnvironmentId) continue;
+      if (effectiveConvId && derivePublicConversationId(e as LedgerEvent, convParentMap) !== effectiveConvId) continue;
+      if (!matcher(e.model, e.thinking_effort)) continue;
+      events.push(e);
     }
-    if (
-      effectiveAccountId !== 'all' &&
-      !matchesUsageAccountFilter(
-        e.account_id,
-        typeof e.account_email === 'string' ? e.account_email.trim().toLowerCase() : '',
-        effectiveAccountId,
-        targetEmail,
-      )
-    ) {
-      continue;
-    }
-    if (filterByEnv && normalizeEventEnvironment(e).id !== effectiveEnvironmentId) continue;
-    if (!matcher(e.model, e.thinking_effort)) continue;
-    events.push(e);
   }
 
   const scopeDigest = createHash('sha256').update(JSON.stringify([
@@ -133,6 +147,7 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     effectiveAccountId,
     targetEmail,
     effectiveEnvironmentId,
+    effectiveConvId ?? (hasInvalidConvId ? '__invalid__' : ''),
     events.length,
   ])).digest('base64url');
 
@@ -175,11 +190,7 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     pageSlice.push(events[i]!);
   }
   const rows = pageSlice.map((e) => {
-    const rawModel = e.model;
-    const thinkingEffort =
-      normalizeThinkingEffort(e.thinking_effort)
-      ?? (rawModel ? extractThinkingEffort(rawModel) : undefined);
-    const resolvedModel = resolveDatabaseModelFullName(rawModel, null);
+    const { resolved: resolvedModel, effort: thinkingEffort } = resolveHydratedModelInfo(e.model, e.thinking_effort);
     const price = resolvePricing(pricingSource, resolvedModel, e.timestamp_seconds);
     const cost = resolveCost(e, price);
     const env = normalizeEventEnvironment(e);

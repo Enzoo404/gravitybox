@@ -233,14 +233,6 @@ struct CanonicalHostEnvironment {
         kind == "local" || environmentId == "local"
     }
 
-    var rawCleanHostLabel: String {
-        if isLocal {
-            return L10n.t("ssh.scope.local", fallback: "本机")
-        }
-        let cleaned = SshEnvironmentResolver.cleanHostLabel(hostLabel)
-        return cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
-    }
-
     var cleanHostLabel: String {
         if isLocal {
             return L10n.t("ssh.scope.local", fallback: "本机")
@@ -268,4 +260,17 @@ struct CanonicalHostEnvironment {
         }
         return 0
     }
+}
+
+
+struct AccountQuotaDisplayState {
+    let timestamp: TimeInterval
+    let freshness: QuotaFreshness
+    let forceAllStale: Bool
+    let sourceHost: CanonicalHostEnvironment?
+    let displayRemoteHost: CanonicalHostEnvironment?
+    let hasOnlineSshHost: Bool
+    let isRemoteActive: Bool
+    let standbyMode: String?
+    let contract: QuotaPresentation.Contract
 }

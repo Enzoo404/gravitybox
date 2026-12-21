@@ -29,7 +29,6 @@ import {
 } from './quota-standalone.js';
 import type {
   Account,
-  AccountSummary,
   QuotaData,
 } from './types.js';
 import {
@@ -41,6 +40,14 @@ import {
   buildAccountQuotaOverview,
   resolveStandaloneBrands,
 } from './quota-overview.js';
+import {
+  findStandaloneModelByTarget,
+  listDynamicGeminiStandaloneModels,
+  parseMonitoredModelTarget,
+} from './quota-monitored.js';
+import { subscriptionTierRank } from './subscription-tier.js';
+
+export { subscriptionTierRank };
 
 export function fuseQuotaData(fetchAvailableModelsData: unknown, quotaSummaryData?: unknown): QuotaData {
   const observedAt = Math.floor(Date.now() / 1000);
@@ -117,9 +124,9 @@ export function normalizedGroupsFromQuota(quota: QuotaData | null | undefined, n
  * 不改动持久化配置本身，仅避免切到 Ultra / Free 套餐后因独立模型已并入共享池或无权限而导致推荐静默失效。
  */
 export function resolveEffectiveMonitoredModel(account: Account | { quota?: QuotaData | null }, monitoredModel = 'all'): string {
-  const trimmed = monitoredModel.trim().toLowerCase();
-  if (!trimmed || trimmed === 'all') return 'all';
-  if (trimmed === 'gemini' || trimmed === 'claude' || trimmed === '3p' || trimmed === 'claude/gpt') {
+  const target = parseMonitoredModelTarget(monitoredModel);
+  if (target.kind === 'all') return 'all';
+  if (target.kind === 'gemini' || target.kind === 'claude') {
     return monitoredModel;
   }
   if (!account.quota) return monitoredModel;
@@ -135,26 +142,16 @@ export function resolveEffectiveMonitoredModel(account: Account | { quota?: Quot
     || overview.familyWindows.claude.weekly !== null;
   if (!hasGeminiCore && !hasClaudeCore) return monitoredModel;
 
-  if (
-    trimmed === 'gemini_all'
-    || trimmed === 'gemini 全系模型'
-    || trimmed === 'all gemini models'
-    || trimmed === 'gemini 全系（含 argon）'
-    || trimmed === 'all gemini (incl. argon)'
-  ) {
+  if (target.kind === 'gemini_all') {
     if (!hasGeminiCore) return monitoredModel;
     const hasStandaloneGemini =
       (overview.argonStatus.mode === 'standalone' && overview.argonStatus.availability === 'available')
       || (overview.carbonStatus.mode === 'standalone' && overview.carbonStatus.availability === 'available')
-      || (overview.standaloneModels ?? []).some(m =>
-        m.availability === 'available'
-        && (resolveStandaloneBrands(m.key, m.displayName).includes('gemini')
-          || m.key.toLowerCase().includes('gemini')
-          || m.displayName.toLowerCase().includes('gemini')));
+      || listDynamicGeminiStandaloneModels(overview).some(m => m.availability === 'available');
     return hasStandaloneGemini ? 'gemini_all' : 'gemini';
   }
 
-  if (trimmed === 'argon' || trimmed === 'gemini 4 argon' || trimmed === 'gemini-4-argon') {
+  if (target.kind === 'argon') {
     if (!hasGeminiCore) return monitoredModel;
     if (overview.argonStatus.mode === 'unified') {
       return overview.argonStatus.pooledInFamily ?? 'gemini';
@@ -165,7 +162,7 @@ export function resolveEffectiveMonitoredModel(account: Account | { quota?: Quot
     return monitoredModel;
   }
 
-  if (trimmed === 'carbon' || trimmed === 'gemini 4 carbon' || trimmed === 'gemini-4-carbon') {
+  if (target.kind === 'carbon') {
     if (!hasGeminiCore) return monitoredModel;
     if (overview.carbonStatus.mode === 'unified') {
       return overview.carbonStatus.pooledInFamily ?? 'gemini';
@@ -176,9 +173,9 @@ export function resolveEffectiveMonitoredModel(account: Account | { quota?: Quot
     return monitoredModel;
   }
 
+  const trimmed = target.normalized;
   // 动态新独立模型跨套餐兼容：可用独立项保留，已并入共享池则映射至对应共享池，缺失/禁用则按品牌兜底。
-  const standalone = (overview.standaloneModels ?? []).find(item =>
-    item.key.toLowerCase() === trimmed || item.displayName.toLowerCase() === trimmed);
+  const standalone = findStandaloneModelByTarget(overview, trimmed);
   if (standalone) {
     if (standalone.availability === 'available') return monitoredModel;
   } else {
@@ -241,18 +238,7 @@ export function computeAccountRemaining(
   const modelsOfFamily = (family: 'gemini' | 'claude') => overview.models.filter(model => (model.family ?? classifyFamily({ modelId: model.name, displayName: model.display_name })) === family);
   const familyHasKnownModel = (family: 'gemini' | 'claude') => modelsOfFamily(family).some(model => model.effective_known === true && model.stale !== true);
 
-  const trimmed = monitoredModel.trim().toLowerCase();
-  const isArgonTarget = trimmed === 'argon' || trimmed === 'gemini 4 argon' || trimmed === 'gemini-4-argon';
-  const isCarbonTarget = trimmed === 'carbon' || trimmed === 'gemini 4 carbon' || trimmed === 'gemini-4-carbon';
-  const isClaudeTarget = trimmed === 'claude' || trimmed === '3p' || trimmed === 'claude/gpt' || trimmed === 'gpt';
-  const isGeminiTarget = trimmed === 'gemini';
-  const isGeminiAllTarget =
-    trimmed === 'gemini_all'
-    || trimmed === 'gemini 全系模型'
-    || trimmed === 'all gemini models'
-    || trimmed === 'gemini 全系（含 argon）'
-    || trimmed === 'all gemini (incl. argon)';
-  const isAllTarget = !trimmed || trimmed === 'all';
+  const target = parseMonitoredModelTarget(monitoredModel);
 
   const resolveStandaloneRemaining = (status: ArgonStatus): number | null => {
     if (status.mode === 'disabled') return null;
@@ -267,9 +253,9 @@ export function computeAccountRemaining(
   };
 
   // 具体模型或动态新增独立模型：优先匹配 standaloneModels，其次使用规范化后的 effective（= min(own, 相关 family 新鲜窗口)）
-  if (!isArgonTarget && !isCarbonTarget && !isClaudeTarget && !isGeminiTarget && !isGeminiAllTarget && !isAllTarget) {
-    const standalone = (overview.standaloneModels ?? []).find(item =>
-      item.key.toLowerCase() === trimmed || item.displayName.toLowerCase() === trimmed);
+  if (target.kind === 'specific') {
+    const trimmed = target.normalized;
+    const standalone = findStandaloneModelByTarget(overview, trimmed);
     if (standalone) {
       if (standalone.mode === 'disabled' || standalone.availability !== 'available') return null;
       if (standalone.quotaState !== 'known' || standalone.remaining === null) return null;
@@ -316,16 +302,16 @@ export function computeAccountRemaining(
     return null;
   }
 
-  if (isArgonTarget) {
+  if (target.kind === 'argon') {
     // 未知/禁用不是“0%”，但也不能作为可切换依据；unified 模式解析到其共享池。
     return resolveStandaloneRemaining(overview.argonStatus);
   }
 
-  if (isCarbonTarget) {
+  if (target.kind === 'carbon') {
     return resolveStandaloneRemaining(overview.carbonStatus);
   }
 
-  if (isGeminiAllTarget) {
+  if (target.kind === 'gemini_all') {
     const values: number[] = [];
     if (familyHasKnownModel('gemini')) {
       values.push(...familyValues('gemini'));
@@ -340,15 +326,7 @@ export function computeAccountRemaining(
         values.push(status.remaining);
       }
     }
-    for (const extra of overview.standaloneModels ?? []) {
-      const keyLower = extra.key.toLowerCase();
-      if (keyLower === 'argon' || keyLower === 'carbon') continue;
-      const nameLower = extra.displayName.toLowerCase();
-      if (
-        !resolveStandaloneBrands(extra.key, extra.displayName).includes('gemini') &&
-        !keyLower.includes('gemini') &&
-        !nameLower.includes('gemini')
-      ) continue;
+    for (const extra of listDynamicGeminiStandaloneModels(overview)) {
       if (
         extra.availability === 'available' &&
         extra.quotaState === 'known' &&
@@ -362,12 +340,12 @@ export function computeAccountRemaining(
     if (values.some(value => value <= 0)) return 0;
     return bounded(Math.min(...values));
   }
-  if (isGeminiTarget) {
+  if (target.kind === 'gemini') {
     if (!familyHasKnownModel('gemini')) return null;
     const values = familyValues('gemini');
     return values.length > 0 ? bounded(Math.min(...values)) : null;
   }
-  if (isClaudeTarget) {
+  if (target.kind === 'claude') {
     if (!familyHasKnownModel('claude')) return null;
     const values = familyValues('claude');
     return values.length > 0 ? bounded(Math.min(...values)) : null;
@@ -396,16 +374,4 @@ export function computeAccountRemaining(
   if (all.length === 0) return null;
   if (all.some(value => value <= 0)) return 0;
   return bounded(Math.min(...all));
-}
-
-export function subscriptionTierRank(account: Account | AccountSummary | null | undefined): number {
-  if (!account) return 0;
-  const raw = String(account.quota?.subscription_tier ?? '').toUpperCase();
-  const normalized = raw.replace(/[_-]+/g, ' ');
-  if (raw.includes('ULTRA') || raw.includes('ENTERPRISE')) return 5;
-  if (raw.includes('TEAM') || raw.includes('BUSINESS') || raw.includes('WORKSPACE')) return 4;
-  if (/\bPRO\b/.test(normalized) || normalized.includes('AI PREMIUM')) return 3;
-  if (raw.includes('PLUS')) return 2.5;
-  if (raw.includes('FREE') || raw.includes('STARTER') || raw.includes('TRIAL')) return 1;
-  return 2;
 }

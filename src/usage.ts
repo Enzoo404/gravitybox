@@ -282,8 +282,26 @@ export class UsageStatsManager extends UsageManagerStateBase implements UsageMan
     customRange?: CustomDateRange,
     cursor?: string,
     signal?: AbortSignal,
+    conversationId?: string,
   ) {
-    return collectSummary.getUsageEvents(this, period, query, offset, limit, snapshotId, pin, force, accountId, environmentId, customRange, cursor, signal);
+    return collectSummary.getUsageEvents(this, period, query, offset, limit, snapshotId, pin, force, accountId, environmentId, customRange, cursor, signal, conversationId);
+  }
+
+  getUsageConversations(
+    period: string,
+    query = '',
+    sortBy: 'cost' | 'tokens' | 'requests' | 'recent' = 'cost',
+    offset = 0,
+    limit = 100,
+    snapshotId?: string,
+    pin = false,
+    force = false,
+    accountId?: string,
+    environmentId?: string,
+    customRange?: CustomDateRange,
+    signal?: AbortSignal,
+  ) {
+    return collectSummary.getUsageConversations(this, period, query, sortBy, offset, limit, snapshotId, pin, force, accountId, environmentId, customRange, signal);
   }
 
   getUsageSummary(

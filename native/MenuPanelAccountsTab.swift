@@ -117,7 +117,8 @@ extension MenuPanelController {
                 matchingSshHosts: matchingHosts,
                 hasSshHosts: hasSshHosts,
                 staleThresholdSeconds: app.quotaStaleThresholdSeconds,
-                masked: masked
+                masked: masked,
+                sourceEnvironment: app.quotaSourceEnvironment(forAccount: item)
             )
         }
 

@@ -704,10 +704,27 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
     }
   }
 
-  // 4) Fail-closed on non-object files or fileFloor entries
-  const badFilesMap = evaluateCoverageRatchet(makeMeasured(90, 90, 90), makeRatchet({ files: [] }), suites);
-  assert.equal(badFilesMap.ok, false);
-  assert.ok(badFilesMap.errors.some((e) => e.includes('files 非法')));
+  // 4) Fail-closed on missing/non-object files, omitted include targets, or omitted metric keys
+  for (const badFiles of [undefined, null, [], {}]) {
+    const res = evaluateCoverageRatchet(makeMeasured(90, 90, 90), makeRatchet({ files: badFiles }), suites);
+    assert.equal(res.ok, false, `files=${JSON.stringify(badFiles)} must fail closed`);
+  }
+  const missingDomainFunc = evaluateCoverageRatchet(
+    makeMeasured(90, 90, 90),
+    makeRatchet({ minFuncPct: undefined }),
+    suites,
+  );
+  assert.equal(missingDomainFunc.ok, false);
+  for (const omittedField of ['minLinePct', 'minBranchPct', 'minFuncPct']) {
+    const partialFile = { minLinePct: 75, minBranchPct: 65, minFuncPct: 80 };
+    delete partialFile[omittedField];
+    const res = evaluateCoverageRatchet(
+      makeMeasured(90, 90, 90),
+      makeRatchet({ files: { 'dist/a.js': partialFile } }),
+      suites,
+    );
+    assert.equal(res.ok, false, `omitted files['dist/a.js'].${omittedField} must fail closed`);
+  }
 
   const badFileEntry = evaluateCoverageRatchet(
     makeMeasured(90, 90, 90),
@@ -718,17 +735,27 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
   assert.ok(badFileEntry.errors.some((e) => e.includes('dist/a.js') && e.includes('基线配置非法')));
 
   // 5) tightenHints for line-only, branch-only, func-only, and per-file floors
-  const lineOnly = evaluateCoverageRatchet(makeMeasured(82, 71.9, 85), makeRatchet({ files: undefined }), suites);
+  const tightFileRatchet = (linePct, branchPct, funcPct) =>
+    makeRatchet({
+      files: {
+        'dist/a.js': {
+          minLinePct: Math.floor(linePct),
+          minBranchPct: Math.floor(branchPct),
+          minFuncPct: Math.floor(funcPct),
+        },
+      },
+    });
+  const lineOnly = evaluateCoverageRatchet(makeMeasured(82, 71.9, 85), tightFileRatchet(82, 71.9, 85), suites);
   assert.equal(lineOnly.ok, true);
   assert.equal(lineOnly.tightenHints.length, 1);
   assert.ok(lineOnly.tightenHints[0].includes('行覆盖率'));
 
-  const branchOnly = evaluateCoverageRatchet(makeMeasured(81.9, 72, 85), makeRatchet({ files: undefined }), suites);
+  const branchOnly = evaluateCoverageRatchet(makeMeasured(81.9, 72, 85), tightFileRatchet(81.9, 72, 85), suites);
   assert.equal(branchOnly.ok, true);
   assert.equal(branchOnly.tightenHints.length, 1);
   assert.ok(branchOnly.tightenHints[0].includes('分支覆盖率'));
 
-  const funcOnly = evaluateCoverageRatchet(makeMeasured(81.5, 71.5, 86.2), makeRatchet({ files: undefined }), suites);
+  const funcOnly = evaluateCoverageRatchet(makeMeasured(81.5, 71.5, 86.2), tightFileRatchet(81.5, 71.5, 86.2), suites);
   assert.equal(funcOnly.ok, true);
   assert.equal(funcOnly.tightenHints.length, 1);
   assert.ok(funcOnly.tightenHints[0].includes('函数覆盖率'));

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import ts from 'typescript';
 import * as proxyBarrel from '../dist/proxy.js';
 import {
   clearSystemProxyCache,
@@ -1021,6 +1022,80 @@ test('redactProxyUrl preserves credential-free URLs and redacts embedded credent
     redactProxyUrl('example.test:8080?token=secret'),
     'example.test:8080'
   );
+  // 密码同时包含未编码 @ 与 /?# 时仍需完整脱敏，不得泄露密码片段作为主机名
+  assert.equal(
+    redactProxyUrl('http://user:p@ss/123@127.0.0.1:7890'),
+    'http://user:[REDACTED]@127.0.0.1:7890'
+  );
+  assert.equal(
+    redactProxyUrl('http://user:p@ss?foo=bar@127.0.0.1:7890/p?q=1'),
+    'http://user:[REDACTED]@127.0.0.1:7890'
+  );
+  assert.equal(
+    redactProxyUrl('http://user:pa/ss@example.test'),
+    'http://user:[REDACTED]@example.test'
+  );
+  assert.equal(
+    containsRedactedProxyCredentials('http://user:[REDACTED]/123@127.0.0.1:7890'),
+    true
+  );
+});
+
+test('Windows proxy-url & proxy-helpers redact passwords containing unencoded /, ?, #, and @ consistently with core', async () => {
+  const loadWinTs = async (relPath, rewriteImports = (code) => code) => {
+    const raw = await readFile(join(root, relPath), 'utf8');
+    const transpiled = ts.transpileModule(raw, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+    const rewritten = rewriteImports(transpiled);
+    return import(`data:text/javascript;base64,${Buffer.from(rewritten, 'utf8').toString('base64')}`);
+  };
+
+  const proxyUrlSource = await readFile(join(root, 'windows/app/src/lib/proxy-url.ts'), 'utf8');
+  const proxyUrlJs = ts.transpileModule(proxyUrlSource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const proxyUrlDataUrl = `data:text/javascript;base64,${Buffer.from(proxyUrlJs, 'utf8').toString('base64')}`;
+
+  const winProxyUrl = await import(proxyUrlDataUrl);
+  const winHelpers = await loadWinTs('windows/app/src/pages/settings/proxy-helpers.ts', (code) =>
+    code.replace(/from ['"]\.\.\/\.\.\/lib\/proxy-url['"]/g, `from '${proxyUrlDataUrl}'`),
+  );
+
+  // Confirm ssh.ts re-exports redactProxyUrl from ./proxy-url
+  const sshSource = await readFile(join(root, 'windows/app/src/lib/ssh.ts'), 'utf8');
+  assert.match(sshSource, /export\s*\{\s*redactProxyUrl\s*\}\s*from\s*['"]\.\/proxy-url['"]/);
+
+  const { redactProxyUrl: winRedact } = winProxyUrl;
+  assert.equal(winRedact(null), '');
+  assert.equal(winRedact(undefined), '');
+  assert.equal(winRedact(''), '');
+  assert.equal(winRedact('http://127.0.0.1:7890'), 'http://127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pass@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pa/ss@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pa?ss@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pa#ss@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:p@ss/123@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://secretpass/123@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pa/ss@[::1]:7890/pac?k=v#h'), 'http://***@[::1]:7890');
+  assert.equal(winRedact('user:pa/ss@127.0.0.1:7890'), '***@127.0.0.1:7890');
+  assert.equal(winRedact('http://user:pa/ss@example.test'), 'http://***@example.test');
+  assert.equal(winRedact('http://@127.0.0.1:7890'), 'http://@127.0.0.1:7890');
+  // Must not misclassify @ inside query/fragment of a credential-free proxy URL
+  assert.equal(winRedact('http://127.0.0.1:7890/path?email=a@example.test'), 'http://127.0.0.1:7890');
+  assert.equal(winRedact('http://example.test:8080#token@leak'), 'http://example.test:8080');
+  assert.equal(
+    winRedact('http://user:pw@example.test:8080/p?next=x@10.0.0.1:8080'),
+    'http://***@example.test:8080',
+  );
+
+  // proxy-helpers consistency
+  assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://user:[REDACTED]/123@127.0.0.1:7890'), true);
+  assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://127.0.0.1:7890/p?x=[REDACTED]@example.test'), false);
+  assert.equal(winHelpers.stripProxyCredentials('http://user:pa/ss@127.0.0.1:7890'), 'http://127.0.0.1:7890');
 });
 
 test('sanitizeError redacts credentials in http, https, and socks proxy URLs', () => {

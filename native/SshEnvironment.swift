@@ -510,15 +510,9 @@ enum SshEnvironmentResolver {
             return explicit
         }
         let quota = account["quota"] as? [String: Any]
-        let stamp = QuotaPresentation.number(quota?["last_updated"])
-            ?? QuotaPresentation.number(account["quota_last_updated"])
-            ?? QuotaPresentation.number(account["lastQuotaObservedAt"])
-            ?? 0
-        if stamp > 0 {
-            let normalized = stamp > 10_000_000_000 ? stamp / 1000.0 : stamp
-            if now.timeIntervalSince1970 - normalized > staleThresholdSeconds {
-                return .stale
-            }
+        let stamp = extractQuotaTimestamp(forAccount: account)
+        if stamp > 0 && now.timeIntervalSince1970 - stamp > staleThresholdSeconds {
+            return .stale
         }
         if let staleGroups = quota?["stale_groups"] as? [[String: Any]], !staleGroups.isEmpty {
             return .stale

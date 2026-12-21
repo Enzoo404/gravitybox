@@ -33,6 +33,7 @@ const ACCOUNTS_READ_COMMANDS = new Set<string>([
 const USAGE_READ_COMMANDS = new Set<string>([
   'usage_snapshot_release',
   'usage_events',
+  'usage_conversations',
   'usage_summary',
   'usage_ledger_review',
   'api_pricing_get',
@@ -137,6 +138,7 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'auto_switch_get',
   'usage_snapshot_release',
   'usage_events',
+  'usage_conversations',
   'usage_summary',
   'insights_summary',
   'annual_report',

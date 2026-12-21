@@ -660,8 +660,6 @@ final class DashboardPage: NSObject {
         bentoRightStack.needsLayout = true
     }
 
-    static let metricRowFillColor = Design.dynamicAlpha(Design.color(0x000000, 0xFFFFFF), 0.02, 0.03)
-
     static func makeBentoSubRow(
         title: String,
         copyModelId: String? = nil,

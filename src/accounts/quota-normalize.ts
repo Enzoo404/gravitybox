@@ -3,6 +3,7 @@
  */
 
 import { bt } from '../i18n.js';
+import { isOrchestratorModelIdentity } from '../model-identity.js';
 import type {
   Family,
   NormalizedBucket,
@@ -62,22 +63,7 @@ const SHARED_GEMINI_CODENAMES = new Set([
  * 编排器是复合代理模式（planModel + executionModel），绝不是独立配额池。
  */
 export function isOrchestratorMetaModel(id?: unknown, displayName?: unknown): boolean {
-  const normId = String(id ?? '').trim().toLowerCase();
-  if (
-    normId === 'gemini-pro-coordinator'
-    || normId === 'gemini-pro-orchestrator'
-    || normId.startsWith('gemini-pro-orchestrator-')
-    || normId === 'orchestrator'
-    || normId.startsWith('orchestrator-')
-    || normId.startsWith('orchestrator_')
-  ) {
-    return true;
-  }
-  const normName = String(displayName ?? '').trim();
-  if (normName && /^orchestrator(?:\s*\([^)]*\)|\s+\S+)?$/i.test(normName)) {
-    return true;
-  }
-  return false;
+  return isOrchestratorModelIdentity(id, displayName);
 }
 
 /**

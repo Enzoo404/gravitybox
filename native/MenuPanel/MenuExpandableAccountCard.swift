@@ -194,7 +194,7 @@ final class MenuExpandableAccountCardView: NSBox {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func apply(account: [String: Any], isCurrent: Bool, isLiveVerified: Bool, isRecommended: Bool, isExpanded: Bool, reachable: Bool, switchInFlight: Bool, globalBusy: Bool, singleBusy: Bool, singleError: String?, singleNotice: String? = nil, matchingSshHosts: [CanonicalHostEnvironment] = [], hasSshHosts: Bool = false, staleThresholdSeconds: TimeInterval = 300, masked: Bool = AccountIdentity.isPrivacyMaskEnabled) {
+    func apply(account: [String: Any], isCurrent: Bool, isLiveVerified: Bool, isRecommended: Bool, isExpanded: Bool, reachable: Bool, switchInFlight: Bool, globalBusy: Bool, singleBusy: Bool, singleError: String?, singleNotice: String? = nil, matchingSshHosts: [CanonicalHostEnvironment] = [], hasSshHosts: Bool = false, staleThresholdSeconds: TimeInterval = 300, masked: Bool = AccountIdentity.isPrivacyMaskEnabled, sourceEnvironment: CanonicalHostEnvironment? = nil) {
         let rawEmail = (account["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         fullEmail = rawEmail
         let unnamedFallback = L10n.t("menu_panel.account_card.unnamed", fallback: "未命名账号")
@@ -288,31 +288,19 @@ final class MenuExpandableAccountCardView: NSBox {
         headerButton.setAccessibilityLabel(L10n.t("menu_panel.account_card.a11y", ["name": display, "email": resolvedEmail, "role": roleText, "summary": summary], fallback: "\(display)，\(resolvedEmail)，\(roleText)，\(summary)"))
 
         let now = Date()
-        let sourceEnvId = (account["quotaSourceEnvironmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let sourceHost = !sourceEnvId.isEmpty ? matchingSshHosts.first(where: { $0.environmentId == sourceEnvId }) : nil
-        let hasOnlineSshHost = matchingSshHosts.contains(where: { $0.state == .online })
-        let isRemoteActive = sourceHost != nil || hasOnlineSshHost
-        let rawStandbyMode = ((account["standbyRefreshStatus"] as? [String: Any])?["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let standbyMode = isRemoteActive ? nil : rawStandbyMode
-        let contractInput: [String: Any]
-        if isRemoteActive, account["standbyRefreshStatus"] != nil {
-            var sanitized = account
-            sanitized.removeValue(forKey: "standbyRefreshStatus")
-            contractInput = sanitized
-        } else {
-            contractInput = account
-        }
-        let contract = QuotaPresentation.contract(contractInput)
-        let quota = account["quota"] as? [String: Any]
-        let rawStamp = QuotaPresentation.number(quota?["last_updated"]) ?? QuotaPresentation.number(account["quota_last_updated"]) ?? 0
-        let stamp = rawStamp > 10_000_000_000 ? rawStamp / 1000.0 : rawStamp
-        let freshness = SshEnvironmentResolver.resolveQuotaFreshness(
+        let displayState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
             forAccount: account,
+            matchingHosts: matchingSshHosts,
+            sourceEnvironment: sourceEnvironment,
+            isCurrentLocalAccount: isCurrent,
             staleThresholdSeconds: staleThresholdSeconds,
             now: now
         )
-        let explicitAccountFreshness = QuotaFreshness(rawValueOrNil: (account["quotaFreshness"] as? String) ?? (quota?["quotaFreshness"] as? String))
-        let forceAllStale = (freshness == .offlineSnapshot || freshness == .errorFallback || freshness == .authExpired || explicitAccountFreshness == .stale || (stamp > 0 && now.timeIntervalSince1970 - stamp > staleThresholdSeconds))
+        let standbyMode = displayState.standbyMode
+        let contract = displayState.contract
+        let stamp = displayState.timestamp
+        let freshness = displayState.freshness
+        let forceAllStale = displayState.forceAllStale
         struct DynamicMeterSpec {
             let title: String
             let groupName: String
@@ -415,8 +403,7 @@ final class MenuExpandableAccountCardView: NSBox {
             let fmt = Calendar.current.isDateInToday(date) ? Self.todayFormatter : Self.dateFormatter
             let isStale = freshness.isStaleOrDegraded
             let timeStr = fmt.string(from: date)
-            let displayRemoteHost = sourceHost ?? (!isCurrent && sourceEnvId != "local" ? matchingSshHosts.first(where: { $0.state == .online }) : nil)
-            if let displayRemoteHost {
+            if let displayRemoteHost = displayState.displayRemoteHost {
                 let syncNote = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
                 timestampLabel.stringValue = "\(syncNote) · \(timeStr)"
             } else {

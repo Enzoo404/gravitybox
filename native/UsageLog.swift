@@ -25,12 +25,23 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     var handlingJumpToPage = false
     var searchDebounce: DispatchWorkItem?
     let period = DesignSegmentedControl(labels: [L10n.t("usage.period.today"), L10n.t("usage.period.7d"), L10n.t("usage.period.30d"), L10n.t("usage.period.all")], trackingMode: .selectOne, target: nil, action: nil)
+    let viewMode = DesignSegmentedControl(labels: [L10n.t("usage_log.mode.events"), L10n.t("usage_log.mode.conversations")], trackingMode: .selectOne, target: nil, action: nil)
+    let sortPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
+    let drillPillButton = button("", target: nil, action: #selector(clearConversationDrilldown))
     let customRangeBadge = pillBadge("", color: Design.blue)
     let environmentPill = EnvironmentContextPill(style: .headerPill, compact: false, minWidth: 68, maxWidth: 180, height: 26)
     let accountPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let filterRow: NSStackView
     var selectedEnvironmentId: String
     var selectedAccountId: String
+    var conversationSortBy = "cost"
+    var drillConversationId: String?
+    var drillConversationCode: String?
+    var drillConversationTitle: String?
+    var savedConversationOffset = 0
+    var savedConversationQuery = ""
+    var isConversationMode: Bool { viewMode.selectedSegment == 1 }
+    var currentPageSize: Int { isConversationMode ? 100 : 200 }
     var customStartDate: String?
     var customEndDate: String?
     var customStartSec: Int?
@@ -142,7 +153,17 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         accountPopup.setAccessibilityLabel(L10n.t("usage_log.account.a11y"))
         accountPopup.setContentHuggingPriority(.required, for: .horizontal)
         accountPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        filterRow = horizontal([customRangeBadge, environmentPill, accountPopup, flexibleSpace()], spacing: 8)
+        sortPopup.controlSize = .regular
+        sortPopup.toolTip = nil
+        sortPopup.setAccessibilityLabel(L10n.t("usage_log.sort.a11y"))
+        sortPopup.setContentHuggingPriority(.required, for: .horizontal)
+        sortPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sortPopup.isHidden = true
+        drillPillButton.bezelColor = Design.blue
+        drillPillButton.controlSize = .small
+        drillPillButton.isHidden = true
+        drillPillButton.identifier = NSUserInterfaceItemIdentifier("usage-log-drill-pill")
+        filterRow = horizontal([drillPillButton, customRangeBadge, environmentPill, accountPopup, flexibleSpace(), sortPopup], spacing: 8)
         filterRow.alignment = .centerY
         filterRow.detachesHiddenViews = true
         filterRow.identifier = NSUserInterfaceItemIdentifier("usage-log-filter-row")
@@ -152,6 +173,20 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         accountPopup.target = self
         accountPopup.action = #selector(accountChanged(_:))
+        sortPopup.target = self
+        sortPopup.action = #selector(sortChanged(_:))
+        drillPillButton.target = self
+        viewMode.selectedSegment = 0
+        viewMode.controlSize = .regular
+        viewMode.target = self
+        viewMode.action = #selector(viewModeChanged)
+        viewMode.setAccessibilityLabel(L10n.t("usage_log.mode.a11y"))
+        viewMode.identifier = NSUserInterfaceItemIdentifier("usage-log-view-mode")
+        viewMode.translatesAutoresizingMaskIntoConstraints = false
+        viewMode.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        viewMode.setContentHuggingPriority(.required, for: .horizontal)
+        viewMode.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rebuildSortPopupMenu()
         sheet.title = L10n.t("usage_log.title"); sheet.isReleasedWhenClosed = false; table.rowHeight = 64; table.backgroundColor = .clear
         search.placeholderString = L10n.t("usage_log.search_placeholder"); search.delegate = self; search.setAccessibilityLabel(L10n.t("usage_log.search_a11y"))
         search.isBezeled = false
@@ -251,10 +286,12 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         NSLayoutConstraint.activate([searchSpinner.widthAnchor.constraint(equalToConstant: 16), searchSpinner.heightAnchor.constraint(equalToConstant: 16)])
         let searchRow = horizontal([searchBox, searchSpinner], spacing: 6); searchRow.alignment = .centerY
         period.setContentHuggingPriority(.required,for:.horizontal); period.setContentCompressionResistancePriority(.required,for:.horizontal)
+        let headerLeft = horizontal([headerTitleLabel, viewMode], spacing: 12)
+        headerLeft.alignment = .centerY
         let headerActions = horizontal([refreshButton, exportButton], spacing: 8)
         headerActions.alignment = .centerY
         let root = vertical([
-            horizontal([headerTitleLabel, flexibleSpace(), headerActions]),
+            horizontal([headerLeft, flexibleSpace(), headerActions]),
             horizontal([searchRow, period], spacing: 12),
             filterRow,
             listHost,
@@ -300,8 +337,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         let title = L10n.t("usage_log.title")
         sheet.title = title
         headerTitleLabel.stringValue = title
-        search.placeholderString = L10n.t("usage_log.search_placeholder")
-        search.setAccessibilityLabel(L10n.t("usage_log.search_a11y"))
+        syncSearchPlaceholder()
         var labels = [L10n.t("usage.period.today"), L10n.t("usage.period.7d"), L10n.t("usage.period.30d"), L10n.t("usage.period.all")]
         if hasInheritedCustomRange {
             labels.append(L10n.t("usage.period.custom"))
@@ -309,6 +345,11 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         for (idx, lbl) in labels.enumerated() where idx < period.segmentCount {
             period.setLabel(lbl, forSegment: idx)
         }
+        viewMode.setLabel(L10n.t("usage_log.mode.events"), forSegment: 0)
+        viewMode.setLabel(L10n.t("usage_log.mode.conversations"), forSegment: 1)
+        viewMode.setAccessibilityLabel(L10n.t("usage_log.mode.a11y"))
+        sortPopup.setAccessibilityLabel(L10n.t("usage_log.sort.a11y"))
+        rebuildSortPopupMenu()
         if hasInheritedCustomRange {
             if let refreshed = localizedCustomRangeLabelProvider?()?.trimmingCharacters(in: .whitespacesAndNewlines),
                !refreshed.isEmpty {
@@ -339,7 +380,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         if !listScopeFromBackend && !listScope.isEmpty {
             listScope = L10n.t("usage_log.scope.default")
         }
-        let pages = max(1, (total + 199) / 200)
+        let pageSize = currentPageSize
+        let pages = max(1, (total + pageSize - 1) / pageSize)
         pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(pages)])
         if loading {
             status.stringValue = L10n.t("usage_log.loading")
@@ -435,7 +477,113 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                 .filter { !$0.isEmpty && $0 != "all" && $0 != "unattributed" }
         )
         accountPopup.isHidden = !(realAccountIds.count > 1 || selectedAccountId != "all")
-        filterRow.isHidden = customRangeBadge.isHidden && environmentPill.isHidden && accountPopup.isHidden
+        sortPopup.isHidden = !isConversationMode
+        syncSearchPlaceholder()
+        if let code = drillConversationCode, drillConversationId != nil, !isConversationMode {
+            let masked = AccountIdentity.isPrivacyMaskEnabled
+            if !masked, let rawTitle = drillConversationTitle, !rawTitle.isEmpty {
+                let compactTitle = rawTitle.count > 26 ? "\(rawTitle.prefix(25))…" : rawTitle
+                drillPillButton.title = L10n.t("usage_log.conv.drill_pill_named", ["label": compactTitle])
+            } else {
+                drillPillButton.title = L10n.t("usage_log.conv.drill_pill", ["code": code])
+            }
+            drillPillButton.toolTip = nil
+            drillPillButton.setAccessibilityLabel(L10n.t("usage_log.conv.drill_a11y", ["code": code]))
+            drillPillButton.isHidden = false
+        } else {
+            drillPillButton.toolTip = nil
+            drillPillButton.isHidden = true
+        }
+        filterRow.isHidden = drillPillButton.isHidden && customRangeBadge.isHidden && environmentPill.isHidden && accountPopup.isHidden && sortPopup.isHidden
+    }
+
+    func syncSearchPlaceholder() {
+        if isConversationMode {
+            search.placeholderString = L10n.t("usage_log.conv.search_placeholder")
+            search.setAccessibilityLabel(L10n.t("usage_log.conv.search_a11y"))
+        } else {
+            search.placeholderString = L10n.t("usage_log.search_placeholder")
+            search.setAccessibilityLabel(L10n.t("usage_log.search_a11y"))
+        }
+    }
+
+    func rebuildSortPopupMenu() {
+        let options: [(String, String)] = [
+            ("cost", L10n.t("usage_log.sort.cost")),
+            ("tokens", L10n.t("usage_log.sort.tokens")),
+            ("requests", L10n.t("usage_log.sort.requests")),
+            ("recent", L10n.t("usage_log.sort.recent"))
+        ]
+        sortPopup.removeAllItems()
+        for (key, title) in options {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = key
+            sortPopup.menu?.addItem(item)
+        }
+        if let idx = options.firstIndex(where: { $0.0 == conversationSortBy }) {
+            sortPopup.selectItem(at: idx)
+        } else {
+            sortPopup.selectItem(at: 0)
+        }
+        if let cell = sortPopup.cell as? DesignPopUpCell {
+            cell.visualStyle = .headerPill
+            cell.customHeight = 26
+            cell.fitsSelectedTitleOnly = true
+            cell.isActiveState = false
+        }
+        _ = Design.syncPopUpWidth(sortPopup, maxWidth: 160)
+        sortPopup.needsDisplay = true
+    }
+
+    @objc func viewModeChanged() {
+        guard !exporting else { return }
+        drillConversationId = nil
+        drillConversationCode = nil
+        drillConversationTitle = nil
+        savedConversationQuery = ""
+        offset = 0
+        syncFilterControls()
+        fetch()
+    }
+
+    @objc func sortChanged(_ sender: NSPopUpButton) {
+        let next = (sender.selectedItem?.representedObject as? String) ?? "cost"
+        _ = Design.syncPopUpWidth(sender, maxWidth: 160)
+        guard next != conversationSortBy else { return }
+        conversationSortBy = next
+        offset = 0
+        if isConversationMode { fetch() }
+    }
+
+    func openConversationDrilldown(id: String, code: String, title: String?) {
+        guard !exporting, !id.isEmpty else { return }
+        searchDebounce?.cancel()
+        savedConversationOffset = offset
+        savedConversationQuery = search.stringValue
+        if !search.stringValue.isEmpty {
+            search.stringValue = ""
+        }
+        drillConversationId = id
+        drillConversationCode = code
+        drillConversationTitle = title
+        viewMode.selectedSegment = 0
+        offset = 0
+        syncFilterControls()
+        fetch()
+    }
+
+    @objc func clearConversationDrilldown() {
+        guard !exporting else { return }
+        searchDebounce?.cancel()
+        drillConversationId = nil
+        drillConversationCode = nil
+        drillConversationTitle = nil
+        search.stringValue = savedConversationQuery
+        savedConversationQuery = ""
+        viewMode.selectedSegment = 1
+        offset = savedConversationOffset
+        syncFilterControls()
+        fetch()
     }
     func show(in window: NSWindow, onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
@@ -534,8 +682,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     func controlTextDidEndEditing(_ obj: Notification) {
         guard !handlingJumpToPage, !loading, !exporting, obj.object as? NSTextField === pageNumber else { return }
         pageNumber.needsDisplay = true
-        let pages = max(1, (total + 199) / 200)
-        let current = offset / 200 + 1
+        let pageSize = currentPageSize
+        let pages = max(1, (total + pageSize - 1) / pageSize)
+        let current = offset / pageSize + 1
         let raw = pageNumber.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let number = Int(raw), (1...pages).contains(number) else {
             pageNumber.stringValue = "\(current)"
@@ -543,7 +692,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         pageNumber.stringValue = "\(number)"
         if number != current {
-            offset = (number - 1) * 200
+            offset = (number - 1) * pageSize
             fetch()
         }
     }
@@ -551,8 +700,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         guard !handlingJumpToPage, !loading, !exporting else { return }
         handlingJumpToPage = true
         defer { handlingJumpToPage = false }
-        let pages = max(1, (total + 199) / 200)
-        let current = offset / 200 + 1
+        let pageSize = currentPageSize
+        let pages = max(1, (total + pageSize - 1) / pageSize)
+        let current = offset / pageSize + 1
         let raw = pageNumber.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let number = Int(raw), (1...pages).contains(number) else {
             status.stringValue = L10n.t("usage_log.page_range_error", ["pages": InterfaceText.formatInteger(pages)])
@@ -566,28 +716,30 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             sheet.makeFirstResponder(nil)
             return
         }
-        offset = (number - 1) * 200
+        offset = (number - 1) * pageSize
         sheet.makeFirstResponder(nil)
         fetch()
     }
     func pageStatus() -> String {
-        rows.isEmpty
-            ? L10n.t("usage_log.status.empty")
-            : L10n.t("usage_log.status.page", [
-                "scope": listScope,
-                "total": InterfaceText.formatInteger(total),
-                "start": InterfaceText.formatInteger(offset + 1),
-                "end": InterfaceText.formatInteger(offset + rows.count)
-            ])
+        if rows.isEmpty {
+            return isConversationMode ? L10n.t("usage_log.conv.empty") : L10n.t("usage_log.status.empty")
+        }
+        let key = isConversationMode ? "usage_log.conv.status_page" : "usage_log.status.page"
+        return L10n.t(key, [
+            "scope": listScope,
+            "total": InterfaceText.formatInteger(total),
+            "start": InterfaceText.formatInteger(offset + 1),
+            "end": InterfaceText.formatInteger(offset + rows.count)
+        ])
     }
-    @objc func previousPage() { offset = max(0, offset - 200); fetch() }
-    @objc func nextPage() { offset += 200; fetch() }
+    @objc func previousPage() { offset = max(0, offset - currentPageSize); fetch() }
+    @objc func nextPage() { offset += currentPageSize; fetch() }
     var hasSearchQuery: Bool {
         !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var hasScopeFilter: Bool {
-        selectedEnvironmentId != "all" || selectedAccountId != "all"
+        selectedEnvironmentId != "all" || selectedAccountId != "all" || drillConversationId != nil
     }
 
     /// F08: true when a search term or scope filter is narrowing the list.
@@ -606,13 +758,17 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     @objc func clearFilters() {
         searchDebounce?.cancel()
         search.stringValue = ""
+        drillConversationId = nil
+        drillConversationCode = nil
+        drillConversationTitle = nil
+        savedConversationQuery = ""
         if selectedEnvironmentId != "all" || selectedAccountId != "all" {
             if let snapshotID { app?.bridge.send(["command": "usage_snapshot_release", "snapshotId": snapshotID]) { _ in } }
             snapshotID = nil
             selectedEnvironmentId = "all"
             selectedAccountId = "all"
-            syncFilterControls()
         }
+        syncFilterControls()
         offset = 0
         fetch()
     }

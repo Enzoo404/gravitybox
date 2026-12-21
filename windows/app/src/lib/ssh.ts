@@ -216,22 +216,7 @@ export function sshStateI18nKey(state: SshHostState): string {
   return `ssh.picker.state.${state}`;
 }
 
-/**
- * Redact credentials from a proxy URL before rendering in UI text or diagnostics.
- * Example: http://user:pass@127.0.0.1:7890 -> http://***@127.0.0.1:7890
- */
-export function redactProxyUrl(raw: string | null | undefined): string {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return '';
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
-  const schemePrefix = schemeMatch ? `${schemeMatch[1].toLowerCase()}://` : '';
-  const rest = schemeMatch ? trimmed.slice(schemeMatch[0].length) : trimmed;
-  const slashIdx = rest.search(/[/?#]/);
-  const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
-  if (atIdx < 0) return `${schemePrefix}${authority}`;
-  return `${schemePrefix}***@${authority.slice(atIdx + 1)}`;
-}
+export { redactProxyUrl } from './proxy-url';
 
 const REMOTE_FUSION_QUOTA_KEYS = [
   'quota',

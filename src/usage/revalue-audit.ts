@@ -12,7 +12,8 @@ import {
     resolvePricingForTimestamp,
     type ApiPricing,
 } from '../pricing.js';
-import { resolveDatabaseModelFullName, type LedgerEvent } from '../usage-types.js';
+import type { LedgerEvent } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { selectRateLockByKeyStmt } from './ledger-storage.js';
 import {
     V3_EVENTS_SELECT_EVENT_COLS,
@@ -117,7 +118,7 @@ export function inspectConflictingLegacyRateLocks(
         const lockedUsd = typeof rawLock?.usd === 'number' && Number.isFinite(rawLock.usd) ? rawLock.usd : null;
         if (!lockedPrice || lockedUsd === null || isUnpricedZeroSentinel(lockedPrice)) continue;
 
-        const normalizedModel = resolveDatabaseModelFullName(String(event.model ?? ''), null);
+        const normalizedModel = resolveHydratedModelInfo(String(event.model ?? '')).resolved;
         const expectedPrice = resolvePricingForTimestamp(
             lookupPricingEntry(options.prices, normalizedModel)?.entry,
             ts,
@@ -166,7 +167,7 @@ export function inspectConflictingLegacyRateLocks(
                 ? peerEvent.timestamp_seconds
                 : 0;
             if (peerTs <= 0) continue;
-            const peerModel = resolveDatabaseModelFullName(String(peerEvent?.model ?? ''), null);
+            const peerModel = resolveHydratedModelInfo(String(peerEvent?.model ?? '')).resolved;
             const peerExpected = resolvePricingForTimestamp(
                 lookupPricingEntry(options.prices, peerModel)?.entry,
                 peerTs,

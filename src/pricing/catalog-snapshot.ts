@@ -1,10 +1,17 @@
 import {
+  isOrchestratorDisplayName,
+  isOrchestratorModelIdentity,
   normalizeModelId,
+  stripDisplayEffortSuffix,
   stripModelProviderPrefix,
-  THINKING_EFFORT_DISPLAY_TOKENS,
   THINKING_EFFORT_SUFFIX_TOKENS,
   TIERED_OR_THINKING_EFFORT_SUFFIX_RE,
 } from '../model-identity.js';
+import {
+  compareCatalogTiers,
+  normalizeCatalogTierLabel,
+  sanitizeFallbackTierLabel,
+} from '../accounts/subscription-tier.js';
 import {
   getEffectiveActiveModelKeys,
   getEffectiveFeedModelKeys,
@@ -38,55 +45,8 @@ import {
 import { localizePricingTable } from './provenance-i18n.js';
 
 const FORBIDDEN_CATALOG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const CATALOG_TIER_ORDER: Record<string, number> = {
-  ULTRA: 0,
-  ENTERPRISE: 1,
-  TEAM: 2,
-  PRO: 3,
-  PLUS: 4,
-  FREE: 5,
-};
 
-const NON_COMMERCIAL_TIER_SENTINELS_RE =
-  /^(?:unknown|none|null|undefined|unspecified|default|n\/a|na|empty|other)$/i;
-const INTERNAL_NON_TIER_WORD_RE = /\b(?:prototype|internal|debug|test)\b/i;
-
-export function sanitizeFallbackTierLabel(rawTier: unknown): string {
-  const raw = typeof rawTier === 'string' ? rawTier.trim() : '';
-  if (!raw || raw.length > 48) return '';
-  if (INTERNAL_NON_TIER_WORD_RE.test(raw)) return '';
-  const cleaned = raw
-    .replace(/^(?:g1|agy|google[\s_-]*ai|google[\s_-]*one|antigravity)[\s_-]+/i, '')
-    .replace(/[\s_-]+(?:tier|plan)$/i, '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned || cleaned.length > 32 || !/[a-z]/i.test(cleaned)) return '';
-  if (cleaned.split(' ').length > 3) return '';
-  if (NON_COMMERCIAL_TIER_SENTINELS_RE.test(cleaned) || INTERNAL_NON_TIER_WORD_RE.test(cleaned)) {
-    return '';
-  }
-  return cleaned.toUpperCase();
-}
-
-export function normalizeCatalogTierLabel(rawTier: unknown): string {
-  const text = typeof rawTier === 'string' ? rawTier.trim() : '';
-  if (!text) return '';
-  const tokenized = text.replace(/[_-]+/g, ' ');
-  if (/ultra/i.test(text)) return 'ULTRA';
-  if (/enterprise/i.test(text)) return 'ENTERPRISE';
-  if (/\b(?:team|teams|business|workspace)\b/i.test(tokenized)) return 'TEAM';
-  if (/\bplus\b/i.test(tokenized)) return 'PLUS';
-  if (/\b(?:pro|ai\s+premium)\b/i.test(tokenized)) return 'PRO';
-  if (/\b(?:free|starter|trial)\b/i.test(tokenized)) return 'FREE';
-  return sanitizeFallbackTierLabel(text);
-}
-
-export function compareCatalogTiers(a: string, b: string): number {
-  const ra = CATALOG_TIER_ORDER[a] ?? 99;
-  const rb = CATALOG_TIER_ORDER[b] ?? 99;
-  return ra !== rb ? ra - rb : a.localeCompare(b);
-}
+export { compareCatalogTiers, normalizeCatalogTierLabel, sanitizeFallbackTierLabel };
 
 function resolveCatalogDisplayName(
   key: string,
@@ -145,26 +105,10 @@ const UNPRICED_VARIANT_ORDER: Record<string, number> = {
   Orchestrator: 9,
 };
 
-const DISPLAY_TIER_PAREN_RE = new RegExp(
-  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
-  'i',
-);
-const DISPLAY_TIER_SPACE_RE = new RegExp(
-  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*$`,
-  'i',
-);
 const UNPRICED_THINKING_SUFFIX_RE = new RegExp(
   `^(.+?)(?:-tiered)?-(${THINKING_EFFORT_SUFFIX_TOKENS})$`,
   'i',
 );
-
-function stripDisplayTierSuffix(displayName: string): string {
-  const cleaned = displayName
-    .replace(DISPLAY_TIER_PAREN_RE, '')
-    .replace(DISPLAY_TIER_SPACE_RE, '')
-    .trim();
-  return cleaned || displayName;
-}
 
 function foldUnpricedLiveCandidate(
   baseId: string,
@@ -174,12 +118,10 @@ function foldUnpricedLiveCandidate(
 ): { canonicalKey: string; displayName: string; variantLabel?: string; isOrchestratorVariant?: boolean } {
   const orchestratorTarget = resolveDynamicOrchestratorModel(baseId, rawDisplayName, siblingNormIds);
   if (orchestratorTarget) {
-    const isOrchLabel =
-      /^(?:Orchestrator\s*[(\uFF08]|Orchestrator\s+)/i.test(rawDisplayName) ||
-      /[(\uFF08]\s*Orchestrator\s*[)\uFF09]$/i.test(rawDisplayName);
+    const isOrchLabel = isOrchestratorDisplayName(rawDisplayName);
     return {
       canonicalKey: orchestratorTarget,
-      displayName: isOrchLabel ? '' : stripDisplayTierSuffix(rawDisplayName),
+      displayName: isOrchLabel ? '' : stripDisplayEffortSuffix(rawDisplayName),
       variantLabel: 'Orchestrator',
       isOrchestratorVariant: true,
     };
@@ -192,7 +134,7 @@ function foldUnpricedLiveCandidate(
         const rawSuffix = suffixMatch[2]!.toLowerCase();
         return {
           canonicalKey: baseKey,
-          displayName: stripDisplayTierSuffix(rawDisplayName),
+          displayName: stripDisplayEffortSuffix(rawDisplayName),
           variantLabel: UNPRICED_THINKING_SUFFIX_LABELS[rawSuffix] ?? rawSuffix,
         };
       }
@@ -201,7 +143,7 @@ function foldUnpricedLiveCandidate(
     if (bareTieredMatch && bareTieredMatch[1]!.length >= 2 && /[a-z0-9]/i.test(bareTieredMatch[1]!)) {
       return {
         canonicalKey: bareTieredMatch[1]!,
-        displayName: stripDisplayTierSuffix(rawDisplayName),
+        displayName: stripDisplayEffortSuffix(rawDisplayName),
       };
     }
   }
@@ -242,15 +184,7 @@ function isOrchestratorCatalogEntry(
   siblingNormIds: ReadonlySet<string>
 ): boolean {
   if (resolveDynamicOrchestratorModel(baseId, rawDisplayName, siblingNormIds)) return true;
-  const strippedId = stripModelProviderPrefix(baseId).trim();
-  if (/^gemini-pro-orchestrator(?:[-_].*)?$/i.test(strippedId) || /^orchestrator$/i.test(strippedId)) {
-    return true;
-  }
-  const label = rawDisplayName.trim();
-  return (
-    /^orchestrator(?:\s*[(\uFF08]|\s+|$)/i.test(label) ||
-    /[(\uFF08]\s*orchestrator\s*[)\uFF09]$/i.test(label)
-  );
+  return isOrchestratorModelIdentity(baseId, rawDisplayName);
 }
 
 function extractCatalogModels(

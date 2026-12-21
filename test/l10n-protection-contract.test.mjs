@@ -81,6 +81,9 @@ test('Issue #38 DOM 保护契约：核心数据域锚点在最新官方 bundle �
     'side-question-tab-header-name',
     'subagent-tab-header-title',
     'project-selector-item',
+    'project-selector-trigger',
+    'project-selector-no-project',
+    'data-project-selection',
     'csv-scroll-viewport',
     'lsp-reference-item',
     'changed-file-row',
@@ -110,7 +113,7 @@ test('Issue #38 新数据域变化雷达：官方 sidePanelV2 动态 tab 前缀�
   const latestVer = latestAvailableVendorBundle();
   if (!latestVer) return;
   const [engineSrc, bundleSrc] = await Promise.all([
-    readFile(join(root, 'runtime', 'engine.js'), 'utf8'),
+    readFile(join(root, 'runtime', 'engine-protection-evaluator.js'), 'utf8'),
     readFile(join(root, 'vendor', 'antigravity', latestVer, 'main.js'), 'utf8'),
   ]);
 
@@ -191,15 +194,19 @@ test('Issue #38 标识符大小写防线：纯小写单英文标识符禁止折�
 });
 
 test('B06-07: runtime/engine.js 将显式 USER_CONTENT 提升为最高优先级绝对保护，早于相对时间与模型例外', async () => {
-  const engineSrc = await readFile(join(root, 'runtime/engine.js'), 'utf8');
+  const engineSrc = await readFile(join(root, 'runtime/engine-protection-evaluator.js'), 'utf8');
   assert.match(engineSrc, /function hasExplicitUserContentProtection\(element\)/);
   assert.match(
     engineSrc,
-    /function isRelativeTimeBadge\(element\) \{\s*if \([^)]*hasExplicitUserContentProtection\(element\)\) return false;/,
+    /function isRelativeTimeBadge\(element\) \{\s*if \([\s\S]*?hasExplicitUserContentProtection\(element\)[\s\S]*?\)\s*(?:\{\s*)?return false;/,
   );
   assert.match(
     engineSrc,
-    /function modelUiLabel\(element\) \{\s*if \([^)]*hasExplicitUserContentProtection\(element\)/,
+    /function modelUiLabel\(element\) \{\s*if \([\s\S]*?hasExplicitUserContentProtection\(element\)/,
+  );
+  assert.match(
+    engineSrc,
+    /function projectSelectorPlaceholderLabel\(element\) \{\s*if \([\s\S]*?hasExplicitUserContentProtection\(element\)/,
   );
 
   const blockedIdx = engineSrc.indexOf('function blocked(element, scan = 0)');

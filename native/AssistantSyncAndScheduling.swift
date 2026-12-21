@@ -2,20 +2,13 @@ import Cocoa
 
 extension Assistant {
     func standbyRefreshMode(_ acc: [String: Any]) -> String? {
-        if let activeRemoteIds = acc["activeRemoteEnvIds"] as? [String], !activeRemoteIds.isEmpty {
-            return nil
-        }
-        if quotaSourceEnvironment(forAccount: acc) != nil {
-            return nil
-        }
         let remoteHosts = canonicalRemoteHosts()
-        if !remoteHosts.isEmpty && SshEnvironmentResolver.matchingHosts(forAccount: acc, hosts: remoteHosts).contains(where: { $0.state == .online }) {
-            return nil
-        }
-        guard let status = acc["standbyRefreshStatus"] as? [String: Any],
-              let mode = status["mode"] as? String else { return nil }
-        let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        let matching = remoteHosts.isEmpty ? [] : SshEnvironmentResolver.matchingHosts(forAccount: acc, hosts: remoteHosts)
+        return SshEnvironmentResolver.resolveStandbyRefreshMode(
+            forAccount: acc,
+            matchingHosts: matching,
+            sourceEnvironment: quotaSourceEnvironment(forAccount: acc)
+        )
     }
 
     func isStandbySnapshotOnly(_ acc: [String: Any]) -> Bool {

@@ -837,12 +837,13 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
     dispatchSerializedWriteCommand,
   } = await import(new URL('../dist/ipc/router.js', import.meta.url).href);
 
-  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 27, '并发只读命令集合大小须与协议一致');
+  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 28, '并发只读命令集合大小须与协议一致');
   for (const cmd of [
     'status',
     'dashboard_summary',
     'account_list',
     'usage_summary',
+    'usage_conversations',
     'insights_summary',
     'annual_report',
     'insights_poster_svg',

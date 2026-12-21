@@ -287,6 +287,30 @@ export async function runInlineAndCatalogChecks(ctx) {
     assert.equal(await text(main, '#quota-panel-5h-reset'), '1小时 8分钟后重置');
     assert.equal(await text(main, '#quota-panel-private'), 'Weekly limit');
   });
+  await check('项目选择器占位文案（No Project / Select Project）精准放行，真实项目名与切换态保持保护', async () => {
+    await main.evaluate(`document.body.insertAdjacentHTML('beforeend',
+      '<div id="proj-placeholder-fixture">' +
+      '<button id="proj-trigger-standalone" data-testid="project-selector-trigger" data-project-selection="standalone"><span id="proj-trigger-standalone-label" class="truncate">No Project</span></button>' +
+      '<button id="proj-trigger-none" data-testid="project-selector-trigger" data-project-selection="none"><span id="proj-trigger-none-label" class="truncate">Select Project</span></button>' +
+      '<div role="menu" data-testid="project-selector-list">' +
+      '<div role="menuitem" data-testid="project-selector-no-project"><span id="proj-menu-no-project-label" class="truncate">No Project</span></div>' +
+      '<div role="menuitem" data-testid="project-selector-item" data-project-name="No Project"><span id="proj-real-item-same-name" class="truncate">No Project</span></div>' +
+      '</div>' +
+      '<button data-testid="project-selector-trigger" data-project-selection="standalone" data-gravitybox-protect><span id="proj-trigger-protected">No Project</span></button>' +
+      '</div>')`);
+    await until(async () => (await text(main, '#proj-trigger-standalone-label')) === '无项目');
+    assert.equal(await text(main, '#proj-trigger-none-label'), '选择项目');
+    assert.equal(await text(main, '#proj-menu-no-project-label'), '无项目');
+    assert.equal(await text(main, '#proj-real-item-same-name'), 'No Project');
+    assert.equal(await text(main, '#proj-trigger-protected'), 'No Project');
+    // 切换为真实项目选中态后，即使项目名恰好为 "No Project" 也必须自动还原为原英文
+    await main.evaluate(`document.querySelector('#proj-trigger-standalone').setAttribute('data-project-selection', 'project')`);
+    await until(async () => (await text(main, '#proj-trigger-standalone-label')) === 'No Project');
+    // 切回 standalone 后重新恢复汉化
+    await main.evaluate(`document.querySelector('#proj-trigger-standalone').setAttribute('data-project-selection', 'standalone')`);
+    await until(async () => (await text(main, '#proj-trigger-standalone-label')) === '无项目');
+    await main.evaluate(`document.querySelector('#proj-placeholder-fixture').remove()`);
+  });
   await check('模型分组说明保留模型名，动态更新与秒级重置可翻译，受保护内容不变', async () => {
     await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="group-label-fixture" role="tooltip"><div data-testid="model-selector-panel"><span id="group-models">Models within this group: Gemini 3.8 Flash, Claude Sonnet 5.5, GPT-OSS 120B</span><span id="group-seconds">Resets in 3h 21m 9s</span><span id="group-soon">Resets in &lt;1m</span><div data-gravitybox-protect><span id="group-private">Models within this group: Gemini Private</span></div></div></div>')`);
     await until(async () => await text(main, '#group-models') === '此组包含的模型：Gemini 3.8 Flash, Claude Sonnet 5.5, GPT-OSS 120B');

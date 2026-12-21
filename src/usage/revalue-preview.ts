@@ -24,7 +24,8 @@ import {
     resolvePricingForTimestamp,
     type ApiPricing,
 } from '../pricing.js';
-import { resolveDatabaseModelFullName, type LedgerEvent } from '../usage-types.js';
+import type { LedgerEvent } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { bt } from '../i18n.js';
 import {
     feesDigest,
@@ -312,7 +313,7 @@ export function runRevaluePreview(
                     before += lockUsd;
                 }
 
-                const normalizedModel = resolveDatabaseModelFullName(event.model, null);
+                const normalizedModel = resolveHydratedModelInfo(event.model).resolved;
                 const price = resolvePricingForTimestamp(
                     lookupPricingEntry(options.prices, normalizedModel)?.entry,
                     event.timestamp_seconds,

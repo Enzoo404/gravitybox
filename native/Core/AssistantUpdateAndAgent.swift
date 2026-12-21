@@ -64,7 +64,6 @@ extension Assistant {
         }
         #endif
     }
-    static var antigravityBundlePath: String { DesktopApplicationTarget.preferredLaunchPath(fallbackChannel: applicationChannel) }
     static let lifecycleAgentLabel = "local.gravitybox.lifecycle"
 
     #if NATIVE_UI_TEST

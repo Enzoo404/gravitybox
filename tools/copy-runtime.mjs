@@ -11,6 +11,7 @@ export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js'];
 
 const ENGINE_MODULE_FILES = [
   'engine-protection-rules.js',
+  'engine-protection-evaluator.js',
   'engine-template-rules-core.js',
   'engine-template-rules-legacy.js',
   'engine-template-rules-recent.js',

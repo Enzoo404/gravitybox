@@ -241,46 +241,21 @@ extension MenuPanelController {
         }
 
         let quota = account["quota"] as? [String: Any]
-        var rawStamp = QuotaPresentation.number(quota?["last_updated"]) ?? QuotaPresentation.number(account["quota_last_updated"]) ?? 0
-        if rawStamp <= 0, let rawGroups = (account["quotaGroups"] as? [[String: Any]]) ?? (quota?["quota_groups"] as? [[String: Any]]) {
-            var latestObserved: Double = 0
-            for g in rawGroups {
-                if let wins = g["windows"] as? [[String: Any]] {
-                    for w in wins {
-                        if let obs = QuotaPresentation.number(w["observedAt"]) ?? QuotaPresentation.number(w["observed_at"]), obs > latestObserved {
-                            latestObserved = obs
-                        }
-                    }
-                }
-            }
-            if latestObserved > 0 {
-                rawStamp = latestObserved
-            }
-        }
-        let stamp = rawStamp > 10_000_000_000 ? rawStamp / 1000.0 : rawStamp
-        let freshness = app.quotaFreshness(forAccount: account, now: now)
-        let explicitAccountFreshness = QuotaFreshness(rawValueOrNil: (account["quotaFreshness"] as? String) ?? (quota?["quotaFreshness"] as? String))
-        let forceAllStale = (freshness == .offlineSnapshot || freshness == .errorFallback || freshness == .authExpired || explicitAccountFreshness == .stale || (stamp > 0 && now.timeIntervalSince1970 - stamp > app.quotaStaleThresholdSeconds))
-
-        let sourceHost = app.quotaSourceEnvironment(forAccount: account)
-        let matchingSshHosts = SshEnvironmentResolver.matchingHosts(forAccount: account, hosts: app.canonicalRemoteHosts())
-        let hasOnlineSshHost = matchingSshHosts.contains(where: { $0.state == .online })
-        let isRemoteActive = sourceHost != nil || hasOnlineSshHost
-        let standbyMode = isRemoteActive ? nil : app.standbyRefreshMode(account)
-        let contractInput: [String: Any]
-        if isRemoteActive, account["standbyRefreshStatus"] != nil {
-            var sanitized = account
-            sanitized.removeValue(forKey: "standbyRefreshStatus")
-            contractInput = sanitized
-        } else {
-            contractInput = account
-        }
-        let contract = QuotaPresentation.contract(contractInput)
+        let displayState = app.accountQuotaDisplayState(
+            forAccount: account,
+            isCurrentLocalAccount: true,
+            now: now
+        )
+        let stamp = displayState.timestamp
+        let freshness = displayState.freshness
+        let sourceHost = displayState.sourceHost
+        let standbyMode = displayState.standbyMode
+        let contract = displayState.contract
         renderUnifiedQuotaRows(
             contract: contract,
             keyPrefix: "\(id)|\(email)|\(freshness.rawValue)",
             standbyMode: standbyMode,
-            forceStale: forceAllStale
+            forceStale: displayState.forceAllStale
         )
 
         var warnings: [String] = []

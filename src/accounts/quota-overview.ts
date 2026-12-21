@@ -3,6 +3,7 @@
  */
 
 import { bt, getActiveLocale, translate } from '../i18n.js';
+import { isFreeSubscriptionTier } from './subscription-tier.js';
 import type {
   ArgonStatus,
   Availability,
@@ -549,14 +550,11 @@ export function buildAccountQuotaOverview(
     carbonResetCountdown: legacySnapshot.carbonWeeklyResetCountdown,
     resetTime,
     resetCountdown,
-    subscriptionTier: (() => {
-      if (!quota.subscription_tier) return bt('quota.tier.pending');
-      const normalizedTier = quota.subscription_tier.replace(/[_-]+/g, ' ');
-      return !/\b(?:ultra|enterprise|teams?|business|workspace|plus|pro|ai\s+premium)\b/i.test(normalizedTier) &&
-        /\b(?:free|starter|trial)\b/i.test(normalizedTier)
+    subscriptionTier: !quota.subscription_tier
+      ? bt('quota.tier.pending')
+      : isFreeSubscriptionTier(quota.subscription_tier)
         ? 'FREE'
-        : quota.subscription_tier;
-    })(),
+        : quota.subscription_tier,
     quotaGroups: outGroups,
     staleGroups,
     unknownBuckets,

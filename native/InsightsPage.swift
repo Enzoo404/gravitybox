@@ -489,10 +489,6 @@ final class InsightsPage: NSObject {
         }
     }
 
-    var currentRangeLabel: String {
-        rangeLabel(for: currentRangeKey)
-    }
-
     func sanitizedFilterScopeLabel(
         includeRange: Bool,
         rangeKey: String? = nil,

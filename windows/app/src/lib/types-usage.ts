@@ -431,3 +431,51 @@ export interface UsageEventsReply {
   has_more?: boolean;
   availability?: string;
 }
+
+export type UsageConversationSortBy = 'cost' | 'tokens' | 'requests' | 'recent';
+
+export interface UsageConversationRow {
+  conversation_id: string;
+  short_code: string;
+  title?: string;
+  workspace_name?: string;
+  source_kind?: 'ide' | 'cli' | 'ssh';
+  subagent_count?: number;
+  first_timestamp_seconds: number;
+  last_timestamp_seconds: number;
+  request_count: number;
+  turn_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  cache_hit_rate: number | null;
+  estimated_usd: number | null;
+  priced: boolean;
+  has_unpriced: boolean;
+  primary_model: string;
+  primary_display_name?: string;
+  model_count: number;
+  environment_kind: 'local' | 'ssh';
+  environment_id: string;
+  environment_label: string;
+  account_email: string | null;
+  account_confidence: string;
+  output_tps?: number | null;
+}
+
+export interface UsageConversationsReply {
+  ok?: boolean;
+  snapshot_id?: string;
+  generated_at?: number;
+  period?: string;
+  selected_environment_id?: string;
+  selected_account_id?: string;
+  scope?: string;
+  total: number;
+  rows: UsageConversationRow[];
+  has_more?: boolean;
+  sort_by?: UsageConversationSortBy;
+  availability?: string;
+}

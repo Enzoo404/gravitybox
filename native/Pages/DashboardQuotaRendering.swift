@@ -383,7 +383,7 @@ extension DashboardPage {
         }
     }
 
-    static func syncCoreGroupBars(_ groups: [QuotaPresentation.QuotaGroup], into stack: NSStackView, compact: Bool = true, minBarHeight: CGFloat? = nil) {
+    static func syncCoreGroupBars(_ groups: [QuotaPresentation.QuotaGroup], into stack: NSStackView, compact: Bool = true, minBarHeight: CGFloat? = nil, forceStale: Bool = false) {
         let now = Date()
         var rows: [[QuotaBarSpec]] = []
         var pendingSingle: QuotaBarSpec? = nil
@@ -395,7 +395,7 @@ extension DashboardPage {
                     resetText: win.percentage == nil ? "" : win.effectiveResetText(at: now),
                     icon: group.iconName(for: win),
                     placeholder: win.placeholder(availability: group.availability),
-                    stale: win.effectiveStale(at: now)
+                    stale: win.effectiveStale(at: now) || forceStale
                 )
             }
             guard !specs.isEmpty else { continue }
@@ -425,7 +425,7 @@ extension DashboardPage {
         syncQuotaBarRows(rows, into: stack, compact: compact, minBarHeight: minBarHeight)
     }
 
-    static func syncStandaloneGroupBars(_ groups: [QuotaPresentation.QuotaGroup], into stack: NSStackView, compact: Bool = true, minBarHeight: CGFloat? = nil) {
+    static func syncStandaloneGroupBars(_ groups: [QuotaPresentation.QuotaGroup], into stack: NSStackView, compact: Bool = true, minBarHeight: CGFloat? = nil, forceStale: Bool = false) {
         let now = Date()
         var specs: [QuotaBarSpec] = []
         for group in groups {
@@ -437,7 +437,7 @@ extension DashboardPage {
                     resetText: "",
                     icon: "hexagon",
                     placeholder: ph,
-                    stale: group.quotaState == "stale"
+                    stale: group.quotaState == "stale" || forceStale
                 ))
             } else {
                 for win in group.windows {
@@ -447,7 +447,7 @@ extension DashboardPage {
                         resetText: win.percentage == nil ? "" : win.effectiveResetText(at: now),
                         icon: group.iconName(for: win),
                         placeholder: win.placeholder(availability: group.availability),
-                        stale: win.effectiveStale(at: now)
+                        stale: win.effectiveStale(at: now) || forceStale
                     ))
                 }
             }

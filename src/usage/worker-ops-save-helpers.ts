@@ -17,7 +17,7 @@ import {
     type ApiPricing,
     type ApiPricingEntry,
 } from '../pricing.js';
-import { resolveDatabaseModelFullName } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { compactUnitPrice, isSyntheticRecoveredDb } from './worker-validation.js';
 import {
     selectFirstEventSeq,
@@ -172,7 +172,7 @@ export function createSaveRateLockApplier(params: {
             }
             return;
         }
-        const normalizedModel = resolveDatabaseModelFullName(finalEvent.model, null);
+        const normalizedModel = resolveHydratedModelInfo(finalEvent.model).resolved;
         const priceEntry = lookupPricingEntry(billingPrices, normalizedModel)?.entry;
         const resolvedPrice = resolvePricingForTimestamp(priceEntry, finalEvent.timestamp_seconds, normalizedModel);
         const effectivePrice = resolvedPrice

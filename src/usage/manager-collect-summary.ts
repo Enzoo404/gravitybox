@@ -1,9 +1,12 @@
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { bt } from '../i18n.js';
 import { computeActivePricingWindowSignature } from '../pricing.js';
 import {
   isCompatibleLegacyEventMatch,
   matchesUsageAccountFilter,
+  normalizeConversationSortBy,
+  queryInMemoryUsageConversationsPage,
+  type UsageConversationSortBy,
 } from '../usage-aggregate.js';
 import { queryInMemoryUsageEventsPage } from '../usage-events-query.js';
 import { buildPricingWarningCodes, buildUsageSummaryReport } from '../usage-report.js';
@@ -36,6 +39,7 @@ export async function getUsageEvents(
   customRange?: CustomDateRange,
   cursor?: string,
   signal?: AbortSignal,
+  conversationId?: string,
 ) {
   if (signal?.aborted) throw createAbortError();
   if (period === 'custom' && !snapshotId && !customRange) {
@@ -108,6 +112,10 @@ export async function getUsageEvents(
     const cleanCursor = typeof cursor === 'string' && cursor.trim().length > 0 ? cursor.trim() : undefined;
     let page;
     try {
+      const summariesDbPath =
+        typeof host.geminiDir === 'string' && host.geminiDir.trim()
+          ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
+          : undefined;
       page = await host.ledger.events({
         snapshot: ledgerEffectiveSnapshot,
         period,
@@ -118,6 +126,7 @@ export async function getUsageEvents(
         targetEmail: ledgerTargetEmail,
         environmentId: ledgerEffectiveEnvironmentId,
         ...(effectiveCustomRange ? { customRange: effectiveCustomRange } : {}),
+        ...(conversationId ? { conversationId, ...(summariesDbPath ? { summariesDbPath } : {}) } : {}),
       }, signal ? { signal } : undefined);
     } catch (err) {
       rollbackTempPin();
@@ -132,6 +141,10 @@ export async function getUsageEvents(
       scope: snapshot.summary.scan_scope_description,
     };
   }
+  const memSummariesDbPath =
+    conversationId && typeof host.geminiDir === 'string' && host.geminiDir.trim()
+      ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
+      : undefined;
   let page;
   try {
     page = queryInMemoryUsageEventsPage({
@@ -144,6 +157,8 @@ export async function getUsageEvents(
       environmentId,
       customRange: effectiveCustomRange,
       cursor,
+      conversationId,
+      ...(memSummariesDbPath ? { summariesDbPath: memSummariesDbPath } : {}),
       knownAccounts: host.knownAccounts,
       memoryCursorKey: host.memoryCursorKey,
       resolvePricing: (pricingSource, model, timestampSeconds) =>
@@ -160,6 +175,160 @@ export async function getUsageEvents(
     await host.saveRateLocks().catch(() => {});
   }
   return page;
+}
+
+/** Privacy-preserving conversation aggregates (Top cost / tokens / requests / recent). */
+export async function getUsageConversations(
+  host: UsageManagerHost,
+  period: string,
+  query = '',
+  sortBy: UsageConversationSortBy = 'cost',
+  offset = 0,
+  limit = 100,
+  snapshotId?: string,
+  pin = false,
+  force = false,
+  accountId?: string,
+  environmentId?: string,
+  customRange?: CustomDateRange,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) throw createAbortError();
+  if (period === 'custom' && !snapshotId && !customRange) {
+    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
+  }
+  const inheritedCustomRange = period === 'custom' && !customRange && snapshotId
+    ? (host.snapshots.get(snapshotId)?.ledger?.customRange ?? host.snapshots.get(snapshotId)?.summary.custom_range)
+    : undefined;
+  const resolvedCustomRange = period === 'custom' ? (customRange ?? inheritedCustomRange) : undefined;
+  if (period === 'custom' && force && !resolvedCustomRange) {
+    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
+  }
+  const accKey = accountId || 'all';
+  const envKey = environmentId || 'all';
+  const cacheKey = host.getSummaryCacheKey(accKey, envKey, resolvedCustomRange);
+  if (!snapshotId || force) await host.getUsageSummary(force, accountId, environmentId, resolvedCustomRange, signal);
+  let snapshot = (!force && snapshotId)
+    ? host.snapshots.get(snapshotId)
+    : host.snapshots.get(host.cachedSummariesByAccount.get(cacheKey)?.data.snapshot_id ?? '');
+  if (!snapshotId && (!snapshot || snapshot.expires < Date.now())) {
+    const refreshed = await host.getUsageSummary(true, accountId, environmentId, resolvedCustomRange, signal);
+    snapshot = host.snapshots.get(refreshed.snapshot_id ?? '');
+  }
+  if (!snapshot || snapshot.expires < Date.now()) throw Error(bt('usage.err.snapshot_expired'));
+  const effectiveCustomRange = period === 'custom'
+    ? (resolvedCustomRange ?? snapshot.ledger?.customRange ?? snapshot.summary.custom_range)
+    : undefined;
+  if (period === 'custom' && !effectiveCustomRange) {
+    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
+  }
+  const normalizedSort = normalizeConversationSortBy(sortBy);
+  let ledgerEffectiveSnapshot = snapshot.ledger;
+  let ledgerEffectiveEnvironmentId = environmentId || 'all';
+  let ledgerTargetEmail: string | undefined;
+  if (snapshot.ledger) {
+    const snapshotAccountId = snapshot.ledger.accountId ?? 'all';
+    if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
+      throw Error(bt('usage.err.snapshot_account_mismatch'));
+    }
+    const snapshotEnvId = snapshot.ledger.environmentId ?? 'all';
+    if (environmentId && snapshotEnvId !== 'all' && environmentId !== snapshotEnvId) {
+      throw Error(bt('usage.err.snapshot_account_mismatch'));
+    }
+    const effectiveAccountId = accountId || snapshotAccountId;
+    ledgerEffectiveEnvironmentId = environmentId || snapshotEnvId;
+    ledgerTargetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
+      ? snapshot.ledger.pinnedKnownAccounts.find(account => account.id === effectiveAccountId)?.email
+      : host.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
+    ledgerEffectiveSnapshot = (effectiveAccountId === snapshotAccountId && ledgerEffectiveEnvironmentId === snapshotEnvId)
+      ? snapshot.ledger
+      : {
+          ...snapshot.ledger,
+          ...(effectiveAccountId !== snapshotAccountId ? { resolvedAccountEmail: undefined } : {}),
+          accountId: effectiveAccountId,
+          environmentId: ledgerEffectiveEnvironmentId,
+        };
+  }
+  const prevExpires = snapshot.expires;
+  const pinnedHere = Boolean(pin);
+  if (pinnedHere) snapshot.pins++;
+  const rollbackTempPin = () => {
+    if (!pinnedHere) return;
+    snapshot.pins = Math.max(0, snapshot.pins - 1);
+    if (snapshot.pins === 0) snapshot.expires = prevExpires;
+  };
+  const summariesDbPath =
+    typeof host.geminiDir === 'string' && host.geminiDir.trim()
+      ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
+      : undefined;
+  if (ledgerEffectiveSnapshot) {
+    let page;
+    try {
+      page = await host.ledger.conversations({
+        snapshot: ledgerEffectiveSnapshot,
+        period,
+        query: query.slice(0, 200),
+        sortBy: normalizedSort,
+        offset: Math.max(0, Math.floor(offset) || 0),
+        limit: Math.min(500, Math.max(1, Math.floor(limit) || 100)),
+        targetEmail: ledgerTargetEmail,
+        environmentId: ledgerEffectiveEnvironmentId,
+        ...(effectiveCustomRange ? { customRange: effectiveCustomRange } : {}),
+        ...(summariesDbPath ? { summariesDbPath } : {}),
+      }, signal ? { signal } : undefined);
+    } catch (err) {
+      rollbackTempPin();
+      throw err;
+    }
+    if (snapshot.pins > 0) snapshot.expires = Date.now() + 600000;
+    return {
+      ...page,
+      period,
+      selected_account_id: ledgerEffectiveSnapshot.accountId ?? 'all',
+      selected_environment_id: ledgerEffectiveEnvironmentId,
+      available_accounts: snapshot.summary.available_accounts,
+      available_environments: snapshot.summary.available_environments,
+      generated_at: snapshot.summary.generated_at,
+      snapshot_id: snapshot.summary.snapshot_id,
+      availability: snapshot.summary.availability,
+      scope: snapshot.summary.scan_scope_description,
+    };
+  }
+  let page;
+  try {
+    page = queryInMemoryUsageConversationsPage({
+      snapshot,
+      period,
+      query,
+      sortBy: normalizedSort,
+      offset,
+      limit,
+      accountId,
+      environmentId,
+      customRange: effectiveCustomRange,
+      ...(summariesDbPath ? { summariesDbPath } : {}),
+      knownAccounts: host.knownAccounts,
+      resolvePricing: (pricingSource, model, timestampSeconds) =>
+        host.resolvePricing(pricingSource, model, timestampSeconds),
+      resolveCost: (event, price) => host.lockedCost(event, price),
+    });
+  } catch (err) {
+    rollbackTempPin();
+    throw err;
+  }
+  if (snapshot.pins > 0) snapshot.expires = Date.now() + 600000;
+  if (host.rateLocksDirty) {
+    host.rateLocksDirty = false;
+    await host.saveRateLocks().catch(() => {});
+  }
+  return {
+    ...page,
+    period,
+    selected_account_id: accountId ?? snapshot.summary.selected_account_id ?? 'all',
+    selected_environment_id: environmentId ?? snapshot.summary.selected_environment_id ?? 'all',
+    available_accounts: snapshot.summary.available_accounts,
+    available_environments: snapshot.summary.available_environments,
+  };
 }
 
 /**

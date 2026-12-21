@@ -1,8 +1,10 @@
 import type { ApiPricing } from './pricing-types.js';
 import {
+  isOrchestratorDisplayName,
   normalizeModelId,
+  parseOrchestratorWrapper,
+  stripDisplayEffortSuffix,
   stripModelProviderPrefix,
-  THINKING_EFFORT_DISPLAY_TOKENS,
   THINKING_EFFORT_SUFFIX_RE,
   TIERED_OR_THINKING_EFFORT_SUFFIX_RE,
   type ThinkingEffortLevel,
@@ -342,11 +344,6 @@ export function hasUnresolvedModelName(model: string | null | undefined): boolea
 // 1A-05 思考档位后缀：统一从 model-identity.ts 单一事实源导入（零重复正则）
 const ORCHESTRATOR_THINKING_SUFFIX_RE = THINKING_EFFORT_SUFFIX_RE;
 const USAGE_TIERED_OR_THINKING_EFFORT_SUFFIX_RE = TIERED_OR_THINKING_EFFORT_SUFFIX_RE;
-const DISPLAY_LABEL_EFFORT_PAREN_RE = new RegExp(
-  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
-  'i',
-);
-const DISPLAY_LABEL_EFFORT_SPACE_RE = new RegExp(`\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*$`, 'i');
 const NON_GEMINI_ORCHESTRATOR_CODENAMES = new Set([
   'opus', 'sonnet', 'haiku', 'claude', 'gpt', 'openai', 'anthropic',
   'o1', 'o3', 'o4', 'o5', 'llama', 'mistral', 'deepseek', 'qwen', 'grok', 'command',
@@ -357,36 +354,12 @@ const PLACEHOLDER_ID_RE = /^MODEL_PLACEHOLDER_M\d+$/i;
 const AMBIGUOUS_ORCHESTRATOR_ID_RE =
   /^(?:gemini-pro-orchestrator(?:-g1-pro)?|gemini-flash-worker(?:-agy)?|orchestrator)$/i;
 
-function normalizeDisplayLabelEffort(lbl: string): string {
-  let out = lbl.trim();
-  for (let i = 0; i < 3; i += 1) {
-    const next = out
-      .replace(DISPLAY_LABEL_EFFORT_PAREN_RE, '')
-      .replace(DISPLAY_LABEL_EFFORT_SPACE_RE, '')
-      .trim();
-    if (!next || next === out) break;
-    out = next;
-  }
-  return out || lbl.trim();
-}
-
 function unwrapOrchestratorModelPhrase(raw: string): string {
-  let text = raw.trim();
-  if (!text) return '';
-  // "<Model Name> (Orchestrator)" -> "<Model Name>"
-  text = text.replace(/\s*[（(]\s*orchestrator\s*[）)]\s*$/i, '').trim();
-  // "Orchestrator (<Model Name>)" -> "<Model Name>"
-  const parenMatch = text.match(/^orchestrator\s*[（(]\s*([^）)]+)\s*[）)]\s*$/i);
-  if (parenMatch?.[1]) {
-    text = parenMatch[1].trim();
-  } else {
-    // "Orchestrator <Model Name>" -> "<Model Name>"
-    const spaceMatch = text.match(/^orchestrator\s+(.+)$/i);
-    if (spaceMatch?.[1]) {
-      text = spaceMatch[1].trim();
-    }
-  }
-  return normalizeDisplayLabelEffort(text);
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const parsed = parseOrchestratorWrapper(trimmed);
+  const inner = parsed.isOrchestrator ? parsed.inner : trimmed;
+  return stripDisplayEffortSuffix(inner);
 }
 
 function resolveUnderlyingModelFromLabel(
@@ -496,16 +469,19 @@ export function resolveDynamicOrchestratorModel(
   // Handle full model names in "Orchestrator <Model Name>", "Orchestrator (<Model Name>)", or "<Model Name> (Orchestrator)"
   for (const candidate of [labelText, idText]) {
     if (!candidate) continue;
-    if (/^orchestrator(?:\s*\(|\s+)/i.test(candidate) || /[（(]\s*orchestrator\s*[）)]\s*$/i.test(candidate)) {
+    if (isOrchestratorDisplayName(candidate)) {
       const resolved = resolveUnderlyingModelFromLabel(candidate, siblingModelIds);
       if (resolved) return resolved;
     }
   }
 
+  const extractParenCodename = (raw: string): string | undefined => {
+    const parsed = parseOrchestratorWrapper(raw);
+    if (!parsed.isOrchestrator || !parsed.isParenForm || parsed.isTrailingSuffix) return undefined;
+    return parsed.inner.match(/^([a-z][a-z0-9]*)$/i)?.[1];
+  };
   const idCodename = idText.match(/^gemini-pro-orchestrator-(?!g1(?:-|$)|default$|pro$)([a-z][a-z0-9]*)$/i)?.[1];
-  const labelCodename =
-    idText.match(/^Orchestrator\s*\(\s*([a-z][a-z0-9]*)\s*\)$/i)?.[1] ??
-    labelText.match(/^Orchestrator\s*\(\s*([a-z][a-z0-9]*)\s*\)$/i)?.[1];
+  const labelCodename = extractParenCodename(idText) ?? extractParenCodename(labelText);
   const rawCodename = idCodename ?? labelCodename;
   if (!rawCodename) return null;
   const codename = rawCodename.toLowerCase();
@@ -595,7 +571,7 @@ export function resolveDatabaseModelFullName(
     if (cleanLabel && !/^Gemini\s+Flash$/i.test(cleanLabel)) {
       const fromLabel = resolveUnderlyingModelFromLabel(cleanLabel, options?.siblingModelIds);
       if (fromLabel) return fromLabel;
-      const normalizedLabel = normalizeDisplayLabelEffort(unwrapOrchestratorModelPhrase(cleanLabel) || cleanLabel);
+      const normalizedLabel = stripDisplayEffortSuffix(unwrapOrchestratorModelPhrase(cleanLabel) || cleanLabel);
       const labelAlias = getEffectiveModelPriceAlias(normalizedLabel);
       if (labelAlias) return labelAlias;
       const normId = normalizeModelId(normalizedLabel).replace(USAGE_TIERED_OR_THINKING_EFFORT_SUFFIX_RE, '');
@@ -616,14 +592,14 @@ export function resolveDatabaseModelFullName(
   const isLegacyAmbiguousOrchestratorId =
     /^gemini-pro-orchestrator(?:-g1-pro)?$/i.test(strippedId) ||
     /^MODEL_PLACEHOLDER_M66[78]$/i.test(strippedId) ||
-    /^Orchestrator(?:\s*\(|\s+)/i.test(strippedId);
+    isOrchestratorDisplayName(strippedId);
 
   if (!strippedId || isLegacyAmbiguousOrchestratorId) {
     if (cleanLabel) {
       const fromLabel = resolveUnderlyingModelFromLabel(cleanLabel, options?.siblingModelIds);
       if (fromLabel) return fromLabel;
     }
-    if (strippedId && /^Orchestrator(?:\s*\(|\s+)/i.test(strippedId)) {
+    if (strippedId && isOrchestratorDisplayName(strippedId)) {
       const fromIdLabel = resolveUnderlyingModelFromLabel(strippedId, options?.siblingModelIds);
       if (fromIdLabel) return fromIdLabel;
     }
@@ -649,7 +625,7 @@ export function resolveDatabaseModelFullName(
     // If cleanLabel names an unrecognized model (e.g. "Orchestrator (Opus)" or a new unpriced model),
     // do NOT fall through to legacy bare gemini-pro-orchestrator -> gemini-4-argon alias!
     if (isLegacyAmbiguousOrchestratorId && cleanLabel && !/^orchestrator$/i.test(cleanLabel)) {
-      const normalizedLabel = normalizeDisplayLabelEffort(cleanLabel);
+      const normalizedLabel = stripDisplayEffortSuffix(cleanLabel);
       return getEffectiveModelPriceAlias(normalizedLabel) ?? normalizedLabel;
     }
   }
@@ -669,14 +645,14 @@ export function resolveDatabaseModelFullName(
     if (PLACEHOLDER_ID_RE.test(strippedId) && cleanLabel) {
       const fromLabel = resolveUnderlyingModelFromLabel(cleanLabel, options?.siblingModelIds);
       if (fromLabel) return fromLabel;
-      const normalizedLabel = normalizeDisplayLabelEffort(cleanLabel);
+      const normalizedLabel = stripDisplayEffortSuffix(cleanLabel);
       return getEffectiveModelPriceAlias(normalizedLabel) ?? normalizedLabel;
     }
     if (strippedId) return strippedId;
     return cleanId;
   }
   if (cleanLabel) {
-    const normalizedLabel = normalizeDisplayLabelEffort(cleanLabel);
+    const normalizedLabel = stripDisplayEffortSuffix(cleanLabel);
     return getEffectiveModelPriceAlias(normalizedLabel) ?? normalizedLabel;
   }
   return options?.canonicalUnknown ? CANONICAL_UNKNOWN_MODEL : bt('usage.unknown_model');

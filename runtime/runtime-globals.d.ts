@@ -69,6 +69,7 @@ declare global {
   var MODEL_GROUP_LABEL: RegExp;
   var MODEL_LIMIT_LABEL: RegExp;
   var MODEL_PERCENT_LEFT: RegExp;
+  var PROJECT_SELECTOR_PLACEHOLDER_LABELS: Set<string>;
   var INLINE_TAGS: Set<string>;
 
   var ENGINE_TEMPLATE_CAPABILITIES: any;
@@ -77,6 +78,7 @@ declare global {
   function engineInferKind(el: any): string;
   function engineIsValidUiText(raw: any, normalize: (s: string) => string): boolean;
   function engineIsValidTemplateText(raw: any, normalize: (s: string) => string): boolean;
+  function createEngineProtectionEvaluator(ctx: any): any;
   function createEngineTranslationCore(ctx: any): any;
   function createEngineInlineGroups(ctx: any): any;
   function engineVisibleUi(el: any): boolean;

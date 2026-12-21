@@ -83,6 +83,24 @@ extension Assistant {
         )
     }
 
+    func accountQuotaDisplayState(
+        forAccount account: [String: Any],
+        remoteHosts: [CanonicalHostEnvironment]? = nil,
+        isCurrentLocalAccount: Bool = false,
+        now: Date = Date()
+    ) -> AccountQuotaDisplayState {
+        let hosts = remoteHosts ?? canonicalRemoteHosts()
+        let matching = hosts.isEmpty ? [] : SshEnvironmentResolver.matchingHosts(forAccount: account, hosts: hosts)
+        return SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+            forAccount: account,
+            matchingHosts: matching,
+            sourceEnvironment: quotaSourceEnvironment(forAccount: account),
+            isCurrentLocalAccount: isCurrentLocalAccount,
+            staleThresholdSeconds: quotaStaleThresholdSeconds,
+            now: now
+        )
+    }
+
     func fusedAccount(_ account: [String: Any]) -> [String: Any] {
         SshEnvironmentResolver.fuseAccountQuota(account: account, hosts: canonicalRemoteHosts())
     }

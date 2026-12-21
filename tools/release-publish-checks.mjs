@@ -84,8 +84,11 @@ export async function verifyDualPlatformCiSuccess(
   for (const wfPath of REQUIRED_RELEASE_CI_WORKFLOWS) {
     const sameWorkflowRuns = runs.filter((run) => run?.head_sha === commit && run?.path === wfPath);
     const applicableRuns = sameWorkflowRuns.filter((run) => {
-      if (normalizedRepo && run?.repository?.full_name) {
-        if (String(run.repository.full_name).toLowerCase() !== normalizedRepo) return false;
+      if (normalizedRepo) {
+        const runRepo = run?.repository?.full_name;
+        if (strictMetadata || run?.repository !== undefined) {
+          if (typeof runRepo !== 'string' || runRepo.trim().toLowerCase() !== normalizedRepo) return false;
+        }
       }
       if (strictMetadata || run?.event !== undefined) {
         if (typeof run?.event !== 'string' || !trustedEvents.has(run.event)) return false;

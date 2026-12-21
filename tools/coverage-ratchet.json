@@ -2,12 +2,40 @@
   "schemaVersion": 1,
   "tolerancePct": 1,
   "domains": {
+    "account-switch-recovery": {
+      "label": "切号双槽位、日志脱敏与回滚恢复",
+      "minLinePct": 87,
+      "minBranchPct": 69,
+      "minFuncPct": 83,
+      "files": {
+        "dist/accounts/switch-cli-and-reconcile.js": {
+          "minLinePct": 84,
+          "minBranchPct": 64,
+          "minFuncPct": 78
+        },
+        "dist/accounts/switch-journal.js": {
+          "minLinePct": 92,
+          "minBranchPct": 70,
+          "minFuncPct": 98
+        },
+        "dist/accounts/switch-slots.js": {
+          "minLinePct": 92,
+          "minBranchPct": 87,
+          "minFuncPct": 85
+        }
+      }
+    },
     "gate-security": {
       "label": "领域安全红线与门禁内核",
-      "minLinePct": 92,
-      "minBranchPct": 88,
-      "minFuncPct": 91,
+      "minLinePct": 89,
+      "minBranchPct": 85,
+      "minFuncPct": 89,
       "files": {
+        "tools/check-arch.mjs": {
+          "minLinePct": 80,
+          "minBranchPct": 78,
+          "minFuncPct": 84
+        },
         "tools/gate/dep-audit.mjs": {
           "minLinePct": 92,
           "minBranchPct": 84,
@@ -25,31 +53,100 @@
         }
       }
     },
+    "ipc-and-ssh-rpc": {
+      "label": "IPC 客户端传输与 SSH 远端 RPC",
+      "minLinePct": 98,
+      "minBranchPct": 90,
+      "minFuncPct": 98,
+      "files": {
+        "dist/ipc/client.js": {
+          "minLinePct": 96,
+          "minBranchPct": 84,
+          "minFuncPct": 98
+        },
+        "dist/ssh-remote-rpc-normalizers.js": {
+          "minLinePct": 98,
+          "minBranchPct": 95,
+          "minFuncPct": 98
+        },
+        "dist/ssh-remote-rpc.js": {
+          "minLinePct": 98,
+          "minBranchPct": 86,
+          "minFuncPct": 98
+        }
+      }
+    },
     "ledger-compaction-save": {
       "label": "账本压缩、一致性备份、保存与旧库迁移",
-      "minLinePct": 95,
-      "minBranchPct": 82,
-      "minFuncPct": 95,
+      "minLinePct": 96,
+      "minBranchPct": 83,
+      "minFuncPct": 96,
       "files": {
         "dist/usage/ledger-compact.js": {
-          "minLinePct": 88,
+          "minLinePct": 95,
           "minBranchPct": 79,
-          "minFuncPct": 95
+          "minFuncPct": 98
         },
         "dist/usage/ledger-compact-backup.js": {
-          "minLinePct": 71,
-          "minBranchPct": 78,
-          "minFuncPct": 95
+          "minLinePct": 90,
+          "minBranchPct": 79,
+          "minFuncPct": 98
         },
         "dist/usage/worker-ops-save.js": {
-          "minLinePct": 96,
-          "minBranchPct": 88,
-          "minFuncPct": 88
+          "minLinePct": 97,
+          "minBranchPct": 89,
+          "minFuncPct": 89
         },
         "dist/usage/worker-legacy-migration.js": {
-          "minLinePct": 96,
-          "minBranchPct": 80,
-          "minFuncPct": 96
+          "minLinePct": 97,
+          "minBranchPct": 81,
+          "minFuncPct": 98
+        }
+      }
+    },
+    "ledger-v3-migration": {
+      "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
+      "minLinePct": 91,
+      "minBranchPct": 66,
+      "minFuncPct": 90,
+      "files": {
+        "dist/usage/ledger-migrate-v3.js": {
+          "minLinePct": 89,
+          "minBranchPct": 76,
+          "minFuncPct": 98
+        },
+        "dist/usage/ledger-migrate-v3-copy.js": {
+          "minLinePct": 98,
+          "minBranchPct": 52,
+          "minFuncPct": 98
+        },
+        "dist/usage/ledger-migrate-v3-verify.js": {
+          "minLinePct": 98,
+          "minBranchPct": 62,
+          "minFuncPct": 93
+        },
+        "dist/usage/ledger-schema-v3.js": {
+          "minLinePct": 85,
+          "minBranchPct": 78,
+          "minFuncPct": 79
+        }
+      }
+    },
+    "platform-and-bootstrap": {
+      "label": "Windows 助手桥接与启动配置边界",
+      "minLinePct": 95,
+      "minBranchPct": 79,
+      "minFuncPct": 94,
+      "files": {
+        "dist/bootstrap/cli-config.js": {
+          "minLinePct": 95,
+          "minBranchPct": 91,
+          "minFuncPct": 98
+        },
+        "dist/platform/win32-helper.js": {
+          "minLinePct": 95,
+          "minBranchPct": 76,
+          "minFuncPct": 94
         }
       }
     },
@@ -74,13 +171,18 @@
     "release-integrity": {
       "label": "发布与范围完整性",
       "minLinePct": 95,
-      "minBranchPct": 86,
+      "minBranchPct": 80,
       "minFuncPct": 95,
       "files": {
         "tools/release-integrity.mjs": {
           "minLinePct": 95,
           "minBranchPct": 86,
           "minFuncPct": 98
+        },
+        "tools/release-publish-checks.mjs": {
+          "minLinePct": 88,
+          "minBranchPct": 62,
+          "minFuncPct": 92
         },
         "tools/release-scope.mjs": {
           "minLinePct": 95,
@@ -107,48 +209,20 @@
         }
       }
     },
-    "ledger-v3-migration": {
-      "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
-      "minLinePct": 88,
-      "minBranchPct": 64,
-      "minFuncPct": 86,
+    "usage-persistence-caches": {
+      "label": "账本持久化与状态缓存管理",
+      "minLinePct": 94,
+      "minBranchPct": 78,
+      "minFuncPct": 94,
       "files": {
-        "dist/usage/ledger-migrate-v3.js": {
-          "minLinePct": 87,
-          "minBranchPct": 73,
-          "minFuncPct": 98
+        "dist/usage/manager-ledger-persistence.js": {
+          "minLinePct": 95,
+          "minBranchPct": 75,
+          "minFuncPct": 92
         },
-        "dist/usage/ledger-migrate-v3-copy.js": {
-          "minLinePct": 98,
-          "minBranchPct": 52,
-          "minFuncPct": 98
-        },
-        "dist/usage/ledger-migrate-v3-verify.js": {
-          "minLinePct": 98,
-          "minBranchPct": 59,
-          "minFuncPct": 90
-        },
-        "dist/usage/ledger-schema-v3.js": {
-          "minLinePct": 78,
-          "minBranchPct": 73,
-          "minFuncPct": 72
-        }
-      }
-    },
-    "ipc-and-ssh-rpc": {
-      "label": "IPC 客户端传输与 SSH 远端 RPC 规范化",
-      "minLinePct": 96,
-      "minBranchPct": 84,
-      "minFuncPct": 98,
-      "files": {
-        "dist/ipc/client.js": {
-          "minLinePct": 92,
-          "minBranchPct": 78,
-          "minFuncPct": 95
-        },
-        "dist/ssh-remote-rpc-normalizers.js": {
-          "minLinePct": 98,
-          "minBranchPct": 86,
+        "dist/usage/manager-state-caches.js": {
+          "minLinePct": 93,
+          "minBranchPct": 83,
           "minFuncPct": 98
         }
       }

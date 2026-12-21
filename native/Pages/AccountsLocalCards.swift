@@ -374,16 +374,14 @@ extension AccountsPage {
         card.actionsButton.identifier = NSUserInterfaceItemIdentifier(id)
         card.actionsButton.setAccessibilityLabel(L10n.t("accounts.a11y.actions", ["account": accountTitle]))
 
-        let hasOnlineSshHost = matchingHosts.contains(where: { $0.state == .online })
-        let contractItem: [String: Any]
-        if hasOnlineSshHost, item["standbyRefreshStatus"] != nil {
-            var sanitized = item
-            sanitized.removeValue(forKey: "standbyRefreshStatus")
-            contractItem = sanitized
-        } else {
-            contractItem = item
-        }
-        let quotaContract = QuotaPresentation.contract(contractItem)
+        let now = Date()
+        let displayState = app.accountQuotaDisplayState(
+            forAccount: item,
+            remoteHosts: resolvedRemoteHosts,
+            isCurrentLocalAccount: isActive,
+            now: now
+        )
+        let quotaContract = displayState.contract
         let summaryText = Self.formatCollapsedQuotaSummary(quotaContract)
         if card.collapsedSummaryLabel.stringValue != summaryText {
             card.collapsedSummaryLabel.stringValue = summaryText
@@ -396,8 +394,8 @@ extension AccountsPage {
             card.coreQuotaStack.isHidden = true
             card.standaloneQuotaStack.isHidden = true
         } else {
-            DashboardPage.syncCoreGroupBars(quotaContract.coreGroups, into: card.coreQuotaStack, compact: false)
-            DashboardPage.syncStandaloneGroupBars(quotaContract.standaloneGroups, into: card.standaloneQuotaStack, compact: false)
+            DashboardPage.syncCoreGroupBars(quotaContract.coreGroups, into: card.coreQuotaStack, compact: false, forceStale: displayState.forceAllStale)
+            DashboardPage.syncStandaloneGroupBars(quotaContract.standaloneGroups, into: card.standaloneQuotaStack, compact: false, forceStale: displayState.forceAllStale)
         }
 
         if let readiness = item["credentialReadiness"] as? [String: Any], readiness["state"] as? String == "needs_authorization" {
@@ -467,11 +465,8 @@ extension AccountsPage {
             card.staleLabel.isHidden = true
         }
 
-        let sourceHost = hasRemoteHosts ? app.quotaSourceEnvironment(forAccount: item) : nil
-        let standbyMode = (sourceHost == nil && !hasOnlineSshHost) ? app.standbyRefreshMode(item) : nil
-        let quota = item["quota"] as? [String: Any]
-        let rawStamp = QuotaPresentation.number(quota?["last_updated"]) ?? QuotaPresentation.number(item["quota_last_updated"]) ?? 0
-        let stamp = rawStamp > 10_000_000_000 ? rawStamp / 1000.0 : rawStamp
+        let standbyMode = displayState.standbyMode
+        let stamp = displayState.timestamp
         if !isCollapsed, standbyMode == "snapshot_cooldown_elapsed" {
             card.updateLabel.stringValue = L10n.t("accounts.standby.reset_passed", fallback: "已到重置时间 · 切换后更新")
             card.updateLabel.textColor = Design.blue
@@ -486,12 +481,9 @@ extension AccountsPage {
                 card.updateLabel.toolTip = nil
                 card.updateLabel.setAccessibilityHelp(L10n.t("accounts.standby.multi_device_hint"))
             } else {
-                let freshness = app.quotaFreshness(forAccount: item)
-                let isStale = freshness == .stale || (Date().timeIntervalSince1970 - stamp) > app.quotaStaleThresholdSeconds
+                let isStale = displayState.freshness.isStaleOrDegraded
                 var updateText = isStale ? L10n.t("accounts.updated_at_stale", ["time": dateStr]) : L10n.t("accounts.updated_at", ["time": dateStr])
-                let sourceEnvId = (item["quotaSourceEnvironmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let displayRemoteHost = sourceHost ?? (!isActive && sourceEnvId != "local" ? matchingHosts.first(where: { $0.state == .online }) : nil)
-                if let displayRemoteHost {
+                if let displayRemoteHost = displayState.displayRemoteHost {
                     let sourceNote = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
                     updateText += " · \(sourceNote)"
                 }
@@ -501,7 +493,7 @@ extension AccountsPage {
                 card.updateLabel.setAccessibilityHelp(nil)
             }
             card.updateLabel.isHidden = false
-        } else if !isCollapsed, let displayRemoteHost = sourceHost ?? (!isActive ? matchingHosts.first(where: { $0.state == .online }) : nil) {
+        } else if !isCollapsed, let displayRemoteHost = displayState.displayRemoteHost {
             card.updateLabel.stringValue = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
             card.updateLabel.textColor = .secondaryLabelColor
             card.updateLabel.toolTip = nil
