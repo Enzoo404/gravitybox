@@ -1,4 +1,7 @@
 import {
+  normalizeSubscriptionTierLabel as normalizeSharedSubscriptionTierLabel,
+} from '../accounts/subscription-tier.js';
+import {
   extractThinkingEffort,
   normalizeThinkingEffort,
   THINKING_EFFORT_SUFFIX_RE,
@@ -442,15 +445,7 @@ export function formatFlowWindow(startHour: number): string {
 }
 
 export function normalizeSubscriptionTierLabel(raw: string): string {
-  const clean = (raw || '').trim();
-  if (!clean) return 'UNKNOWN';
-  const upper = clean.toUpperCase();
-  if (upper.includes('ULTRA')) return 'ULTRA';
-  if (upper.includes('ENTERPRISE')) return 'ENTERPRISE';
-  if (upper.includes('PRO') || upper.includes('PREMIUM')) return 'PRO';
-  if (upper.includes('FREE') || upper.includes('STARTER') || upper.includes('TRIAL')) return 'FREE';
-  if (containsUnsafePublicPii(clean)) return 'CUSTOM';
-  return upper;
+  return normalizeSharedSubscriptionTierLabel(raw, { isUnsafePii: containsUnsafePublicPii });
 }
 
 export function windowPriority(w: QuotaCycleWindowKind): number {

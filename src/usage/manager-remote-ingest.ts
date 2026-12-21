@@ -1,5 +1,4 @@
 import { bt } from '../i18n.js';
-import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import type { ApiPricingEntry } from '../pricing.js';
 import { areSameKeyEventsCompatible } from '../remote-observation-store.js';
 import {
@@ -12,10 +11,10 @@ import {
 import type { LedgerEvent } from '../usage-ledger.js';
 import {
   normalizeEventEnvironment,
-  resolveDatabaseModelFullName,
   type KnownEnvironmentContext,
   type SyncReceipt,
 } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import {
   shouldReplaceSyncReceipt,
   type OnlineRemoteEnvInput,
@@ -113,13 +112,14 @@ export async function ingestRemoteUsageBatch(
         environment_id: raw.environment_id,
         environment_label: raw.environment_label,
       });
-      const rawModel = raw.model;
-      const resolvedEffort =
-        normalizeThinkingEffort(raw.thinking_effort) ??
-        (typeof rawModel === 'string' && rawModel ? extractThinkingEffort(rawModel) : undefined);
+      const { resolved: resolvedModel, effort: resolvedEffort } = resolveHydratedModelInfo(
+        raw.model,
+        raw.thinking_effort,
+        { canonicalUnknown: true },
+      );
       return {
         ...raw,
-        model: resolveDatabaseModelFullName(rawModel, null, undefined, { canonicalUnknown: true }),
+        model: resolvedModel,
         ...(resolvedEffort ? { thinking_effort: resolvedEffort } : {}),
         environment_kind: raw.environment_kind ?? env.kind,
         environment_id: raw.environment_id ?? env.id,

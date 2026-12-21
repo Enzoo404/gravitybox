@@ -353,23 +353,81 @@ enum SystemProxyResolver {
         return .success("\(scheme)://\(userInfoPrefix)\(host.lowercased()):\(port)")
     }
 
+    private static func splitProxyScheme(_ trimmed: String, lowercaseScheme: Bool = false) -> (schemePrefix: String, rest: Substring) {
+        if let schemeRange = trimmed.range(of: "://") {
+            let rawScheme = trimmed[..<schemeRange.lowerBound]
+            if let first = rawScheme.unicodeScalars.first,
+               (first.value >= 65 && first.value <= 90) || (first.value >= 97 && first.value <= 122),
+               rawScheme.unicodeScalars.allSatisfy({
+                   ($0.value >= 65 && $0.value <= 90)
+                       || ($0.value >= 97 && $0.value <= 122)
+                       || ($0.value >= 48 && $0.value <= 57)
+                       || $0 == "+" || $0 == "-" || $0 == "."
+               }) {
+                let prefix = String(trimmed[..<schemeRange.upperBound])
+                return (lowercaseScheme ? prefix.lowercased() : prefix, trimmed[schemeRange.upperBound...])
+            }
+        }
+        return ("", trimmed[...])
+    }
+
+    private static func isProxyHostPort(_ candidate: Substring) -> Bool {
+        guard !candidate.isEmpty else { return false }
+        let hostPart: Substring
+        let portPart: Substring
+        if candidate.hasPrefix("[") {
+            guard let closeBracket = candidate.firstIndex(of: "]") else { return false }
+            let afterBracket = candidate[candidate.index(after: closeBracket)...]
+            guard afterBracket.hasPrefix(":") else { return false }
+            hostPart = candidate[candidate.index(after: candidate.startIndex)..<closeBracket]
+            portPart = afterBracket.dropFirst()
+        } else {
+            guard let colonIdx = candidate.firstIndex(of: ":") else { return false }
+            hostPart = candidate[..<colonIdx]
+            portPart = candidate[candidate.index(after: colonIdx)...]
+            if hostPart.contains(":") || hostPart.contains("@") { return false }
+        }
+        guard !hostPart.isEmpty,
+              !portPart.isEmpty,
+              portPart.count <= 5,
+              portPart.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else {
+            return false
+        }
+        return !hostPart.contains(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == "@" })
+    }
+
+    private static func splitProxyAuthority(_ rest: Substring) -> (authority: Substring, authorityEnd: Substring.Index, atIndex: Substring.Index?) {
+        let delimIdx = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        let beforeDelim = rest[..<delimIdx]
+        let atInBefore = beforeDelim.lastIndex(of: "@")
+        if let atInBefore {
+            let candidateHost = beforeDelim[beforeDelim.index(after: atInBefore)...]
+            if isProxyHostPort(candidateHost) {
+                return (beforeDelim, delimIdx, atInBefore)
+            }
+        }
+        if delimIdx < rest.endIndex, let lastAt = rest.lastIndex(of: "@"), lastAt > delimIdx {
+            let afterAt = rest[rest.index(after: lastAt)...]
+            let afterDelim = afterAt.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterAt.endIndex
+            let candidateHostPort = afterAt[..<afterDelim]
+            let beforeLooksLikeBrokenUserInfo =
+                beforeDelim.contains(":")
+                && !isProxyHostPort(beforeDelim)
+                && !(beforeDelim.hasPrefix("[") && beforeDelim.hasSuffix("]"))
+            if isProxyHostPort(candidateHostPort) || (!candidateHostPort.isEmpty && beforeLooksLikeBrokenUserInfo) {
+                return (rest[..<afterDelim], afterDelim, lastAt)
+            }
+        }
+        return (beforeDelim, delimIdx, atInBefore)
+    }
+
     /// 脱敏代理 URL 中的认证凭据与敏感查询/片段，仅供 UI 副标题与日志展示。
     static func redactProxyUrl(_ raw: String, preservePath: Bool = false) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
 
-        let schemePrefix: String
-        let rest: Substring
-        if let schemeRange = trimmed.range(of: "://") {
-            schemePrefix = String(trimmed[..<schemeRange.upperBound])
-            rest = trimmed[schemeRange.upperBound...]
-        } else {
-            schemePrefix = ""
-            rest = trimmed[...]
-        }
-
-        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
-        let authority = rest[..<authorityEnd]
+        let (schemePrefix, rest) = splitProxyScheme(trimmed)
+        let (authority, authorityEnd, atIndex) = splitProxyAuthority(rest)
         let pathOnly: Substring
         if preservePath && authorityEnd < rest.endIndex && rest[authorityEnd] == "/" {
             let suffix = rest[authorityEnd...]
@@ -379,7 +437,7 @@ enum SystemProxyResolver {
             pathOnly = ""
         }
 
-        guard let atIndex = authority.lastIndex(of: "@") else {
+        guard let atIndex else {
             return "\(schemePrefix)\(authority)\(pathOnly)"
         }
         let userInfo = authority[..<atIndex]
@@ -395,15 +453,9 @@ enum SystemProxyResolver {
     static func hasEmbeddedCredentials(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let rest: Substring
-        if let schemeRange = trimmed.range(of: "://") {
-            rest = trimmed[schemeRange.upperBound...]
-        } else {
-            rest = trimmed[...]
-        }
-        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
-        let authority = rest[..<authorityEnd]
-        guard let atIndex = authority.lastIndex(of: "@") else { return false }
+        let (_, rest) = splitProxyScheme(trimmed)
+        let (authority, _, atIndex) = splitProxyAuthority(rest)
+        guard let atIndex else { return false }
         return atIndex > authority.startIndex
     }
 
@@ -416,18 +468,9 @@ enum SystemProxyResolver {
     static func splitManualProxyCredentials(_ raw: String) -> (endpoint: String, userInfo: String?) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ("", nil) }
-        let schemePrefix: String
-        let rest: Substring
-        if let schemeRange = trimmed.range(of: "://") {
-            schemePrefix = String(trimmed[..<schemeRange.upperBound]).lowercased()
-            rest = trimmed[schemeRange.upperBound...]
-        } else {
-            schemePrefix = ""
-            rest = trimmed[...]
-        }
-        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
-        let authority = rest[..<authorityEnd]
-        guard let atIndex = authority.lastIndex(of: "@") else {
+        let (schemePrefix, rest) = splitProxyScheme(trimmed, lowercaseScheme: true)
+        let (authority, _, atIndex) = splitProxyAuthority(rest)
+        guard let atIndex else {
             return ("\(schemePrefix)\(authority)", nil)
         }
         let userInfo = String(authority[..<atIndex])

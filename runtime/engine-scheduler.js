@@ -34,6 +34,7 @@ export function createEngineScheduler({
   eligible,
   isRelativeTimeBadge,
   modelUiLabel,
+  projectSelectorPlaceholderLabel,
   translatable,
   getValue,
   updateValue,
@@ -153,6 +154,11 @@ export function createEngineScheduler({
           }
         }
         if (node.closest('[data-testid*="model"]')) for (const label of node.querySelectorAll('span,p,h1,h2,h3,h4,div')) if (modelUiLabel(label)) queue.add(label);
+        if (matches(node, '[data-testid="project-selector-trigger"],[data-testid="project-selector-no-project"]')) {
+          for (const label of node.querySelectorAll('span,div')) {
+            if (projectSelectorPlaceholderLabel?.(label)) queue.add(label);
+          }
+        }
         if ((matches(node, USER_NAME_ROW) || matches(node, USER_NAME_LEAF)) && !node.closest(USER_CONTENT)) {
           for (const control of node.querySelectorAll(`button,[role="button"],a[href],label,[role="menuitem"],${USER_NAMED_CONTROL_EXEMPT}`)) {
             if (!blocked(control, scan)) queue.add(control);

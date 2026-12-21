@@ -87,9 +87,7 @@ export function containsRedactedProxyCredentials(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   const { rest } = splitProxyScheme(trimmed);
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
+  const { authority, atIdx } = splitProxyAuthority(rest);
   if (atIdx < 0) return false;
   const userInfo = authority.slice(0, atIdx);
   const lowerRaw = userInfo.toLowerCase();
@@ -101,10 +99,12 @@ export function containsRedactedProxyCredentials(raw: string): boolean {
 }
 
 const HOST_PORT_RE = /^(?:\[[^\]]+\]|[^:@/?#]+):\d{1,5}$/;
+const BRACKETED_HOST_RE = /^\[[^\]]+\]$/;
 
 /**
  * Split authority and optional embedded userInfo from the post-scheme remainder of a proxy URL.
- * Handles unencoded `/`, `?`, `#` inside passwords when an explicit `@host:port` suffix follows.
+ * Handles unencoded `/`, `?`, `#` (and `@`) inside passwords when an explicit `@host:port` suffix
+ * follows or when the leading segment is broken `user:pass`.
  */
 function splitProxyAuthority(rest: string): {
   authority: string;
@@ -114,7 +114,7 @@ function splitProxyAuthority(rest: string): {
   const delimIdx = rest.search(/[/?#]/);
   const beforeDelim = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
   const atInBefore = beforeDelim.lastIndexOf('@');
-  if (atInBefore >= 0) {
+  if (atInBefore >= 0 && HOST_PORT_RE.test(beforeDelim.slice(atInBefore + 1))) {
     return { authority: beforeDelim, delimIdx, atIdx: atInBefore };
   }
   if (delimIdx >= 0) {
@@ -123,7 +123,9 @@ function splitProxyAuthority(rest: string): {
       const afterAt = rest.slice(lastAt + 1);
       const afterDelim = afterAt.search(/[/?#]/);
       const candidateHostPort = afterDelim >= 0 ? afterAt.slice(0, afterDelim) : afterAt;
-      if (HOST_PORT_RE.test(candidateHostPort)) {
+      const beforeLooksLikeBrokenUserInfo =
+        beforeDelim.includes(':') && !HOST_PORT_RE.test(beforeDelim) && !BRACKETED_HOST_RE.test(beforeDelim);
+      if (HOST_PORT_RE.test(candidateHostPort) || (candidateHostPort.length > 0 && beforeLooksLikeBrokenUserInfo)) {
         const effectiveDelim = afterDelim >= 0 ? lastAt + 1 + afterDelim : -1;
         return {
           authority: `${rest.slice(0, lastAt)}@${candidateHostPort}`,
@@ -132,6 +134,9 @@ function splitProxyAuthority(rest: string): {
         };
       }
     }
+  }
+  if (atInBefore >= 0) {
+    return { authority: beforeDelim, delimIdx, atIdx: atInBefore };
   }
   return { authority: beforeDelim, delimIdx, atIdx: -1 };
 }

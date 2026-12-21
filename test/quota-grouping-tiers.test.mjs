@@ -1565,7 +1565,7 @@ test('P1-8 & P1-9: 独立配额桶移除 argon/carbon 硬编码过滤，未知�
   );
   assert.deepEqual(
     ['ZETA', 'FREE', 'MAX', 'ULTRA', 'ALPHA'].sort(compareCatalogTiers),
-    ['ULTRA', 'FREE', 'ALPHA', 'MAX', 'ZETA']
+    ['ULTRA', 'MAX', 'FREE', 'ALPHA', 'ZETA']
   );
 });
 

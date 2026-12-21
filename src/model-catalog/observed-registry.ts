@@ -1,7 +1,8 @@
 import {
+  isOrchestratorDisplayName,
   normalizeModelId,
+  stripDisplayEffortSuffix,
   stripModelProviderPrefix,
-  THINKING_EFFORT_DISPLAY_TOKENS,
   TIERED_OR_THINKING_EFFORT_SUFFIX_RE,
 } from '../model-identity.js';
 import { MODEL_PRICE_ALIASES, bumpModelMappingEpoch, isSafeCatalogKey } from './bundled.js';
@@ -11,14 +12,6 @@ const MIN_OBSERVED_TOKENS = 1_024;
 const MAX_OBSERVED_TOKENS = 10_000_000;
 const PLACEHOLDER_ENUM_RE = /^MODEL_PLACEHOLDER_M(\d+)$/i;
 const AMBIGUOUS_ORCHESTRATOR_WRAPPER_RE = /^(?:gemini-flash-worker(?:-agy)?|gemini-pro-orchestrator(?:-g1-pro)?|orchestrator)$/i;
-const DISPLAY_EFFORT_SUFFIX_PAREN_RE = new RegExp(
-  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
-  'i',
-);
-const DISPLAY_EFFORT_SUFFIX_SPACE_RE = new RegExp(
-  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*$`,
-  'i',
-);
 
 export const OBSERVED_SOURCE_RANK = Object.freeze({
   account_cloud: 1,
@@ -115,24 +108,6 @@ function sanitizeObservedTokenLimit(raw: unknown): number | null {
     return null;
   }
   return rounded;
-}
-
-function stripDisplayEffortSuffix(displayName: string): string {
-  let out = displayName.trim();
-  for (let i = 0; i < 3; i += 1) {
-    const next = out
-      .replace(DISPLAY_EFFORT_SUFFIX_PAREN_RE, '')
-      .replace(DISPLAY_EFFORT_SUFFIX_SPACE_RE, '')
-      .trim();
-    if (!next || next === out) break;
-    out = next;
-  }
-  return out || displayName.trim();
-}
-
-function isOrchestratorDisplayName(displayName: string): boolean {
-  const trimmed = displayName.trim();
-  return /^orchestrator(?:\s*\(|\s+)/i.test(trimmed) || /\(\s*orchestrator\s*\)$/i.test(trimmed);
 }
 
 function mergeObservedEntry(

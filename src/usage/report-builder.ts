@@ -11,11 +11,6 @@ import {
 import { bt } from '../i18n.js';
 import { cleanHostLabel } from '../ssh-context.js';
 import {
-  extractThinkingEffort,
-  normalizeThinkingEffort,
-  type ThinkingEffortLevel,
-} from '../model-identity.js';
-import {
   finalizeHourlyTrendBuckets,
   formatCustomRangeCacheKey,
   resolveLocalPeriodBounds,
@@ -33,12 +28,12 @@ import {
 } from '../usage-summary-builder.js';
 import {
   normalizeEventEnvironment,
-  resolveDatabaseModelFullName,
   type AvailableAccountUsageOption,
   type DailyTokenUsage,
   type GenerationEvent,
   type TokenUsageSummary,
 } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import {
   buildPricingWarningCodes,
   createPeriodFinalizer,
@@ -183,7 +178,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       const lockedCostVal = calculateLockedEventUsd(ev, locked.price);
       if (lockedCostVal !== null) return lockedCostVal;
     }
-    const modelName = resolveDatabaseModelFullName(ev.model, null);
+    const modelName = resolveHydratedModelInfo(ev.model).resolved;
     return calculateLockedEventUsd(ev, resolvePricing(rawPricing, modelName, ev.timestamp_seconds));
   };
 
@@ -282,8 +277,6 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     }
   }
 
-  const modelNameCache = new Map<string, string>();
-  const modelEffortCache = new Map<string, ThinkingEffortLevel | undefined>();
   const resolveLocalDateParts = createLocalDatePartsResolver();
 
   // 单遍分桶聚合：同时产出全部周期、每日趋势、今日分时与未知时间统计，且已锁事件跳过重复查价
@@ -296,24 +289,10 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
         allSshEnvsSeen.set(evEnv.id, cleanedLabel);
       }
     }
-    const rawModel = ev.model;
-    let effort = normalizeThinkingEffort(ev.thinking_effort);
-    if (effort === undefined && rawModel) {
-      if (modelEffortCache.has(rawModel)) {
-        effort = modelEffortCache.get(rawModel);
-      } else {
-        effort = extractThinkingEffort(rawModel);
-        modelEffortCache.set(rawModel, effort);
-      }
-    }
-    let modelName = modelNameCache.get(rawModel);
-    if (modelName === undefined) {
-      modelName = resolveDatabaseModelFullName(rawModel, null);
-      modelNameCache.set(rawModel, modelName);
-    }
+    const { resolved: modelName, effort } = resolveHydratedModelInfo(ev.model, ev.thinking_effort);
     const ts = ev.timestamp_seconds;
     const evCost = ts > 0
-      ? lockedCost(ev, () => resolvePricing(rawPricing, modelName!, ts))
+      ? lockedCost(ev, () => resolvePricing(rawPricing, modelName, ts))
       : null;
     recordEnvStat(evEnv, ev.total_tokens, evCost);
     recordToBucket(allTimeBucket, ev, evCost, modelName, effort, evEnv.kind);

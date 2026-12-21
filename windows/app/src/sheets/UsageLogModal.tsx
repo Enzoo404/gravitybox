@@ -1,13 +1,11 @@
+import { UsageLogConversationList } from './usage-log/UsageLogConversationList';
 import { UsageLogEventList } from './usage-log/UsageLogEventList';
+import { UsageLogToolbar } from './usage-log/UsageLogToolbar';
 import { useCallback, useEffect, useRef, useState, } from 'react';
 import { createUsageExportMask } from '../lib/csv';
-import { Download, RotateCw, Search } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
-import {
-  formatAccountOptionLabel,
-  formatInteger,
-} from '../lib/format';
+import { formatInteger } from '../lib/format';
 import {
   abortExportStream,
   backendRequest,
@@ -23,13 +21,16 @@ import { normalizeSshEnvironment } from '../lib/ssh';
 import type {
   AvailableAccountUsageOption,
   FixedUsagePeriodKey,
+  UsageConversationRow,
+  UsageConversationSortBy,
+  UsageConversationsReply,
   UsageEventRow,
   UsageEventsReply,
   UsagePeriodKey,
 } from '../lib/types';
 
-const PERIODS: FixedUsagePeriodKey[] = ['today', '7d', '30d', 'all'];
-const PAGE_SIZE = 200;
+const EVENT_PAGE_SIZE = 200;
+const CONV_PAGE_SIZE = 100;
 const EXPORT_PAGE_SIZE = USAGE_EXPORT_PAGE_SIZE;
 
 export function UsageLogModal({
@@ -73,8 +74,14 @@ export function UsageLogModal({
   const [environmentId, setEnvironmentId] = useState<string>(initialEnvironmentId);
   const [accountId, setAccountId] = useState<string>(safeInitialAccountId);
   const [query, setQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'events' | 'conversations'>('events');
+  const [sortBy, setSortBy] = useState<UsageConversationSortBy>('cost');
+  const [drillConversation, setDrillConversation] = useState<{ id: string; code: string; title?: string } | null>(null);
+  const savedConvOffsetRef = useRef<number>(0);
+  const savedConvQueryRef = useRef<string>('');
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<UsageEventRow[]>([]);
+  const [convRows, setConvRows] = useState<UsageConversationRow[]>([]);
   const [total, setTotal] = useState(0);
   const [scope, setScope] = useState('');
   const [loading, setLoading] = useState(false);
@@ -160,19 +167,29 @@ export function UsageLogModal({
       accountId: string;
       query: string;
       offset: number;
+      mode?: 'events' | 'conversations';
+      sortBy?: UsageConversationSortBy;
+      conversationId?: string;
       force?: boolean;
     }) => {
       const seq = ++reqSeqRef.current;
+      const mode = opts.mode ?? 'events';
+      const pageSize = mode === 'conversations' ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
       setLoading(true);
       setError('');
       try {
         const payload: Record<string, unknown> = {
-          command: 'usage_events',
+          command: mode === 'conversations' ? 'usage_conversations' : 'usage_events',
           period: opts.period,
           query: opts.query,
           offset: opts.offset,
-          limit: PAGE_SIZE,
+          limit: pageSize,
         };
+        if (mode === 'conversations') {
+          payload.sortBy = opts.sortBy ?? 'cost';
+        } else if (opts.conversationId) {
+          payload.conversationId = opts.conversationId;
+        }
         if (opts.period === 'custom') {
           if (
             typeof opts.startSec === 'number' &&
@@ -200,21 +217,37 @@ export function UsageLogModal({
         } else {
           payload.pinSnapshot = true;
         }
-        const res = await backendRequest<UsageEventsReply>(payload);
-        if (!openRef.current || reqSeqRef.current !== seq) {
-          if (res.snapshot_id && res.snapshot_id !== snapshotIdRef.current) {
-            void backendRequest({ command: 'usage_snapshot_release', snapshotId: res.snapshot_id }).catch(() => {});
+        if (mode === 'conversations') {
+          const res = await backendRequest<UsageConversationsReply>(payload);
+          if (!openRef.current || reqSeqRef.current !== seq) {
+            if (res.snapshot_id && res.snapshot_id !== snapshotIdRef.current) {
+              void backendRequest({ command: 'usage_snapshot_release', snapshotId: res.snapshot_id }).catch(() => {});
+            }
+            return;
           }
-          return;
+          if (res.snapshot_id) snapshotIdRef.current = res.snapshot_id;
+          setConvRows(res.rows ?? []);
+          setTotal(res.total ?? 0);
+          setScope(res.scope || t('usage_log.scope.default'));
+          setPageInput(String(Math.floor(opts.offset / pageSize) + 1));
+        } else {
+          const res = await backendRequest<UsageEventsReply>(payload);
+          if (!openRef.current || reqSeqRef.current !== seq) {
+            if (res.snapshot_id && res.snapshot_id !== snapshotIdRef.current) {
+              void backendRequest({ command: 'usage_snapshot_release', snapshotId: res.snapshot_id }).catch(() => {});
+            }
+            return;
+          }
+          if (res.snapshot_id) snapshotIdRef.current = res.snapshot_id;
+          setRows(res.rows ?? []);
+          setTotal(res.total ?? 0);
+          setScope(res.scope || t('usage_log.scope.default'));
+          setPageInput(String(Math.floor(opts.offset / pageSize) + 1));
         }
-        if (res.snapshot_id) snapshotIdRef.current = res.snapshot_id;
-        setRows(res.rows ?? []);
-        setTotal(res.total ?? 0);
-        setScope(res.scope || t('usage_log.scope.default'));
-        setPageInput(String(Math.floor(opts.offset / PAGE_SIZE) + 1));
       } catch (err) {
         if (!openRef.current || reqSeqRef.current !== seq) return;
-        setRows([]);
+        if (mode === 'conversations') setConvRows([]);
+        else setRows([]);
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (openRef.current && reqSeqRef.current === seq) {
@@ -255,6 +288,9 @@ export function UsageLogModal({
       setEnvironmentId(initialEnvironmentId);
       setAccountId(safeInitialAccountId);
       setQuery('');
+      setViewMode('events');
+      setSortBy('cost');
+      setDrillConversation(null);
       setOffset(0);
       void fetchRows({
         period: hasCustom ? 'custom' : initialPeriod === 'custom' ? 'today' : initialPeriod,
@@ -266,6 +302,7 @@ export function UsageLogModal({
         accountId: safeInitialAccountId,
         query: '',
         offset: 0,
+        mode: 'events',
         force: false,
       });
     } else {
@@ -298,35 +335,68 @@ export function UsageLogModal({
     startSec: activeCustomRange?.startSec,
     endExclusiveSec: activeCustomRange?.endExclusiveSec,
   });
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const activePageSize = viewMode === 'conversations' ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(total / activePageSize));
+  const currentPage = Math.floor(offset / activePageSize) + 1;
   const hasSearchQuery = Boolean(query.trim());
-  const hasScopeFilter = environmentId !== 'all' || accountId !== 'all';
+  const hasScopeFilter = environmentId !== 'all' || accountId !== 'all' || drillConversation !== null;
   const hasActiveFilters = hasSearchQuery || hasScopeFilter;
+  const modeParams = { mode: viewMode, sortBy, conversationId: viewMode === 'events' ? drillConversation?.id : undefined };
+
+  const handleViewModeChange = (nextMode: 'events' | 'conversations') => {
+    if (exporting || nextMode === viewMode) return;
+    setDrillConversation(null);
+    savedConvQueryRef.current = '';
+    setViewMode(nextMode);
+    setOffset(0);
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, mode: nextMode, sortBy });
+  };
+  const handleSortByChange = (nextSort: UsageConversationSortBy) => {
+    setSortBy(nextSort);
+    setOffset(0);
+    if (viewMode === 'conversations') {
+      void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, mode: 'conversations', sortBy: nextSort });
+    }
+  };
+  const handleSelectConversation = (convId: string, code: string, title?: string) => {
+    if (exporting) return;
+    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    savedConvOffsetRef.current = offset;
+    savedConvQueryRef.current = query;
+    setQuery('');
+    setDrillConversation({ id: convId, code, ...(title ? { title } : {}) });
+    setViewMode('events');
+    setOffset(0);
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: '', offset: 0, mode: 'events', conversationId: convId });
+  };
+  const handleClearDrilldown = () => {
+    if (exporting) return;
+    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    const prevOffset = savedConvOffsetRef.current;
+    const prevQuery = savedConvQueryRef.current;
+    savedConvQueryRef.current = '';
+    setDrillConversation(null);
+    setQuery(prevQuery);
+    setViewMode('conversations');
+    setOffset(prevOffset);
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: prevQuery, offset: prevOffset, mode: 'conversations', sortBy });
+  };
 
   const handleQueryChange = (val: string) => {
     setQuery(val);
     if (debounceRef.current) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
       setOffset(0);
-      void fetchRows({
-        ...buildActiveRangeParams(),
-        environmentId,
-        accountId,
-        query: val,
-        offset: 0,
-      });
+      void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: val, offset: 0, ...modeParams });
     }, 180);
   };
 
   const handlePeriodChange = (next: FixedUsagePeriodKey) => {
     releaseSnapshot();
-    if (usingCustomRange) {
-      setUsingCustomRange(false);
-    }
+    if (usingCustomRange) setUsingCustomRange(false);
     setPeriod(next);
     setOffset(0);
-    void fetchRows({ period: next, environmentId, accountId, query, offset: 0 });
+    void fetchRows({ period: next, environmentId, accountId, query, offset: 0, ...modeParams });
   };
 
   const handleReturnToCustomRange = () => {
@@ -344,6 +414,7 @@ export function UsageLogModal({
       accountId,
       query,
       offset: 0,
+      ...modeParams,
     });
   };
 
@@ -351,14 +422,7 @@ export function UsageLogModal({
     releaseSnapshot();
     setEnvironmentId(nextEnv);
     setOffset(0);
-    void fetchRows({
-      ...buildActiveRangeParams(),
-      environmentId: nextEnv,
-      accountId,
-      query,
-      offset: 0,
-      force: false,
-    });
+    void fetchRows({ ...buildActiveRangeParams(), environmentId: nextEnv, accountId, query, offset: 0, ...modeParams, force: false });
   };
 
   const handleAccountChange = (nextAcc: string) => {
@@ -366,53 +430,25 @@ export function UsageLogModal({
     const safeAcc = nextAcc === 'unattributed' ? 'all' : nextAcc;
     setAccountId(safeAcc);
     setOffset(0);
-    void fetchRows({
-      ...buildActiveRangeParams(),
-      environmentId,
-      accountId: safeAcc,
-      query,
-      offset: 0,
-      force: false,
-    });
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId: safeAcc, query, offset: 0, ...modeParams, force: false });
   };
 
   const handleClearSearchOnly = () => {
-    if (debounceRef.current) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
+    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
     setQuery('');
     setOffset(0);
-    void fetchRows({
-      ...buildActiveRangeParams(),
-      environmentId,
-      accountId,
-      query: '',
-      offset: 0,
-      force: false,
-    });
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: '', offset: 0, ...modeParams, force: false });
   };
 
   const handleClearAllFilters = () => {
-    if (debounceRef.current) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    if (environmentId !== 'all' || accountId !== 'all') {
-      releaseSnapshot();
-    }
+    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    if (environmentId !== 'all' || accountId !== 'all') releaseSnapshot();
     setQuery('');
     setEnvironmentId('all');
     setAccountId('all');
+    setDrillConversation(null);
     setOffset(0);
-    void fetchRows({
-      ...buildActiveRangeParams(),
-      environmentId: 'all',
-      accountId: 'all',
-      query: '',
-      offset: 0,
-      force: false,
-    });
+    void fetchRows({ ...buildActiveRangeParams(), environmentId: 'all', accountId: 'all', query: '', offset: 0, mode: viewMode, sortBy, force: false });
   };
 
   const handleCopyModelId = async (rawModelId: string) => {
@@ -432,15 +468,9 @@ export function UsageLogModal({
       setPageInput(String(currentPage));
       return;
     }
-    const nextOffset = (n - 1) * PAGE_SIZE;
+    const nextOffset = (n - 1) * activePageSize;
     setOffset(nextOffset);
-    void fetchRows({
-      ...buildActiveRangeParams(),
-      environmentId,
-      accountId,
-      query,
-      offset: nextOffset,
-    });
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: nextOffset, ...modeParams });
   };
 
   const handleExport = async (format: 'json' | 'csv') => {
@@ -469,6 +499,7 @@ export function UsageLogModal({
         environmentId,
         accountId,
         query,
+        conversationId: drillConversation?.id,
         initialSnapshotId: snapshotIdRef.current,
         defaultScope: scope || t('usage_log.scope.default'),
         maskAccountText: config.privacyMaskAccounts
@@ -517,207 +548,108 @@ export function UsageLogModal({
       ariaLabelledBy="gb-usage-log-title"
     >
       <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, height: '82vh', maxHeight: 620 }}>
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <h3 id="gb-usage-log-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-            {t('usage_log.title')}
-          </h3>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={loading || exporting}
-              onClick={() => {
-                releaseSnapshot();
-                setOffset(0);
-                void fetchRows({
-                  ...buildActiveRangeParams(),
-                  environmentId,
-                  accountId,
-                  query,
-                  offset: 0,
-                  force: true,
-                });
-              }}
-            >
-              <RotateCw size={12} className={loading ? 'gb-spin' : undefined} />
-              <span>{t('common.refresh')}</span>
-            </button>
-            <div ref={exportMenuRef} style={{ position: 'relative' }}>
-              <button
-                type="button"
-                className="gb-btn gb-btn-sm"
-                disabled={loading || exporting || rows.length === 0}
-                aria-haspopup="menu"
-                aria-expanded={exportMenuOpen}
-                onClick={() => setExportMenuOpen((prev) => !prev)}
-              >
-                <Download size={12} />
-                <span>{exporting ? t('usage_log.loading') : t('usage.export_btn')}</span>
-              </button>
-              {exportMenuOpen && !loading && !exporting && rows.length > 0 && (
-                <div
-                  role="menu"
-                  className="gb-dropdown"
-                  data-testid="win-usage-log-export-menu"
-                  style={{ minWidth: 152 }}
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('json')}
-                  >
-                    {t('usage.export.json')}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('csv')}
-                  >
-                    {t('usage.export.csv')}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Search + Environment + Account + Period filter */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', flex: 1, minWidth: 160 }}>
-            <Search
-              size={13}
-              style={{
-                position: 'absolute',
-                left: 10,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--text-secondary)',
-                pointerEvents: 'none',
-              }}
-            />
-            <input
-              type="text"
-              className="gb-input"
-              style={{ width: '100%', paddingLeft: 30 }}
-              aria-label={t('usage_log.search_a11y')}
-              placeholder={t('usage_log.search_placeholder')}
-              value={query}
-              disabled={exporting}
-              onChange={(e) => handleQueryChange(e.target.value)}
-            />
-          </div>
-          {normalizedSshHosts.length > 0 && (
-            <select
-              className="gb-select"
-              style={{ height: 30, fontSize: 12, maxWidth: 160 }}
-              aria-label={t('usage_log.env.a11y')}
-              value={environmentId}
-              disabled={exporting}
-              onChange={(e) => handleEnvironmentChange(e.target.value)}
-            >
-              <option value="all">{t('usage_log.env.all')}</option>
-              <option value="local">{t('usage_log.env.local_label')}</option>
-              {normalizedSshHosts.map((host) => (
-                <option key={host.id || host.hostLabel} value={host.id}>
-                  {t('usage_log.env.ssh_label', { host: host.hostLabel })}
-                </option>
-              ))}
-            </select>
-          )}
-          {accountOptions.length > 0 && (
-            <select
-              className="gb-select"
-              style={{ height: 30, fontSize: 12, maxWidth: 170 }}
-              aria-label={t('usage_log.account.a11y')}
-              value={accountId}
-              disabled={exporting}
-              onChange={(e) => handleAccountChange(e.target.value)}
-            >
-              <option value="all">{t('usage_log.account.all')}</option>
-              {accountOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {formatAccountOptionLabel(opt, Boolean(config.privacyMaskAccounts))}
-                </option>
-              ))}
-            </select>
-          )}
-          {usingCustomRange && customRange && (
-            <span
-              className="gb-pill gb-pill-blue tabular"
-              style={{ height: 24, fontSize: 11, padding: '0 8px', flexShrink: 0 }}
-            >
-              {customRange.label || `${customRange.startDate} – ${customRange.endDate}`}
-            </span>
-          )}
-          <div className="gb-segmented">
-            {PERIODS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`gb-segmented-btn ${!usingCustomRange && period === p ? 'active' : ''}`}
-                disabled={exporting}
-                onClick={() => handlePeriodChange(p)}
-              >
-                {t(`usage.period.${p}`)}
-              </button>
-            ))}
-            {customRange && (
-              <button
-                type="button"
-                data-testid="win-usage-log-custom-period"
-                className={`gb-segmented-btn ${usingCustomRange ? 'active' : ''}`}
-                disabled={exporting}
-                onClick={handleReturnToCustomRange}
-              >
-                {t('usage.period.custom')}
-              </button>
-            )}
-          </div>
-        </div>
-
-        <UsageLogEventList
-          rows={rows}
-          total={total}
-          offset={offset}
-          pageSize={PAGE_SIZE}
-          totalPages={totalPages}
-          pageInput={pageInput}
-          setPageInput={setPageInput}
-          scope={scope}
+        <UsageLogToolbar
+          t={t}
+          viewMode={viewMode}
+          sortBy={sortBy}
+          drillConversation={drillConversation}
+          period={period}
+          usingCustomRange={usingCustomRange}
+          customRange={customRange}
+          environmentId={environmentId}
+          accountId={accountId}
           query={query}
           loading={loading}
           exporting={exporting}
-          error={error}
-          hasActiveFilters={hasActiveFilters}
-          hasSearchQuery={hasSearchQuery}
-          hasScopeFilter={hasScopeFilter}
-          masked={masked}
+          hasEventRows={rows.length > 0}
+          exportMenuOpen={exportMenuOpen}
+          exportMenuRef={exportMenuRef}
+          normalizedSshHosts={normalizedSshHosts}
+          accountOptions={accountOptions}
           privacyMaskAccounts={Boolean(config.privacyMaskAccounts)}
-          locale={locale}
-          isDark={isDark}
-          normalizedSshHostsCount={normalizedSshHosts.length}
-          accountOptionsCount={accountOptions.length}
-          t={t}
-          maskText={maskText}
-          handleClearSearchOnly={handleClearSearchOnly}
-          handleClearAllFilters={handleClearAllFilters}
-          handleCopyModelId={(rawModelId) => { void handleCopyModelId(rawModelId); }}
-          handlePageStep={(next) => {
-            setOffset(next);
-            void fetchRows({
-              ...buildActiveRangeParams(),
-              environmentId,
-              accountId,
-              query,
-              offset: next,
-            });
+          onViewModeChange={handleViewModeChange}
+          onSortByChange={handleSortByChange}
+          onClearDrilldown={handleClearDrilldown}
+          onRefresh={() => {
+            releaseSnapshot();
+            setOffset(0);
+            void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, ...modeParams, force: true });
           }}
-          handleJumpPage={handleJumpPage}
-          onClose={onClose}
+          onToggleExportMenu={() => setExportMenuOpen((prev) => !prev)}
+          onExport={(fmt) => { void handleExport(fmt); }}
+          onQueryChange={handleQueryChange}
+          onEnvironmentChange={handleEnvironmentChange}
+          onAccountChange={handleAccountChange}
+          onPeriodChange={handlePeriodChange}
+          onReturnToCustomRange={handleReturnToCustomRange}
         />
+
+        {viewMode === 'conversations' ? (
+          <UsageLogConversationList
+            rows={convRows}
+            total={total}
+            offset={offset}
+            pageSize={CONV_PAGE_SIZE}
+            totalPages={totalPages}
+            pageInput={pageInput}
+            setPageInput={setPageInput}
+            scope={scope}
+            loading={loading}
+            exporting={exporting}
+            error={error}
+            hasActiveFilters={hasActiveFilters}
+            hasSearchQuery={hasSearchQuery}
+            hasScopeFilter={hasScopeFilter}
+            masked={masked}
+            locale={locale}
+            t={t}
+            maskText={maskText}
+            handleClearSearchOnly={handleClearSearchOnly}
+            handleClearAllFilters={handleClearAllFilters}
+            handleSelectConversation={handleSelectConversation}
+            handlePageStep={(next) => {
+              setOffset(next);
+              void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, mode: 'conversations', sortBy });
+            }}
+            handleJumpPage={handleJumpPage}
+            onClose={onClose}
+          />
+        ) : (
+          <UsageLogEventList
+            rows={rows}
+            total={total}
+            offset={offset}
+            pageSize={EVENT_PAGE_SIZE}
+            totalPages={totalPages}
+            pageInput={pageInput}
+            setPageInput={setPageInput}
+            scope={scope}
+            query={query}
+            loading={loading}
+            exporting={exporting}
+            error={error}
+            hasActiveFilters={hasActiveFilters}
+            hasSearchQuery={hasSearchQuery}
+            hasScopeFilter={hasScopeFilter}
+            masked={masked}
+            privacyMaskAccounts={Boolean(config.privacyMaskAccounts)}
+            locale={locale}
+            isDark={isDark}
+            normalizedSshHostsCount={normalizedSshHosts.length}
+            accountOptionsCount={accountOptions.length}
+            t={t}
+            maskText={maskText}
+            handleClearSearchOnly={handleClearSearchOnly}
+            handleClearAllFilters={handleClearAllFilters}
+            handleCopyModelId={(rawModelId) => { void handleCopyModelId(rawModelId); }}
+            handlePageStep={(next) => {
+              setOffset(next);
+              void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, ...modeParams });
+            }}
+            handleJumpPage={handleJumpPage}
+            onClose={onClose}
+          />
+        )}
       </div>
     </Modal>
   );

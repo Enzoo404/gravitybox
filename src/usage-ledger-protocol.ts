@@ -15,6 +15,7 @@ export type UsageLedgerReadOperation =
   | 'ledger-state'
   | 'version'
   | 'events'
+  | 'conversations'
   | 'aggregate'
   | 'count';
 
@@ -44,6 +45,7 @@ export const USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS: ReadonlySet<UsageLedgerOp
   'ledger-state',
   'version',
   'events',
+  'conversations',
   'aggregate',
   'count',
 ]);

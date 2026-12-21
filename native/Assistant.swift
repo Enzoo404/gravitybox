@@ -265,7 +265,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var backendEnvironmentNodes: [CanonicalHostEnvironment] = []
     var hasAuthoritativeEnvironmentsPayload: Bool = false
     var activeNodeScope: EnvironmentScope = .local
-    var activeNodeFollowFocus: Bool { !userPinnedContext }
     var usageFilterScope: EnvironmentScope = .all
     var usageAvailableEnvironments: [[String: Any]] = []
     var usageEnvironmentShareById: [String: Double] = [:]

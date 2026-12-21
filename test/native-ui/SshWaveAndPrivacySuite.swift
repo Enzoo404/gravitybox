@@ -1027,6 +1027,225 @@ extension FixtureContext {
             check(offlineMenuCard.timestampLabel.stringValue.contains("切换后更新"), "MenuExpandableAccountCardView for truly offline standby must retain 切换后更新 (got \(offlineMenuCard.timestampLabel.stringValue))")
         }
 
+        // 5. Unified AccountQuotaDisplayState: per-window observedAt fallback, sourceHost/activeRemoteEnvIds standby suppression, and freshness.isStaleOrDegraded + forceStale consistency
+        do {
+            L10n.shared.setLanguage("zh-Hans", notify: false)
+            let nowRef = Date(timeIntervalSince1970: 1_770_000_000)
+            let futureIso = ISO8601DateFormatter().string(from: nowRef.addingTimeInterval(3 * 3600))
+            let winObsFreshMs = (nowRef.timeIntervalSince1970 - 120) * 1000.0
+            let winObsStaleSec = nowRef.timeIntervalSince1970 - 1800
+
+            // 5a) Per-window observedAt / observed_at fallback when top-level timestamps are missing or <= 0
+            let windowFallbackFreshAcc: [String: Any] = [
+                "id": "acc-win-obs-fresh",
+                "email": "obs-fresh@example.invalid",
+                "quota_last_updated": 0,
+                "quota": ["last_updated": 0],
+                "quotaGroups": [[
+                    "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                    "windows": [
+                        ["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.85, "stale": false, "observedAt": winObsFreshMs, "resetTime": futureIso],
+                        ["id": "weekly", "period": "weekly", "label": "每周", "known": true, "remaining": 0.70, "stale": false, "observed_at": winObsStaleSec, "resetTime": futureIso]
+                    ]
+                ]]
+            ]
+            let freshFallbackState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: windowFallbackFreshAcc,
+                staleThresholdSeconds: 900,
+                now: nowRef
+            )
+            check(abs(freshFallbackState.timestamp - (nowRef.timeIntervalSince1970 - 120)) < 0.01, "Unified resolver must pick latest per-window observedAt (ms normalized) when top-level timestamps <= 0 (got \(freshFallbackState.timestamp))")
+            check(freshFallbackState.freshness == .fresh && !freshFallbackState.forceAllStale, "Fresh per-window observedAt fallback must resolve to .fresh without forceAllStale")
+
+            let windowFallbackStaleAcc: [String: Any] = [
+                "id": "acc-win-obs-stale",
+                "email": "obs-stale@example.invalid",
+                "quota": [
+                    "quota_groups": [[
+                        "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                        "windows": [[
+                            "id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.80, "stale": false,
+                            "observed_at": winObsStaleSec, "resetTime": futureIso
+                        ]]
+                    ]]
+                ]
+            ]
+            let staleFallbackState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: windowFallbackStaleAcc,
+                staleThresholdSeconds: 900,
+                now: nowRef
+            )
+            check(abs(staleFallbackState.timestamp - winObsStaleSec) < 0.01, "Unified resolver must fallback to nested quota.quota_groups[].windows[].observed_at (got \(staleFallbackState.timestamp))")
+            check(staleFallbackState.freshness == .stale && staleFallbackState.freshness.isStaleOrDegraded && staleFallbackState.forceAllStale, "Expired per-window observed_at fallback must mark both freshness=.stale and forceAllStale=true")
+
+            // 5b) activeRemoteEnvIds and sourceHost suppress standbyMode consistently across resolver & MenuExpandableAccountCardView
+            let activeRemoteIdsAcc: [String: Any] = [
+                "id": "acc-remote-ids-standby",
+                "email": "remote-ids@example.invalid",
+                "quota_last_updated": nowRef.timeIntervalSince1970 - 60,
+                "activeRemoteEnvIds": ["ssh:gpu-box"],
+                "standbyRefreshStatus": ["mode": "snapshot_cooling"],
+                "quotaGroups": [[
+                    "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                    "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.90, "stale": false, "resetTime": futureIso]]
+                ]]
+            ]
+            let activeIdsState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: activeRemoteIdsAcc,
+                matchingHosts: [],
+                staleThresholdSeconds: 900,
+                now: nowRef
+            )
+            check(activeIdsState.isRemoteActive && activeIdsState.standbyMode == nil && activeIdsState.contract.standbyMode == nil, "activeRemoteEnvIds alone must suppress standbyMode even when matchingHosts is empty")
+
+            let cardWithActiveIds = MenuExpandableAccountCardView(accountId: "acc-remote-ids-standby")
+            cardWithActiveIds.apply(
+                account: activeRemoteIdsAcc,
+                isCurrent: false,
+                isLiveVerified: false,
+                isRecommended: false,
+                isExpanded: true,
+                reachable: true,
+                switchInFlight: false,
+                globalBusy: false,
+                singleBusy: false,
+                singleError: nil,
+                matchingSshHosts: [],
+                hasSshHosts: true,
+                staleThresholdSeconds: 900
+            )
+            check(!cardWithActiveIds.timestampLabel.stringValue.contains("切换后更新"), "MenuExpandableAccountCardView must suppress standby copy when activeRemoteEnvIds is non-empty (got \(cardWithActiveIds.timestampLabel.stringValue))")
+
+            let sourceEnvNode = CanonicalHostEnvironment(
+                environmentId: "ssh:dev-arm",
+                hostLabel: "dev-arm",
+                primaryRemoteKey: "rk-arm",
+                windowCount: 1,
+                state: .offlineRecent,
+                email: "source-host@example.invalid",
+                name: "Source Host User",
+                tier: "PRO",
+                matchedLocalAccountId: "acc-source-host",
+                lastError: "",
+                quotaLastUpdated: nowRef.timeIntervalSince1970 - 60,
+                observedAt: nowRef.timeIntervalSince1970 - 60,
+                lastFocusedAt: 0,
+                rawSession: [:]
+            )
+            let sourceHostAcc: [String: Any] = [
+                "id": "acc-source-host",
+                "email": "source-host@example.invalid",
+                "quota_last_updated": nowRef.timeIntervalSince1970 - 60,
+                "quotaSourceEnvironmentId": "ssh:dev-arm",
+                "standbyRefreshStatus": ["mode": "snapshot_cooldown_elapsed"],
+                "quotaGroups": [[
+                    "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                    "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.65, "stale": false, "resetTime": futureIso]]
+                ]]
+            ]
+            let sourceHostState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: sourceHostAcc,
+                matchingHosts: [],
+                sourceEnvironment: sourceEnvNode,
+                staleThresholdSeconds: 900,
+                now: nowRef
+            )
+            check(sourceHostState.sourceHost?.environmentId == "ssh:dev-arm" && sourceHostState.displayRemoteHost?.environmentId == "ssh:dev-arm" && sourceHostState.standbyMode == nil, "Explicit sourceEnvironment must set sourceHost/displayRemoteHost and suppress standbyMode")
+
+            let localSourceStandbyAcc: [String: Any] = [
+                "id": "acc-local-standby",
+                "email": "local-standby@example.invalid",
+                "quota_last_updated": nowRef.timeIntervalSince1970 - 60,
+                "quotaSourceEnvironmentId": "local",
+                "standbyRefreshStatus": ["mode": "snapshot_cooling"]
+            ]
+            let localSourceState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: localSourceStandbyAcc,
+                matchingHosts: [],
+                staleThresholdSeconds: 900,
+                now: nowRef
+            )
+            check(!localSourceState.isRemoteActive && localSourceState.standbyMode == "snapshot_cooling", "quotaSourceEnvironmentId == local must not suppress standbyMode")
+
+            // 5c) freshness.isStaleOrDegraded consistency (.offlineSnapshot / .errorFallback / .authExpired / partial stale_groups) & AccountsPage forceStale propagation
+            let freshStamp = Date().timeIntervalSince1970 - 30
+            let futureLiveIso = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 3600))
+            let degradedCases: [(name: String, expected: QuotaFreshness, extra: [String: Any])] = [
+                ("offlineSnapshot", .offlineSnapshot, ["quotaFreshness": "offline_snapshot"]),
+                ("errorFallback", .errorFallback, ["quota_refresh_error": "network timeout"]),
+                ("authExpired", .authExpired, ["credentialReadiness": ["state": "needs_authorization"]])
+            ]
+            for itemCase in degradedCases {
+                var acc: [String: Any] = [
+                    "id": "acc-\(itemCase.name)",
+                    "email": "\(itemCase.name)@example.invalid",
+                    "quota_last_updated": freshStamp,
+                    "quotaGroups": [[
+                        "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                        "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.75, "stale": false, "resetTime": futureLiveIso]]
+                    ]]
+                ]
+                for (k, v) in itemCase.extra { acc[k] = v }
+                let st = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                    forAccount: acc,
+                    staleThresholdSeconds: 900,
+                    now: Date()
+                )
+                check(st.freshness == itemCase.expected && st.freshness.isStaleOrDegraded && st.forceAllStale, "Unified state for \(itemCase.name) must have freshness=\(itemCase.expected.rawValue), isStaleOrDegraded=true, forceAllStale=true")
+            }
+
+            let partialStaleAcc: [String: Any] = [
+                "id": "acc-partial-stale",
+                "email": "partial@example.invalid",
+                "quota": ["last_updated": freshStamp, "stale_groups": [["name": "Claude/GPT", "observed_at": freshStamp - 600]]]
+            ]
+            let partialState = SshEnvironmentResolver.resolveAccountQuotaDisplayState(
+                forAccount: partialStaleAcc,
+                staleThresholdSeconds: 900,
+                now: Date()
+            )
+            check(partialState.freshness == .stale && partialState.freshness.isStaleOrDegraded && !partialState.forceAllStale, "Partial stale_groups must mark freshness=.stale without forcing fresh windows stale")
+
+            let degradedHost = Assistant(state: state.appendingPathComponent("degraded-freshness-accounts"))
+            degradedHost.configuration = try ConfigurationStore(state: degradedHost.state)
+            degradedHost.bridge = BackendBridge(resources: state, state: degradedHost.state)
+            degradedHost.reachable = true
+            let offlineSnapAcc: [String: Any] = [
+                "id": "acc-offline-card",
+                "email": "offline-card@example.invalid",
+                "subscription_tier": "PRO",
+                "quotaFreshness": "offline_snapshot",
+                "quota_last_updated": freshStamp,
+                "quotaGroups": [[
+                    "key": "gemini", "displayName": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known",
+                    "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.88, "stale": false, "resetTime": futureLiveIso]]
+                ]]
+            ]
+            degradedHost.bridge.fixtureReply = { req in
+                let cmd = req["command"] as? String ?? ""
+                if cmd == "account_list" {
+                    return ["ok": true, "accounts": [offlineSnapAcc], "activeId": "acc-offline-card", "pendingSwitch": false]
+                }
+                return ["ok": true]
+            }
+            let degradedAccountsPage = AccountsPage(app: degradedHost)
+            degradedAccountsPage.fetch(["accounts": [offlineSnapAcc], "activeId": "acc-offline-card", "pendingSwitch": false]); pump()
+            if let offlineCard = degradedAccountsPage.cardViewsById["acc-offline-card"] {
+                let staleSuffixWord = L10n.t("accounts.updated_at_stale", ["time": "T"]).replacingOccurrences(of: "T", with: "")
+                check(offlineCard.updateLabel.stringValue.contains("待刷新") || offlineCard.updateLabel.stringValue.contains(staleSuffixWord), "AccountsLocalCards must mark offline_snapshot footer as stale (got \(offlineCard.updateLabel.stringValue))")
+                func collectQuotaBars(_ root: NSView) -> [QuotaBarView] {
+                    var res: [QuotaBarView] = []
+                    if let bar = root as? QuotaBarView { res.append(bar) }
+                    for sub in root.subviews { res.append(contentsOf: collectQuotaBars(sub)) }
+                    return res
+                }
+                let bars = collectQuotaBars(offlineCard.coreQuotaStack)
+                check(!bars.isEmpty && bars.allSatisfy { $0.staleData }, "AccountsLocalCards must propagate forceAllStale to QuotaBarView bars for offline_snapshot")
+            } else {
+                check(false, "Expected degraded offline_snapshot card in AccountsPage")
+            }
+        }
+
         // MARK: - P0-1 & P0-6 Regression Guards (Breathing Pulse Reduce-Motion Safety & Proxy URL Redaction)
         do {
             // P0-1: startBreathingPulse must never infinitely recurse when animations are disabled or button has no window
@@ -1053,6 +1272,14 @@ extension FixtureContext {
             check(SystemProxyResolver.redactProxyUrl("http://tok_xyz@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: bare token userinfo must be redacted")
             check(SystemProxyResolver.redactProxyUrl("http://:secret@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: empty-user password must be redacted")
             check(SystemProxyResolver.redactProxyUrl("socks5://bob:pw@127.0.0.1:1080") == "socks5://[REDACTED]@127.0.0.1:1080", "P0-6: socks5 credentials must be redacted")
+            check(SystemProxyResolver.redactProxyUrl("http://user:pa/ss@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: password containing unencoded / must redact cleanly")
+            check(SystemProxyResolver.redactProxyUrl("http://user:pa?ss@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: password containing unencoded ? must redact cleanly")
+            check(SystemProxyResolver.redactProxyUrl("http://user:pa#ss@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: password containing unencoded # must redact cleanly")
+            check(SystemProxyResolver.redactProxyUrl("http://user:p@ss/123@127.0.0.1:7890") == "http://[REDACTED]@127.0.0.1:7890", "P0-6: password containing @ and / must redact cleanly")
+            check(SystemProxyResolver.redactProxyUrl("http://user:pa/ss@127.0.0.1:7890/proxy.pac?tok=1", preservePath: true) == "http://[REDACTED]@127.0.0.1:7890/proxy.pac", "P0-6: preservePath must survive unencoded / in password")
+            check(SystemProxyResolver.redactProxyUrl("http://127.0.0.1:7890/path?email=a@example.test") == "http://127.0.0.1:7890", "P0-6: @ inside query of credential-free proxy URL must not be treated as userinfo")
+            check(SystemProxyResolver.hasEmbeddedCredentials("http://user:pa/ss@127.0.0.1:7890"), "P0-6: hasEmbeddedCredentials must detect password with unencoded /")
+            check(SystemProxyResolver.manualDisplayEndpoint("http://user:pa/ss@127.0.0.1:7890") == "http://127.0.0.1:7890", "P0-6: manualDisplayEndpoint must strip password with unencoded /")
 
             let emptySnap = SystemProxyResolver.readSystemProxySnapshot(rawSettings: [:])
             let credRes = SystemProxyResolver.resolve(mode: .manual, manualUrl: "http://alice:s3cr3t@127.0.0.1:7890", snapshot: emptySnap)

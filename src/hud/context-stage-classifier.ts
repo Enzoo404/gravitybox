@@ -1,4 +1,8 @@
 import { compactPercent } from '../metric-format.js';
+import {
+  parseOrchestratorWrapper,
+  stripDisplayEffortSuffix,
+} from '../model-identity.js';
 import type {
   ComputeHudMetricsInput,
   HudCapacitySource,
@@ -91,10 +95,6 @@ const MODEL_CODENAME_NOISE_WORDS = new Set([
 ]);
 
 const LEADING_PROVIDER_PREFIX_RE = /^(?:models|google|anthropic|openai|meta|xai|mistral|deepseek|alibaba|moonshot|zhipu)\//i;
-const TRAILING_EFFORT_PAREN_RE =
-  /\s*[（(]\s*(?:extra[\s-]?high|extra[\s-]?low|x[\s-]?high|x[\s-]?low|high|medium|low|minimal|max|extra|thinking|preview|trial|experimental|高|中|低|思考)\s*[）)]$/i;
-const TRAILING_EFFORT_WORD_RE =
-  /\s+(?:extra[\s-]?high|extra[\s-]?low|x[\s-]?high|x[\s-]?low|high|medium|low|minimal|max|thinking|preview|trial|experimental)$/i;
 
 function titleCaseToken(token: string): string {
   if (!token) return token;
@@ -103,19 +103,15 @@ function titleCaseToken(token: string): string {
 }
 
 function cleanDisplayCandidate(raw: string): string {
-  let text = raw.trim();
-  if (!text) return '';
-  text = text
-    .replace(/^Orchestrator\s*[（(]\s*([^）)]+?)\s*[）)]$/i, '$1')
-    .replace(/^Orchestrator(?:\s*[:·•/-]\s*|\s+)/i, '')
-    .replace(/\s*[（(]\s*Orchestrator\s*[）)]$/i, '')
-    .trim();
-  for (let i = 0; i < 3; i += 1) {
-    const next = text.replace(TRAILING_EFFORT_PAREN_RE, '').replace(TRAILING_EFFORT_WORD_RE, '').trim();
-    if (!next || next === text) break;
-    text = next;
-  }
-  return text;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const parsed = parseOrchestratorWrapper(trimmed);
+  const unwrapped = parsed.isOrchestrator ? parsed.inner : trimmed;
+  if (!unwrapped) return '';
+  return stripDisplayEffortSuffix(unwrapped, {
+    includeCjkEffort: true,
+    includePreviewTokens: true,
+  });
 }
 
 function extractGeminiCodename(rawId: string, cleanedDisplay: string): string | null {

@@ -8,7 +8,7 @@ import type {
     UsageLedgerWorkerMessage,
     UsageLedgerWorkerRequestPayload,
 } from './usage-ledger-protocol.js';
-import { ledgerEventPage } from './usage-aggregate.js';
+import { ledgerConversationsPage, ledgerEventPage } from './usage-aggregate.js';
 import { InsightsAccumulator, type InsightsQueryOptions } from './usage-insights.js';
 import { AnnualReportAccumulator, type AnnualReportQueryOptions } from './annual-report.js';
 import { bt, setActiveLocale } from './i18n.js';
@@ -89,7 +89,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     const isReadOnlyWithoutLegacy = [
         'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots',
         'query-insights', 'query-annual-report', 'ledger-state', 'version',
-        'backfill-index-step', 'record-quota-snapshots', 'renew', 'events',
+        'backfill-index-step', 'record-quota-snapshots', 'renew', 'events', 'conversations',
         'save-locks', 'purge-forked-clones', 'prune', 'compact',
     ].includes(operation);
     if (!isReadOnlyWithoutLegacy && operation !== 'load' && operation !== 'review' && !existsSync(path)) {
@@ -115,7 +115,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'query-annual-report') return new AnnualReportAccumulator((options ?? {}) as AnnualReportQueryOptions).finalize();
         if (operation === 'ledger-state') return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
         if (operation === 'version') return JSON.stringify([0, 0]);
-        if (operation === 'events') throw Error(bt('ledger.err.snapshot_unavailable'));
+        if (operation === 'events' || operation === 'conversations') throw Error(bt('ledger.err.snapshot_unavailable'));
         if (operation === 'load') {
             const out = new Map<string, LedgerEvent>();
             for (const event of getLegacyEvents()) {
@@ -192,10 +192,11 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'count') return handleCountOp(db, version, getLegacyEvents);
         // V2-compatible query/pin operations stay on v2 without triggering irreversible v2 -> v3 migration,
         // keeping rollback to v1.4.2 safe when the user only inspects summaries/events or updates are pending.
-        const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'renew', 'backfill-index-step']);
+        const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'conversations', 'renew', 'backfill-index-step']);
         if (version === LEDGER_SCHEMA_VERSION_V2 && v2CompatibleNonMigratingOps.has(operation)) {
             db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
             if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+            if (operation === 'conversations') return ledgerConversationsPage(db, options as Parameters<typeof ledgerConversationsPage>[1]);
             if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
             if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
             return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
@@ -216,6 +217,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         }
         ensureLedgerSchemaInitialized(db, path, version);
         if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+        if (operation === 'conversations') return ledgerConversationsPage(db, options as Parameters<typeof ledgerConversationsPage>[1]);
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
         if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
         if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);

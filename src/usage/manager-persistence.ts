@@ -4,7 +4,6 @@ import { basename, resolve } from 'node:path';
 import { warnThrottled } from '../diag-log.js';
 import { atomicJson, atomicText } from '../files.js';
 import { bt } from '../i18n.js';
-import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import {
   calculateEstimatedUsd,
   resolveContextTierPricing,
@@ -14,10 +13,10 @@ import { isUnpricedZeroSentinel } from '../usage-aggregate.js';
 import {
   hasUnresolvedModelName,
   isFileCacheEntryReusable,
-  resolveDatabaseModelFullName,
   type FileCacheEntry,
   type GenerationEvent,
 } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import {
   createAbortError,
   type AccountContextInput,
@@ -447,12 +446,9 @@ async function loadArchivedEventsOnce(host: UsageManagerHost): Promise<void> {
       const validEvents = entry.events.filter(isValidGenerationEvent);
       if (validEvents.length !== entry.events.length) throw Error(bt('usage.err.archive_corrupt_event'));
       for (const e of validEvents) {
-        const rawModel = e.model;
-        const inferredEffort =
-          normalizeThinkingEffort(e.thinking_effort) ??
-          (rawModel ? extractThinkingEffort(rawModel) : undefined);
-        if (inferredEffort) e.thinking_effort = inferredEffort;
-        e.model = resolveDatabaseModelFullName(rawModel, null);
+        const { resolved, effort } = resolveHydratedModelInfo(e.model, e.thinking_effort);
+        if (effort) e.thinking_effort = effort;
+        e.model = resolved;
       }
       host.archivedByDb.set(key, {
         archivedAt: typeof entry.archivedAt === 'string' ? entry.archivedAt : new Date(0).toISOString(),

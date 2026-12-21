@@ -24,7 +24,71 @@ import {
 const HUD_EXECUTOR_HISTORY_MAX_ROWS = 512;
 const TERMINAL_STEP_STATUSES = new Set([3, 5]);
 const MAX_PROJECTED_GEN_CACHE_ENTRIES = 128;
+const PREFIX_SAMPLE_BYTES = 64;
+const PREFIX_MID_MIN_BYTES = PREFIX_SAMPLE_BYTES * 2;
 const projectedGenBlobCache = new Map<string, Uint8Array | null>();
+
+interface HudStepSampledSqlRow extends RawHudStepSqlRow {
+  metadata_mid?: Uint8Array | null;
+  data_len?: number | bigint | null;
+  data_head?: Uint8Array | null;
+  data_mid?: Uint8Array | null;
+  data_tail?: Uint8Array | null;
+  render_info_fp_len?: number | bigint | null;
+  render_info_mid?: Uint8Array | null;
+  step_payload_len?: number | bigint | null;
+  step_payload_head?: Uint8Array | null;
+  step_payload_mid?: Uint8Array | null;
+  step_payload_tail?: Uint8Array | null;
+}
+
+interface GenMetaSampledSqlRow extends RawGenMetaSqlRow {
+  dataMid?: Uint8Array | null;
+}
+
+function buildSampledBlobColsSql(col: string, aliasPrefix: string, guardCond: string): string {
+  const condPrefix = guardCond ? `(${guardCond}) AND ` : '';
+  return [
+    `CASE WHEN ${condPrefix}length(${col}) > 0 THEN substr(${col}, 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS ${aliasPrefix}_head`,
+    `CASE WHEN ${condPrefix}length(${col}) > ${PREFIX_MID_MIN_BYTES} THEN substr(${col}, (length(${col}) / 2) + 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS ${aliasPrefix}_mid`,
+    `CASE WHEN ${condPrefix}length(${col}) > ${PREFIX_SAMPLE_BYTES} THEN substr(${col}, -${PREFIX_SAMPLE_BYTES}, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS ${aliasPrefix}_tail`,
+  ].join(', ');
+}
+
+function updateBlobFingerprint(
+  hash: Hash,
+  blobLen: number,
+  inlineBuf?: Uint8Array | null,
+  sampleHead?: Uint8Array | null,
+  sampleMid?: Uint8Array | null,
+  sampleTail?: Uint8Array | null,
+): void {
+  const len = Number.isFinite(blobLen) && blobLen > 0 ? Math.trunc(blobLen) : 0;
+  hash.update(`${len}:`);
+  if (len <= 0) return;
+  if (inlineBuf instanceof Uint8Array && inlineBuf.byteLength === len) {
+    hash.update(inlineBuf.subarray(0, Math.min(len, PREFIX_SAMPLE_BYTES)));
+    if (len > PREFIX_MID_MIN_BYTES) {
+      hash.update('|');
+      const midOffset = Math.floor(len / 2);
+      hash.update(inlineBuf.subarray(midOffset, Math.min(len, midOffset + PREFIX_SAMPLE_BYTES)));
+    }
+    if (len > PREFIX_SAMPLE_BYTES) {
+      hash.update('|');
+      hash.update(inlineBuf.subarray(len - PREFIX_SAMPLE_BYTES));
+    }
+    return;
+  }
+  if (sampleHead && sampleHead.byteLength > 0) hash.update(sampleHead);
+  if (len > PREFIX_MID_MIN_BYTES) {
+    hash.update('|');
+    if (sampleMid && sampleMid.byteLength > 0) hash.update(sampleMid);
+  }
+  if (len > PREFIX_SAMPLE_BYTES) {
+    hash.update('|');
+    if (sampleTail && sampleTail.byteLength > 0) hash.update(sampleTail);
+  }
+}
 
 function getCachedProjectedGenBlob(cacheKey: string): Uint8Array | null | undefined {
   if (!projectedGenBlobCache.has(cacheKey)) return undefined;
@@ -46,43 +110,21 @@ function setCachedProjectedGenBlob(cacheKey: string, value: Uint8Array | null): 
   }
 }
 
-function hashRawStepRow(hash: Hash, r: RawHudStepSqlRow): void {
-  hash.update(`${r.idx}:${r.step_type}:${r.status}:${r.metadata_len ?? 0}:`);
-  if (r.metadata && r.metadata.byteLength > 0) {
-    hash.update(r.metadata);
-  } else {
-    if (r.metadata_head && r.metadata_head.byteLength > 0) hash.update(r.metadata_head);
-    if (r.metadata_tail && r.metadata_tail.byteLength > 0) hash.update(r.metadata_tail);
-  }
-  hash.update(`:${r.data?.byteLength ?? 0}:`);
-  if (r.data && r.data.byteLength > 0) hash.update(r.data);
-  hash.update(`:${r.render_info_len ?? r.render_info?.byteLength ?? 0}:`);
-  if (r.render_info && r.render_info.byteLength > 0) {
-    hash.update(r.render_info);
-  } else {
-    if (r.render_info_head && r.render_info_head.byteLength > 0) hash.update(r.render_info_head);
-    if (r.render_info_tail && r.render_info_tail.byteLength > 0) hash.update(r.render_info_tail);
-  }
-  hash.update(`:${r.step_payload?.byteLength ?? 0}:`);
-  if (r.step_payload && r.step_payload.byteLength > 0) hash.update(r.step_payload);
+function hashRawStepRow(hash: Hash, r: HudStepSampledSqlRow): void {
+  hash.update(`${r.idx}:${r.step_type}:${r.status}:`);
+  updateBlobFingerprint(hash, Number(r.metadata_len ?? 0), r.metadata, r.metadata_head, r.metadata_mid, r.metadata_tail);
+  hash.update(':');
+  updateBlobFingerprint(hash, Number(r.data_len ?? r.data?.byteLength ?? 0), r.data, r.data_head, r.data_mid, r.data_tail);
+  hash.update(':');
+  updateBlobFingerprint(hash, Number(r.render_info_fp_len ?? r.render_info_len ?? r.render_info?.byteLength ?? 0), r.render_info, r.render_info_head, r.render_info_mid, r.render_info_tail);
+  hash.update(':');
+  updateBlobFingerprint(hash, Number(r.step_payload_len ?? r.step_payload?.byteLength ?? 0), r.step_payload, r.step_payload_head, r.step_payload_mid, r.step_payload_tail);
   hash.update('\n');
 }
 
-function hashRawGenRowMeta(
-  hash: Hash,
-  idx: number,
-  dataLen: number,
-  inlineData: Uint8Array | null | undefined,
-  dataHead?: Uint8Array | null,
-  dataTail?: Uint8Array | null
-): void {
-  hash.update(`${idx}:${dataLen}:`);
-  if (inlineData && inlineData.byteLength > 0) {
-    hash.update(inlineData);
-  } else {
-    if (dataHead && dataHead.byteLength > 0) hash.update(dataHead);
-    if (dataTail && dataTail.byteLength > 0) hash.update(dataTail);
-  }
+function hashRawGenRow(hash: Hash, r: GenMetaSampledSqlRow, allowInline = true): void {
+  hash.update(`${Number(r.idx)}:`);
+  updateBlobFingerprint(hash, Number(r.dataLen ?? 0), allowInline ? r.inlineData : null, r.dataHead, r.dataMid, r.dataTail);
   hash.update('\n');
 }
 
@@ -192,24 +234,54 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
       }
     }
 
-    const buildStepSelectColumns = () => {
-      const metaExpr = `CASE WHEN step_type != 101 AND length(metadata) <= ${inlineLimit} THEN metadata ELSE NULL END as metadata, CASE WHEN step_type != 101 THEN COALESCE(length(metadata), 0) ELSE 0 END as metadata_len, CASE WHEN step_type != 101 AND length(metadata) > ${inlineLimit} THEN substr(metadata, 1, 512) ELSE NULL END as metadata_head, CASE WHEN step_type != 101 AND length(metadata) > ${inlineLimit} THEN substr(metadata, max(1, length(metadata) - 511), 512) ELSE NULL END as metadata_tail`;
-      const extraCols: string[] = [];
+    const riFpCond = `step_type IN (85, 127, 132) OR (step_type NOT IN (14, 15, 23, 85, 101, 127, 132) AND length(metadata) > ${inlineLimit})`;
+    const buildStepColumns = (prefixOnly: boolean) => {
+      const cols = ['idx', 'step_type', 'status'];
+      if (!prefixOnly) {
+        cols.push(`CASE WHEN step_type != 101 AND length(metadata) <= ${inlineLimit} THEN metadata ELSE NULL END AS metadata`);
+      }
+      cols.push(
+        'CASE WHEN step_type != 101 THEN COALESCE(length(metadata), 0) ELSE 0 END AS metadata_len',
+        buildSampledBlobColsSql('metadata', 'metadata', prefixOnly ? 'step_type != 101' : `step_type != 101 AND length(metadata) > ${inlineLimit}`),
+      );
       if (hasDataColumn) {
-        extraCols.push(`CASE WHEN step_type IN (85, 127, 132) THEN substr(data, 1, ${inlineLimit}) ELSE NULL END as data`);
+        if (!prefixOnly) {
+          cols.push(`CASE WHEN step_type IN (85, 127, 132) THEN substr(data, 1, ${inlineLimit}) ELSE NULL END AS data`);
+        }
+        cols.push(
+          'CASE WHEN step_type IN (85, 127, 132) THEN COALESCE(length(data), 0) ELSE 0 END AS data_len',
+          buildSampledBlobColsSql('data', 'data', prefixOnly ? 'step_type IN (85, 127, 132)' : `step_type IN (85, 127, 132) AND length(data) > ${inlineLimit}`),
+        );
       }
       if (hasRenderInfoColumn) {
-        extraCols.push(
-          `CASE WHEN step_type IN (85, 127, 132) AND length(render_info) <= ${inlineLimit} THEN render_info WHEN step_type NOT IN (14, 15, 23, 85, 101, 127, 132) AND length(metadata) > ${inlineLimit} THEN substr(render_info, 1, 16384) ELSE NULL END as render_info, CASE WHEN step_type IN (85, 127, 132) THEN COALESCE(length(render_info), 0) ELSE 0 END as render_info_len, CASE WHEN step_type IN (85, 127, 132) AND length(render_info) > ${inlineLimit} THEN substr(render_info, 1, 512) ELSE NULL END as render_info_head, CASE WHEN step_type IN (85, 127, 132) AND length(render_info) > ${inlineLimit} THEN substr(render_info, max(1, length(render_info) - 511), 512) ELSE NULL END as render_info_tail`
+        if (!prefixOnly) {
+          cols.push(
+            `CASE WHEN step_type IN (85, 127, 132) AND length(render_info) <= ${inlineLimit} THEN render_info WHEN step_type NOT IN (14, 15, 23, 85, 101, 127, 132) AND length(metadata) > ${inlineLimit} THEN substr(render_info, 1, 16384) ELSE NULL END AS render_info`,
+            'CASE WHEN step_type IN (85, 127, 132) THEN COALESCE(length(render_info), 0) ELSE 0 END AS render_info_len',
+          );
+        }
+        const riSampleCond = prefixOnly
+          ? riFpCond
+          : `(step_type IN (85, 127, 132) AND length(render_info) > ${inlineLimit}) OR (step_type NOT IN (14, 15, 23, 85, 101, 127, 132) AND length(metadata) > ${inlineLimit} AND length(render_info) > 16384)`;
+        cols.push(
+          `CASE WHEN ${riFpCond} THEN COALESCE(length(render_info), 0) ELSE 0 END AS render_info_fp_len`,
+          buildSampledBlobColsSql('render_info', 'render_info', riSampleCond),
         );
       }
       if (hasStepPayloadColumn) {
-        extraCols.push(`CASE WHEN step_type IN (85, 127, 132) THEN substr(step_payload, 1, ${inlineLimit}) ELSE NULL END as step_payload`);
+        if (!prefixOnly) {
+          cols.push(`CASE WHEN step_type IN (85, 127, 132) THEN substr(step_payload, 1, ${inlineLimit}) ELSE NULL END AS step_payload`);
+        }
+        cols.push(
+          'CASE WHEN step_type IN (85, 127, 132) THEN COALESCE(length(step_payload), 0) ELSE 0 END AS step_payload_len',
+          buildSampledBlobColsSql('step_payload', 'step_payload', prefixOnly ? 'step_type IN (85, 127, 132)' : `step_type IN (85, 127, 132) AND length(step_payload) > ${inlineLimit}`),
+        );
       }
-      return ['idx', 'step_type', 'status', metaExpr, ...extraCols].join(', ');
+      return cols.join(', ');
     };
 
-    const stepColumnsSql = buildStepSelectColumns();
+    const stepPrefixColumnsSql = buildStepColumns(true);
+    const stepColumnsSql = buildStepColumns(false);
     let projectStepMetaStmt: ReturnType<DatabaseSync['prepare']> | undefined;
     let projectStepMetaFullStmt: ReturnType<DatabaseSync['prepare']> | undefined;
     let projectRenderInfoStmt: ReturnType<DatabaseSync['prepare']> | undefined;
@@ -306,8 +378,8 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
       let prefixMaxIdx = -1;
       let prefixAllInline = true;
       for (const r of db
-        .prepare(`SELECT ${stepColumnsSql} FROM steps WHERE idx < ? ORDER BY idx ASC`)
-        .iterate(req.prevStepPrefixCutoffIdx) as Iterable<RawHudStepSqlRow>) {
+        .prepare(`SELECT ${stepPrefixColumnsSql} FROM steps WHERE idx < ? ORDER BY idx ASC`)
+        .iterate(req.prevStepPrefixCutoffIdx) as Iterable<HudStepSampledSqlRow>) {
         if (!canIncludeStepInPrefix(r)) {
           prefixAllInline = false;
           break;
@@ -324,7 +396,7 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
         stepsMode = 'append';
         const tailRows = db
           .prepare(`SELECT ${stepColumnsSql} FROM steps WHERE idx >= ? ORDER BY idx ASC`)
-          .all(req.prevStepPrefixCutoffIdx) as unknown as RawHudStepSqlRow[];
+          .all(req.prevStepPrefixCutoffIdx) as unknown as HudStepSampledSqlRow[];
         maxIdx = tailRows.length > 0 ? Number(tailRows[tailRows.length - 1]!.idx) : prefixMaxIdx;
         let advanceCount = 0;
         while (advanceCount < tailRows.length - 2 && canIncludeStepInPrefix(tailRows[advanceCount])) {
@@ -347,7 +419,7 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
     if (stepsMode === 'full') {
       const rows = db
         .prepare(`SELECT ${stepColumnsSql} FROM steps ORDER BY idx ASC`)
-        .all() as unknown as Array<RawHudStepSqlRow | null>;
+        .all() as unknown as Array<HudStepSampledSqlRow | null>;
       maxIdx = rows.length > 0 ? Number(rows[rows.length - 1]!.idx) : -1;
       let prefixEnd = 0;
       const prefixHasher = createHash('sha256');
@@ -367,6 +439,22 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
       rows.length = 0;
     }
 
+    const genColsSql = [
+      'idx',
+      'length(data) AS dataLen',
+      `CASE WHEN length(data) <= ${inlineLimit} THEN data ELSE NULL END AS inlineData`,
+      `CASE WHEN length(data) > ${inlineLimit} THEN substr(data, 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataHead`,
+      `CASE WHEN length(data) > ${inlineLimit} AND length(data) > ${PREFIX_MID_MIN_BYTES} THEN substr(data, (length(data) / 2) + 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataMid`,
+      `CASE WHEN length(data) > ${inlineLimit} AND length(data) > ${PREFIX_SAMPLE_BYTES} THEN substr(data, -${PREFIX_SAMPLE_BYTES}, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataTail`,
+    ].join(', ');
+    const genPrefixColsSql = [
+      'idx',
+      'length(data) AS dataLen',
+      `CASE WHEN length(data) > 0 THEN substr(data, 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataHead`,
+      `CASE WHEN length(data) > ${PREFIX_MID_MIN_BYTES} THEN substr(data, (length(data) / 2) + 1, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataMid`,
+      `CASE WHEN length(data) > ${PREFIX_SAMPLE_BYTES} THEN substr(data, -${PREFIX_SAMPLE_BYTES}, ${PREFIX_SAMPLE_BYTES}) ELSE NULL END AS dataTail`,
+    ].join(', ');
+
     let executorMetaUnchanged = false;
     let executorMetaDigest = '';
     let executorMetaBlob: Uint8Array | null = null;
@@ -374,16 +462,14 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
     if (hasExecutorMetaTable) {
       try {
         const execRow = db
-          .prepare(
-            `SELECT idx, length(data) AS dataLen, CASE WHEN length(data) <= ${inlineLimit} THEN data ELSE NULL END AS inlineData, CASE WHEN length(data) > ${inlineLimit} THEN substr(data, 1, 512) ELSE NULL END AS dataHead, CASE WHEN length(data) > ${inlineLimit} THEN substr(data, max(1, length(data) - 511), 512) ELSE NULL END AS dataTail FROM executor_metadata WHERE data IS NOT NULL ORDER BY idx DESC LIMIT 1`
-          )
-          .get() as RawGenMetaSqlRow | undefined;
+          .prepare(`SELECT ${genColsSql} FROM executor_metadata WHERE data IS NOT NULL ORDER BY idx DESC LIMIT 1`)
+          .get() as GenMetaSampledSqlRow | undefined;
         if (execRow && Number(execRow.dataLen ?? 0) > 0) {
           const execIdx = Number(execRow.idx);
           latestExecIdx = execIdx;
           const execLen = Number(execRow.dataLen ?? 0);
           const execHasher = createHash('sha256');
-          hashRawGenRowMeta(execHasher, execIdx, execLen, execRow.inlineData, execRow.dataHead, execRow.dataTail);
+          hashRawGenRow(execHasher, execRow);
           executorMetaDigest = execHasher.digest('hex');
           if (req.prevExecutorMetaDigest && executorMetaDigest === req.prevExecutorMetaDigest) {
             executorMetaUnchanged = true;
@@ -490,21 +576,18 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
     if (hasGenTable) {
       let chunkStmt: ReturnType<DatabaseSync['prepare']> | undefined;
       let fullGenStmt: ReturnType<DatabaseSync['prepare']> | undefined;
-      const resolveRawGenBlob = (
-        idx: number,
-        dataLen: number,
-        inlineData: Uint8Array | null | undefined,
-        dataHead?: Uint8Array | null,
-        dataTail?: Uint8Array | null
-      ): Uint8Array | null => {
+      const resolveRawGenBlob = (r: GenMetaSampledSqlRow): Uint8Array | null => {
+        const idx = Number(r.idx);
+        const dataLen = Number(r.dataLen ?? 0);
         if (dataLen <= 0) return null;
         if (dataLen <= inlineLimit) {
-          return inlineData && inlineData.byteLength > 0 ? inlineData : null;
+          return r.inlineData && r.inlineData.byteLength > 0 ? r.inlineData : null;
         }
         const keyHasher = createHash('sha256');
         keyHasher.update(`${req.dbPath}|${idx}|${dataLen}|`);
-        if (dataHead && dataHead.byteLength > 0) keyHasher.update(dataHead);
-        if (dataTail && dataTail.byteLength > 0) keyHasher.update(dataTail);
+        if (r.dataHead && r.dataHead.byteLength > 0) keyHasher.update(r.dataHead);
+        if (r.dataMid && r.dataMid.byteLength > 0) keyHasher.update(r.dataMid);
+        if (r.dataTail && r.dataTail.byteLength > 0) keyHasher.update(r.dataTail);
         const cacheKey = keyHasher.digest('hex');
         const cached = getCachedProjectedGenBlob(cacheKey);
         if (cached !== undefined) return cached ? Uint8Array.from(cached) : null;
@@ -530,8 +613,16 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
           return null;
         }
       };
+      const collectGenBlobs = (rows: Array<GenMetaSampledSqlRow | null>) => {
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          rows[i] = null;
+          if (!r) continue;
+          const detached = detach(resolveRawGenBlob(r));
+          if (detached) genBlobs.push({ idx: Number(r.idx), data: detached });
+        }
+      };
 
-      const genColsSql = `idx, length(data) AS dataLen, CASE WHEN length(data) <= ${inlineLimit} THEN data ELSE NULL END AS inlineData, CASE WHEN length(data) > ${inlineLimit} THEN substr(data, 1, 512) ELSE NULL END AS dataHead, CASE WHEN length(data) > ${inlineLimit} THEN substr(data, max(1, length(data) - 511), 512) ELSE NULL END AS dataTail`;
       let usedIncrementalGen = false;
 
       if (
@@ -543,35 +634,27 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
         let prefixGenCount = 0;
         let prefixMaxGenIdx = -1;
         for (const r of db
-          .prepare(`SELECT ${genColsSql} FROM gen_metadata WHERE data IS NOT NULL AND idx < ? ORDER BY idx ASC`)
-          .iterate(req.prevGenPrefixCutoffIdx) as Iterable<RawGenMetaSqlRow>) {
-          const idx = Number(r.idx);
-          const dataLen = Number(r.dataLen ?? 0);
-          hashRawGenRowMeta(genPrefixHasher, idx, dataLen, r.inlineData, r.dataHead, r.dataTail);
+          .prepare(`SELECT ${genPrefixColsSql} FROM gen_metadata WHERE data IS NOT NULL AND idx < ? ORDER BY idx ASC`)
+          .iterate(req.prevGenPrefixCutoffIdx) as Iterable<GenMetaSampledSqlRow>) {
+          hashRawGenRow(genPrefixHasher, r, false);
           prefixGenCount++;
-          prefixMaxGenIdx = idx;
+          prefixMaxGenIdx = Number(r.idx);
         }
-        if (
-          prefixGenCount > 0 &&
-          genPrefixHasher.copy().digest('hex') === req.prevGenPrefixDigest
-        ) {
+        if (prefixGenCount > 0 && genPrefixHasher.copy().digest('hex') === req.prevGenPrefixDigest) {
           usedIncrementalGen = true;
           const tailGenRows = db
             .prepare(`SELECT ${genColsSql} FROM gen_metadata WHERE data IS NOT NULL AND idx >= ? ORDER BY idx ASC`)
-            .all(req.prevGenPrefixCutoffIdx) as unknown as Array<RawGenMetaSqlRow | null>;
+            .all(req.prevGenPrefixCutoffIdx) as unknown as Array<GenMetaSampledSqlRow | null>;
           lastGenIdx = tailGenRows.length > 0 ? Number(tailGenRows[tailGenRows.length - 1]!.idx) : prefixMaxGenIdx;
           const fullGenHasher = genPrefixHasher.copy();
           for (const r of tailGenRows) {
-            if (!r) continue;
-            hashRawGenRowMeta(fullGenHasher, Number(r.idx), Number(r.dataLen ?? 0), r.inlineData, r.dataHead, r.dataTail);
+            if (r) hashRawGenRow(fullGenHasher, r);
           }
           genDigest = fullGenHasher.digest('hex');
           let advanceGen = 0;
           while (advanceGen < tailGenRows.length - 1) {
             const r = tailGenRows[advanceGen];
-            if (r) {
-              hashRawGenRowMeta(genPrefixHasher, Number(r.idx), Number(r.dataLen ?? 0), r.inlineData, r.dataHead, r.dataTail);
-            }
+            if (r) hashRawGenRow(genPrefixHasher, r);
             advanceGen++;
           }
           if (advanceGen > 0) {
@@ -585,16 +668,7 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
             genMode = 'unchanged';
           } else {
             genMode = 'append';
-            for (let i = 0; i < tailGenRows.length; i++) {
-              const r = tailGenRows[i];
-              tailGenRows[i] = null;
-              if (!r) continue;
-              const idx = Number(r.idx);
-              const dataLen = Number(r.dataLen ?? 0);
-              const rawBlob = resolveRawGenBlob(idx, dataLen, r.inlineData, r.dataHead, r.dataTail);
-              const detached = detach(rawBlob);
-              if (detached) genBlobs.push({ idx, data: detached });
-            }
+            collectGenBlobs(tailGenRows);
           }
           tailGenRows.length = 0;
         }
@@ -603,21 +677,18 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
       if (!usedIncrementalGen) {
         const allGenRows = db
           .prepare(`SELECT ${genColsSql} FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx ASC`)
-          .all() as unknown as Array<RawGenMetaSqlRow | null>;
+          .all() as unknown as Array<GenMetaSampledSqlRow | null>;
         lastGenIdx = allGenRows.length > 0 ? Number(allGenRows[allGenRows.length - 1]!.idx) : -1;
         const fullGenHasher = createHash('sha256');
         const prefixGenHasher = createHash('sha256');
         for (const r of allGenRows) {
-          if (!r) continue;
-          hashRawGenRowMeta(fullGenHasher, Number(r.idx), Number(r.dataLen ?? 0), r.inlineData, r.dataHead, r.dataTail);
+          if (r) hashRawGenRow(fullGenHasher, r);
         }
         genDigest = fullGenHasher.digest('hex');
         let prefixEnd = 0;
         while (prefixEnd < allGenRows.length - 1) {
           const r = allGenRows[prefixEnd];
-          if (r) {
-            hashRawGenRowMeta(prefixGenHasher, Number(r.idx), Number(r.dataLen ?? 0), r.inlineData, r.dataHead, r.dataTail);
-          }
+          if (r) hashRawGenRow(prefixGenHasher, r);
           prefixEnd++;
         }
         if (prefixEnd > 0) {
@@ -628,16 +699,7 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
           genMode = 'unchanged';
         } else {
           genMode = 'full';
-          for (let i = 0; i < allGenRows.length; i++) {
-            const r = allGenRows[i];
-            allGenRows[i] = null;
-            if (!r) continue;
-            const idx = Number(r.idx);
-            const dataLen = Number(r.dataLen ?? 0);
-            const rawBlob = resolveRawGenBlob(idx, dataLen, r.inlineData, r.dataHead, r.dataTail);
-            const detached = detach(rawBlob);
-            if (detached) genBlobs.push({ idx, data: detached });
-          }
+          collectGenBlobs(allGenRows);
         }
         allGenRows.length = 0;
       }

@@ -8,14 +8,8 @@ import {
     type LedgerEvent,
     type TokenUsagePeriod,
     normalizeEventEnvironment,
-    resolveDatabaseModelFullName,
 } from '../usage-types.js';
-import { getModelMappingEpoch } from '../model-catalog.js';
-import {
-    extractThinkingEffort,
-    normalizeThinkingEffort,
-    type ThinkingEffortLevel,
-} from '../model-identity.js';
+import type { ThinkingEffortLevel } from '../model-identity.js';
 import type { WeightedSpeedTracker } from '../usage-speed.js';
 import {
     calculateEstimatedUsd,
@@ -25,6 +19,7 @@ import {
 } from '../pricing.js';
 import { bt, getActiveLocale } from '../i18n.js';
 import { cleanHostLabel } from '../ssh-context.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 
 export function envDisplayLabel(
     key: 'usage.all_environments' | 'usage.env.local' | 'usage.env.ssh',
@@ -403,36 +398,12 @@ export function createEmptyPeriod(): TokenUsagePeriod {
     };
 }
 
-let hydratedModelCacheEpoch = -1;
-let hydratedModelCacheLocale = '';
-const hydratedModelCache = new Map<string, { resolved: string; inferredEffort?: ThinkingEffortLevel }>();
-
-export function resolveHydratedModelInfo(rawModel: string): { resolved: string; inferredEffort?: ThinkingEffortLevel } {
-    const epoch = getModelMappingEpoch();
-    const locale = getActiveLocale();
-    if (epoch !== hydratedModelCacheEpoch || locale !== hydratedModelCacheLocale) {
-        hydratedModelCache.clear();
-        hydratedModelCacheEpoch = epoch;
-        hydratedModelCacheLocale = locale;
-    }
-    const hit = hydratedModelCache.get(rawModel);
-    if (hit) return hit;
-    const entry = {
-        resolved: resolveDatabaseModelFullName(rawModel, null),
-        inferredEffort: rawModel ? extractThinkingEffort(rawModel) : undefined,
-    };
-    if (hydratedModelCache.size < 1024) {
-        hydratedModelCache.set(rawModel, entry);
-    }
-    return entry;
-}
+export { resolveHydratedModelInfo } from './model-hydration-cache.js';
 
 export function hydrateIndexedLedgerEvent(event: LedgerEvent): void {
-    const rawModel = event.model;
-    const info = resolveHydratedModelInfo(rawModel);
-    const effort = normalizeThinkingEffort(event.thinking_effort) ?? info.inferredEffort;
-    if (effort) {
-        event.thinking_effort = effort;
+    const info = resolveHydratedModelInfo(event.model, event.thinking_effort);
+    if (info.effort) {
+        event.thinking_effort = info.effort;
     } else if ('thinking_effort' in event && event.thinking_effort !== undefined) {
         delete event.thinking_effort;
     }

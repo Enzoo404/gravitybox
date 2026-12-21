@@ -65,22 +65,207 @@ const TRAILING_SPACE_EFFORT_RE =
 const TRAILING_HYPHEN_EFFORT_RE =
   /[-_](extra[-_]*high|extra[-_]*low|x[-_]*high|x[-_]*low|extra|high|medium|low|minimal|thinking|max)$/i;
 
-function unwrapBalancedOrchestrator(text: string): string {
-  const m = text.match(/^orchestrator\s*[（(]/i);
-  if (!m) return text;
+export interface OrchestratorWrapperParseResult {
+  isOrchestrator: boolean;
+  inner: string;
+  isParenForm: boolean;
+  isTrailingSuffix: boolean;
+}
+
+/**
+ * 若字符串为 `Orchestrator (...)` / `Orchestrator（...）` 且首尾括号平衡匹配，
+ * 解包返回括号内部文本（保留嵌套括号，如 `Orchestrator (Gemini 4 Neon (High))` -> `Gemini 4 Neon (High)`）。
+ * 未匹配时返回 null。
+ */
+export function unwrapBalancedOrchestratorParens(text: string): string | null {
+  const trimmed = text.trim();
+  const m = trimmed.match(/^orchestrator\s*[（(]/i);
+  if (!m) return null;
   const openIdx = m[0].length - 1;
   let depth = 0;
-  for (let i = openIdx; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '(' || ch === '（') depth += 1;
-    else if (ch === ')' || ch === '）') {
+  for (let i = openIdx; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '(' || ch === '（') {
+      depth += 1;
+    } else if (ch === ')' || ch === '）') {
       depth -= 1;
       if (depth === 0) {
-        return i === text.length - 1 ? text.slice(openIdx + 1, i).trim() : text;
+        return i === trimmed.length - 1 ? trimmed.slice(openIdx + 1, i).trim() : null;
       }
     }
   }
-  return text;
+  return null;
+}
+
+/**
+ * 统一解析 Orchestrator 包装形态：
+ * - 平衡半角/全角括号：`Orchestrator (Gemini 4 Neon (High))`、`Orchestrator（Neon）`
+ * - 尾缀形式：`Gemini 4 Neon (Orchestrator)`、`Gemini 4 Neon（Orchestrator）`
+ * - 多词前缀/分隔符形式：`Orchestrator Gemini 4 Neon`、`Orchestrator: Neon`
+ * - 裸 `Orchestrator`
+ */
+export function parseOrchestratorWrapper(raw: string): OrchestratorWrapperParseResult {
+  const cleaned = raw.trim();
+  if (!cleaned) {
+    return { isOrchestrator: false, inner: '', isParenForm: false, isTrailingSuffix: false };
+  }
+  const balancedInner = unwrapBalancedOrchestratorParens(cleaned);
+  if (balancedInner !== null) {
+    return {
+      isOrchestrator: true,
+      inner: balancedInner,
+      isParenForm: true,
+      isTrailingSuffix: false,
+    };
+  }
+  const trailingMatch = cleaned.match(/^(.+?)\s*[（(]\s*orchestrator\s*[）)]\s*$/i);
+  if (trailingMatch?.[1]) {
+    return {
+      isOrchestrator: true,
+      inner: trailingMatch[1].trim(),
+      isParenForm: true,
+      isTrailingSuffix: true,
+    };
+  }
+  const prefixMatch = cleaned.match(/^orchestrator(?:\s*[:·•/-]\s*|\s+)(.+)$/i);
+  if (prefixMatch?.[1]) {
+    return {
+      isOrchestrator: true,
+      inner: prefixMatch[1].trim(),
+      isParenForm: false,
+      isTrailingSuffix: false,
+    };
+  }
+  if (/^orchestrator$/i.test(cleaned)) {
+    return { isOrchestrator: true, inner: '', isParenForm: false, isTrailingSuffix: false };
+  }
+  return { isOrchestrator: false, inner: cleaned, isParenForm: false, isTrailingSuffix: false };
+}
+
+/**
+ * 判断模型 ID 是否为编排器/协调器元模型（支持先剥离 Vertex/Google 等 provider 前缀与 `-disabled` 尾缀）。
+ */
+export function isOrchestratorModelId(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (!trimmed) return false;
+  const stripped = stripModelProviderPrefix(trimmed)
+    .replace(/(?:^|[-_])disabled$/i, '')
+    .trim()
+    .toLowerCase();
+  if (!stripped) return false;
+  return (
+    stripped === 'gemini-pro-coordinator'
+    || stripped.startsWith('gemini-pro-coordinator-')
+    || stripped.startsWith('gemini-pro-coordinator_')
+    || stripped === 'gemini-pro-orchestrator'
+    || stripped.startsWith('gemini-pro-orchestrator-')
+    || stripped.startsWith('gemini-pro-orchestrator_')
+    || stripped === 'orchestrator'
+    || stripped.startsWith('orchestrator-')
+    || stripped.startsWith('orchestrator_')
+  );
+}
+
+/**
+ * 判断展示名或标签是否为 Orchestrator 包装形态（涵盖半角/全角/嵌套括号、多词前缀与尾缀形式）。
+ */
+export function isOrchestratorDisplayName(displayName: unknown): boolean {
+  if (typeof displayName !== 'string') return false;
+  const trimmed = displayName.trim();
+  if (!trimmed) return false;
+  return parseOrchestratorWrapper(trimmed).isOrchestrator;
+}
+
+/**
+ * 综合模型 ID 与展示名判断是否为 Antigravity 编排器元模型。
+ */
+export function isOrchestratorModelIdentity(id?: unknown, displayName?: unknown): boolean {
+  return isOrchestratorModelId(id) || isOrchestratorDisplayName(id) || isOrchestratorDisplayName(displayName);
+}
+
+const DISPLAY_EFFORT_PAREN_EN_RE = new RegExp(
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_PAREN_CJK_RE = new RegExp(
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|高|中|低|思考)\\s*[）)]\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_PAREN_EN_PREVIEW_RE = new RegExp(
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental)\\s*[）)]\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_PAREN_CJK_PREVIEW_RE = new RegExp(
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental|高|中|低|思考)\\s*[）)]\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_SPACE_EN_RE = new RegExp(
+  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_SPACE_PREVIEW_RE = new RegExp(
+  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental)\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_PAREN_INLINE_EN_RE = new RegExp(
+  `[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]`,
+  'gi',
+);
+const DISPLAY_EFFORT_PAREN_INLINE_CJK_RE = new RegExp(
+  `[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|高|中|低|思考)\\s*[）)]`,
+  'gi',
+);
+const DISPLAY_EFFORT_TRAIL_EN_RE = new RegExp(
+  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\b.*$`,
+  'i',
+);
+
+export interface StripDisplayEffortSuffixOptions {
+  /** 是否同时剥离中文思考档位括号词（高|中|低|思考），默认 false。 */
+  includeCjkEffort?: boolean;
+  /** 是否同时剥离预览/实验尾缀（preview|trial|experimental），默认 false。 */
+  includePreviewTokens?: boolean;
+  /** 是否按 HUD 宽松模式剥离行内括号 effort 与空格 effort 后的尾巴，默认 false。 */
+  stripTrailingAfterSpaceEffort?: boolean;
+}
+
+/**
+ * 剥离模型展示名末尾的思考档位/推理强度标签（支持半角/全角括号与多层嵌套尾缀，剥空时回退原文）。
+ */
+export function stripDisplayEffortSuffix(
+  displayName: string,
+  options?: StripDisplayEffortSuffixOptions,
+): string {
+  const trimmed = displayName.trim();
+  if (!trimmed) return '';
+  if (options?.stripTrailingAfterSpaceEffort) {
+    const parenRe = options.includeCjkEffort
+      ? DISPLAY_EFFORT_PAREN_INLINE_CJK_RE
+      : DISPLAY_EFFORT_PAREN_INLINE_EN_RE;
+    const cleaned = trimmed
+      .replace(parenRe, '')
+      .replace(DISPLAY_EFFORT_TRAIL_EN_RE, '')
+      .trim();
+    return cleaned || trimmed;
+  }
+  const parenRe = options?.includePreviewTokens
+    ? (options.includeCjkEffort ? DISPLAY_EFFORT_PAREN_CJK_PREVIEW_RE : DISPLAY_EFFORT_PAREN_EN_PREVIEW_RE)
+    : (options?.includeCjkEffort ? DISPLAY_EFFORT_PAREN_CJK_RE : DISPLAY_EFFORT_PAREN_EN_RE);
+  const spaceRe = options?.includePreviewTokens
+    ? DISPLAY_EFFORT_SPACE_PREVIEW_RE
+    : DISPLAY_EFFORT_SPACE_EN_RE;
+  let out = trimmed;
+  for (let i = 0; i < 4; i += 1) {
+    const next = out.replace(parenRe, '').replace(spaceRe, '').trim();
+    if (!next || next === out) break;
+    out = next;
+  }
+  return out || trimmed;
+}
+
+function unwrapBalancedOrchestrator(text: string): string {
+  return unwrapBalancedOrchestratorParens(text) ?? text;
 }
 
 function collectLabelEfforts(rawLabel: string): ThinkingEffortLevel[] {

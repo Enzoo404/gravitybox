@@ -11,13 +11,13 @@ export function TierBadge({ tier }: { tier?: string | null }) {
   if (upper === 'PRO' || upper === 'PLUS') {
     cls = 'gb-pill gb-pill-blue';
     showStar = true;
-  } else if (upper === 'ULTRA' || upper === 'ENTERPRISE' || upper === 'TEAM') {
+  } else if (upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE' || upper === 'TEAM') {
     cls = 'gb-pill';
     showStar = true;
   }
 
   const customStyle =
-    upper === 'ULTRA' || upper === 'ENTERPRISE' || upper === 'TEAM'
+    upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE' || upper === 'TEAM'
       ? {
           background: 'var(--tier-ultra-bg)',
           color: 'var(--tier-ultra-text)',

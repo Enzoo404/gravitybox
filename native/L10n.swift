@@ -137,12 +137,6 @@ final class L10n {
         return code == "en"
     }
 
-    func normalizeLocale(_ input: String?) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return normalizeLocaleLocked(input)
-    }
-
     private func normalizeLocaleLocked(_ input: String?) -> String? {
         guard let raw = input?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-"),
               !raw.isEmpty,

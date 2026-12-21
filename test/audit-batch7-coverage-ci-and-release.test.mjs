@@ -231,9 +231,20 @@ test('[13] 覆盖率门禁全矩阵：拒绝空结果/缺域/缺必需测试/未
         minLinePct: 80,
         minBranchPct: 60,
         minFuncPct: 70,
-        files: { 'dist/a.js': { minLinePct: 75, minBranchPct: 55 } },
+        files: {
+          'dist/a.js': { minLinePct: 75, minBranchPct: 55, minFuncPct: 70 },
+          'dist/b.js': { minLinePct: 75, minBranchPct: 55, minFuncPct: 70 },
+        },
       },
-      beta: { label: 'B', minLinePct: 70, minBranchPct: 50 },
+      beta: {
+        label: 'B',
+        minLinePct: 70,
+        minBranchPct: 50,
+        minFuncPct: 70,
+        files: {
+          'dist/c.js': { minLinePct: 70, minBranchPct: 50, minFuncPct: 70 },
+        },
+      },
     },
   };
   const validMeasured = {
@@ -614,6 +625,27 @@ test('[14] 双端 CI 校验全矩阵：仅认最新有效运行及最新尝试�
       ),
     /非发布分支或不受信任触发事件/,
   );
+
+  // 6b) strictMetadata 下缺失 repository 或畸形 repository.full_name 不得绕过仓库校验
+  for (const badRepo of [undefined, null, {}, { full_name: '' }, { full_name: 123 }, { full_name: 'OtherOrg/gravitybox' }]) {
+    await assert.rejects(
+      () =>
+        verifyDualPlatformCiSuccess(
+          mkApi({
+            pages: [
+              [
+                { ...baseMacOldGreen, repository: badRepo },
+                { ...baseWinRun, repository: badRepo },
+              ],
+            ],
+            jobsByRunAttempt: jobsFull,
+          }),
+          COMMIT,
+          { repository: REPO, strictMetadata: true },
+        ),
+      /非发布分支或不受信任触发事件/,
+    );
+  }
 
   // 7) 分页乱序：第 1 页放满 100 条旧绿/噪音，第 2 页放最新失败，必须翻页发现并拒绝
   const filler = Array.from({ length: 99 }, (_, i) => ({

@@ -15,25 +15,37 @@ export const CORE_COVERAGE_SUITES = [
   {
     id: 'release-integrity',
     label: '发布与范围完整性',
-    include: ['tools/release-integrity.mjs', 'tools/release-scope.mjs'],
+    include: ['tools/release-integrity.mjs', 'tools/release-scope.mjs', 'tools/release-publish-checks.mjs'],
     tests: [
       'test/release-contracts.test.mjs',
       'test/release-gate-regressions.test.mjs',
       'test/release-acceptance.test.mjs',
       'test/audit-batch4-release-consistency.test.mjs',
+      'test/audit-batch7-coverage-ci-and-release.test.mjs',
     ],
   },
   {
     id: 'gate-security',
     label: '领域安全红线与门禁内核',
-    include: ['tools/gate/invariants.mjs', 'tools/gate/workflow-audit.mjs', 'tools/gate/dep-audit.mjs'],
-    tests: ['test/gate-meta.test.mjs', 'test/audit-batch3-supply-chain.test.mjs'],
+    include: [
+      'tools/gate/invariants.mjs',
+      'tools/gate/workflow-audit.mjs',
+      'tools/gate/dep-audit.mjs',
+      'tools/check-arch.mjs',
+    ],
+    tests: ['test/gate-meta.test.mjs', 'test/audit-batch3-supply-chain.test.mjs', 'test/arch-gate.test.mjs'],
   },
   {
     id: 'usage-ledger',
     label: 'SQLite 统一账本协议与调度',
     include: ['dist/usage-ledger.js', 'dist/usage-ledger-protocol.js'],
     tests: ['test/persistence-migration.test.mjs', 'test/fix-usage-ledger.test.mjs'],
+  },
+  {
+    id: 'usage-persistence-caches',
+    label: '账本持久化与状态缓存管理',
+    include: ['dist/usage/manager-ledger-persistence.js', 'dist/usage/manager-state-caches.js'],
+    tests: ['test/usage-manager-persistence-caches.test.mjs'],
   },
   {
     id: 'ledger-v3-migration',
@@ -74,9 +86,29 @@ export const CORE_COVERAGE_SUITES = [
   },
   {
     id: 'ipc-and-ssh-rpc',
-    label: 'IPC 客户端传输与 SSH 远端 RPC 规范化',
-    include: ['dist/ipc/client.js', 'dist/ssh-remote-rpc-normalizers.js'],
+    label: 'IPC 客户端传输与 SSH 远端 RPC',
+    include: ['dist/ipc/client.js', 'dist/ssh-remote-rpc-normalizers.js', 'dist/ssh-remote-rpc.js'],
     tests: ['test/ipc-client.test.mjs', 'test/ssh-remote-rpc.test.mjs'],
+  },
+  {
+    id: 'platform-and-bootstrap',
+    label: 'Windows 助手桥接与启动配置边界',
+    include: ['dist/platform/win32-helper.js', 'dist/bootstrap/cli-config.js'],
+    tests: [
+      'test/win32-helper-bridge.test.mjs',
+      'test/bootstrap-cli-config.test.mjs',
+      'test/fix-core-platform.test.mjs',
+    ],
+  },
+  {
+    id: 'account-switch-recovery',
+    label: '切号双槽位、日志脱敏与回滚恢复',
+    include: [
+      'dist/accounts/switch-slots.js',
+      'dist/accounts/switch-journal.js',
+      'dist/accounts/switch-cli-and-reconcile.js',
+    ],
+    tests: ['test/account-switch-recovery-units.test.mjs'],
   },
 ];
 
@@ -359,12 +391,21 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
           errors.push(`核心域 [${id}] 目标文件 ${norm} 覆盖率数值非法或越界`);
         }
       }
-      if (floor.files !== undefined) {
+      const expectedIncludes = (suite.include ?? []).map((inc) => normalizeRelPath(inc));
+      if (expectedIncludes.length > 0) {
         if (!floor.files || typeof floor.files !== 'object' || Array.isArray(floor.files)) {
-          errors.push(`核心域 [${id}] 文件级基线配置 files 非法`);
+          errors.push(`核心域 [${id}] 文件级基线配置 files 非法或缺失`);
         } else {
+          const normalizedFileFloors = new Map();
           for (const [relPath, fileFloor] of Object.entries(floor.files)) {
-            const norm = normalizeRelPath(relPath);
+            normalizedFileFloors.set(normalizeRelPath(relPath), fileFloor);
+          }
+          for (const incNorm of expectedIncludes) {
+            if (!normalizedFileFloors.has(incNorm)) {
+              errors.push(`核心域 [${id}] 缺少必需目标文件的文件级基线配置：${incNorm}`);
+            }
+          }
+          for (const [norm, fileFloor] of normalizedFileFloors.entries()) {
             const f = actualFiles[norm];
             if (!f) {
               errors.push(`核心域 [${id}] 缺少文件级基线目标：${norm}`);
@@ -374,56 +415,51 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
               errors.push(`核心域 [${id}] 文件 ${norm} 基线配置非法`);
               continue;
             }
-            if (fileFloor.minLinePct !== undefined) {
-              if (!isValidPct(fileFloor.minLinePct)) {
-                errors.push(`核心域 [${id}] 文件 ${norm} 行覆盖率下限非法：${String(fileFloor.minLinePct)}`);
-              } else if (f.linePct + tolerance < fileFloor.minLinePct) {
-                errors.push(
-                  `核心域 [${id}] 文件 ${norm} 行覆盖率退化：当前 ${f.linePct.toFixed(1)}% < 下限 ${fileFloor.minLinePct.toFixed(1)}%（容差 ${tolerance}%）`,
-                );
-              } else if (f.linePct >= fileFloor.minLinePct + 2) {
-                tightenHints.push(
-                  `[${id}] 文件 ${norm} 行覆盖率已升至 ${f.linePct.toFixed(1)}%（基线 ${fileFloor.minLinePct}%），可收紧`,
-                );
-              }
+            if (!isValidPct(fileFloor.minLinePct)) {
+              errors.push(`核心域 [${id}] 文件 ${norm} 行覆盖率下限非法或缺失：${String(fileFloor.minLinePct)}`);
+            } else if (f.linePct + tolerance < fileFloor.minLinePct) {
+              errors.push(
+                `核心域 [${id}] 文件 ${norm} 行覆盖率退化：当前 ${f.linePct.toFixed(1)}% < 下限 ${fileFloor.minLinePct.toFixed(1)}%（容差 ${tolerance}%）`,
+              );
+            } else if (f.linePct >= fileFloor.minLinePct + 2) {
+              tightenHints.push(
+                `[${id}] 文件 ${norm} 行覆盖率已升至 ${f.linePct.toFixed(1)}%（基线 ${fileFloor.minLinePct}%），可收紧`,
+              );
             }
-            if (fileFloor.minBranchPct !== undefined) {
-              if (!isValidPct(fileFloor.minBranchPct)) {
-                errors.push(`核心域 [${id}] 文件 ${norm} 分支覆盖率下限非法：${String(fileFloor.minBranchPct)}`);
-              } else if (f.branchPct + tolerance < fileFloor.minBranchPct) {
-                errors.push(
-                  `核心域 [${id}] 文件 ${norm} 分支覆盖率退化：当前 ${f.branchPct.toFixed(1)}% < 下限 ${fileFloor.minBranchPct.toFixed(1)}%（容差 ${tolerance}%）`,
-                );
-              } else if (f.branchPct >= fileFloor.minBranchPct + 2) {
-                tightenHints.push(
-                  `[${id}] 文件 ${norm} 分支覆盖率已升至 ${f.branchPct.toFixed(1)}%（基线 ${fileFloor.minBranchPct}%），可收紧`,
-                );
-              }
+            if (!isValidPct(fileFloor.minBranchPct)) {
+              errors.push(`核心域 [${id}] 文件 ${norm} 分支覆盖率下限非法或缺失：${String(fileFloor.minBranchPct)}`);
+            } else if (f.branchPct + tolerance < fileFloor.minBranchPct) {
+              errors.push(
+                `核心域 [${id}] 文件 ${norm} 分支覆盖率退化：当前 ${f.branchPct.toFixed(1)}% < 下限 ${fileFloor.minBranchPct.toFixed(1)}%（容差 ${tolerance}%）`,
+              );
+            } else if (f.branchPct >= fileFloor.minBranchPct + 2) {
+              tightenHints.push(
+                `[${id}] 文件 ${norm} 分支覆盖率已升至 ${f.branchPct.toFixed(1)}%（基线 ${fileFloor.minBranchPct}%），可收紧`,
+              );
             }
-            if (fileFloor.minFuncPct !== undefined) {
-              if (!isValidPct(fileFloor.minFuncPct)) {
-                errors.push(`核心域 [${id}] 文件 ${norm} 函数覆盖率下限非法：${String(fileFloor.minFuncPct)}`);
-              } else if (f.funcPct + tolerance < fileFloor.minFuncPct) {
-                errors.push(
-                  `核心域 [${id}] 文件 ${norm} 函数覆盖率退化：当前 ${f.funcPct.toFixed(1)}% < 下限 ${fileFloor.minFuncPct.toFixed(1)}%（容差 ${tolerance}%）`,
-                );
-              } else if (f.funcPct >= fileFloor.minFuncPct + 2) {
-                tightenHints.push(
-                  `[${id}] 文件 ${norm} 函数覆盖率已升至 ${f.funcPct.toFixed(1)}%（基线 ${fileFloor.minFuncPct}%），可收紧`,
-                );
-              }
+            if (!isValidPct(fileFloor.minFuncPct)) {
+              errors.push(`核心域 [${id}] 文件 ${norm} 函数覆盖率下限非法或缺失：${String(fileFloor.minFuncPct)}`);
+            } else if (f.funcPct + tolerance < fileFloor.minFuncPct) {
+              errors.push(
+                `核心域 [${id}] 文件 ${norm} 函数覆盖率退化：当前 ${f.funcPct.toFixed(1)}% < 下限 ${fileFloor.minFuncPct.toFixed(1)}%（容差 ${tolerance}%）`,
+              );
+            } else if (f.funcPct >= fileFloor.minFuncPct + 2) {
+              tightenHints.push(
+                `[${id}] 文件 ${norm} 函数覆盖率已升至 ${f.funcPct.toFixed(1)}%（基线 ${fileFloor.minFuncPct}%），可收紧`,
+              );
             }
           }
         }
       }
     }
 
-    if (!isValidPct(floor.minLinePct) || !isValidPct(floor.minBranchPct)) {
-      errors.push(`核心域 [${id}] 棘轮基线下限数值非法`);
+    if (!isValidPct(floor.minLinePct) || !isValidPct(floor.minBranchPct) || !isValidPct(floor.minFuncPct)) {
+      errors.push(`核心域 [${id}] 棘轮基线下限数值非法或缺失`);
       continue;
     }
     const minLine = floor.minLinePct;
     const minBranch = floor.minBranchPct;
+    const minFunc = floor.minFuncPct;
 
     if (actual.linePct + tolerance < minLine) {
       errors.push(
@@ -435,19 +471,14 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
         `核心域 [${id}] 分支覆盖率退化：当前 ${actual.branchPct.toFixed(1)}% < 棘轮下限 ${minBranch.toFixed(1)}%（容差 ${tolerance}%）`,
       );
     }
-    if (floor.minFuncPct !== undefined) {
-      if (!isValidPct(floor.minFuncPct) || !isValidPct(actual.funcPct)) {
-        errors.push(`核心域 [${id}] 函数覆盖率数值或下限非法`);
-      } else {
-        const minFunc = floor.minFuncPct;
-        if (actual.funcPct + tolerance < minFunc) {
-          errors.push(
-            `核心域 [${id}] 函数覆盖率退化：当前 ${actual.funcPct.toFixed(1)}% < 棘轮下限 ${minFunc.toFixed(1)}%（容差 ${tolerance}%）`,
-          );
-        } else if (actual.funcPct >= minFunc + 2) {
-          tightenHints.push(`[${id}] 函数覆盖率已升至 ${actual.funcPct.toFixed(1)}%（基线 ${minFunc}%），可收紧`);
-        }
-      }
+    if (!isValidPct(actual.funcPct)) {
+      errors.push(`核心域 [${id}] 函数覆盖率数值非法`);
+    } else if (actual.funcPct + tolerance < minFunc) {
+      errors.push(
+        `核心域 [${id}] 函数覆盖率退化：当前 ${actual.funcPct.toFixed(1)}% < 棘轮下限 ${minFunc.toFixed(1)}%（容差 ${tolerance}%）`,
+      );
+    } else if (actual.funcPct >= minFunc + 2) {
+      tightenHints.push(`[${id}] 函数覆盖率已升至 ${actual.funcPct.toFixed(1)}%（基线 ${minFunc}%），可收紧`);
     }
     if (actual.linePct >= minLine + 2) {
       tightenHints.push(`[${id}] 行覆盖率已升至 ${actual.linePct.toFixed(1)}%（基线 ${floor.minLinePct}%），可收紧`);

@@ -6,32 +6,9 @@ import {
   type QuotaOverview,
   projectAccountForIpc,
 } from '../../accounts.js';
-import { bt } from '../../i18n.js';
+import { normalizeSubscriptionTier } from '../../accounts/subscription-tier.js';
 
-/** 套餐枚举统一收口；空值/未知值一律回落到“待确认”，空串不得穿透 IPC。 */
-export function normalizeSubscriptionTier(value: unknown): string {
-  const pending = bt('quota.tier.pending');
-  if (typeof value !== 'string') return pending;
-  const raw = value.trim();
-  if (!raw) return pending;
-  const tokenized = raw.replace(/[_-]+/g, ' ');
-  const upper = raw.toUpperCase();
-  if (upper === 'FREE') return 'FREE';
-  if (upper === 'PRO') return 'PRO';
-  if (upper === 'ULTRA') return 'ULTRA';
-  if (upper === 'MAX') return 'MAX';
-  if (upper === 'ENTERPRISE') return 'ENTERPRISE';
-  if (upper === 'TEAM' || upper === 'TEAMS' || upper === 'BUSINESS' || upper === 'WORKSPACE') return 'TEAM';
-  if (upper === 'PLUS') return 'PLUS';
-  if (/\bULTRA\b/i.test(tokenized)) return 'ULTRA';
-  if (/\bMAX\b/i.test(tokenized)) return 'MAX';
-  if (/\bENTERPRISE\b/i.test(tokenized)) return 'ENTERPRISE';
-  if (/\b(?:TEAM|TEAMS|BUSINESS|WORKSPACE)\b/i.test(tokenized)) return 'TEAM';
-  if (/\bPLUS\b/i.test(tokenized)) return 'PLUS';
-  if (/\bPRO\b/i.test(tokenized) || /\bAI\s+PREMIUM\b/i.test(tokenized)) return 'PRO';
-  if (/\b(?:FREE|STARTER|TRIAL)\b/i.test(tokenized)) return 'FREE';
-  return pending;
-}
+export { normalizeSubscriptionTier };
 
 /** Single contract for dashboard, account cards, menu and refresh replies. No credentials. */
 export function projectQuotaContract(overview: {

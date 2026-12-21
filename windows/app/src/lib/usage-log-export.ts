@@ -31,6 +31,7 @@ export interface UsageEventsExportOptions {
   environmentId: string;
   accountId: string;
   query: string;
+  conversationId?: string;
   initialSnapshotId: string | null;
   defaultScope: string;
   maskAccountText?: (value: string) => string;
@@ -119,6 +120,9 @@ export async function exportUsageEventsStream(
       if (opts.environmentId && opts.environmentId !== 'all') payload.environmentId = opts.environmentId;
       if (opts.accountId && opts.accountId !== 'all' && opts.accountId !== 'unattributed') {
         payload.accountId = opts.accountId;
+      }
+      if (opts.conversationId) {
+        payload.conversationId = opts.conversationId;
       }
       if (snapId) {
         payload.snapshotId = snapId;

@@ -84,12 +84,13 @@ export const BLOCKED_ROW_ACTION_PAIRS = [
 ];
 
 export const PROTECTIVE_CLASSES = new Set(['chat-message', 'message-content', 'conversation-title', 'terminal', 'output-view', 'debug-console', 'code-view', 'artifact-container', 'model-item', 'markdown', 'markdown-frontmatter', 'markdown-alert-title', 'notebook-markdown-cell', 'prose', 'file-tree', 'monaco-editor', 'xterm', 'gravitybox-project-name', 'code-block', 'code-line', 'line-content', 'notebook-code-cell', 'notebook-code-input', 'notebook-output-text']);
-export const PROTECTION_ATTRS = ['class', 'role', 'contenteditable', 'data-testid', 'data-gravitybox-protect', 'data-gravitybox-user-content', 'data-gravitybox-user-name', 'data-message-id', 'data-message-author-role', 'data-line-tokens', 'href', 'data-tab-id', 'data-uri', 'data-file-uri', 'data-line-number', 'data-item-id'];
+export const PROTECTION_ATTRS = ['class', 'role', 'contenteditable', 'data-testid', 'data-project-selection', 'data-gravitybox-protect', 'data-gravitybox-user-content', 'data-gravitybox-user-name', 'data-message-id', 'data-message-author-role', 'data-line-tokens', 'href', 'data-tab-id', 'data-uri', 'data-file-uri', 'data-line-number', 'data-item-id'];
 export const PROTECTION_ATTR_SET = new Set(PROTECTION_ATTRS);
 export const OBSERVER_ATTR_FILTER = [...TRANSLATABLE_ATTRS, ...PROTECTION_ATTRS];
 
 export const MODEL_GROUP_LABEL = /^Models within this group:\s*((?:(?:Gemini|Claude|GPT)[\w .,+()/-]{0,399})?)$/i;
 export const MODEL_LIMIT_LABEL = /^(?:\d+[smhd]\s+limit|Gemini(?:\s+\d+(?:\.\d+)?)?(?:\s+[A-Za-z][\w-]{0,48}){1,3}\s+(?:Weekly|Daily|Five Hour)\s+Limit)$/i;
 export const MODEL_PERCENT_LEFT = /^(?:\d+%\s+)?left$/i;
+export const PROJECT_SELECTOR_PLACEHOLDER_LABELS = new Set(['No Project', 'Select Project', 'Select Workspace']);
 
 export const INLINE_TAGS = new Set(['CODE', 'STRONG', 'EM', 'A', 'KBD', 'B', 'I', 'SPAN', 'MARK', 'SMALL', 'SVG']);

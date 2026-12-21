@@ -5,11 +5,11 @@ import { getCachedPricingTableDigest } from '../usage-pricing.js';
 import {
   hasUnresolvedModelName,
   isFileCacheEntryReusable,
-  resolveDatabaseModelFullName,
   type CustomDateRange,
   type FileCacheEntry,
   type TokenUsageSummary,
 } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import {
   MAX_CUSTOM_SUMMARY_CACHE_ENTRIES,
   type KnownAccountItem,
@@ -223,7 +223,7 @@ export function invalidateUnresolvedModelCacheOnState(state: UsageManagerCacheSt
   let invalidated = 0;
   for (const [dbPath, entry] of [...state.fileCache.entries()]) {
     const hasStaleModel = entry.events.some(
-      (ev) => hasUnresolvedModelName(ev.model) || resolveDatabaseModelFullName(ev.model, null) !== ev.model,
+      (ev) => hasUnresolvedModelName(ev.model) || resolveHydratedModelInfo(ev.model).resolved !== ev.model,
     );
     if (!hasStaleModel) continue;
     state.fileCache.delete(dbPath);

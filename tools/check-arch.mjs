@@ -503,6 +503,9 @@ function runRuntimeCheckJs(rootDir) {
   }
 }
 
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isNonNegativeInt = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
 /**
  * 基于架构指标与棘轮配置文件执行全项门禁评估，同时输出结构化 SARIF findings。
  */
@@ -510,14 +513,40 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
   const errors = [];
   const findings = [];
   const tightenHints = [];
-
   const addError = (ruleId, file, line, message) => {
     errors.push(message);
     findings.push({ ruleId, file, line: line || 1, level: 'error', message });
   };
 
+  if (!isPlainObject(ratchet)) {
+    addError('arch/invalid-ratchet', DEFAULT_RATCHET_REL, 1, `棘轮配置非法：${DEFAULT_RATCHET_REL} 必须为 JSON 对象`);
+    ratchet = {};
+  }
+  const readIntLimit = (field, raw, fallback) => {
+    if (raw === undefined) return fallback;
+    if (isNonNegativeInt(raw)) return raw;
+    addError('arch/invalid-ratchet', DEFAULT_RATCHET_REL, 1, `棘轮配置 ${field} 非法（须为非负整数）：${JSON.stringify(raw)}`);
+    return 0;
+  };
+  const readIntLimitMap = (field, rawMap) => {
+    if (rawMap === undefined) return {};
+    if (!isPlainObject(rawMap)) {
+      addError('arch/invalid-ratchet', DEFAULT_RATCHET_REL, 1, `棘轮配置 ${field} 非法（须为键值映射对象）`);
+      return {};
+    }
+    const valid = {};
+    for (const [rel, val] of Object.entries(rawMap)) {
+      if (isNonNegativeInt(val)) valid[rel] = val;
+      else {
+        addError('arch/invalid-ratchet', rel, 1, `棘轮配置 ${field}[${rel}] 非法（须为非负整数）：${JSON.stringify(val)}`);
+        valid[rel] = 0;
+      }
+    }
+    return valid;
+  };
+
   // 1. 循环依赖棘轮（src/ + windows/app/src/）
-  const maxCycles = Number(ratchet.maxCycles ?? 0);
+  const maxCycles = readIntLimit('maxCycles', ratchet.maxCycles, 0);
   if (metrics.sccs.length > maxCycles) {
     const detail =
       `循环依赖超限：发现 ${metrics.sccs.length} 个强连通分量（上限 ${maxCycles}）：\n` +
@@ -528,10 +557,10 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
   }
 
   // 2. 单文件行数棘轮（含 tools/）
-  const maxFileLines = Number(ratchet.maxFileLines ?? 800);
-  const lineLimits = ratchet.fileLineLimits ?? {};
+  const maxFileLines = readIntLimit('maxFileLines', ratchet.maxFileLines, 800);
+  const lineLimits = readIntLimitMap('fileLineLimits', ratchet.fileLineLimits);
   for (const [rel, lines] of Object.entries(metrics.fileLineCounts)) {
-    const allowed = Object.prototype.hasOwnProperty.call(lineLimits, rel) ? Number(lineLimits[rel]) : maxFileLines;
+    const allowed = Object.prototype.hasOwnProperty.call(lineLimits, rel) ? lineLimits[rel] : maxFileLines;
     if (lines > allowed) {
       if (Object.prototype.hasOwnProperty.call(lineLimits, rel)) {
         addError('arch/file-line-limit', rel, 1, `白名单大文件行数反弹：${rel} 当前 ${lines} 行 > 棘轮上限 ${allowed} 行`);
@@ -546,14 +575,14 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
       tightenHints.push(`白名单文件已移除：${rel}，可从 fileLineLimits 清除`);
     } else if (actual <= maxFileLines) {
       tightenHints.push(`白名单文件已达标：${rel}（${actual} ≤ ${maxFileLines} 行），可从 fileLineLimits 清除`);
-    } else if (actual < Number(allowed)) {
+    } else if (actual < allowed) {
       tightenHints.push(`白名单文件已瘦身：${rel}（${actual} < ${allowed} 行），可收紧上限`);
     }
   }
 
   // 3. Explicit any 棘轮（src/ + windows/app/src/ 总数 + 单文件双锁）
-  const maxExplicitAny = Number(ratchet.maxExplicitAny ?? 0);
-  const anyLimits = ratchet.explicitAnyLimits ?? {};
+  const maxExplicitAny = readIntLimit('maxExplicitAny', ratchet.maxExplicitAny, 0);
+  const anyLimits = readIntLimitMap('explicitAnyLimits', ratchet.explicitAnyLimits);
   if (metrics.totalExplicitAny > maxExplicitAny) {
     const firstFile = Object.keys(metrics.explicitAnyByFile)[0] ?? 'src';
     addError(
@@ -566,7 +595,7 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
     tightenHints.push(`explicit any 总数已降至 ${metrics.totalExplicitAny}（当前上限 ${maxExplicitAny}），可收紧棘轮`);
   }
   for (const [rel, count] of Object.entries(metrics.explicitAnyByFile)) {
-    const allowed = Object.prototype.hasOwnProperty.call(anyLimits, rel) ? Number(anyLimits[rel]) : 0;
+    const allowed = Object.prototype.hasOwnProperty.call(anyLimits, rel) ? anyLimits[rel] : 0;
     if (count > allowed) {
       addError('arch/no-explicit-any', rel, 1, `文件 explicit any 超限：${rel} 当前 ${count} 处 > 棘轮上限 ${allowed} 处`);
     }
@@ -649,22 +678,26 @@ function tightenRatchet(currentRatchet, nextRatchet) {
   const tightenedLines = {};
   for (const [rel, lines] of Object.entries(nextRatchet.fileLineLimits)) {
     const prev = currentRatchet.fileLineLimits?.[rel];
-    if (prev !== undefined) {
-      tightenedLines[rel] = Math.min(Number(prev), lines);
+    if (isNonNegativeInt(prev)) {
+      tightenedLines[rel] = Math.min(prev, lines);
     }
   }
   const tightenedAny = {};
   for (const [rel, count] of Object.entries(nextRatchet.explicitAnyLimits)) {
     const prev = currentRatchet.explicitAnyLimits?.[rel];
-    if (prev !== undefined) {
-      tightenedAny[rel] = Math.min(Number(prev), count);
+    if (isNonNegativeInt(prev)) {
+      tightenedAny[rel] = Math.min(prev, count);
     }
   }
+  const prevMaxCycles = isNonNegativeInt(currentRatchet.maxCycles) ? currentRatchet.maxCycles : nextRatchet.maxCycles;
+  const prevMaxAny = isNonNegativeInt(currentRatchet.maxExplicitAny)
+    ? currentRatchet.maxExplicitAny
+    : nextRatchet.maxExplicitAny;
   return {
     ...currentRatchet,
     schemaVersion: 2,
-    maxCycles: Math.min(Number(currentRatchet.maxCycles ?? 0), nextRatchet.maxCycles),
-    maxExplicitAny: Math.min(Number(currentRatchet.maxExplicitAny ?? 0), nextRatchet.maxExplicitAny),
+    maxCycles: Math.min(prevMaxCycles, nextRatchet.maxCycles),
+    maxExplicitAny: Math.min(prevMaxAny, nextRatchet.maxExplicitAny),
     fileLineLimits: tightenedLines,
     explicitAnyLimits: tightenedAny,
   };

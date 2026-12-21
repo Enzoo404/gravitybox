@@ -1,3 +1,5 @@
+import { splitProxyAuthority, splitProxyScheme } from '../../lib/proxy-url';
+
 const DISALLOWED_BARE_PROXY_SCHEMES = /^(?:socks5h?|socks4a?|socks|https?|ftp|file):/i;
 
 export function decodeProxyUserInfoSafe(raw: string): string {
@@ -8,21 +10,11 @@ export function decodeProxyUserInfoSafe(raw: string): string {
   }
 }
 
-const RFC3986_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
-
-function splitAnchoredScheme(trimmed: string): { schemePrefix: string; rest: string } {
-  const m = trimmed.match(RFC3986_SCHEME_RE);
-  if (!m || !m[1]) return { schemePrefix: '', rest: trimmed };
-  return { schemePrefix: `${m[1].toLowerCase()}://`, rest: trimmed.slice(m[0].length) };
-}
-
 export function hasRedactedProxyPlaceholder(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const { rest } = splitAnchoredScheme(trimmed);
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
+  const { rest } = splitProxyScheme(trimmed);
+  const { authority, atIdx } = splitProxyAuthority(rest);
   if (atIdx < 0) return false;
   const userInfo = authority.slice(0, atIdx);
   const lower = userInfo.toLowerCase();
@@ -40,7 +32,7 @@ export function stripProxyCredentials(raw?: string | null): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const { schemePrefix, rest } = splitAnchoredScheme(trimmed);
+  const { schemePrefix, rest } = splitProxyScheme(trimmed);
   const delimIdx = rest.search(/[/?#]/);
   // Fail-closed: if `@` appears after `/`/`?`/`#`, an unencoded char inside credentials truncated authority
   if (delimIdx >= 0 && rest.slice(delimIdx).includes('@')) {

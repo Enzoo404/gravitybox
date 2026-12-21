@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { warnThrottled } from '../diag-log.js';
 import { bt } from '../i18n.js';
-import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import {
   areSameKeyEventsCompatible,
   buildConflictScopedEventKey,
@@ -19,7 +18,8 @@ import {
   mergeOlderObservationIntoNewer as mergeSharedOlderObservationIntoNewer,
 } from '../usage-event-merge.js';
 import type { LedgerEvent } from '../usage-ledger.js';
-import { ledgerEventsEqual, resolveDatabaseModelFullName } from '../usage-types.js';
+import { ledgerEventsEqual } from '../usage-types.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import type { UsageManagerHost } from './manager-types.js';
 import {
   canSkipArchivedEventsParse,
@@ -65,12 +65,9 @@ export function hydrateLoadedLedgerEvents(
       continue;
     }
     if (event.account_confidence === 'legacy') host.storageWarnings.add(bt('usage.warn.legacy_account_confidence'));
-    const rawModel = event.model;
-    const inferredEffort =
-      normalizeThinkingEffort(event.thinking_effort) ??
-      (rawModel ? extractThinkingEffort(rawModel) : undefined);
-    if (inferredEffort) event.thinking_effort = inferredEffort;
-    event.model = resolveDatabaseModelFullName(rawModel, null);
+    const { resolved, effort } = resolveHydratedModelInfo(event.model, event.thinking_effort);
+    if (effort) event.thinking_effort = effort;
+    event.model = resolved;
     if (event.event_key) host.setLedgerEventInMap(event.event_key, event);
   }
 }

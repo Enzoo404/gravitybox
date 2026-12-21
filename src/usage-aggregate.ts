@@ -57,3 +57,13 @@ export {
     createModelQueryMatcher,
     ledgerEventPage,
 } from './usage/aggregate-events-page.js';
+export {
+    derivePublicConversationId,
+    ledgerConversationsPage,
+    normalizeConversationSortBy,
+    normalizePublicConversationIdFilter,
+    queryInMemoryUsageConversationsPage,
+    type UsageConversationRow,
+    type UsageConversationSortBy,
+    type UsageConversationsPage,
+} from './usage/aggregate-conversations-page.js';

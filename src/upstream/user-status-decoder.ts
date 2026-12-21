@@ -19,9 +19,20 @@ import {
   type QuotaData,
   type QuotaGroup,
 } from '../account-quota.js';
-import { sanitizeFallbackTierLabel } from '../pricing.js';
+import {
+  classifySubscriptionTierCandidate,
+  isFreeSubscriptionTier,
+  isPaidSubscriptionTier,
+  sanitizeFallbackTierLabel,
+} from '../accounts/subscription-tier.js';
 import { bt } from '../i18n.js';
 import { LS_RPC_METHODS } from './ls-protocol.js';
+
+export {
+  classifySubscriptionTierCandidate,
+  isFreeSubscriptionTier,
+  isPaidSubscriptionTier,
+};
 
 interface RawUserTier {
   id?: unknown;
@@ -80,29 +91,6 @@ export function isEnterpriseVertexUserStatus(userStatus: unknown): boolean {
   );
 }
 
-export function classifySubscriptionTierCandidate(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const text = raw.trim();
-  if (!text) return '';
-  const normalized = text.replace(/[_-]+/g, ' ');
-  if (/ultra/i.test(text) || /\bultra\b/i.test(normalized)) return 'ULTRA';
-  if (/enterprise/i.test(text) || /\benterprise\b/i.test(normalized)) return 'ENTERPRISE';
-  if (/\b(?:business|team|teams|workspace)\b/i.test(normalized)) return 'TEAM';
-  if (/\bplus\b/i.test(normalized)) return 'PLUS';
-  if (/\b(?:pro|ai\s+premium)\b/i.test(normalized)) return 'PRO';
-  if (/\b(?:free|starter|trial)\b/i.test(normalized)) return 'FREE';
-  return '';
-}
-
-export function isFreeSubscriptionTier(raw: unknown): boolean {
-  return classifySubscriptionTierCandidate(raw) === 'FREE';
-}
-
-export function isPaidSubscriptionTier(raw: unknown): boolean {
-  const tier = classifySubscriptionTierCandidate(raw);
-  return tier === 'ULTRA' || tier === 'ENTERPRISE' || tier === 'TEAM' || tier === 'PLUS' || tier === 'PRO';
-}
-
 /**
  * 解析 GetUserStatus 返回的订阅等级：
  * Google AI Ultra 消费级账号在 planStatus.planInfo.planName 中同样返回 "Pro"，
@@ -136,14 +124,14 @@ export function resolveProbeSubscriptionTier(
         rec.planStatus?.planInfo?.teamsTier,
       ];
   const lowConfidenceCandidates = isEnterpriseVertex ? [] : [rec.userTier?.description];
-  if (primaryCandidates.some(v => typeof v === 'string' && /ultra/i.test(v))) {
+  if (primaryCandidates.some(v => classifySubscriptionTierCandidate(v) === 'ULTRA')) {
     return 'ULTRA';
   }
   for (const candidate of primaryCandidates) {
     const resolved = classifySubscriptionTierCandidate(candidate);
     if (resolved) return resolved;
   }
-  if (fallbackCandidates.some(v => typeof v === 'string' && /ultra/i.test(v))) {
+  if (fallbackCandidates.some(v => classifySubscriptionTierCandidate(v) === 'ULTRA')) {
     return 'ULTRA';
   }
   for (const candidate of fallbackCandidates) {

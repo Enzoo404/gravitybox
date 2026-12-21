@@ -310,7 +310,7 @@ export function normalizeTier(raw: string | undefined | null, locale: ResolvedLo
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
   const upper = trimmed.toUpperCase();
-  if (['FREE', 'PRO', 'ULTRA', 'ENTERPRISE', 'TEAM', 'PLUS'].includes(upper)) return upper;
+  if (['FREE', 'PRO', 'ULTRA', 'MAX', 'ENTERPRISE', 'TEAM', 'PLUS'].includes(upper)) return upper;
   if (trimmed === '待确认' || upper === 'PENDING') {
     return translate(locale, 'overview.tier_pending');
   }

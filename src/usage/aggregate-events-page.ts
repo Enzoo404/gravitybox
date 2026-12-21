@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
     normalizeEventEnvironment,
-    resolveDatabaseModelFullName,
     type CustomDateRange,
     type LedgerEvent,
 } from '../usage-types.js';
@@ -30,7 +29,13 @@ import {
     isUnpricedZeroSentinel,
     type LedgerSnapshot,
 } from './aggregate-env-pricing.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { isEmailSharedAcrossMultipleIds } from './aggregate-identity.js';
+import {
+    normalizePublicConversationIdFilter,
+    registerConversationIdFunctions,
+} from './conversation-id.js';
+import { loadConversationMetadataIndex } from './conversation-metadata.js';
 import {
     createLegacyRateLockVerifier,
     hasLegacyEmailOnlyIndexRows,
@@ -76,12 +81,13 @@ export function createModelQueryMatcher(rawQuery: string): (candidate: string, c
         const hit = matchCache.get(cacheKey);
         if (hit !== undefined) return hit;
         const candLower = candidate.toLowerCase();
-        const resolvedLower = resolveDatabaseModelFullName(candidate, null).toLowerCase();
+        const candHydrated = resolveHydratedModelInfo(candidate, candidateEffort);
+        const resolvedLower = candHydrated.resolved.toLowerCase();
         const displayLower = getUsageModelDisplayName(candidate).toLowerCase();
         const resolvedDisplayLower = getUsageModelDisplayName(resolvedLower).toLowerCase();
         const candNorm = normalizeModelId(candidate);
         const resolvedNorm = normalizeModelId(resolvedLower);
-        const candEffort = normalizeThinkingEffort(candidateEffort) ?? extractThinkingEffort(candidate);
+        const candEffort = candHydrated.effort;
 
         let matched = false;
         if (standaloneEffort) {
@@ -229,6 +235,8 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     environmentId?: string;
     customRange?: CustomDateRange;
     liveFiles?: string[];
+    conversationId?: string;
+    summariesDbPath?: string;
 }) {
     const { snapshot } = options;
     if (!snapshot.snapshotId || !db.prepare('SELECT 1 AS pinned FROM snapshot_pins WHERE snapshot_id=? AND expires>=?').get(snapshot.snapshotId, Date.now()))
@@ -301,7 +309,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             for (const candidate of [...getEffectiveModelAliasKeys(), ...Object.keys(DEFAULT_API_PRICES)]) {
                 if (modelMatchesQuery(candidate)) {
                     aliasMatchSet.add(candidate.toLowerCase());
-                    aliasMatchSet.add(resolveDatabaseModelFullName(candidate, null).toLowerCase());
+                    aliasMatchSet.add(resolveHydratedModelInfo(candidate).resolved.toLowerCase());
                     const norm = normalizeModelId(candidate);
                     if (norm) aliasMatchSet.add(norm);
                 }
@@ -375,6 +383,14 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         }
         return rawEffectiveEmail;
     })();
+    const effectiveConversationId = normalizePublicConversationIdFilter(options.conversationId);
+    const hasInvalidConversationId = typeof options.conversationId === 'string' && options.conversationId.trim().length > 0 && !effectiveConversationId;
+    const convParentMap = effectiveConversationId
+        ? loadConversationMetadataIndex(options.summariesDbPath).parentMap
+        : undefined;
+    if (effectiveConversationId) {
+        registerConversationIdFunctions(db, convParentMap);
+    }
     const filterDigest = createHash('sha256')
         .update(JSON.stringify([
             snapshot.snapshotId ?? '',
@@ -389,6 +405,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             effectiveTargetEmail,
             effectiveEnvId,
             effectiveLiveFiles,
+            effectiveConversationId ?? (hasInvalidConversationId ? '__invalid__' : ''),
         ]))
         .digest('hex')
         .slice(0, 24);
@@ -479,10 +496,26 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push("ei.env_kind='ssh' AND ei.env_id=?");
             params.push(effectiveEnvId);
         }
+        if (hasInvalidConversationId) {
+            conditions.push('1=0');
+        } else if (effectiveConversationId) {
+            if (colSrc.isV3) {
+                conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
+                params.push(effectiveConversationId);
+            } else {
+                conditions.push('gb_conv_id_payload(e.payload, ei.event_key)=?');
+                params.push(effectiveConversationId);
+            }
+        }
         const where = conditions.join(' AND ');
         total = reusableCursorTotal !== null
             ? reusableCursorTotal
-            : Number(db.prepare(`SELECT COUNT(*) AS count FROM ${colSrc.table} ei WHERE ${where}`).get(...params)?.count ?? 0);
+            : Number(
+                (colSrc.isV3 || !effectiveConversationId
+                    ? db.prepare(`SELECT COUNT(*) AS count FROM ${colSrc.table} ei WHERE ${where}`).get(...params)
+                    : db.prepare(`SELECT COUNT(*) AS count FROM event_index ei JOIN events e ON e.event_key=ei.event_key WHERE ${where}`).get(...params)
+                )?.count ?? 0
+            );
         const seqCol = colSrc.seqCol;
         const pageSelectSql = colSrc.isV3
             ? `SELECT ${V3_EVENTS_SELECT_EVENT_COLS('ei')}, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.${seqCol} AS _cur_seq, ei.event_key AS _cur_key
@@ -610,6 +643,12 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             );
             params.push(effectiveEnvId);
         }
+        if (hasInvalidConversationId) {
+            conditions.push('1=0');
+        } else if (effectiveConversationId) {
+            conditions.push('gb_conv_id_payload(r.payload, r.event_key)=?');
+            params.push(effectiveConversationId);
+        }
         const where = conditions.join(' AND ');
         total = reusableCursorTotal !== null
             ? reusableCursorTotal
@@ -657,20 +696,14 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     const selectLegacyLock = selectRateLockByKeyStmt(db, hasProfiles);
     const parseUnitPriceCached = createCachedUnitPriceParser(256);
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
-    const modelNameCache = new Map<string, string>();
     const rows = rawPageRows.map(row => {
         const event = typeof row.payload === 'string'
             ? (JSON.parse(row.payload) as LedgerEvent)
             : v3RowToLedgerEvent(row);
-        const rawModel = event.model;
-        const thinkingEffort =
-            normalizeThinkingEffort(event.thinking_effort) ??
-            (rawModel ? extractThinkingEffort(rawModel) : undefined);
-        let resolvedModel = modelNameCache.get(rawModel);
-        if (resolvedModel === undefined) {
-            resolvedModel = resolveDatabaseModelFullName(rawModel, null);
-            modelNameCache.set(rawModel, resolvedModel);
-        }
+        const { resolved: resolvedModel, effort: thinkingEffort } = resolveHydratedModelInfo(
+            event.model,
+            event.thinking_effort,
+        );
         event.model = resolvedModel;
         let price = row.unit_price ? parseUnitPriceCached(String(row.unit_price)) : null;
         let existingUsd = row.usd !== null && row.usd !== undefined && Number.isFinite(Number(row.usd)) ? Number(row.usd) : null;

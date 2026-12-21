@@ -11,7 +11,7 @@ test('1.3.0 集成收口: usage-types.ts 思考档位正则统一从 model-ident
   assert.doesNotMatch(usageTypes, /const\s+THINKING_EFFORT_SUFFIX_TOKENS\s*=/, 'usage-types.ts 不得再本地定义 THINKING_EFFORT_SUFFIX_TOKENS');
   assert.doesNotMatch(usageTypes, /xhigh\|xlow/, 'usage-types.ts 不得残留思考档位 token 字面量');
   assert.doesNotMatch(usageTypes, /extra\[\\s-\]\*high/, 'usage-types.ts 不得残留展示档位正则字面量');
-  for (const name of ['THINKING_EFFORT_SUFFIX_RE', 'TIERED_OR_THINKING_EFFORT_SUFFIX_RE', 'THINKING_EFFORT_DISPLAY_TOKENS']) {
+  for (const name of ['THINKING_EFFORT_SUFFIX_RE', 'TIERED_OR_THINKING_EFFORT_SUFFIX_RE', 'stripDisplayEffortSuffix']) {
     assert.match(usageTypes, new RegExp(`\\b${name}\\b[\\s\\S]*from '\\./model-identity\\.js'`), `${name} 必须从 model-identity.js 导入`);
   }
 });

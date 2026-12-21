@@ -53,6 +53,11 @@ import {
   findMatchingModels,
   normalizedGroupsFromQuota,
 } from './quota-remaining.js';
+import {
+  findStandaloneModelByTarget,
+  listDynamicGeminiStandaloneModels,
+  parseMonitoredModelTarget,
+} from './quota-monitored.js';
 
 function collectQuotaWindowTiming(
   quota: QuotaData | null | undefined,
@@ -176,36 +181,42 @@ function resolveTargetFamiliesForCandidate(
   overview: QuotaOverview,
   monitoredModel: string,
   nowSec = Math.floor(Date.now() / 1000),
-): { families: Set<Family>; matchedModel: ModelQuota | null; matchedStandalone?: StandaloneModelStatus | null } {
-  const trimmed = monitoredModel.trim().toLowerCase();
-  if (trimmed === 'argon' || trimmed === 'gemini 4 argon' || trimmed === 'gemini-4-argon') {
+): {
+  families: Set<Family>;
+  matchedModel: ModelQuota | null;
+  matchedStandalone?: StandaloneModelStatus | null;
+  matchedStandalones?: StandaloneModelStatus[];
+} {
+  const target = parseMonitoredModelTarget(monitoredModel);
+  if (target.kind === 'argon') {
     if (overview.argonStatus.mode === 'unified' && overview.argonStatus.pooledInFamily) {
       return { families: new Set<Family>([overview.argonStatus.pooledInFamily]), matchedModel: null };
     }
     return { families: new Set<Family>(['argon']), matchedModel: null };
   }
-  if (trimmed === 'carbon' || trimmed === 'gemini 4 carbon' || trimmed === 'gemini-4-carbon') {
+  if (target.kind === 'carbon') {
     if (overview.carbonStatus.mode === 'unified' && overview.carbonStatus.pooledInFamily) {
       return { families: new Set<Family>([overview.carbonStatus.pooledInFamily]), matchedModel: null };
     }
     return { families: new Set<Family>(['carbon']), matchedModel: null };
   }
-  if (trimmed === 'claude' || trimmed === '3p' || trimmed === 'claude/gpt' || trimmed === 'gpt') {
+  if (target.kind === 'claude') {
     return { families: new Set<Family>(['claude']), matchedModel: null };
   }
-  if (trimmed === 'gemini') {
+  if (target.kind === 'gemini') {
     return { families: new Set<Family>(['gemini']), matchedModel: null };
   }
-  if (
-    trimmed === 'gemini_all'
-    || trimmed === 'gemini 全系模型'
-    || trimmed === 'all gemini models'
-    || trimmed === 'gemini 全系（含 argon）'
-    || trimmed === 'all gemini (incl. argon)'
-  ) {
-    return { families: new Set<Family>(['gemini', 'argon', 'carbon']), matchedModel: null };
+  if (target.kind === 'gemini_all') {
+    const extraGeminiStandalones = listDynamicGeminiStandaloneModels(overview).filter(
+      item => item.availability === 'available' && item.mode !== 'disabled',
+    );
+    return {
+      families: new Set<Family>(['gemini', 'argon', 'carbon']),
+      matchedModel: null,
+      matchedStandalones: extraGeminiStandalones,
+    };
   }
-  if (!trimmed || trimmed === 'all') {
+  if (target.kind === 'all') {
     const hasCore = overview.models.some(m => (m.family === 'gemini' || m.family === 'claude') && m.disabled !== true)
       || overview.familyWindows.gemini.fiveHour !== null
       || Boolean(overview.familyWindows.gemini.daily)
@@ -219,12 +230,16 @@ function resolveTargetFamiliesForCandidate(
     };
   }
 
+  const trimmed = target.normalized;
   // H-63: Match dynamic standalone pools (e.g. Nova) before falling back to model/family matching so they participate in candidate recommendations.
-  const matchedStandalone = (overview.standaloneModels ?? []).find(item =>
-    item.key.toLowerCase() === trimmed || item.displayName.toLowerCase() === trimmed
-  ) ?? null;
+  const matchedStandalone = findStandaloneModelByTarget(overview, trimmed);
   if (matchedStandalone) {
-    return { families: new Set<Family>(), matchedModel: null, matchedStandalone };
+    return {
+      families: new Set<Family>(),
+      matchedModel: null,
+      matchedStandalone,
+      matchedStandalones: [matchedStandalone],
+    };
   }
 
   const matchedModels = findMatchingModels(overview.models, trimmed);
@@ -285,10 +300,15 @@ export function evaluateStandbyCandidate(
     nowMs,
     staleAfterSeconds: options?.staleAfterSeconds,
   });
-  const { families: targetFamilies, matchedModel, matchedStandalone } = resolveTargetFamiliesForCandidate(account, overview, monitoredModel, Math.floor(nowSec));
+  const {
+    families: targetFamilies,
+    matchedModel,
+    matchedStandalone,
+    matchedStandalones = [],
+  } = resolveTargetFamiliesForCandidate(account, overview, monitoredModel, Math.floor(nowSec));
   if (matchedModel?.disabled === true) return null;
   if (matchedStandalone?.availability === 'disabled' || matchedStandalone?.mode === 'disabled') return null;
-  if (targetFamilies.size === 0 && !matchedModel && !matchedStandalone) return null;
+  if (targetFamilies.size === 0 && !matchedModel && !matchedStandalone && matchedStandalones.length === 0) return null;
 
   const expiredResetMs: number[] = [];
   const unexpiredFractions: number[] = [];
@@ -304,16 +324,21 @@ export function evaluateStandbyCandidate(
     }
   };
 
-  if (matchedStandalone) {
-    if (Array.isArray(matchedStandalone.windows) && matchedStandalone.windows.length > 0) {
-      for (const w of matchedStandalone.windows) {
+  const standalonesToInspect = matchedStandalones.length > 0
+    ? matchedStandalones
+    : matchedStandalone
+      ? [matchedStandalone]
+      : [];
+  for (const standalone of standalonesToInspect) {
+    if (Array.isArray(standalone.windows) && standalone.windows.length > 0) {
+      for (const w of standalone.windows) {
         inspectWindow(w.status.known, w.status.remaining, w.status.resetTime);
       }
     } else {
-      const frac = typeof matchedStandalone.remaining === 'number'
-        ? normalizeFraction(matchedStandalone.remaining / 100)
+      const frac = typeof standalone.remaining === 'number'
+        ? normalizeFraction(standalone.remaining)
         : null;
-      inspectWindow(matchedStandalone.quotaState === 'known' || matchedStandalone.quotaState === 'stale', frac, matchedStandalone.resetTime);
+      inspectWindow(standalone.quotaState === 'known' || standalone.quotaState === 'stale', frac, standalone.resetTime);
     }
   }
 

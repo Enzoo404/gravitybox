@@ -13,7 +13,13 @@ import type {
 } from './quota-cycle-snapshots.js';
 import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
 import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
-import type { AggregateOptions, LedgerSnapshot, ledgerEventPage } from './usage-aggregate.js';
+import type {
+    AggregateOptions,
+    LedgerSnapshot,
+    UsageConversationSortBy,
+    ledgerConversationsPage,
+    ledgerEventPage,
+} from './usage-aggregate.js';
 import type { CompactLedgerResult } from './usage/ledger-compact.js';
 import { bt, getActiveLocale } from './i18n.js';
 import {
@@ -558,7 +564,22 @@ export class UsageLedger {
         accountId?: string;
         environmentId?: string;
         customRange?: CustomDateRange;
+        conversationId?: string;
+        summariesDbPath?: string;
     }, control?: LedgerRequestControl): Promise<ReturnType<typeof ledgerEventPage>> { return this.request('events', undefined, options, control); }
+    conversations(options: {
+        snapshot: LedgerSnapshot;
+        period: string;
+        query: string;
+        sortBy?: UsageConversationSortBy;
+        offset: number;
+        limit: number;
+        targetEmail?: string;
+        accountId?: string;
+        environmentId?: string;
+        customRange?: CustomDateRange;
+        summariesDbPath?: string;
+    }, control?: LedgerRequestControl): Promise<ReturnType<typeof ledgerConversationsPage>> { return this.request('conversations', undefined, options, control); }
     async purgeForkedClones(
         targets: Array<{ dbFile: string; excludedGenIndices: number[] }>
     ): Promise<{ deleted: number }> {

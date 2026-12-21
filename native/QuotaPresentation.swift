@@ -124,28 +124,6 @@ enum QuotaPresentation {
             let trimmed = resetCountdown.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed == "重置时间已过" || trimmed == "已过" || trimmed.localizedCaseInsensitiveContains("overdue")
         }
-        var staleText: String { staleResetText }
-        func effectiveResetText(at now: Date = Date(), standbyMode: String? = nil, compact: Bool = false) -> String {
-            guard known else { return "" }
-            let resolvedMode = standbyMode ?? self.standbyMode
-            if resolvedMode == "snapshot_cooling" || resolvedMode == "snapshot_cooldown_elapsed" {
-                if isResetOverdue(at: now) {
-                    return compact
-                        ? L10n.t("accounts.standby.likely_reset", fallback: L10n.shared.isEnglish ? "Likely reset" : "预计已重置")
-                        : L10n.t("accounts.standby.likely_reset_sync", fallback: L10n.shared.isEnglish ? "Likely reset · Syncs on switch" : "预计已重置 · 切换后更新")
-                }
-                if let resetDate {
-                    return QuotaPresentation.formatLocalCountdown(to: resetDate, now: now)
-                }
-                return resetCountdown
-            }
-            let isStale = stale || (resetDate.map { $0 <= now } ?? false)
-            let countdown = resetDate.map { QuotaPresentation.formatLocalCountdown(to: $0, now: now) } ?? resetCountdown
-            if isStale {
-                return countdown.isEmpty ? staleResetText : "\(countdown) · \(staleResetText)"
-            }
-            return countdown
-        }
         var resetText: String {
             if known && stale { return resetCountdown.isEmpty ? staleResetText : "\(staleResetText) · \(resetCountdown)" }
             if known { return resetCountdown }
@@ -383,21 +361,6 @@ enum QuotaPresentation {
             case "disabled": return ""
             case "available": return L10n.t("quota.unknown", fallback: "配额未知")
             default: return L10n.t("quota.unknown", fallback: "配额未知")
-            }
-        }
-        var compactText: String {
-            if stale { return L10n.t("quota.model_with_period", ["model": modelName, "period": L10n.t("quota.stale_data", fallback: "数据已过期")], fallback: "\(modelName) · 数据已过期") }
-            if quotaState == "known" { return modelName }
-            if key != "argon" {
-                switch availability {
-                case "disabled": return L10n.t("quota.model_with_period", ["model": modelName, "period": L10n.t("common.unavailable", fallback: "不可用")], fallback: "\(modelName) · 不可用")
-                default: return L10n.t("quota.model_with_period", ["model": modelName, "period": L10n.t("quota.unknown", fallback: "配额未知")], fallback: "\(modelName) · 配额未知")
-                }
-            }
-            let fallbackLabel = modelName.isEmpty ? ModelDisplayName.name("gemini-4-argon") : modelName
-            switch availability {
-            case "disabled": return L10n.t("quota.model_with_period", ["model": fallbackLabel, "period": L10n.t("common.unavailable", fallback: "不可用")], fallback: "\(fallbackLabel) · 不可用")
-            default: return L10n.t("quota.model_with_period", ["model": fallbackLabel, "period": L10n.t("quota.unknown", fallback: "配额未知")], fallback: "\(fallbackLabel) · 配额未知")
             }
         }
     }

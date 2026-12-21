@@ -270,3 +270,30 @@ test('check-arch: arch/i18n-unused-keys 拦截死键并放行动态前缀与 .wi
   assert.equal(allowRes.ok, true, allowRes.errors.join('\n'));
   assert.equal(allowRes.summary.i18nUnusedViolations, 0);
 });
+
+test('check-arch: evaluateArchitectureGate 对非数值或负数棘轮上限 fail-closed，不因 NaN 静默放行', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-arch-invalid-ratchet-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await writeFile(join(dir, 'src', 'a.ts'), "import { b } from './b.js';\nexport const a: any = b;\n");
+  await writeFile(join(dir, 'src', 'b.ts'), "import { a } from './a.js';\nexport const b = a;\n");
+  const metrics = scanArchitectureMetrics(dir);
+
+  for (const badRatchet of [
+    null,
+    { maxCycles: '0', maxFileLines: 800, maxExplicitAny: 0, fileLineLimits: {}, explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: '800px', maxExplicitAny: 0, fileLineLimits: {}, explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: 800, maxExplicitAny: Number.NaN, fileLineLimits: {}, explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: 800, maxExplicitAny: -1, fileLineLimits: {}, explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: 800, maxExplicitAny: 0, fileLineLimits: { 'src/a.ts': 'bad' }, explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: 800, maxExplicitAny: 0, fileLineLimits: [], explicitAnyLimits: {} },
+    { maxCycles: 0, maxFileLines: 800, maxExplicitAny: 0, fileLineLimits: {}, explicitAnyLimits: { 'src/a.ts': null } },
+  ]) {
+    const res = evaluateArchitectureGate(metrics, badRatchet, dir);
+    assert.equal(res.ok, false, `invalid ratchet ${JSON.stringify(badRatchet)} must fail closed`);
+    assert.ok(
+      res.findings.some((f) => f.ruleId === 'arch/invalid-ratchet'),
+      `expected arch/invalid-ratchet finding for ${JSON.stringify(badRatchet)}, got ${JSON.stringify(res.findings)}`,
+    );
+  }
+});

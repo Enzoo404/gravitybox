@@ -1,7 +1,9 @@
 import {
   normalizeModelId,
-  THINKING_EFFORT_DISPLAY_TOKENS,
+  parseOrchestratorWrapper,
+  stripDisplayEffortSuffix,
   THINKING_EFFORT_SUFFIX_TOKENS,
+  type OrchestratorWrapperParseResult,
 } from '../model-identity.js';
 import {
   getEffectiveModelPriceAlias,
@@ -164,14 +166,6 @@ function autoFormatDynamicModelName(normalizedId: string): string | null {
   return null;
 }
 
-const EFFORT_PAREN_RE = new RegExp(
-  `[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|高|中|低|思考)\\s*[）)]`,
-  'gi',
-);
-const EFFORT_TRAIL_RE = new RegExp(
-  `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\b.*$`,
-  'i',
-);
 const UNKNOWN_MODEL_LABELS = new Set(['未知模型', 'Unknown Model']);
 
 function isUnknownResolvedLabel(value: string | null | undefined): boolean {
@@ -188,47 +182,9 @@ function stripButtonDecorations(raw: string): string {
     .trim();
 }
 
-export function stripOrchestratorWrapper(raw: string): {
-  isOrchestrator: boolean;
-  inner: string;
-  isParenForm: boolean;
-  isTrailingSuffix: boolean;
-} {
+export function stripOrchestratorWrapper(raw: string): OrchestratorWrapperParseResult {
   const cleaned = stripButtonDecorations(raw);
-  if (!cleaned) {
-    return { isOrchestrator: false, inner: '', isParenForm: false, isTrailingSuffix: false };
-  }
-  const parenMatch = cleaned.match(/^Orchestrator\s*[（(]\s*([^）)]+?)\s*[）)]\s*$/i);
-  if (parenMatch) {
-    return {
-      isOrchestrator: true,
-      inner: parenMatch[1]!.trim(),
-      isParenForm: true,
-      isTrailingSuffix: false,
-    };
-  }
-  const trailingMatch = cleaned.match(/^(.+?)\s*[（(]\s*Orchestrator\s*[）)]\s*$/i);
-  if (trailingMatch) {
-    return {
-      isOrchestrator: true,
-      inner: trailingMatch[1]!.trim(),
-      isParenForm: true,
-      isTrailingSuffix: true,
-    };
-  }
-  const spacePrefixMatch = cleaned.match(/^Orchestrator(?:\s*[:·•/-]\s*|\s+)(.+)$/i);
-  if (spacePrefixMatch) {
-    return {
-      isOrchestrator: true,
-      inner: spacePrefixMatch[1]!.trim(),
-      isParenForm: false,
-      isTrailingSuffix: false,
-    };
-  }
-  if (/^Orchestrator$/i.test(cleaned)) {
-    return { isOrchestrator: true, inner: '', isParenForm: false, isTrailingSuffix: false };
-  }
-  return { isOrchestrator: false, inner: cleaned, isParenForm: false, isTrailingSuffix: false };
+  return parseOrchestratorWrapper(cleaned);
 }
 
 const MAX_MODEL_SPEC_CACHE_ENTRIES = 512;
@@ -391,10 +347,10 @@ function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
   }
 
   // 清理思考档位后缀（如 "+ Gemini 3.8 Flash High ^"、"Gemini 4 Neon (High)"）
-  const cleanedRaw = (decoratedStripped || raw)
-    .replace(EFFORT_PAREN_RE, '')
-    .replace(EFFORT_TRAIL_RE, '')
-    .trim();
+  const cleanedRaw = stripDisplayEffortSuffix(decoratedStripped || raw, {
+    includeCjkEffort: true,
+    stripTrailingAfterSpaceEffort: true,
+  });
 
   if (depth < 3) {
     const directDynamicAlias = getEffectiveModelPriceAlias(cleanedRaw);
@@ -450,7 +406,10 @@ function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
   const observedSpec = resolveObservedModelByIdOrAlias(normalizedId) ?? resolveObservedModelByIdOrAlias(cleanedRaw);
   const observedDisplayName =
     observedSpec?.displayName && !/^MODEL_PLACEHOLDER_M\d+$/i.test(observedSpec.displayName)
-      ? observedSpec.displayName.replace(EFFORT_PAREN_RE, '').replace(EFFORT_TRAIL_RE, '').trim() || observedSpec.displayName
+      ? stripDisplayEffortSuffix(observedSpec.displayName, {
+          includeCjkEffort: true,
+          stripTrailingAfterSpaceEffort: true,
+        }) || observedSpec.displayName
       : undefined;
   const observedMeta = getObservedDisplayMeta(normalizedId) ?? getObservedDisplayMeta(cleanedRaw);
   const remoteUpdatedAtSec = getRemoteFeedUpdatedAtSec();
