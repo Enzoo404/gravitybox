@@ -37,6 +37,34 @@ export const PROPER_NOUNS: string[] = [
   'One Dark', 'One Light',
 ];
 
+const PROPER_NOUN_MATCHERS = PROPER_NOUNS.map(noun => ({
+  noun,
+  lower: noun.toLowerCase(),
+  // 只检查键里确实是独立词元出现的专名，避免 "Node" 命中 "Nodejs" 之类的噪声
+  regex: new RegExp(`(?:^|[^A-Za-z])${noun.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Za-z])`, 'i'),
+}));
+
+/** 剥离 `@ui:<route>|<kind>|<原文>` 场景前缀，返回可见原文。 */
+export function stripScopedPrefix(key: string): string {
+  if (!key.startsWith('@ui:')) return key;
+  const parts = key.slice(4).split('|');
+  return parts.length >= 3 ? parts.slice(2).join('|') : key;
+}
+
+/**
+ * 检查译文是否丢掉了原文中作为独立词元出现的专有名词（忽略 `@ui:` 场景前缀与 `http(s)://` / `file://` URL）。
+ * 返回第一个被译掉的专有名词；全部保留时返回 `undefined`。
+ */
+export function findDroppedProperNoun(key: string, translation: string): string | undefined {
+  const rawKey = stripScopedPrefix(key).replace(/(?:https?|file):\/\/\S+/gi, ' ');
+  const lowerTranslation = translation.toLowerCase();
+  for (const { noun, lower, regex } of PROPER_NOUN_MATCHERS) {
+    if (!regex.test(rawKey)) continue;
+    if (!lowerTranslation.includes(lower)) return noun;
+  }
+  return undefined;
+}
+
 /** 核心术语一致性词表单一事实源（供 merge-translations 与质检复用）。 */
 export const GLOSSARY_RULES: { en: RegExp; zh: string; forbid: string[]; note: string }[] = [
   { en: /\bconversations?\b/i, zh: '对话', forbid: ['会话', '聊天'], note: 'conversation → 对话' },

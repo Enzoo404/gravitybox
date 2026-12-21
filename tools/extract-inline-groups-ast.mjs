@@ -1,5 +1,6 @@
 import ts from 'typescript';
 import { foldDictionaryKey, normalizeText } from '../dist/bundle.js';
+import { stripScopedPrefix } from '../dist/coverage.js';
 
 const CONTAINER_TAGS = new Set(['span', 'p', 'div', 'li', 'label', 'h1', 'h2', 'h3', 'h4']);
 const INLINE_TAGS = new Set(['code', 'strong', 'em', 'a', 'kbd', 'b', 'i', 'span', 'mark', 'small', 'svg']);
@@ -226,12 +227,6 @@ export function validateInlineSlotLayout(key, value) {
     }
   }
   return { ok: true };
-}
-
-function stripScopedPrefix(key) {
-  if (!key.startsWith('@ui:')) return key;
-  const parts = key.slice(4).split('|');
-  return parts.length >= 3 ? parts.slice(2).join('|') : key;
 }
 
 /** Collects all `{0}` inline-slot layout violations in a dictionary layer map or object. */

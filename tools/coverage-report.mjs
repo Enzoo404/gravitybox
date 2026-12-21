@@ -44,7 +44,7 @@ import {
 import { verifyExtractionSnapshot } from './extraction-snapshot.mjs';
 import { extractUiStringsAst } from './extract-ui-ast.mjs';
 import { extractInlineGroupsAst, inlineSlotViolations, resolveInlineGroupCoverage } from './extract-inline-groups-ast.mjs';
-import { PROPER_NOUNS } from '../dist/coverage.js';
+import { PROPER_NOUNS, findDroppedProperNoun, stripScopedPrefix } from '../dist/coverage.js';
 import { appVersion as detectInstalledAppVersion } from './extract-ui-strings.mjs';
 export { PROPER_NOUNS };
 import { join, dirname, resolve, isAbsolute } from 'node:path';
@@ -254,29 +254,12 @@ export async function loadDictLayers(dictDir = join(root, 'dict')) {
 
 }
 
-function stripScopedPrefix(key) {
-  if (!key.startsWith('@ui:')) return key;
-  const parts = key.slice(4).split('|');
-  return parts.length >= 3 ? parts.slice(2).join('|') : key;
-}
-
 /** 专有名词违规：英文键里出现专名，但译文把这个专名丢了。 */
 export function properNounViolations(entries) {
-  const matchers = PROPER_NOUNS.map(noun => ({
-    noun,
-    lower: noun.toLowerCase(),
-    // 只检查键里确实是独立词元出现的专名，避免 "Node" 命中 "Nodejs" 之类的噪声
-    regex: new RegExp(`(?:^|[^A-Za-z])${noun.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Za-z])`, 'i'),
-  }));
   const violations = [];
   for (const [key, { value, file }] of entries) {
-    const rawKey = stripScopedPrefix(key).replace(/(?:https?|file):\/\/\S+/gi, ' ');
-    const lowerValue = value.toLowerCase();
-    for (const { noun, lower, regex } of matchers) {
-      if (!regex.test(rawKey)) continue;
-      // 译文里出现该专名的任何形式都算保留；中文里专名通常原样保留
-      if (!lowerValue.includes(lower)) { violations.push({ key, value, file, noun }); break; }
-    }
+    const noun = findDroppedProperNoun(key, value);
+    if (noun) violations.push({ key, value, file, noun });
   }
   return violations;
 }
