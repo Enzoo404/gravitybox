@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DEFAULT_API_PRICES } from '../dist/pricing.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
-import { derivePublicConversationId, queryInMemoryUsageConversationsPage } from '../dist/usage-aggregate.js';
+import {
+  derivePublicConversationId,
+  parseValidRateLockPriceJson,
+  queryInMemoryUsageConversationsPage,
+} from '../dist/usage-aggregate.js';
 import { queryInMemoryUsageEventsPage } from '../dist/usage-events-query.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
@@ -13,6 +17,11 @@ import { clearConversationMetadataCacheForTests } from '../dist/usage/conversati
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+// Deterministic local midday avoids crossing midnight boundaries when querying period='today'
+function fixedLocalMiddaySec() {
+  return Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
 }
 
 test('SQLite v3 与内存双路按对话聚合一致：排序、模型过滤、Zero-PII 脱敏与下钻联动', async (t) => {
@@ -23,7 +32,7 @@ test('SQLite v3 与内存双路按对话聚合一致：排序、模型过滤、Z
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const nowSec = Math.floor(Date.now() / 1000) - 600;
+  const nowSec = fixedLocalMiddaySec();
   const events = [
     // 会话 A：2 次请求、高费用（Opus + Sonnet），本地环境
     {
@@ -337,7 +346,7 @@ test('只读 conversation_summaries.db 元数据补全、子智能体归并父�
     .run(childUuid, '', '["file:///Users/demo/Developer/gravitybox"]', parentUuid, 'research');
   sdb.close();
 
-  const nowSec = Math.floor(Date.now() / 1000) - 300;
+  const nowSec = fixedLocalMiddaySec();
   const events = [
     // 父对话事件：真实 Antigravity 场景下 trajectory_id 与 db_file(<conversation_id>.db) 是不同 UUID
     {
@@ -521,4 +530,159 @@ test('只读 conversation_summaries.db 元数据补全、子智能体归并父�
     resolveCost: () => 0.5,
   });
   assert.equal(memDrill.total, 2);
+});
+
+test('parseValidRateLockPriceJson 对畸形 cacheWrite 与 contextTiers 嵌套费率严格失败关闭', () => {
+  assert.ok(
+    parseValidRateLockPriceJson(
+      JSON.stringify({
+        input: 3,
+        output: 15,
+        cached: 0.3,
+        cacheWrite: 3.75,
+        contextTiers: [{ thresholdTokens: 200_000, input: 6, output: 22.5, cached: 0.6, cacheWrite: 7.5 }],
+      }),
+    ),
+  );
+  assert.equal(parseValidRateLockPriceJson(JSON.stringify({ input: 3, output: 15, cached: 0.3, cacheWrite: -1 })), null);
+  assert.equal(parseValidRateLockPriceJson(JSON.stringify({ input: 3, output: 15, cached: 0.3, cacheWrite: 'bad' })), null);
+  assert.equal(parseValidRateLockPriceJson(JSON.stringify({ input: 3, output: 15, cached: 0.3, contextTiers: 'bad' })), null);
+  assert.equal(
+    parseValidRateLockPriceJson(JSON.stringify({ input: 3, output: 15, cached: 0.3, contextTiers: [null] })),
+    null,
+  );
+  assert.equal(
+    parseValidRateLockPriceJson(
+      JSON.stringify({
+        input: 3,
+        output: 15,
+        cached: 0.3,
+        contextTiers: [{ thresholdTokens: 0, input: 6, output: 22.5, cached: 0.6 }],
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseValidRateLockPriceJson(
+      JSON.stringify({
+        input: 3,
+        output: 15,
+        cached: 0.3,
+        contextTiers: [{ thresholdTokens: 200_000, input: -1, output: 22.5, cached: 0.6 }],
+      }),
+    ),
+    null,
+  );
+});
+
+test('陈旧固定快照在后续更新/覆写事件后，对话视图与事件视图保持一致隔离（共享 isAppendOnlySinceRevision）', async (t) => {
+  const dir = makeTempDir('gb-conv-pinned-stale-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const nowSec = fixedLocalMiddaySec();
+  await ledger.save(
+    [
+      {
+        event_key: 'ev-pinned-1',
+        timestamp_seconds: nowSec - 120,
+        source_id: 'antigravity/pinned-conv.db',
+        db_file: 'pinned-conv.db',
+        trajectory_id: 'traj-pinned-1',
+        account_id: 'acc-1',
+        account_email: 'dev@example.invalid',
+        account_confidence: 'observed',
+        environment_kind: 'local',
+        environment_id: 'local',
+        environment_label: '',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 1_000,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 500,
+        total_tokens: 1_500,
+        turn_index: 1,
+      },
+    ],
+    { billingPrices: DEFAULT_API_PRICES },
+  );
+
+  const agg = await ledger.aggregate({
+    prices: DEFAULT_API_PRICES,
+    accountId: 'all',
+    environmentId: 'all',
+    accounts: [{ id: 'acc-1', email: 'dev@example.invalid' }],
+    now: nowSec + 60,
+  });
+  const snapshot = agg.ledger_snapshot;
+  assert.ok(snapshot?.snapshotId);
+
+  // 快照之后覆写同一 event_key（非 append-only 元数据变更，不触碰 rate_changes），并追加一条新会话
+  await ledger.save([
+    {
+      event_key: 'ev-pinned-1',
+      timestamp_seconds: nowSec - 120,
+      source_id: 'antigravity/pinned-conv.db',
+      db_file: 'pinned-conv.db',
+      trajectory_id: 'traj-pinned-1',
+      account_id: 'acc-1',
+      account_email: 'dev@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+      environment_label: '',
+      model: 'claude-sonnet-4-6',
+      input_tokens: 1_000,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 500,
+      total_tokens: 1_500,
+      streaming_duration_seconds: 100,
+      turn_index: 5,
+    },
+    {
+      event_key: 'ev-post-snap-2',
+      timestamp_seconds: nowSec - 30,
+      source_id: 'antigravity/post-snap-conv.db',
+      db_file: 'post-snap-conv.db',
+      trajectory_id: 'traj-post-2',
+      account_id: 'acc-1',
+      account_email: 'dev@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+      environment_label: '',
+      model: 'gemini-3-flash',
+      input_tokens: 500,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 200,
+      total_tokens: 700,
+      turn_index: 1,
+    },
+  ]);
+
+  const convPage = await ledger.conversations({
+    snapshot,
+    period: 'today',
+    query: '',
+    sortBy: 'tokens',
+    offset: 0,
+    limit: 50,
+  });
+  const evPage = await ledger.events({
+    snapshot,
+    period: 'today',
+    query: '',
+    offset: 0,
+    limit: 50,
+  });
+  assert.equal(convPage.total, 1, '陈旧快照下对话视图不得泄露快照后新增会话');
+  assert.equal(convPage.rows[0].total_tokens, 1_500, '陈旧快照下对话视图必须回退 pinned CTE 读取覆写前数值');
+  assert.equal(convPage.rows[0].output_tps, undefined, '陈旧快照下对话视图不得读取快照后覆写的 streaming_duration_seconds');
+  assert.equal(evPage.total, 1);
+  assert.equal(evPage.rows[0].total_tokens, 1_500);
 });

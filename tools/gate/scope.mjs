@@ -379,6 +379,49 @@ export function resolveImpactedTestFiles(root, changedFiles) {
   };
 }
 
+/**
+ * 沿静态相对导入图向前遍历 `entryFiles` 的完整传递依赖闭包（含 dist/*.js -> src/*.ts 映射），
+ * 供 `coverage-gate` 等缓存门禁精确感知跨目录传递依赖变更。
+ */
+export function collectTransitiveDependencies(root = DEFAULT_ROOT, entryFiles = []) {
+  const visited = new Set();
+  const queue = [];
+  for (const raw of entryFiles) {
+    const clean = normalize(String(raw || '').trim().replaceAll('\\', '/'));
+    if (!clean || clean.startsWith('..')) continue;
+    const mapped =
+      clean.startsWith('dist/') && clean.endsWith('.js')
+        ? `src/${clean.slice('dist/'.length, -3)}.ts`
+        : clean;
+    if (existsSync(join(root, mapped))) {
+      queue.push(mapped);
+    } else if (existsSync(join(root, clean))) {
+      queue.push(clean);
+    }
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    if (!/\.(?:ts|tsx|mjs|js)$/.test(cur)) continue;
+    let content;
+    try {
+      content = readFileSync(join(root, cur), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const spec of extractRelativeSpecifiersAst(cur, content)) {
+      const target = resolveRelativeImport(root, cur, spec);
+      if (target && !visited.has(target)) {
+        queue.push(target);
+      }
+    }
+  }
+
+  return [...visited].sort();
+}
+
 export function detectAddedManagedFiles(root = DEFAULT_ROOT, { stagedOnly = false } = {}) {
   const results = new Set();
   const addLines = (out) => {

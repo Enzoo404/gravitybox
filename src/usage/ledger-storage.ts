@@ -388,3 +388,42 @@ export function deleteSupersededAliasRateLocks(db: DatabaseSync, cutoff: number)
     const info = hasAliasSeq ? stmt.run(cutoff) : stmt.run();
     return Number(info.changes ?? 0);
 }
+
+/**
+ * Shared append-only guard across ledger event and conversation views.
+ * Fails closed to `false` if any event was mutated/deleted/compressed after `revision`,
+ * if any post-snapshot alias was introduced (or alias sequences are unavailable), or on SQLite error.
+ */
+export function isAppendOnlySinceRevision(db: DatabaseSync, revision: number): boolean {
+    if (revision <= 0) return false;
+    try {
+        const hasNonAppendRevision = Boolean(
+            db.prepare(
+                `SELECT 1 AS ok
+                 FROM event_revisions r
+                 LEFT JOIN events e ON e.event_key = r.event_key
+                 WHERE r.seq > ?
+                   AND (
+                       e.event_key IS NULL
+                       OR e.created_seq <= ?
+                       OR EXISTS(SELECT 1 FROM event_revisions p WHERE p.event_key = r.event_key AND p.seq <= ?)
+                   )
+                 LIMIT 1`
+            ).get(revision, revision, revision)?.ok
+        );
+        if (hasNonAppendRevision) return false;
+        if (hasTable(db, 'event_aliases')) {
+            const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
+            if (hasAnyAliases) {
+                if (!hasTable(db, 'event_alias_sequences')) return false;
+                const hasPostSnapshotAlias = Boolean(
+                    db.prepare('SELECT 1 AS ok FROM event_alias_sequences WHERE created_seq > ? LIMIT 1').get(revision)?.ok
+                );
+                if (hasPostSnapshotAlias) return false;
+            }
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
