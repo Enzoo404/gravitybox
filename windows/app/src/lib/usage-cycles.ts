@@ -1,5 +1,10 @@
 import { translate, type ResolvedLocale } from './i18n';
-import type { QuotaContractView, QuotaWindowView } from './quota';
+import {
+  formatLocalCountdown,
+  parseResetDate,
+  type QuotaContractView,
+  type QuotaWindowView,
+} from './quota';
 import type { UsageQuotaCycleOption } from './usage-quota-equivalence';
 export {
   type UsageQuotaCycleOption,
@@ -29,25 +34,6 @@ function formatTimeOnly(sec: number): string {
 function formatMonthDay(sec: number): string {
   const d = new Date(sec * 1000);
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-
-function formatCountdown(targetMs: number, nowMs: number, locale: ResolvedLocale): string {
-  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
-  if (diffSec < 60) {
-    return locale === 'en' ? 'Resets soon' : '即将重置';
-  }
-  const totalMin = Math.floor(diffSec / 60);
-  const days = Math.floor(totalMin / (24 * 60));
-  const hours = Math.floor((totalMin % (24 * 60)) / 60);
-  const mins = totalMin % 60;
-  if (locale === 'en') {
-    if (days > 0) return hours > 0 ? `resets in ${days}d ${hours}h` : `resets in ${days}d`;
-    if (hours > 0) return mins > 0 ? `resets in ${hours}h ${mins}m` : `resets in ${hours}h`;
-    return `resets in ${mins}m`;
-  }
-  if (days > 0) return hours > 0 ? `${days}天 ${hours}小时后重置` : `${days}天后重置`;
-  if (hours > 0) return mins > 0 ? `${hours}小时 ${mins}分后重置` : `${hours}小时后重置`;
-  return `${mins}分后重置`;
 }
 
 function slugifyPoolKey(raw: string): string {
@@ -108,12 +94,6 @@ interface RawCandidate {
   resetMs: number | null;
   includedSubfamilies: string[];
   excludedSubfamilies: string[];
-}
-
-function parseResetMs(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function isWindowOverdue(win: QuotaWindowView, resetMs: number | null, nowMs: number): boolean {
@@ -246,7 +226,7 @@ function buildWindowOptions(
 
   if (allSynchronized) {
     const first = available[0]!;
-    const countdown = formatCountdown(first.resetMs, nowMs, locale);
+    const countdown = formatLocalCountdown(new Date(first.resetMs), nowMs, locale);
     const meta = is5h
       ? `${formatTimeOnly(first.startSec)}–${formatTimeOnly(first.endSec)}`
       : `${formatMonthDay(first.startSec)}–${formatMonthDay(first.endSec)}`;
@@ -284,7 +264,7 @@ function buildWindowOptions(
 
   const rows: UsageQuotaCycleOption[] = [];
   for (const { item, resetMs, startSec, endSec } of available) {
-    const countdown = formatCountdown(resetMs, nowMs, locale);
+    const countdown = formatLocalCountdown(new Date(resetMs), nowMs, locale);
     const meta = is5h
       ? `${formatTimeOnly(startSec)}–${formatTimeOnly(endSec)}`
       : `${formatMonthDay(startSec)}–${formatMonthDay(endSec)}`;
@@ -483,7 +463,7 @@ export function buildQuotaCycleOptions(
         familyShort: names.short,
         windowKind,
         win,
-        resetMs: parseResetMs(win.resetTime),
+        resetMs: parseResetDate(win.resetTime)?.getTime() ?? null,
         includedSubfamilies,
         excludedSubfamilies,
       });
