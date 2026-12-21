@@ -56,6 +56,7 @@ final class InsightTileCardView: DesignCardBox {
         let topRow = horizontal([titleLabel, flexibleSpace(), badgePill, chevronView], spacing: 6)
         topRow.alignment = .centerY
         topRow.detachesHiddenViews = true
+        topRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
 
         let kpiRow = horizontal([headlineLabel, unitLabel, flexibleSpace()], spacing: 6)
         kpiRow.alignment = .lastBaseline

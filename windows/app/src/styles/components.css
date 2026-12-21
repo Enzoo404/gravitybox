@@ -356,6 +356,15 @@
   box-shadow: 0 0 0 2.5px var(--blue-soft);
 }
 
+.gb-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.gb-input[aria-invalid="true"]:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2.5px var(--danger-soft);
+}
+
 .gb-input {
   user-select: text;
 }

@@ -10,6 +10,7 @@ import {
   RotateCw,
   Server,
 } from 'lucide-react';
+import { BrandIcons } from '../../components/ModelIcon';
 import { QuotaMeterRow } from '../../components/QuotaBar';
 import { TierBadge } from '../../components/TierBadge';
 import {
@@ -18,7 +19,7 @@ import {
   normalizeTier,
 } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
-import { formatBarTitleParts, parseQuotaContract } from '../../lib/quota';
+import { parseQuotaContract } from '../../lib/quota';
 import {
   fuseAccountWithSshHosts,
   sshStateI18nKey,
@@ -194,23 +195,28 @@ export function TrayAccountsTab({
                     {expanded && (
                       <>
                         <div className="gb-divider" />
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                          {contract.displayGroups.map((group) =>
-                            group.windows.map((win) => {
-                              const parts = formatBarTitleParts(group, win);
-                              return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                          {contract.displayGroups.map((group, grpIdx) => (
+                            <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {grpIdx > 0 && <div className="gb-divider" />}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <BrandIcons brands={group.brands} fallbackName={group.displayName} size={13} isDark={isDark} />
+                                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                                  {group.displayName}
+                                </span>
+                              </div>
+                              {group.windows.map((win) => (
                                 <QuotaMeterRow
                                   key={`${group.key}-${win.id}`}
-                                  title={parts.modelName}
-                                  periodSuffix={parts.periodLabel}
+                                  title={win.label}
                                   showBrands={false}
                                   window={win}
                                   isDark={isDark}
                                   compact
                                 />
-                              );
-                            }),
-                          )}
+                              ))}
+                            </div>
+                          ))}
                         </div>
                         {needsAuth && (
                           <div style={{ fontSize: 11, color: 'var(--warning)' }}>

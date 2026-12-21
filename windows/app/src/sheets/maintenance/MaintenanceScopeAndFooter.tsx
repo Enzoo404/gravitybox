@@ -31,7 +31,6 @@ export interface MaintenanceScopeAndFooterProps {
   feedback: { text: string; error?: boolean } | null;
   handleRestoreLatest: () => void;
   handleShowInExplorer: () => void;
-  onClose: () => void;
 }
 
 export function MaintenanceScopeAndFooter({
@@ -58,7 +57,6 @@ export function MaintenanceScopeAndFooter({
   feedback,
   handleRestoreLatest,
   handleShowInExplorer,
-  onClose,
 }: MaintenanceScopeAndFooterProps) {
   return (
     <>
@@ -330,14 +328,6 @@ export function MaintenanceScopeAndFooter({
           {maskText(feedback.text)}
         </div>
       )}
-
-      <div className="gb-divider" />
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <button type="button" className="gb-btn" disabled={busy} onClick={onClose}>
-          {t('maintenance.btn.done')}
-        </button>
-      </div>
     </>
   );
 }

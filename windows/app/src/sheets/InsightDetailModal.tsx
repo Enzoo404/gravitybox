@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   Copy,
@@ -277,7 +276,7 @@ export function InsightDetailModal({
                 id="gb-insight-detail-title"
                 style={{
                   margin: 0,
-                  fontSize: 17.5,
+                  fontSize: 18,
                   fontWeight: 700,
                   letterSpacing: '-0.015em',
                   overflow: 'hidden',
@@ -711,7 +710,7 @@ export function InsightDetailModal({
             </span>
             <button
               type="button"
-              className="gb-btn gb-btn-sm gb-btn-primary"
+              className="gb-btn gb-btn-primary"
               onClick={onClose}
             >
               <span>{t('pricing_sheet.done')}</span>
@@ -722,5 +721,5 @@ export function InsightDetailModal({
     </Modal>
   );
 
-  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
+  return modalNode;
 }

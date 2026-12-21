@@ -154,13 +154,11 @@ extension MenuPanelController {
             return
         }
 
+        let now = Date()
         let hostSpecs = unmanaged.map { host -> String in
             let contract = QuotaPresentation.contract(host.rawSession)
-            let preferredGroup = contract.displayGroups.first(where: { $0.key.lowercased() == "gemini" })
-                ?? contract.displayGroups.first
-            let primaryPct = preferredGroup?.windows.compactMap(\.percentage).first
-                ?? contract.displayGroups.flatMap(\.windows).compactMap(\.percentage).first
-            return "\(host.environmentId)|\(host.cleanHostLabel)|\(host.state.rawValue)|\(host.email)|\(host.windowCount)|\(primaryPct.map(String.init) ?? "-")"
+            let summaryKey = contract.tightestHostQuotaSummary(at: now)?.cacheKey ?? "none"
+            return "\(host.environmentId)|\(host.cleanHostLabel)|\(host.state.rawValue)|\(host.email)|\(host.windowCount)|\(summaryKey)"
         }.joined(separator: ";")
         let nextFingerprint = "\(L10n.shared.currentLocale)#\(app.privacyMaskAccounts)#\(unmanaged.count)#\(hostSpecs)"
         if nextFingerprint == renderedRemoteJumpFingerprint && !accountsRemoteSectionStack.isHidden {

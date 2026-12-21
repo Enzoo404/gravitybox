@@ -26,6 +26,38 @@ export interface UseBackendQueriesParams {
   remoteSyncRevisionRef: MutableRefObject<string | number>;
 }
 
+export function buildUsageCacheKey(
+  period: UsagePeriodKey,
+  environmentId?: string,
+  accountId?: string,
+  startDate?: string,
+  endDate?: string,
+  exactRange?: {
+    startSec: number;
+    endExclusiveSec: number;
+  },
+): string {
+  const isAllEnv = !environmentId || environmentId === 'all';
+  const isAllAcc = !accountId || accountId === 'all';
+  const cleanStart = (startDate ?? '').trim();
+  const cleanEnd = (endDate ?? '').trim();
+  const hasExact =
+    period === 'custom' &&
+    Boolean(exactRange) &&
+    Number.isFinite(exactRange!.startSec) &&
+    Number.isFinite(exactRange!.endExclusiveSec) &&
+    exactRange!.endExclusiveSec > exactRange!.startSec;
+  const resolvedEnv = isAllEnv ? 'all' : environmentId;
+  const resolvedAcc = isAllAcc ? 'all' : accountId;
+  const periodToken =
+    period === 'custom'
+      ? hasExact
+        ? `custom:ts:${exactRange!.startSec}..${exactRange!.endExclusiveSec}`
+        : `custom:${cleanStart}..${cleanEnd}`
+      : period;
+  return isAllEnv && isAllAcc ? periodToken : `${periodToken}|env=${resolvedEnv}|acc=${resolvedAcc}`;
+}
+
 export function useBackendQueries({
   mountedRef,
   quotaRefreshMinutesRef,
@@ -45,7 +77,7 @@ export function useBackendQueries({
   const [autoSwitchPreview, setAutoSwitchPreview] = useState<AutoSwitchPreview | null>(null);
   const [usageByPeriod, setUsageByPeriod] = useState<Partial<Record<FixedUsagePeriodKey, UsageSummaryReply>>>({});
   const [usageLoading, setUsageLoading] = useState<Partial<Record<UsagePeriodKey, boolean>>>({});
-  const [usageErrors, setUsageErrors] = useState<Partial<Record<UsagePeriodKey, string>>>({});
+  const [usageErrors, setUsageErrors] = useState<Partial<Record<string, string>>>({});
   const [maintenanceScan, setMaintenanceScan] = useState<MaintenanceScanReply | null>(null);
   const [proxyInfo, setProxyInfo] = useState<ProxyInfo | null>(null);
 
@@ -272,21 +304,21 @@ export function useBackendQueries({
         Number.isFinite(exactRange!.startSec) &&
         Number.isFinite(exactRange!.endExclusiveSec) &&
         exactRange!.endExclusiveSec > exactRange!.startSec;
-      const resolvedEnv = isAllEnv ? 'all' : environmentId;
-      const resolvedAcc = isAllAcc ? 'all' : accountId;
-      const periodToken =
-        period === 'custom'
-          ? hasExact
-            ? `custom:ts:${exactRange!.startSec}..${exactRange!.endExclusiveSec}`
-            : `custom:${cleanStart}..${cleanEnd}`
-          : period;
-      const cacheKey = isAllEnv && isAllAcc ? periodToken : `${periodToken}|env=${resolvedEnv}|acc=${resolvedAcc}`;
+      const cacheKey = buildUsageCacheKey(
+        period,
+        environmentId,
+        accountId,
+        cleanStart,
+        cleanEnd,
+        exactRange,
+      );
       const currentRev = remoteSyncRevisionRef.current;
 
       const coord = usageCacheCoordinatorRef.current;
       if (!force) {
         const fresh = coord.getFreshCache(cacheKey, currentRev);
         if (fresh) {
+          setUsageErrors((prev) => (prev[cacheKey] !== undefined ? { ...prev, [cacheKey]: undefined } : prev));
           return fresh;
         }
         const existingFlight = coord.inFlight.get(cacheKey);
@@ -330,7 +362,7 @@ export function useBackendQueries({
           if (!commit.accepted) {
             return commit.latestCached;
           }
-          setUsageErrors((prev) => ({ ...prev, [period]: undefined }));
+          setUsageErrors((prev) => (prev[cacheKey] !== undefined ? { ...prev, [cacheKey]: undefined } : prev));
           if (Object.keys(commit.acceptedPeriods).length) {
             setUsageByPeriod(prev => ({ ...prev, ...commit.acceptedPeriods }));
           }
@@ -338,7 +370,7 @@ export function useBackendQueries({
         } catch (err) {
           if (coord.isTokenCurrent(token)) {
             const msg = err instanceof Error ? err.message : String(err);
-            setUsageErrors((prev) => ({ ...prev, [period]: msg }));
+            setUsageErrors((prev) => ({ ...prev, [cacheKey]: msg }));
           }
           return null;
         } finally {

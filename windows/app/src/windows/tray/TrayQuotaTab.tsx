@@ -64,15 +64,15 @@ export function TrayQuotaTab({
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                 <Server size={11} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
                 <div
-                  className="gb-segmented"
-                  role="tablist"
+                  className="gb-tray-env-chips"
+                  role="group"
                   aria-label={t('menu_panel.ssh.scope_picker_a11y')}
                   style={{ minWidth: 0, overflow: 'hidden' }}
                 >
                   <button
                     type="button"
-                    className={`gb-segmented-btn ${quotaEnvId === 'local' ? 'active' : ''}`}
-                    style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                    aria-pressed={quotaEnvId === 'local'}
+                    className={`gb-tray-env-chip gb-focusable ${quotaEnvId === 'local' ? 'active' : ''}`}
                     onClick={() => setQuotaEnvId('local')}
                   >
                     {t('menu_panel.ssh.scope_local')}
@@ -81,15 +81,10 @@ export function TrayQuotaTab({
                     <button
                       key={host.id}
                       type="button"
+                      aria-pressed={quotaEnvId === host.id}
                       title={host.hostLabel}
-                      className={`gb-segmented-btn ${quotaEnvId === host.id ? 'active' : ''}`}
-                      style={{
-                        height: 21,
-                        padding: '0 7px',
-                        fontSize: 10.5,
-                        maxWidth: 100,
-                        minWidth: 0,
-                      }}
+                      className={`gb-tray-env-chip gb-focusable ${quotaEnvId === host.id ? 'active' : ''}`}
+                      style={{ maxWidth: 100, minWidth: 0 }}
                       onClick={() => setQuotaEnvId(host.id)}
                     >
                       <span className="gb-ellipsis-text">{host.hostLabel}</span>

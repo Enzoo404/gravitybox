@@ -213,8 +213,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             subModeSegment.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
 
-        // 1. Fixed Header: Title + Scope Pill + Quiet ⓘ Left, Copy Image + Export… Right
-        let titleLbl = text(card["title"] as? String ?? "", size: 18.5, weight: .bold)
+        // 1. Fixed Header: Title + Scope Pill + Quiet ⓘ Left, Copy Image + Export… Right (C12: Workspace sheet tier = 18pt)
+        let titleLbl = text(card["title"] as? String ?? "", size: 18, weight: .bold)
         titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         infoButton.target = self
@@ -257,13 +257,15 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         let titleRow = horizontal(titleItems, spacing: 6)
         titleRow.alignment = .centerY
 
-        shareButton = button(L10n.t("insights.ui.export.share_menu", fallback: "分享"), target: self, action: #selector(showShareMenu))
+        let shareTitle = L10n.t("insights.ui.export.share_menu", fallback: "分享")
+        shareButton = button(shareTitle, target: self, action: #selector(showShareMenu))
         shareButton.imagePosition = .imageLeading
         if let img = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)) {
             img.isTemplate = true
             shareButton.image = img
         }
+        shareButton.setAccessibilityLabel(shareTitle)
         shareButton.setContentHuggingPriority(.required, for: .horizontal)
         shareButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         shareButton.identifier = NSUserInterfaceItemIdentifier("insight-detail-share-btn")

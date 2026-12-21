@@ -95,7 +95,7 @@ final class InsightsPage: NSObject {
             trackingMode: .selectOne,
             target: nil,
             action: nil,
-            compact: true,
+            compact: false,
             equalWidthSegments: false,
             segmentHorizontalPadding: 13,
             minSegmentWidth: 38
@@ -108,19 +108,21 @@ final class InsightsPage: NSObject {
         rangeSegment.setAccessibilityLabel(L10n.t("insights.ui.range_a11y", fallback: "时间范围"))
         rangeSegment.setContentHuggingPriority(.required, for: .horizontal)
         rangeSegment.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rangeSegment.translatesAutoresizingMaskIntoConstraints = false
+        rangeSegment.heightAnchor.constraint(equalToConstant: UsageCustomTriggerButton.pillHeight).isActive = true
 
         scopeButton.identifier = NSUserInterfaceItemIdentifier("insights-scope-trigger")
         scopeButton.iconName = "person.crop.circle"
         scopeButton.title = L10n.t("usage.scope.all_accounts_short", fallback: "全部账号")
         scopeButton.toolTip = nil
         scopeButton.setAccessibilityLabel(L10n.t("insights.ui.filter_scope_a11y", fallback: "按环境与账号筛选洞察"))
-        scopeButton.maxDisplayWidth = 152
+        scopeButton.maxDisplayWidth = 165
         scopeButton.target = self
         scopeButton.action = #selector(showScopeMenu)
         scopeButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         scopeButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        scopeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        scopeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 152).isActive = true
+        scopeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
+        scopeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 165).isActive = true
         scopeButton.isHidden = true
 
         accountPopup.target = self
@@ -168,6 +170,7 @@ final class InsightsPage: NSObject {
         }
         annualBtn.setContentHuggingPriority(.required, for: .horizontal)
         annualBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        annualBtn.setAccessibilityLabel(annualTitle)
         annualBtn.identifier = NSUserInterfaceItemIdentifier("insights-annual-report-btn")
         annualBtn.isHidden = !Self.annualReportEntryEnabled
         self.annualButton = annualBtn
@@ -175,7 +178,7 @@ final class InsightsPage: NSObject {
 
         refreshButton = InlineRefreshButton(
             L10n.t("common.refresh", fallback: "刷新"),
-            width: 66,
+            width: 72,
             target: self,
             action: #selector(manualRefresh)
         )
@@ -205,10 +208,10 @@ final class InsightsPage: NSObject {
         headerSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         headerSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
-        let headerRow = horizontal([titleLabel, filterCluster, headerSpacer, actionsCluster], spacing: 8)
+        let headerRow = horizontal([titleLabel, filterCluster, headerSpacer, actionsCluster], spacing: 10)
         headerRow.alignment = .centerY
         headerRow.detachesHiddenViews = true
-        headerRow.setCustomSpacing(10, after: titleLabel)
+        headerRow.setCustomSpacing(12, after: titleLabel)
         headerRow.setCustomSpacing(0, after: headerSpacer)
 
         // Seasonal Year-End Invitation Card (12/1–1/20, unread only)

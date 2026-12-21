@@ -323,6 +323,13 @@ final class MenuPlainClickButton: NSButton {
 }
 
 final class MenuCircularFocusButton: NSButton {
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isHovered = false {
+        didSet {
+            if oldValue != isHovered { needsDisplay = true }
+        }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -334,6 +341,41 @@ final class MenuCircularFocusButton: NSButton {
         refusesFirstResponder = false
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = hoverTrackingArea { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        hoverTrackingArea = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { isHovered = false }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered && isEnabled {
+            let circleRect = bounds.insetBy(dx: 0.75, dy: 0.75)
+            let path = NSBezierPath(ovalIn: circleRect)
+            Design.blue.withAlphaComponent(0.14).setFill()
+            path.fill()
+            Design.blue.withAlphaComponent(0.42).setStroke()
+            path.lineWidth = 1.0
+            path.stroke()
+        }
+        super.draw(dirtyRect)
+    }
+
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
         NSBezierPath(ovalIn: bounds).fill()

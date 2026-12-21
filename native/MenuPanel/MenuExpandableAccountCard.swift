@@ -115,8 +115,8 @@ final class MenuExpandableAccountCardView: NSBox {
         stateButton.setContentHuggingPriority(.required, for: .horizontal)
         stateButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            stateButton.widthAnchor.constraint(equalToConstant: 18),
-            stateButton.heightAnchor.constraint(equalToConstant: 18),
+            stateButton.widthAnchor.constraint(equalToConstant: 20),
+            stateButton.heightAnchor.constraint(equalToConstant: 20),
             stateIcon.centerXAnchor.constraint(equalTo: stateButton.centerXAnchor),
             stateIcon.centerYAnchor.constraint(equalTo: stateButton.centerYAnchor)
         ])
@@ -183,7 +183,7 @@ final class MenuExpandableAccountCardView: NSBox {
         headerRow.alignment = .top
         headerRow.detachesHiddenViews = true
         headerButton.translatesAutoresizingMaskIntoConstraints = false
-        headerButton.widthAnchor.constraint(equalTo: headerRow.widthAnchor, constant: -25).isActive = true
+        headerButton.widthAnchor.constraint(equalTo: headerRow.widthAnchor, constant: -27).isActive = true
 
         let root = vertical([headerRow, detailContainer], spacing: 8)
         root.detachesHiddenViews = true
@@ -220,9 +220,10 @@ final class MenuExpandableAccountCardView: NSBox {
         let roleCurrentTitle = L10n.t("menu_panel.quota.current_account", fallback: "当前账号")
         let switchToTitle = L10n.t("menu_panel.account_card.switch_to", fallback: "切换至该账号")
         stateIcon.image = NSImage(systemSymbolName: isCurrent ? "checkmark.circle.fill" : "circle", accessibilityDescription: isCurrent ? roleCurrentTitle : switchToTitle)
-        stateIcon.contentTintColor = isCurrent ? Design.blue : Design.dynamicAlpha(Design.secondary, 0.45)
+        stateIcon.contentTintColor = isCurrent ? Design.blue : Design.dynamicAlpha(Design.secondary, 0.55)
+        let stateHint = isCurrent ? roleCurrentTitle : "\(switchToTitle) · \(display)"
         stateButton.toolTip = nil
-        stateButton.setAccessibilityLabel(isCurrent ? roleCurrentTitle : switchToTitle)
+        stateButton.setAccessibilityLabel(stateHint)
         stateButton.setAccessibilityRole(.button)
         nameLabel.stringValue = display
         emailLabel.stringValue = resolvedEmail

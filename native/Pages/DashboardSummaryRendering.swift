@@ -60,14 +60,26 @@ extension DashboardPage {
             if !shownEmail.isEmpty {
                 parts.append(shownEmail)
             }
-            if let pct = primaryCoreQuotaPercentage(contract) {
-                parts.append("\(pct)%")
+            let tightest = tightestCoreQuotaSummary(contract)
+            if let tightest {
+                parts.append(tightest.hostCompactText)
             }
             if parts.isEmpty {
                 parts.append(L10n.t("ssh.picker.state.online", fallback: "在线"))
             }
             detailText = parts.joined(separator: " · ")
-            detailColor = lowQuota ? accessibleWarningColor() : .secondaryLabelColor
+            if let tightest {
+                switch tightest.severity {
+                case .stale, .warning:
+                    detailColor = accessibleWarningColor()
+                case .danger:
+                    detailColor = accessibleDangerColor()
+                case .normal:
+                    detailColor = .secondaryLabelColor
+                }
+            } else {
+                detailColor = lowQuota ? accessibleWarningColor() : .secondaryLabelColor
+            }
         }
         let detailLbl = text(detailText, size: 11, color: detailColor)
         detailLbl.maximumNumberOfLines = 1
@@ -133,13 +145,13 @@ extension DashboardPage {
             return lhs.cleanHostLabel.localizedCaseInsensitiveCompare(rhs.cleanHostLabel) == .orderedAscending
         }
 
+        let now = Date()
         let topRows = Array(sorted.prefix(2))
         let topContracts = topRows.map { QuotaPresentation.contract($0.rawSession) }
         let rowFingerprints = zip(topRows, topContracts).map { host, contract -> String in
             let displayHost = host.cleanHostLabel
-            let lowQuota = isLowCoreQuota(contract) ? "1" : "0"
-            let pct = primaryCoreQuotaPercentage(contract).map(String.init) ?? "-"
-            return "\(host.environmentId)|\(displayHost)|\(host.state.rawValue)|\(host.email)|\(host.lastError)|\(lowQuota)|\(pct)"
+            let summaryKey = tightestCoreQuotaSummary(contract, at: now)?.cacheKey ?? "none"
+            return "\(host.environmentId)|\(displayHost)|\(host.state.rawValue)|\(host.email)|\(host.lastError)|\(summaryKey)"
         }.joined(separator: "||")
         let nextFingerprint = "\(L10n.shared.currentLocale)||\(app.privacyMaskAccounts)||\(sorted.count)||\(rowFingerprints)"
         if !companionSection.isHidden && nextFingerprint == companionFingerprint {

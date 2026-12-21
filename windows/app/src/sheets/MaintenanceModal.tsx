@@ -454,10 +454,10 @@ export function MaintenanceModal({
 
   return (
     <Modal open={open} onClose={() => !busy && onClose()} maxWidth={630} ariaLabelledBy="gb-maintenance-title">
-      <div style={{ padding: '18px 22px 16px', display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 36px)', minHeight: 0 }}>
         {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h3 id="gb-maintenance-title" style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>{t('maintenance.title')}</h3>
+        <div style={{ padding: '18px 22px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+          <h3 id="gb-maintenance-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t('maintenance.title')}</h3>
           <button
             type="button"
             className="gb-btn gb-btn-sm"
@@ -468,6 +468,9 @@ export function MaintenanceModal({
             <span>{t('common.refresh')}</span>
           </button>
         </div>
+
+        {/* Scrollable Content Body */}
+        <div style={{ padding: '2px 22px 12px', display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1, minHeight: 0 }}>
 
         {/* SSH Remote active windows safety notice */}
         {sshWindowsCount > 0 && (
@@ -653,8 +656,23 @@ export function MaintenanceModal({
           feedback={feedback}
           handleRestoreLatest={handleRestoreLatest}
           handleShowInExplorer={handleShowInExplorer}
-          onClose={onClose}
         />
+        </div>
+
+        {/* Sticky Footer */}
+        <div
+          style={{
+            padding: '10px 22px 14px',
+            borderTop: '1px solid var(--divider)',
+            display: 'flex',
+            justifyContent: 'flex-end',
+            flexShrink: 0,
+          }}
+        >
+          <button type="button" className="gb-btn" disabled={busy} onClick={onClose}>
+            {t('maintenance.btn.done')}
+          </button>
+        </div>
       </div>
     </Modal>
   );

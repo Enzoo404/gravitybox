@@ -510,20 +510,19 @@ export function SkeletonCard() {
       aria-hidden="true"
       style={{
         padding: '14px 16px',
-        minHeight: 148,
+        minHeight: 156,
         display: 'flex',
         flexDirection: 'column',
-        justifyContent: 'space-between',
         gap: 10,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ width: 76, height: 12, borderRadius: 6, background: 'var(--subcard)' }} />
-        <div style={{ width: 42, height: 16, borderRadius: 99, background: 'var(--subcard)' }} />
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 22 }}>
+        <div style={{ width: 82, height: 14, borderRadius: 6, background: 'var(--subcard)' }} />
+        <div style={{ width: 46, height: 18, borderRadius: 99, background: 'var(--subcard)' }} />
       </div>
-      <div style={{ width: 104, height: 22, borderRadius: 6, background: 'var(--subcard)' }} />
-      <div style={{ width: '100%', height: 10, borderRadius: 999, background: 'var(--subcard)', opacity: 0.75 }} />
-      <div style={{ width: '72%', height: 10, borderRadius: 5, background: 'var(--subcard)', opacity: 0.8 }} />
+      <div style={{ width: 108, height: 26, borderRadius: 6, background: 'var(--subcard)' }} />
+      <div style={{ width: '100%', height: 36, borderRadius: 8, background: 'var(--subcard)', opacity: 0.72 }} />
+      <div style={{ width: '74%', height: 14, marginTop: 'auto', borderRadius: 5, background: 'var(--subcard)', opacity: 0.8 }} />
     </div>
   );
 }

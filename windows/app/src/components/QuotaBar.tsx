@@ -44,16 +44,19 @@ export function QuotaMeterRow({
   const fillWidth = pct === null ? 0 : pct === 0 ? 0 : Math.max(2, Math.min(100, pct));
   const fullTitle = periodSuffix ? `${title} · ${periodSuffix}` : title;
 
+  const hasMetaSubrow = Boolean(periodSuffix || win.resetText);
+
   return (
     <div
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: compact ? 4 : 5,
+        gap: compact ? 3.5 : 4.5,
         minWidth: 0,
       }}
       title={win.unknownReason || undefined}
     >
+      {/* Row 1: Brand icon + full model name + percentage */}
       <div
         style={{
           display: 'flex',
@@ -73,10 +76,9 @@ export function QuotaMeterRow({
           }}
         >
           {showBrands && <BrandIcons brands={brands} fallbackName={title} size={compact ? 14 : 15} isDark={isDark} />}
-          <div
+          <span
+            className="gb-ellipsis-text"
             style={{
-              display: 'flex',
-              alignItems: 'baseline',
               minWidth: 0,
               flex: 1,
               fontSize: compact ? 12 : 12.5,
@@ -84,55 +86,27 @@ export function QuotaMeterRow({
               color: 'var(--text)',
             }}
             title={fullTitle}
+            aria-label={fullTitle}
           >
-            <span className="gb-ellipsis-text" style={{ minWidth: 0 }}>
-              {title}
-            </span>
-            {periodSuffix && (
-              <span
-                className="gb-quota-period-suffix"
-                style={{ flexShrink: 0, whiteSpace: 'nowrap', marginLeft: 4 }}
-              >
-                · {periodSuffix}
-              </span>
-            )}
-          </div>
+            {title}
+          </span>
         </div>
-        <div
+        <span
+          className="tabular"
           style={{
-            display: 'flex',
-            alignItems: 'baseline',
-            gap: 6,
+            fontSize: compact ? 12.5 : 13,
+            fontWeight: 700,
+            color: textColor,
+            minWidth: 38,
+            textAlign: 'right',
             flexShrink: 0,
           }}
         >
-          {win.resetText && (
-            <span
-              className="tabular"
-              style={{
-                fontSize: 11,
-                color: win.stale ? 'var(--warning)' : 'var(--text-secondary)',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {win.resetText}
-            </span>
-          )}
-          <span
-            className="tabular"
-            style={{
-              fontSize: compact ? 12.5 : 13,
-              fontWeight: 700,
-              color: textColor,
-              minWidth: 38,
-              textAlign: 'right',
-            }}
-          >
-            {pct !== null ? `${pct}%` : win.placeholder}
-          </span>
-        </div>
+          {pct !== null ? `${pct}%` : win.placeholder}
+        </span>
       </div>
 
+      {/* Row 2: Quota bar */}
       <div
         style={{
           height: compact ? 6 : 6.5,
@@ -156,6 +130,40 @@ export function QuotaMeterRow({
           />
         )}
       </div>
+
+      {/* Row 3: Cycle label & reset countdown (prevents squeezing model names at 880px width) */}
+      {hasMetaSubrow && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            minWidth: 0,
+            fontSize: 10.5,
+            lineHeight: 1.25,
+          }}
+        >
+          <span
+            className="gb-quota-period-suffix gb-ellipsis-text"
+            style={{ minWidth: 0, color: 'var(--text-secondary)' }}
+          >
+            {periodSuffix || ''}
+          </span>
+          {win.resetText && (
+            <span
+              className="tabular"
+              style={{
+                color: win.stale ? 'var(--warning)' : 'var(--text-secondary)',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              {win.resetText}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -463,8 +463,10 @@ final class MenuPanelController: NSViewController {
         ])
 
         // 6. Footer Bar
+        let openAppTitle = L10n.t("sidebar.open_antigravity", fallback: "打开 Antigravity")
         openAntigravityBtn.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
         openAntigravityBtn.imagePosition = .imageLeading
+        openAntigravityBtn.setAccessibilityLabel(openAppTitle)
         let mainActionCluster = horizontal([seasonalAnnualDot, openMainBtn], spacing: 6)
         mainActionCluster.alignment = .centerY
         mainActionCluster.detachesHiddenViews = true

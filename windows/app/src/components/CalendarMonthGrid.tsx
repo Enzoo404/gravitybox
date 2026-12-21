@@ -169,6 +169,13 @@ export function CalendarMonthGrid({
     return monthTitle;
   }, [locale, monthTitle, pickerMode, viewYear, yearPageStart]);
 
+  const headerDisplayTitle = useMemo(() => {
+    if (pickerMode === 'days' && locale === 'en') {
+      return `${EN_SHORT_MONTHS[viewMonth0] ?? ''} ${viewYear}`.trim();
+    }
+    return headerTitle;
+  }, [headerTitle, locale, pickerMode, viewMonth0, viewYear]);
+
   const selectedSet = useMemo(() => new Set(selectedIsos.filter(Boolean)), [selectedIsos]);
 
   const selectionRangeBounds = useMemo(() => {
@@ -376,10 +383,10 @@ export function CalendarMonthGrid({
           data-testid="win-calendar-title-btn"
           className="gb-calendar-title-btn tabular"
           aria-label={`${headerTitle} · ${titleTooltip}`}
-          title={titleTooltip}
+          title={`${headerTitle} · ${titleTooltip}`}
           onClick={handleTitleClick}
         >
-          <span className="gb-calendar-title-text">{headerTitle}</span>
+          <span className="gb-calendar-title-text">{headerDisplayTitle}</span>
           {pickerMode === 'years' ? (
             <ChevronUp size={12} strokeWidth={2.2} className="gb-calendar-title-chevron" aria-hidden="true" />
           ) : (

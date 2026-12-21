@@ -169,14 +169,18 @@ export function AddAccountModal({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setImportMenuOpen(false);
+        const trigger = importMenuRef.current?.querySelector<HTMLButtonElement>('button');
+        trigger?.focus();
       }
     };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [importMenuOpen]);
 
@@ -607,8 +611,8 @@ export function AddAccountModal({
   return (
     <>
       <Modal open={open} onClose={handleCancelOAuthOrClose} maxWidth={520} ariaLabelledBy="gb-add-account-title">
-      <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 36px)', minHeight: 0 }}>
+        <div style={{ padding: '18px 20px 10px', display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
           <div
             className="gb-icon-badge"
             style={{
@@ -623,6 +627,8 @@ export function AddAccountModal({
           </div>
           <h3 id="gb-add-account-title" style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{t('add_account.title')}</h3>
         </div>
+
+        <div style={{ padding: '2px 20px 12px', display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto', flex: 1, minHeight: 0 }}>
 
         {/* Card 1: Save current active Antigravity account (recommended multi-account workflow) */}
         <div className="gb-card" style={{ padding: 13, display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -692,6 +698,27 @@ export function AddAccountModal({
           handleAddRefreshToken={handleAddRefreshToken}
           handleCancelOAuthOrClose={handleCancelOAuthOrClose}
         />
+        </div>
+
+        <div
+          style={{
+            padding: '10px 20px 16px',
+            borderTop: '1px solid var(--divider)',
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: 8,
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            className="gb-btn"
+            disabled={busy && !oauthSessionId}
+            onClick={() => void handleCancelOAuthOrClose()}
+          >
+            {t('common.cancel')}
+          </button>
+        </div>
       </div>
     </Modal>
 

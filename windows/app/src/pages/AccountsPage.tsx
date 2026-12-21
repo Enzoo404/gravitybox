@@ -101,14 +101,31 @@ export function AccountsPage() {
   }, [config.accountsCollapsed, accounts]);
 
   useEffect(() => {
+    if (!openMenuId) return;
+    const activeMenuId = openMenuId;
     const onDocClick = (e: MouseEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setOpenMenuId(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenuId(null);
+        const trigger = document.querySelector<HTMLButtonElement>(
+          `[data-account-menu-trigger="${CSS.escape(activeMenuId)}"]`,
+        );
+        trigger?.focus();
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [openMenuId]);
 
   const allCollapsed = accounts.length > 0 && accounts.every((a) => collapsedIds.has(a.id));
 

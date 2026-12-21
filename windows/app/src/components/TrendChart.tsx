@@ -1,31 +1,57 @@
-import { useState } from 'react';
+import { useEffect, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { formatCompactTokens, formatInteger, formatUsd } from '../lib/format';
 import { translate, type ResolvedLocale } from '../lib/i18n';
 import type { TrendBarPoint } from '../lib/types';
 
 export type { TrendBarPoint };
 
+const SR_ONLY_STYLE: CSSProperties = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  padding: 0,
+  margin: -1,
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+};
+
 export function TrendChart({
   points,
   metric = 'tokens',
   locale,
   height = 128,
+  ariaTitle,
+  emptyTextOverride,
   onHover,
 }: {
   points: TrendBarPoint[];
   metric?: 'tokens' | 'requests' | 'cost';
   locale: ResolvedLocale;
   height?: number;
+  ariaTitle?: string;
+  emptyTextOverride?: string;
   onHover?: (point: TrendBarPoint | null) => void;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [focusedIdx, setFocusedIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setHoveredIdx((prev) => (prev !== null && prev >= points.length ? null : prev));
+    setFocusedIdx((prev) => (prev !== null && prev >= points.length ? null : prev));
+  }, [points.length]);
+
+  const rawActiveIdx = hoveredIdx ?? focusedIdx;
+  const activeIdx = rawActiveIdx !== null && rawActiveIdx >= 0 && rawActiveIdx < points.length ? rawActiveIdx : null;
 
   const maxVal = points.reduce((acc, p) => (p.value > acc ? p.value : acc), 0);
   if (points.length === 0 || maxVal <= 0) {
     const emptyText =
-      points.length === 0
+      emptyTextOverride ||
+      (points.length === 0
         ? translate(locale, 'usage.trend.empty_records')
-        : translate(locale, 'usage.trend.empty_usage');
+        : translate(locale, 'usage.trend.empty_usage'));
     return (
       <div
         style={{
@@ -66,29 +92,72 @@ export function TrendChart({
   }
 
   const barGap = count > 40 ? 1 : count > 20 ? 2 : 5;
-  const hoveredPt = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < points.length ? points[hoveredIdx] : null;
-  const hoveredCapsuleText = (() => {
-    if (!hoveredPt) return '';
-    const prefix = (hoveredPt.tooltipLabel || hoveredPt.label || '').trim();
-    if (hoveredPt.isFuture) {
+  const hoveredPt = activeIdx !== null && activeIdx >= 0 && activeIdx < points.length ? points[activeIdx] : null;
+  const formatPointAnnouncement = (pt: TrendBarPoint | null): string => {
+    if (!pt) return '';
+    const prefix = (pt.tooltipLabel || pt.label || '').trim();
+    if (pt.isFuture) {
       const futureWord = translate(locale, 'usage.trend.future_label');
       return prefix ? `${prefix} · ${futureWord}` : futureWord;
     }
     const valStr =
       metric === 'cost'
-        ? formatUsd(hoveredPt.value)
+        ? formatUsd(pt.value)
         : metric === 'requests'
-        ? `${formatInteger(hoveredPt.value, locale)} ${translate(locale, 'usage.trend.req_unit')}`
-        : `${formatCompactTokens(hoveredPt.value, locale, true)} Token`;
+        ? `${formatInteger(pt.value, locale)} ${translate(locale, 'usage.trend.req_unit')}`
+        : `${formatCompactTokens(pt.value, locale, true)} Token`;
     return prefix ? `${prefix} · ${valStr}` : valStr;
-  })();
-  const hoveredPctX = hoveredIdx !== null && count > 0 ? ((hoveredIdx + 0.5) / count) * 100 : 50;
+  };
+  const hoveredCapsuleText = formatPointAnnouncement(hoveredPt);
+  const hoveredPctX = activeIdx !== null && count > 0 ? ((activeIdx + 0.5) / count) * 100 : 50;
   const capsuleAlignStyle =
     hoveredPctX < 24
       ? { left: 4, transform: 'none' }
       : hoveredPctX > 76
       ? { right: 4, transform: 'none' }
       : { left: `${hoveredPctX}%`, transform: 'translateX(-50%)' };
+
+  const peakPt = points.reduce<TrendBarPoint | null>(
+    (best, cur) => (!best || cur.value > best.value ? cur : best),
+    null,
+  );
+  const baseChartLabel =
+    ariaTitle?.trim() ||
+    (metric === 'requests'
+      ? translate(locale, 'menu_panel.chart.requests_a11y')
+      : translate(locale, 'component.chart.bar_a11y'));
+  const chartSummaryLabel = peakPt
+    ? `${baseChartLabel} · ${formatPointAnnouncement(peakPt)}`
+    : baseChartLabel;
+
+  const selectFocusedPoint = (nextIdx: number | null) => {
+    setHoveredIdx(null);
+    setFocusedIdx(nextIdx);
+    onHover?.(nextIdx !== null && nextIdx >= 0 && nextIdx < points.length ? points[nextIdx] : null);
+  };
+
+  const handleChartKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (points.length === 0) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = activeIdx === null ? 0 : Math.min(points.length - 1, activeIdx + 1);
+      selectFocusedPoint(next);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = activeIdx === null ? points.length - 1 : Math.max(0, activeIdx - 1);
+      selectFocusedPoint(next);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      selectFocusedPoint(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      selectFocusedPoint(points.length - 1);
+    } else if (e.key === 'Escape' && activeIdx !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectFocusedPoint(null);
+    }
+  };
 
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 4, overflow: 'hidden' }}>
@@ -123,8 +192,12 @@ export function TrendChart({
           <span>0</span>
         </div>
 
-        {/* Plot area */}
+        {/* Plot area (single tab stop with Left/Right/Home/End/Escape keyboard inspection) */}
         <div
+          className="gb-focusable"
+          role="group"
+          tabIndex={0}
+          aria-label={hoveredCapsuleText || chartSummaryLabel}
           style={{
             flex: 1,
             minWidth: 0,
@@ -135,12 +208,28 @@ export function TrendChart({
             paddingTop: 4,
             borderBottom: '1px solid var(--divider)',
             overflow: 'hidden',
+            borderRadius: 4,
+          }}
+          onKeyDown={handleChartKeyDown}
+          onFocus={() => {
+            if (activeIdx === null && points.length > 0) {
+              const firstNonZero = points.findIndex((p) => p.value > 0);
+              selectFocusedPoint(firstNonZero >= 0 ? firstNonZero : 0);
+            }
+          }}
+          onBlur={() => {
+            setFocusedIdx(null);
+            if (hoveredIdx === null) onHover?.(null);
           }}
           onMouseLeave={() => {
             setHoveredIdx(null);
-            onHover?.(null);
+            if (focusedIdx === null) onHover?.(null);
           }}
         >
+          {/* Screen reader live announcement for keyboard chart traversal */}
+          <span aria-live="polite" aria-atomic="true" style={SR_ONLY_STYLE}>
+            {focusedIdx !== null && focusedIdx < points.length ? hoveredCapsuleText : ''}
+          </span>
           {/* Dashed top & middle guide lines */}
           <div
             style={{
@@ -194,7 +283,7 @@ export function TrendChart({
 
           {points.map((pt, idx) => {
             const pct = maxVal > 0 && pt.value > 0 ? Math.max(5, Math.min(100, (pt.value / safeMax) * 100)) : 0;
-            const isHovered = hoveredIdx === idx;
+            const isHovered = activeIdx === idx;
             return (
               <div
                 key={`${pt.label}-${idx}`}
@@ -205,7 +294,7 @@ export function TrendChart({
                   display: 'flex',
                   alignItems: 'flex-end',
                   justifyContent: 'center',
-                  cursor: 'pointer',
+                  cursor: 'default',
                   position: 'relative',
                 }}
                 onMouseEnter={() => {
@@ -224,7 +313,7 @@ export function TrendChart({
                       background: isHovered
                         ? 'var(--blue-bright)'
                         : 'linear-gradient(180deg, var(--bar-grad-top) 0%, var(--bar-grad-bottom) 100%)',
-                      opacity: hoveredIdx !== null && !isHovered ? 0.62 : 1,
+                      opacity: activeIdx !== null && !isHovered ? 0.62 : 1,
                       transition: 'height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease, background 120ms ease',
                     }}
                   />

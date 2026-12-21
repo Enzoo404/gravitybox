@@ -559,17 +559,27 @@ final class AccountsPage: NSObject {
     static func formatCollapsedQuotaSummary(_ contract: QuotaPresentation.Contract) -> String {
         let now = Date()
         var parts: [String] = []
+        var hasOtherStale = false
         for group in contract.displayGroups {
-            if let pct = group.primaryPercentage {
-                let label = group.summaryLabel.isEmpty ? group.displayName : group.summaryLabel
-                let hasStaleWindow = group.primaryWindow?.effectiveStale(at: now) == true || group.windows.contains(where: { $0.effectiveStale(at: now) })
-                let staleSuffix = hasStaleWindow
+            if let summary = group.compactSummary(at: now) {
+                let label = summary.groupLabel
+                let periodPrefix = summary.periodBadge.map { " \($0)" } ?? ""
+                let staleSuffix = summary.stale
                     ? " (\(L10n.t("quota.stale", fallback: "已过期")))"
                     : ""
-                parts.append("\(label) \(pct)%\(staleSuffix)")
+                if !summary.stale && summary.hasOtherStaleWindow {
+                    hasOtherStale = true
+                }
+                parts.append("\(label)\(periodPrefix) \(summary.percentage)%\(staleSuffix)")
             }
         }
         guard !parts.isEmpty else { return L10n.t("accounts.collapsed_pending") }
+        if hasOtherStale {
+            let otherStaleNote = L10n.shared.isEnglish
+                ? "Other window stale"
+                : "另有周期已过期"
+            parts.append(otherStaleNote)
+        }
         return "· " + parts.joined(separator: " · ")
     }
 

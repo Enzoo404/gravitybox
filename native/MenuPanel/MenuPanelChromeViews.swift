@@ -197,23 +197,21 @@ final class MenuRemoteHostJumpRow: NSBox {
             iconView.contentTintColor = .secondaryLabelColor
         }
 
+        let now = Date()
         let contract = QuotaPresentation.contract(host.rawSession)
-        let preferredGroup = contract.displayGroups.first(where: { $0.key.lowercased() == "gemini" })
-            ?? contract.displayGroups.first
-        let primaryPct = preferredGroup?.windows.compactMap(\.percentage).first
-            ?? contract.displayGroups.flatMap(\.windows).compactMap(\.percentage).first
+        let tightestSummary = contract.tightestHostQuotaSummary(at: now)
 
         if host.state == .authExpired {
             quotaLabel.stringValue = L10n.t("ssh.picker.state.auth_expired", fallback: "授权已过期")
             quotaLabel.textColor = accessibleWarningColor()
-        } else if let pct = primaryPct {
-            let clamped = max(0, min(100, pct))
-            quotaLabel.stringValue = "\(clamped)%"
-            if clamped <= 10 {
-                quotaLabel.textColor = accessibleDangerColor()
-            } else if clamped <= 20 {
+        } else if let summary = tightestSummary {
+            quotaLabel.stringValue = summary.hostCompactText
+            switch summary.severity {
+            case .stale, .warning:
                 quotaLabel.textColor = accessibleWarningColor()
-            } else {
+            case .danger:
+                quotaLabel.textColor = accessibleDangerColor()
+            case .normal:
                 quotaLabel.textColor = host.state.isOfflineLike ? Design.secondary : .labelColor
             }
         } else {

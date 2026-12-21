@@ -60,7 +60,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     var listScope = ""
     var listScopeFromBackend = false
     var lastReadErrorMessage: String?
-    let refreshButton = InlineRefreshButton(L10n.t("common.refresh"), width: 76, target: nil, action: #selector(reloadSnapshot))
+    let refreshButton = InlineRefreshButton(L10n.t("common.refresh"), width: 78, target: nil, action: #selector(reloadSnapshot))
     let exportButton = button(L10n.t("usage.export_btn"), target: nil, action: #selector(showExportMenu))
     let headerTitleLabel = text(L10n.t("usage_log.title"), size: 18, weight: .semibold)
     var closeButtonRef: NSButton!
@@ -481,11 +481,12 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         syncSearchPlaceholder()
         if let code = drillConversationCode, drillConversationId != nil, !isConversationMode {
             let masked = AccountIdentity.isPrivacyMaskEnabled
+            let backPrefix = L10n.t("usage_log.conv.back_to_list", fallback: "← 返回对话")
             if !masked, let rawTitle = drillConversationTitle, !rawTitle.isEmpty {
-                let compactTitle = rawTitle.count > 26 ? "\(rawTitle.prefix(25))…" : rawTitle
-                drillPillButton.title = L10n.t("usage_log.conv.drill_pill_named", ["label": compactTitle])
+                let compactTitle = rawTitle.count > 22 ? "\(rawTitle.prefix(21))…" : rawTitle
+                drillPillButton.title = "\(backPrefix) · \(compactTitle)"
             } else {
-                drillPillButton.title = L10n.t("usage_log.conv.drill_pill", ["code": code])
+                drillPillButton.title = "\(backPrefix) · #\(code)"
             }
             drillPillButton.toolTip = nil
             drillPillButton.setAccessibilityLabel(L10n.t("usage_log.conv.drill_a11y", ["code": code]))

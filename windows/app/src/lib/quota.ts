@@ -209,10 +209,18 @@ function parseGroupWindow(
 
   const known = knownFlag && remaining !== null;
   const percentage = known ? Math.round(Math.min(1, Math.max(0, remaining!)) * 100) : null;
-  const resetText = buildResetText(percentage, stale, resetCountdown, resetTime, standbyMode, nowMs, locale, compact);
+  const resetDate = parseResetDate(resetTime);
+  const isStandbySnapshot =
+    standbyMode === 'snapshot_cooling' || standbyMode === 'snapshot_cooldown_elapsed';
+  const overdueReset =
+    (resetDate !== null && resetDate.getTime() <= nowMs) ||
+    ['重置时间已过', '已过'].includes(resetCountdown.trim()) ||
+    /overdue/i.test(resetCountdown);
+  const effectiveStale = stale || (!isStandbySnapshot && overdueReset);
+  const resetText = buildResetText(percentage, effectiveStale, resetCountdown, resetTime, standbyMode, nowMs, locale, compact);
 
   let placeholder = translate(locale, 'common.unknown');
-  if (stale && percentage === null) placeholder = translate(locale, 'quota.stale');
+  if (effectiveStale && percentage === null) placeholder = translate(locale, 'quota.stale');
   else if (availability === 'disabled') placeholder = translate(locale, 'common.unavailable');
   else if (unknownReason.includes('失败') || /fail/i.test(unknownReason)) {
     placeholder = translate(locale, 'quota.read_failed');
@@ -224,7 +232,7 @@ function parseGroupWindow(
     label: localizedWindowLabel(period, rawLabel, locale),
     percentage,
     known,
-    stale,
+    stale: effectiveStale,
     resetCountdown,
     resetTime,
     resetText,
@@ -530,17 +538,49 @@ export function formatBarTitleParts(
   return { modelName: name, periodLabel: null };
 }
 
+export function compactPeriodBadge(period: string, locale: ResolvedLocale): string | null {
+  switch (period.trim().toLowerCase()) {
+    case '5h':
+    case 'fivehour':
+      return '5h';
+    case 'weekly':
+      return locale === 'en' ? 'Weekly' : '周';
+    case 'daily':
+    case '24h':
+    case 'day':
+      return locale === 'en' ? '24h' : '日';
+    default:
+      return null;
+  }
+}
+
+export function selectTightestQuotaWindow(grp: QuotaGroupView): QuotaWindowView | null {
+  const freshKnown = grp.windows.filter((w) => w.percentage !== null && !w.stale);
+  const pool = freshKnown.length > 0 ? freshKnown : grp.windows.filter((w) => w.percentage !== null);
+  if (pool.length === 0) return null;
+  return pool.reduce((best, cur) => ((cur.percentage ?? 101) < (best.percentage ?? 101) ? cur : best));
+}
+
 export function formatCollapsedQuotaSummary(contract: QuotaContractView, locale: ResolvedLocale): string {
   const parts: string[] = [];
+  let hasOtherStale = false;
   for (const grp of contract.displayGroups) {
-    if (grp.primaryPercentage !== null) {
+    const tightest = selectTightestQuotaWindow(grp);
+    if (tightest && tightest.percentage !== null) {
       const label = grp.summaryLabel || grp.displayName;
-      const hasStale = grp.windows.some((w) => w.stale);
-      const staleSuffix = hasStale ? ` (${translate(locale, 'quota.stale')})` : '';
-      parts.push(`${label} ${grp.primaryPercentage}%${staleSuffix}`);
+      const periodBadge = compactPeriodBadge(tightest.period, locale);
+      const periodPart = periodBadge ? ` ${periodBadge}` : '';
+      const staleSuffix = tightest.stale ? ` (${translate(locale, 'quota.stale')})` : '';
+      if (!tightest.stale && grp.windows.some((w) => w.id !== tightest.id && w.stale)) {
+        hasOtherStale = true;
+      }
+      parts.push(`${label}${periodPart} ${tightest.percentage}%${staleSuffix}`);
     }
   }
   if (parts.length === 0) return translate(locale, 'accounts.collapsed_pending');
+  if (hasOtherStale) {
+    parts.push(locale === 'en' ? 'Other window stale' : '另有周期已过期');
+  }
   return '· ' + parts.join(' · ');
 }
 

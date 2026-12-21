@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { Server } from 'lucide-react';
+import { AlertTriangle, Server } from 'lucide-react';
 import { BrandIcons } from '../../components/ModelIcon';
 import { TrendChart, type TrendBarPoint } from '../../components/TrendChart';
 import {
@@ -23,6 +23,14 @@ export interface TrayUsageTabProps {
   selectEnvironment: (id: string) => void;
   normalizedSshHosts: NormalizedSshEnv[];
   usageUnavailable: boolean;
+  usageHideMetrics: boolean;
+  usageInitialLoading: boolean;
+  usageReadError?: string;
+  hasUsageReport: boolean;
+  isRefreshing: boolean;
+  reachable: boolean;
+  onRetry: () => void;
+  maskText: (raw: string | undefined | null) => string;
   totalTokens: number;
   reqCount: number;
   estUsd: number;
@@ -52,6 +60,14 @@ export function TrayUsageTab({
   selectEnvironment,
   normalizedSshHosts,
   usageUnavailable,
+  usageHideMetrics,
+  usageInitialLoading,
+  usageReadError,
+  hasUsageReport,
+  isRefreshing,
+  reachable,
+  onRetry,
+  maskText,
   totalTokens,
   reqCount,
   estUsd,
@@ -72,14 +88,26 @@ export function TrayUsageTab({
   isDark,
   t,
 }: TrayUsageTabProps) {
+  const trendTitle =
+    period === 'today'
+      ? t('menu_panel.trend.today')
+      : period === 'all'
+      ? t('menu_panel.trend.all')
+      : t('menu_panel.trend.period', { period: t(`menu_panel.period.${period}`) });
+  const trendChartAriaTitle = `${trendTitle} · ${t(
+    metric === 'requests' ? 'menu_panel.dim.requests' : 'menu_panel.dim.tokens',
+  )}`;
+  const trendEmptyOverride =
+    !hasUsageReport && usageReadError ? t('component.chart.read_failed') : undefined;
   return (
           <div className="gb-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
             {/* Period Selector — Frameless Liquid Glass Filter Chips */}
-            <div className="gb-tray-period-chips">
+            <div className="gb-tray-period-chips" role="group" aria-label={t('usage.period_a11y')}>
               {PERIODS.map((p, idx) => (
                 <button
                   key={p}
                   type="button"
+                  aria-pressed={periodIdx === idx}
                   className={`gb-tray-period-chip gb-focusable ${periodIdx === idx ? 'active' : ''}`}
                   onClick={() => selectPeriod(idx)}
                 >
@@ -88,23 +116,23 @@ export function TrayUsageTab({
               ))}
             </div>
 
-            {/* Optional SSH Environment Filter (VC-P1-27: +N compact dropdown for >2 SSH hosts) */}
+            {/* Optional SSH Environment Filter (C06 + C16: consistent aria-pressed & secondary highlight tier) */}
             {normalizedSshHosts.length > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                 <Server size={11} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-                <div className="gb-segmented" role="tablist" aria-label={t('menu_panel.env.a11y')} style={{ minWidth: 0, overflow: 'hidden' }}>
+                <div className="gb-tray-env-chips" role="group" aria-label={t('menu_panel.env.a11y')} style={{ minWidth: 0, overflow: 'hidden' }}>
                   <button
                     type="button"
-                    className={`gb-segmented-btn ${environmentId === 'all' ? 'active' : ''}`}
-                    style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                    aria-pressed={environmentId === 'all'}
+                    className={`gb-tray-env-chip gb-focusable ${environmentId === 'all' ? 'active' : ''}`}
                     onClick={() => selectEnvironment('all')}
                   >
                     {t('menu_panel.env.all')}
                   </button>
                   <button
                     type="button"
-                    className={`gb-segmented-btn ${environmentId === 'local' ? 'active' : ''}`}
-                    style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                    aria-pressed={environmentId === 'local'}
+                    className={`gb-tray-env-chip gb-focusable ${environmentId === 'local' ? 'active' : ''}`}
                     onClick={() => selectEnvironment('local')}
                   >
                     {t('menu_panel.ssh.scope_local')}
@@ -113,15 +141,10 @@ export function TrayUsageTab({
                     <button
                       key={host.id}
                       type="button"
+                      aria-pressed={environmentId === host.id}
                       title={host.hostLabel}
-                      className={`gb-segmented-btn ${environmentId === host.id ? 'active' : ''}`}
-                      style={{
-                        height: 21,
-                        padding: '0 7px',
-                        fontSize: 10.5,
-                        maxWidth: 94,
-                        minWidth: 0,
-                      }}
+                      className={`gb-tray-env-chip gb-focusable ${environmentId === host.id ? 'active' : ''}`}
+                      style={{ maxWidth: 94, minWidth: 0 }}
                       onClick={() => selectEnvironment(host.id)}
                     >
                       <span className="gb-ellipsis-text">{host.hostLabel}</span>
@@ -149,6 +172,53 @@ export function TrayUsageTab({
               </div>
             )}
 
+            {usageReadError && (
+              <div
+                data-testid="win-tray-usage-error-banner"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '7px 10px',
+                  borderRadius: 9,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: 'var(--warning)',
+                  background: 'color-mix(in srgb, var(--warning) 10%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--warning) 28%, transparent)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                  <span style={{ lineHeight: 1.35 }}>
+                    {!hasUsageReport
+                      ? t('menu_panel.usage.read_failed', { error: maskText(usageReadError) })
+                      : lastScannedAt > 0
+                      ? t('usage.error.read_keep_cached_time', {
+                          period: t(`menu_panel.period.${period}`),
+                          time: formatShortTime(lastScannedAt),
+                          error: maskText(usageReadError),
+                        })
+                      : t('usage.error.read_keep_cached', {
+                          period: t(`menu_panel.period.${period}`),
+                          error: maskText(usageReadError),
+                        })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm"
+                  data-testid="win-tray-usage-retry-btn"
+                  style={{ flexShrink: 0 }}
+                  disabled={!reachable || isRefreshing}
+                  onClick={onRetry}
+                >
+                  {t('usage.error.retry')}
+                </button>
+              </div>
+            )}
+
             {/* 4 Metric Tiles (2x2) — Text-first Apple Widget typography matching Overview KPIs */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 7 }}>
               <div className="gb-tray-card" style={{ padding: '9px 11px' }}>
@@ -156,7 +226,7 @@ export function TrayUsageTab({
                   {t('menu_panel.tile.tokens')}
                 </div>
                 <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
-                  {usageUnavailable ? '—' : formatCompactTokens(totalTokens, locale, true)}
+                  {usageHideMetrics ? '—' : formatCompactTokens(totalTokens, locale, true)}
                 </div>
               </div>
 
@@ -165,7 +235,7 @@ export function TrayUsageTab({
                   {t('menu_panel.tile.requests')}
                 </div>
                 <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
-                  {usageUnavailable ? '—' : formatInteger(reqCount, locale)}
+                  {usageHideMetrics ? '—' : formatInteger(reqCount, locale)}
                 </div>
               </div>
 
@@ -174,7 +244,7 @@ export function TrayUsageTab({
                   {t('menu_panel.tile.cost')}
                 </div>
                 <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
-                  {usageUnavailable ? '—' : isAllUnpriced ? t('menu_panel.usage.unpriced') : formatUsd(estUsd)}
+                  {usageHideMetrics ? '—' : isAllUnpriced ? t('menu_panel.usage.unpriced') : formatUsd(estUsd)}
                 </div>
               </div>
 
@@ -183,7 +253,7 @@ export function TrayUsageTab({
                   {t('menu_panel.tile.cache')}
                 </div>
                 <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
-                  {usageUnavailable ? '—' : `${cacheHit.toFixed(1)}%`}
+                  {usageHideMetrics ? '—' : `${cacheHit.toFixed(1)}%`}
                 </div>
               </div>
             </div>
@@ -199,11 +269,7 @@ export function TrayUsageTab({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {period === 'today'
-                      ? t('menu_panel.trend.today')
-                      : period === 'all'
-                      ? t('menu_panel.trend.all')
-                      : t('menu_panel.trend.period', { period: t(`menu_panel.period.${period}`) })}
+                    {trendTitle}
                   </div>
                   {hoveredPt && (
                     <div className="tabular" style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
@@ -221,35 +287,19 @@ export function TrayUsageTab({
                     </div>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: 2 }}>
+                <div style={{ display: 'flex', gap: 2 }} role="group" aria-label={trendTitle}>
                   <button
                     type="button"
-                    className="gb-segmented-btn"
-                    style={{
-                      height: 22,
-                      padding: '0 9px',
-                      fontSize: 11,
-                      borderRadius: 6,
-                      background: metric === 'tokens' ? 'var(--blue-soft)' : 'transparent',
-                      color: metric === 'tokens' ? 'var(--blue-text)' : 'var(--text-secondary)',
-                      fontWeight: metric === 'tokens' ? 600 : 500,
-                    }}
+                    aria-pressed={metric === 'tokens'}
+                    className={`gb-tray-metric-chip gb-focusable ${metric === 'tokens' ? 'active' : ''}`}
                     onClick={() => selectMetric('tokens')}
                   >
                     {t('menu_panel.dim.tokens')}
                   </button>
                   <button
                     type="button"
-                    className="gb-segmented-btn"
-                    style={{
-                      height: 22,
-                      padding: '0 9px',
-                      fontSize: 11,
-                      borderRadius: 6,
-                      background: metric === 'requests' ? 'var(--blue-soft)' : 'transparent',
-                      color: metric === 'requests' ? 'var(--blue-text)' : 'var(--text-secondary)',
-                      fontWeight: metric === 'requests' ? 600 : 500,
-                    }}
+                    aria-pressed={metric === 'requests'}
+                    className={`gb-tray-metric-chip gb-focusable ${metric === 'requests' ? 'active' : ''}`}
                     onClick={() => selectMetric('requests')}
                   >
                     {t('menu_panel.dim.requests')}
@@ -257,13 +307,21 @@ export function TrayUsageTab({
                 </div>
               </div>
 
-              <TrendChart
-                points={trendPoints}
-                metric={metric}
-                locale={locale}
-                height={84}
-                onHover={setHoveredPt}
-              />
+              {usageInitialLoading ? (
+                <div style={{ height: 102, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {t('usage_log.loading')}
+                </div>
+              ) : (
+                <TrendChart
+                  points={trendPoints}
+                  metric={metric}
+                  locale={locale}
+                  height={84}
+                  ariaTitle={trendChartAriaTitle}
+                  emptyTextOverride={trendEmptyOverride}
+                  onHover={setHoveredPt}
+                />
+              )}
             </div>
 
             {/* Model Usage List Card */}
@@ -271,7 +329,9 @@ export function TrayUsageTab({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('menu_panel.models_header')}</span>
                 <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                  {modelRows.length > 0
+                  {usageHideMetrics
+                    ? '—'
+                    : modelRows.length > 0
                     ? t('menu_panel.models_count', { count: modelRows.length })
                     : t('menu_panel.models_none')}
                 </span>
@@ -281,7 +341,13 @@ export function TrayUsageTab({
 
               {modelRows.length === 0 ? (
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '6px 0' }}>
-                  {t('menu_panel.models_empty')}
+                  {usageInitialLoading
+                    ? t('usage_log.loading')
+                    : usageReadError && !hasUsageReport
+                    ? t('menu_panel.usage.read_failed', { error: maskText(usageReadError) })
+                    : usageUnavailable
+                    ? t('menu_panel.usage.db_unavailable')
+                    : t('menu_panel.models_empty')}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

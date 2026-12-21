@@ -260,6 +260,97 @@ enum QuotaPresentation {
                 ?? windows.first(where: { $0.percentage != nil })?.percentage
         }
 
+        enum CompactSeverity: String, Equatable {
+            case normal
+            case warning
+            case danger
+            case stale
+        }
+
+        struct CompactWindowSummary: Equatable {
+            let groupKey: String
+            let groupLabel: String
+            let isStandalone: Bool
+            let percentage: Int
+            let periodBadge: String?
+            let stale: Bool
+            let hasOtherStaleWindow: Bool
+            let severity: CompactSeverity
+
+            /// Text for host-level compact badges (Overview companion row & MenuPanel SSH row).
+            var hostCompactText: String {
+                var parts: [String] = []
+                if isStandalone, !groupLabel.isEmpty {
+                    parts.append(groupLabel)
+                }
+                if let periodBadge, !periodBadge.isEmpty {
+                    parts.append(periodBadge)
+                }
+                parts.append("\(percentage)%")
+                let base = parts.joined(separator: " ")
+                if stale {
+                    let staleWord = L10n.t("quota.stale", fallback: "已过期")
+                    return "\(base) · \(staleWord)"
+                }
+                return base
+            }
+
+            var cacheKey: String {
+                "\(groupKey)|\(groupLabel)|\(isStandalone ? 1 : 0)|\(periodBadge ?? "")|\(percentage)|\(stale ? 1 : 0)|\(hasOtherStaleWindow ? 1 : 0)|\(severity.rawValue)"
+            }
+        }
+
+        /// C01/R02/R03: Tightest (lowest remaining %) window with known quota, preferring fresh over stale windows.
+        func tightestWindow(at now: Date = Date()) -> GroupWindow? {
+            let knownFresh = windows.filter { $0.percentage != nil && !$0.effectiveStale(at: now) }
+            if let minFresh = knownFresh.min(by: { ($0.percentage ?? 101) < ($1.percentage ?? 101) }) {
+                return minFresh
+            }
+            let knownAll = windows.filter { $0.percentage != nil }
+            return knownAll.min(by: { ($0.percentage ?? 101) < ($1.percentage ?? 101) })
+        }
+
+        static func compactPeriodBadge(for period: String) -> String? {
+            switch period.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "5h", "fivehour":
+                return "5h"
+            case "weekly":
+                return L10n.shared.isEnglish ? "Weekly" : "周"
+            case "daily", "24h", "day":
+                return L10n.shared.isEnglish ? "24h" : "日"
+            default:
+                return nil
+            }
+        }
+
+        static func severity(percentage: Int, stale: Bool) -> CompactSeverity {
+            if stale { return .stale }
+            if percentage <= 10 { return .danger }
+            if percentage <= 30 { return .warning }
+            return .normal
+        }
+
+        func compactSummary(at now: Date = Date()) -> CompactWindowSummary? {
+            guard let win = tightestWindow(at: now), let pct = win.percentage else { return nil }
+            let clamped = max(0, min(100, pct))
+            let badge = Self.compactPeriodBadge(for: win.period)
+            let isWinStale = win.effectiveStale(at: now)
+            let hasOtherStale = windows.contains { candidate in
+                candidate.id != win.id && candidate.effectiveStale(at: now)
+            }
+            let label = summaryLabel.isEmpty ? displayName : summaryLabel
+            return CompactWindowSummary(
+                groupKey: key,
+                groupLabel: label,
+                isStandalone: isStandalone,
+                percentage: clamped,
+                periodBadge: badge,
+                stale: isWinStale,
+                hasOtherStaleWindow: hasOtherStale,
+                severity: Self.severity(percentage: clamped, stale: isWinStale)
+            )
+        }
+
         var isDisplayableGroup: Bool {
             guard isStandalone else { return true }
             let normAvail = availability.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -394,6 +485,15 @@ enum QuotaPresentation {
         }
         var standaloneGroups: [QuotaGroup] {
             displayGroups.filter { $0.isStandalone }
+        }
+        /// R01/R02/R03: Single authoritative host-level compact summary shared across Overview and MenuPanel.
+        func tightestHostQuotaSummary(at now: Date = Date()) -> QuotaGroup.CompactWindowSummary? {
+            let candidates = displayGroups.compactMap { $0.compactSummary(at: now) }
+            let fresh = candidates.filter { !$0.stale }
+            if let minFresh = fresh.min(by: { $0.percentage < $1.percentage }) {
+                return minFresh
+            }
+            return candidates.min(by: { $0.percentage < $1.percentage })
         }
         /// 是否实际获取到后端上报的配额（区别于空载荷时由 synthesizedGroups 生成的全「未知」占位分组）
         var hasReportedQuota: Bool {

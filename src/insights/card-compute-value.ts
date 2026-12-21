@@ -372,7 +372,7 @@ export function buildComputeValueCard(state: InsightsAccumulatorState): InsightC
       : totalSaved > 0
         ? (compressionRatio && compressionRatio >= 1.2
             ? translateInsight(state, 'insights.compute_value.summary_ratio', { gross: formatUsd(totalGross), ratio: compressionRatio })
-            : translateInsight(state, 'insights.compute_value.summary_saved', { saved: formatUsd(totalSaved), pct: cacheSavePct }))
+            : translateInsight(state, 'insights.compute_value.summary_saved', { gross: formatUsd(totalGross), pct: cacheSavePct }))
         : translateInsight(state, 'insights.compute_value.summary_plain', { tokens: formatCompactTokens(state.totalTokens) });
 
   const subTakeaways: Record<string, string> = {};
