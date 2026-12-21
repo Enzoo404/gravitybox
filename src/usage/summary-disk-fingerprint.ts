@@ -15,6 +15,22 @@ async function statToken(filePath: string): Promise<string> {
 }
 
 /**
+ * SQLite WAL stat token: a 0-byte `-wal` placeholder created by a read-only connection
+ * carries zero uncommitted frames and is semantically identical to a missing `-wal`
+ * (which SQLite unlinks once the pooled read connection closes). Real uncommitted writes
+ * always produce `size > 0n`, and checkpoints mutate the main `.sqlite`/`.db` stat token.
+ */
+async function walStatToken(filePath: string): Promise<string> {
+  try {
+    const st = await lstat(filePath, { bigint: true });
+    if (st.size === 0n) return 'empty';
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
+  } catch {
+    return 'empty';
+  }
+}
+
+/**
  * Pure main-thread filesystem & state fingerprint for `TokenUsageSummary` reuse.
  * Allows `getUsageSummary(false)` to return immediately without respawning the idle
  * UsageLedger/SQLite workers whenever no local DB, WAL, ledger, archive, pricing,
@@ -28,7 +44,7 @@ export async function computeSummaryDiskFingerprint(
   const sortedPaths = [...dbPaths].sort();
   const [ledgerStat, ledgerWalStat, archivedStat, rateLocksStat] = await Promise.all([
     statToken(host.ledger.path),
-    statToken(`${host.ledger.path}-wal`),
+    walStatToken(`${host.ledger.path}-wal`),
     statToken(host.archivedEventsPath),
     statToken(host.rateLocksPath),
   ]);
@@ -48,11 +64,12 @@ export async function computeSummaryDiskFingerprint(
   for (const dbPath of sortedPaths) {
     const stat = host.discoveredStats.get(dbPath);
     if (stat) {
+      const walPart = stat.walSize > 0 ? `${Math.trunc(stat.walMtimeMs)}:${stat.walSize}` : 'empty';
       hash.update(
-        `|${dbPath}=${stat.dev}:${stat.ino}:${Math.trunc(stat.mtimeMs)}:${stat.size}:${Math.trunc(stat.walMtimeMs)}:${stat.walSize}`,
+        `|${dbPath}=${stat.dev}:${stat.ino}:${Math.trunc(stat.mtimeMs)}:${stat.size}:${walPart}`,
       );
     } else {
-      const [dbTok, walTok] = await Promise.all([statToken(dbPath), statToken(`${dbPath}-wal`)]);
+      const [dbTok, walTok] = await Promise.all([statToken(dbPath), walStatToken(`${dbPath}-wal`)]);
       hash.update(`|${dbPath}=${dbTok}:${walTok}`);
     }
   }
