@@ -25,6 +25,34 @@
         }
       }
     },
+    "controller-orchestration": {
+      "label": "Controller 本地化诊断、HUD 与生命周期编排",
+      "minLinePct": 92,
+      "minBranchPct": 81,
+      "minFuncPct": 73,
+      "files": {
+        "dist/controller/hud-coordinator.js": {
+          "minLinePct": 92,
+          "minBranchPct": 83,
+          "minFuncPct": 94
+        },
+        "dist/controller/lifecycle-actions.js": {
+          "minLinePct": 95,
+          "minBranchPct": 82,
+          "minFuncPct": 64
+        },
+        "dist/controller/localization-bundle-inspector.js": {
+          "minLinePct": 95,
+          "minBranchPct": 89,
+          "minFuncPct": 52
+        },
+        "dist/controller/localization-diagnostics.js": {
+          "minLinePct": 85,
+          "minBranchPct": 73,
+          "minFuncPct": 58
+        }
+      }
+    },
     "gate-security": {
       "label": "领域安全红线与门禁内核",
       "minLinePct": 89,
@@ -72,6 +100,54 @@
         "dist/ssh-remote-rpc.js": {
           "minLinePct": 98,
           "minBranchPct": 86,
+          "minFuncPct": 98
+        }
+      }
+    },
+    "ipc-command-handlers": {
+      "label": "IPC 命令分发处理与安全守卫",
+      "minLinePct": 91,
+      "minBranchPct": 75,
+      "minFuncPct": 46,
+      "files": {
+        "dist/ipc/handlers/read-accounts.js": {
+          "minLinePct": 90,
+          "minBranchPct": 62,
+          "minFuncPct": 34
+        },
+        "dist/ipc/handlers/read-insights.js": {
+          "minLinePct": 93,
+          "minBranchPct": 85,
+          "minFuncPct": 69
+        },
+        "dist/ipc/handlers/read-system.js": {
+          "minLinePct": 91,
+          "minBranchPct": 65,
+          "minFuncPct": 63
+        },
+        "dist/ipc/handlers/read-usage.js": {
+          "minLinePct": 71,
+          "minBranchPct": 49,
+          "minFuncPct": 12
+        },
+        "dist/ipc/handlers/write-accounts.js": {
+          "minLinePct": 98,
+          "minBranchPct": 78,
+          "minFuncPct": 34
+        },
+        "dist/ipc/handlers/write-localization.js": {
+          "minLinePct": 98,
+          "minBranchPct": 85,
+          "minFuncPct": 48
+        },
+        "dist/ipc/handlers/write-system.js": {
+          "minLinePct": 77,
+          "minBranchPct": 85,
+          "minFuncPct": 38
+        },
+        "dist/ipc/handlers/write-usage.js": {
+          "minLinePct": 98,
+          "minBranchPct": 89,
           "minFuncPct": 98
         }
       }
@@ -151,20 +227,25 @@
       }
     },
     "proxy-stream-download": {
-      "label": "代理配置决策与流式更新下载",
-      "minLinePct": 91,
-      "minBranchPct": 81,
-      "minFuncPct": 90,
+      "label": "代理配置决策、URL 校验与流式更新下载",
+      "minLinePct": 93,
+      "minBranchPct": 87,
+      "minFuncPct": 91,
       "files": {
+        "dist/proxy/config.js": {
+          "minLinePct": 90,
+          "minBranchPct": 80,
+          "minFuncPct": 95
+        },
         "dist/proxy/stream-download.js": {
           "minLinePct": 91,
           "minBranchPct": 82,
           "minFuncPct": 88
         },
-        "dist/proxy/config.js": {
-          "minLinePct": 90,
-          "minBranchPct": 80,
-          "minFuncPct": 95
+        "dist/proxy/url.js": {
+          "minLinePct": 94,
+          "minBranchPct": 93,
+          "minFuncPct": 98
         }
       }
     },
@@ -188,6 +269,67 @@
           "minLinePct": 95,
           "minBranchPct": 86,
           "minFuncPct": 92
+        }
+      }
+    },
+    "remote-usage-sync": {
+      "label": "SSH 远端用量采集协调与增量去重",
+      "minLinePct": 90,
+      "minBranchPct": 81,
+      "minFuncPct": 89,
+      "files": {
+        "dist/remote-usage-sync-coordinator.js": {
+          "minLinePct": 84,
+          "minBranchPct": 78,
+          "minFuncPct": 79
+        },
+        "dist/remote-usage-sync-helpers.js": {
+          "minLinePct": 94,
+          "minBranchPct": 83,
+          "minFuncPct": 98
+        },
+        "dist/remote-usage-sync-session.js": {
+          "minLinePct": 86,
+          "minBranchPct": 71,
+          "minFuncPct": 86
+        },
+        "dist/remote-usage-sync-trajectory.js": {
+          "minLinePct": 92,
+          "minBranchPct": 84,
+          "minFuncPct": 98
+        },
+        "dist/remote-usage-sync.js": {
+          "minLinePct": 98,
+          "minBranchPct": 98,
+          "minFuncPct": 98
+        }
+      }
+    },
+    "usage-conversations": {
+      "label": "用量按对话聚合、元数据与下钻查询",
+      "minLinePct": 96,
+      "minBranchPct": 88,
+      "minFuncPct": 95,
+      "files": {
+        "dist/usage/aggregate-conversations-page.js": {
+          "minLinePct": 95,
+          "minBranchPct": 89,
+          "minFuncPct": 88
+        },
+        "dist/usage/conversation-aggregator.js": {
+          "minLinePct": 97,
+          "minBranchPct": 92,
+          "minFuncPct": 98
+        },
+        "dist/usage/conversation-id.js": {
+          "minLinePct": 95,
+          "minBranchPct": 84,
+          "minFuncPct": 98
+        },
+        "dist/usage/conversation-metadata.js": {
+          "minLinePct": 96,
+          "minBranchPct": 85,
+          "minFuncPct": 98
         }
       }
     },

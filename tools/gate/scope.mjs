@@ -53,7 +53,7 @@ const DEP_AUDIT_RE =
 const BROAD_FOUNDATION_RE =
   /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:privacy\/|gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
 
-const MAX_TARGETED_TESTS = 24;
+const MAX_TARGETED_TESTS = 30;
 
 export function classifyChangedFiles(files) {
   const scope = {

@@ -76,12 +76,13 @@ export const CORE_COVERAGE_SUITES = [
   },
   {
     id: 'proxy-stream-download',
-    label: '代理配置决策与流式更新下载',
-    include: ['dist/proxy/stream-download.js', 'dist/proxy/config.js'],
+    label: '代理配置决策、URL 校验与流式更新下载',
+    include: ['dist/proxy/stream-download.js', 'dist/proxy/config.js', 'dist/proxy/url.js'],
     tests: [
       'test/audit-batch6-proxy-and-backup.test.mjs',
       'test/release-update-downloader.test.mjs',
       'test/proxy.test.mjs',
+      'test/proxy-url-branches.test.mjs',
     ],
   },
   {
@@ -89,6 +90,55 @@ export const CORE_COVERAGE_SUITES = [
     label: 'IPC 客户端传输与 SSH 远端 RPC',
     include: ['dist/ipc/client.js', 'dist/ssh-remote-rpc-normalizers.js', 'dist/ssh-remote-rpc.js'],
     tests: ['test/ipc-client.test.mjs', 'test/ssh-remote-rpc.test.mjs'],
+  },
+  {
+    id: 'ipc-command-handlers',
+    label: 'IPC 命令分发处理与安全守卫',
+    include: [
+      'dist/ipc/handlers/read-accounts.js',
+      'dist/ipc/handlers/read-insights.js',
+      'dist/ipc/handlers/read-system.js',
+      'dist/ipc/handlers/read-usage.js',
+      'dist/ipc/handlers/write-accounts.js',
+      'dist/ipc/handlers/write-localization.js',
+      'dist/ipc/handlers/write-system.js',
+      'dist/ipc/handlers/write-usage.js',
+    ],
+    tests: ['test/ipc-handlers-unit.test.mjs', 'test/ipc-handlers-accounts-insights-system.test.mjs'],
+  },
+  {
+    id: 'usage-conversations',
+    label: '用量按对话聚合、元数据与下钻查询',
+    include: [
+      'dist/usage/aggregate-conversations-page.js',
+      'dist/usage/conversation-aggregator.js',
+      'dist/usage/conversation-id.js',
+      'dist/usage/conversation-metadata.js',
+    ],
+    tests: ['test/usage-conversations.test.mjs', 'test/usage-conversations-branches.test.mjs'],
+  },
+  {
+    id: 'remote-usage-sync',
+    label: 'SSH 远端用量采集协调与增量去重',
+    include: [
+      'dist/remote-usage-sync.js',
+      'dist/remote-usage-sync-coordinator.js',
+      'dist/remote-usage-sync-helpers.js',
+      'dist/remote-usage-sync-session.js',
+      'dist/remote-usage-sync-trajectory.js',
+    ],
+    tests: ['test/remote-usage-sync.test.mjs', 'test/remote-usage-sync-branches.test.mjs'],
+  },
+  {
+    id: 'controller-orchestration',
+    label: 'Controller 本地化诊断、HUD 与生命周期编排',
+    include: [
+      'dist/controller/hud-coordinator.js',
+      'dist/controller/lifecycle-actions.js',
+      'dist/controller/localization-bundle-inspector.js',
+      'dist/controller/localization-diagnostics.js',
+    ],
+    tests: ['test/controller-contracts.test.mjs', 'test/controller-orchestration-branches.test.mjs'],
   },
   {
     id: 'platform-and-bootstrap',
