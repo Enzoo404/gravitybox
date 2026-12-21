@@ -215,6 +215,31 @@ import Foundation
     assert(!shortText.contains("\\"Pro\\""))
     assert(!shortText.contains("\\"1\\""))
 
+    // Regression: formatUsageEventCsvRow must not double-redact SSH aliases (must emit ssh-1 / SSH Remote 1, not ssh-2 / SSH Remote 3)
+    let sshCsvPrivacy = UsageExportPrivacy(accounts: [], accountId: "all")
+    let isoFmt = ISO8601DateFormatter()
+    let sshRow1: [String: Any] = [
+      "timestamp": "2026-12-01T12:00:00Z",
+      "environment_id": "ssh:prod-gpu-01",
+      "environment_label": "prod-gpu-01.example.invalid",
+      "account_email": email,
+      "model": "gemini-3-pro",
+      "total_tokens": 100
+    ]
+    let sshRow2: [String: Any] = [
+      "timestamp": "2026-12-01T12:01:00Z",
+      "environment_id": "ssh:prod-gpu-02",
+      "environment_label": "prod-gpu-02.example.invalid",
+      "account_email": email,
+      "model": "gemini-3-pro",
+      "total_tokens": 200
+    ]
+    let csvLine1 = UsageCsvExporter.formatUsageEventCsvRow(sshRow1, period: "today", environmentId: "all", accountId: "all", maskPrivacy: true, isoFormatter: isoFmt, privacy: sshCsvPrivacy)
+    let csvLine2 = UsageCsvExporter.formatUsageEventCsvRow(sshRow2, period: "today", environmentId: "all", accountId: "all", maskPrivacy: true, isoFormatter: isoFmt, privacy: sshCsvPrivacy)
+    assert(csvLine1.contains(",ssh-1,SSH Remote 1,"), "First SSH host must keep aligned alias ssh-1 / SSH Remote 1, got: \\(csvLine1)")
+    assert(csvLine2.contains(",ssh-2,SSH Remote 2,"), "Second SSH host must keep aligned alias ssh-2 / SSH Remote 2, got: \\(csvLine2)")
+    assert(!csvLine1.contains("prod-gpu-01") && !csvLine2.contains("prod-gpu-02"))
+
     // B04-02 + B04-10: Redacted export strips offline SSH hostnames & private model paths, and preserves exact cycle bounds
     let offlineHost = "offline-secret-prod.internal"
     let privateModelPath = "/Users/alice/private-models/client-alpha"

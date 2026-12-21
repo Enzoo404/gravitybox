@@ -806,3 +806,22 @@ test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分�
   assert.equal(tightened.domains.core.minFuncPct, 97);
   assert.deepEqual(tightened.domains.core.files['dist/a.js'], { minLinePct: 94, minBranchPct: 85, minFuncPct: 97 });
 });
+
+test('gate-meta [22]: coverage-gate 缓存输入通过 AST 前向闭包纳入所有传递依赖模块', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const { buildNodeGates } = await import('../tools/gate/registry-node.mjs');
+  const gates = buildNodeGates({ isMac: process.platform === 'darwin', isWin: process.platform === 'win32' });
+  const covGate = gates.find((g) => g.id === 'coverage-gate');
+  assert.ok(covGate && typeof covGate.inputs === 'function');
+  const inputs = await covGate.inputs({ root: repoRoot });
+  const fileSet = new Set(inputs.files ?? []);
+  assert.ok(fileSet.has('tools/coverage-ratchet.json'));
+  assert.ok(fileSet.has('tools/gate/coverage-gate.mjs'));
+  assert.ok(fileSet.has('src/accounts/switch-cli-and-reconcile.ts'));
+  assert.ok(fileSet.has('src/platform/win32-helper.ts'));
+  assert.ok(fileSet.has('tools/lib/common.mjs'), '应通过传递依赖纳入 tools/lib/common.mjs');
+  assert.ok(
+    [...fileSet].some((f) => f.startsWith('src/ipc/')),
+    '应纳入 src/ipc/ 域内的被测及传递依赖文件',
+  );
+});

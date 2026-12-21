@@ -445,6 +445,7 @@ enum UsageCsvExporter {
         let redactor = privacy ?? (maskPrivacy ? UsageExportPrivacy(accounts: [], accountId: accountId) : nil)
         let row = redactor?.record(row) ?? row
         let environmentId = redactor?.environmentId(environmentId) ?? environmentId
+        let safeFallbackAcc = redactor?.account(accountId) ?? accountId
         let ts: String
         if let iso = row["timestamp"] as? String, !iso.isEmpty {
             ts = iso
@@ -454,20 +455,16 @@ enum UsageCsvExporter {
         } else {
             ts = stringField(row, ["createdAt", "created_at", "timeLabel"])
         }
+        // `row` has already passed through `redactor?.record(row)` above; do not re-redact
+        // environmentId/environmentLabel/account/model fields or SSH alias ordinals will drift.
         let rawRowEnv = stringField(row, ["environmentId", "environment_id"])
-        let rowEnv = rawRowEnv.isEmpty ? environmentId : (redactor?.environmentId(rawRowEnv) ?? rawRowEnv)
-        let rawRowEnvLabel = stringField(row, ["environmentLabel", "environment_label", "hostLabel", "host_label", "remoteHostLabel", "remote_host_label"])
-        let rowEnvLabel = rawRowEnvLabel.isEmpty ? "" : (redactor?.environmentLabel(rawRowEnvLabel, linkedEnvId: rowEnv) ?? rawRowEnvLabel)
-        let rawAcc = stringField(row, ["accountEmail", "account_email", "accountId", "account_id"]).isEmpty
-            ? accountId
-            : stringField(row, ["accountEmail", "account_email", "accountId", "account_id"])
-        let safeAcc = redactor?.account(rawAcc) ?? rawAcc
-        let rawModelId = stringField(row, ["modelId", "model_id", "model", "rawModel", "raw_model"])
-        let modelId = rawModelId.isEmpty ? "" : (redactor?.redactModelId(rawModelId) ?? rawModelId)
-        let rawModelName = stringField(row, ["displayName", "display_name", "model"])
-        let modelName = rawModelName.isEmpty
-            ? modelId
-            : (redactor?.redactModelDisplayName(rawModelName) ?? rawModelName)
+        let rowEnv = rawRowEnv.isEmpty ? environmentId : rawRowEnv
+        let rowEnvLabel = stringField(row, ["environmentLabel", "environment_label", "hostLabel", "host_label", "remoteHostLabel", "remote_host_label"])
+        let rawRowAcc = stringField(row, ["accountEmail", "account_email", "accountId", "account_id"])
+        let safeAcc = rawRowAcc.isEmpty ? safeFallbackAcc : rawRowAcc
+        let modelId = stringField(row, ["modelId", "model_id", "model", "rawModel", "raw_model"])
+        let rawModelName = stringField(row, ["displayName", "display_name"])
+        let modelName = rawModelName.isEmpty ? modelId : rawModelName
         let effort = stringField(row, ["thinkingEffort", "thinking_effort"])
         let inputTokens = intField(row, ["inputTokens", "input_tokens", "promptTokens"])
         let cacheRead = intField(row, ["cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens"])
@@ -484,8 +481,7 @@ enum UsageCsvExporter {
                 pricingStatus = "priced"
             }
         }
-        let rawTrajectoryId = stringField(row, ["trajectoryId", "trajectory_id", "conversationId", "conversation_id", "id"])
-        let trajectoryId = rawTrajectoryId.isEmpty ? "" : (redactor?.scrubScopeOrPathText(rawTrajectoryId) ?? rawTrajectoryId)
+        let trajectoryId = stringField(row, ["trajectoryId", "trajectory_id", "conversationId", "conversation_id", "id"])
 
         return [
             escapeCell(ts),

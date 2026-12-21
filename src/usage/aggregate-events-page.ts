@@ -45,7 +45,7 @@ import {
     buildPinnedRevisionCte,
     hasEventSeqColumns,
     hasRateProfilesTable,
-    hasTable,
+    isAppendOnlySinceRevision,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
@@ -187,40 +187,6 @@ function decodeEventPageCursor(raw: string): EncodedEventPageCursor {
         // fall through
     }
     throw Error(bt('usage.err.snapshot_expired'));
-}
-
-function isAppendOnlySinceRevision(db: DatabaseSync, revision: number): boolean {
-    if (revision <= 0) return false;
-    try {
-        const hasNonAppendRevision = Boolean(
-            db.prepare(
-                `SELECT 1 AS ok
-                 FROM event_revisions r
-                 LEFT JOIN events e ON e.event_key = r.event_key
-                 WHERE r.seq > ?
-                   AND (
-                       e.event_key IS NULL
-                       OR e.created_seq <= ?
-                       OR EXISTS(SELECT 1 FROM event_revisions p WHERE p.event_key = r.event_key AND p.seq <= ?)
-                   )
-                 LIMIT 1`
-            ).get(revision, revision, revision)?.ok
-        );
-        if (hasNonAppendRevision) return false;
-        if (hasTable(db, 'event_aliases')) {
-            const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
-            if (hasAnyAliases) {
-                if (!hasTable(db, 'event_alias_sequences')) return false;
-                const hasPostSnapshotAlias = Boolean(
-                    db.prepare('SELECT 1 AS ok FROM event_alias_sequences WHERE created_seq > ? LIMIT 1').get(revision)?.ok
-                );
-                if (hasPostSnapshotAlias) return false;
-            }
-        }
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 export function ledgerEventPage(db: DatabaseSync, options: {

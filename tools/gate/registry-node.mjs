@@ -1,20 +1,31 @@
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import { runDictGates, runProcessStep } from './runners.mjs';
-import { resolveImpactedTestFiles } from './scope.mjs';
+import { collectTransitiveDependencies, resolveImpactedTestFiles } from './scope.mjs';
 
-function collectCoverageGateInputFiles() {
-  const files = new Set(['tools/coverage-ratchet.json', 'tools/gate/coverage-gate.mjs']);
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+function collectCoverageGateInputFiles(root = REPO_ROOT) {
+  const seeds = new Set([
+    'tools/coverage-ratchet.json',
+    'tools/gate/coverage-gate.mjs',
+    'src/usage-ledger-worker.ts',
+    'src/release-update-downloader.ts',
+  ]);
   for (const suite of CORE_COVERAGE_SUITES) {
     for (const rel of suite.include ?? []) {
-      files.add(rel);
+      seeds.add(rel);
       if (rel.startsWith('dist/') && rel.endsWith('.js')) {
-        files.add(`src/${rel.slice('dist/'.length, -3)}.ts`);
+        seeds.add(`src/${rel.slice('dist/'.length, -3)}.ts`);
       }
     }
-    for (const rel of suite.tests ?? []) files.add(rel);
+    for (const rel of suite.tests ?? []) seeds.add(rel);
   }
-  return [...files].sort();
+  for (const dep of collectTransitiveDependencies(root, [...seeds])) {
+    seeds.add(dep);
+  }
+  return [...seeds].sort();
 }
 
 /**
@@ -232,9 +243,9 @@ export function buildNodeGates({ isMac, isWin }) {
       exclusiveSlot: 'heavy-test',
       priority: 37,
       cacheable: true,
-      inputs: async () => ({
+      inputs: async (ctx) => ({
         dirs: ['src/usage', 'src/sqlite', 'src/proxy'],
-        files: [...collectCoverageGateInputFiles(), 'src/usage-ledger-worker.ts', 'src/release-update-downloader.ts'],
+        files: collectCoverageGateInputFiles(ctx?.root ?? REPO_ROOT),
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '核心域覆盖率棘轮', process.execPath, [

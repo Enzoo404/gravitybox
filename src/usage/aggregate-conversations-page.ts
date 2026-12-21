@@ -35,6 +35,7 @@ import {
   buildPinnedRevisionCte,
   hasEventSeqColumns,
   hasRateProfilesTable,
+  isAppendOnlySinceRevision,
   rateProfilesLeftJoinSql,
   resolvedRatePriceExpr,
   selectRateLockByKeyStmt,
@@ -49,29 +50,6 @@ export {
   type UsageConversationSortBy,
   type UsageConversationsPage,
 };
-
-function isAppendOnlySinceRevision(db: DatabaseSync, snapshotRevision: number): boolean {
-  if (snapshotRevision <= 0) return false;
-  const hasMutation = db
-    .prepare(
-      'SELECT 1 AS hit FROM event_revisions WHERE seq > ? AND EXISTS (SELECT 1 FROM event_revisions prev WHERE prev.event_key = event_revisions.event_key AND prev.seq <= ?) LIMIT 1',
-    )
-    .get(snapshotRevision, snapshotRevision);
-  if (hasMutation) return false;
-  const hasAliasSeq = Boolean(
-    db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_alias_sequences'").get()?.ok,
-  );
-  if (!hasAliasSeq) {
-    const hasAnyAlias = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
-    if (hasAnyAlias) return false;
-  } else {
-    const hasNewAlias = db
-      .prepare('SELECT 1 AS hit FROM event_alias_sequences WHERE created_seq > ? LIMIT 1')
-      .get(snapshotRevision);
-    if (hasNewAlias) return false;
-  }
-  return true;
-}
 
 export function ledgerConversationsPage(
   db: DatabaseSync,

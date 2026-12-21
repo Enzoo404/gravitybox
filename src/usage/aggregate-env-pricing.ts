@@ -206,19 +206,8 @@ export function safeRollback(db: DatabaseSync): void {
 export function parseValidRateLockPriceJson(raw: unknown): ApiPricing | null {
     if (typeof raw !== 'string' || !raw) return null;
     try {
-        const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-        const input = parsed.input;
-        const output = parsed.output;
-        const cached = parsed.cached;
-        if (
-            typeof input !== 'number' || !Number.isFinite(input) || input < 0 ||
-            typeof output !== 'number' || !Number.isFinite(output) || output < 0 ||
-            typeof cached !== 'number' || !Number.isFinite(cached) || cached < 0
-        ) {
-            return null;
-        }
-        return parsed as unknown as ApiPricing;
+        const parsed = JSON.parse(raw) as unknown;
+        return isValidRateLockPrice(parsed) ? parsed : null;
     } catch {
         return null;
     }
