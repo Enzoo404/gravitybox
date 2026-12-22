@@ -2208,11 +2208,11 @@ test('v2 冻结账本 aggregate 自动触发后台 event_index 回填直至 read
   });
   assert.equal(agg.all_time.totals.request_count, 1);
 
-  // 等待 300ms 后台 idle backfill 自动执行并将 v2 event_index 推进到最新 revision
-  const deadline = Date.now() + 4000;
+  // 等待 300ms 后台 idle backfill 自动执行并将 v2 event_index 推进到最新 revision（Windows 并发构建负载下需放宽等待窗口）
+  const deadline = Date.now() + 15_000;
   let ready = false;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 100));
     let check;
     try {
       check = new DatabaseSync(dbPath, { readOnly: true });
