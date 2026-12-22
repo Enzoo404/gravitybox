@@ -276,15 +276,14 @@ test('revalue-audit: 覆盖缺表、v3/v2 冲突检测、synthetic/liveFiles/坏
 
 test('revalue-mirror / preview / apply / restore 全周期与边界守卫', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-revalue-branch-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-
   const dbPath = join(dir, 'usage-ledger-v2.sqlite');
   const ratesPath = join(dir, 'usage-rate-locks.json');
   const db = createV3Db(dbPath);
-  t.after(() => {
+  t.after(async () => {
     try {
       db.close();
     } catch {}
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // readRateMirror ENOENT returns null; directory or symlink throws identity mismatch
