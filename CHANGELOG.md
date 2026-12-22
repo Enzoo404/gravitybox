@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-22
+
+### Added
+- **双端用量日志按对话分组与下钻（PR `#207`、`#208`、`#210`、`#216`）**：macOS 与 Windows 用量日志弹窗新增按对话聚合分组视图、单对话明细下钻与一键返回胶囊；接入对话分组缓存与按模型映射/远端注册表/界面语言自动失效机制，确保筛选与跨语言切换时结果一致。
+
+### Changed
+- **跨平台交互、无障碍与更新弹窗对齐（PR `#208`）**：Windows 端将 Modal 与 Toast 挂载至 `document.body` 并启用 `#root` `inert` 锁定及按页滚动隔离，按完整查询缓存键隔离用量错误态（区分数据库不可用与瞬时读取失败）；双端统一紧凑配额摘要、`TrendChart` 与分段控件键盘导航/无障碍体验，并对齐 macOS 与 Windows 更新弹窗状态及高度。
+- **SQLite v3 账本与原生图表性能优化（PR `#205`、`#210`、`#215`）**：为无过滤大账本全表扫描增加 `NOT INDEXED` 守卫并在流式读取投影 `created_seq`（消除锁写入期 N+1 首事件序号查询），批量化写锁首事件查询；macOS 洞察详情图表 `CVDisplayLink` 改为按需门控并缓存活动日历与热力图，消除悬停 120Hz 冗余重绘。
+- **模块化清理与覆盖率门禁加固（PR `#201`–`#204`、`#206`、`#212`、`#213`、`#215`、`#216`）**：拆分近上限模块（`check-arch`、`auto-update-pricing`、`poster-void-audit` 与门禁注册表），移除退役的 `runtime/deep-scan.js` 与零调用残留代码；核心覆盖率棘轮扩充至 17 个域并加固跨时区/Windows `EBUSY` 确定性测试。
+
+### Fixed
+- **三端安全、代理与业务口径一致性修复（PR `#208`、`#209`、`#211`、`#214`、`#216`）**：
+  - **代理校验与凭据脱敏**：Node、macOS 与 Windows（Tauri + React）统一拦截 17 种裸禁用协议、ASCII 控制字符及 `[REDACTED]` 占位符，修复 Windows 代理凭据含 `/`/`?`/`#`/`@` 分隔符时的前缀泄漏与 macOS CSV 导出对 SSH 别名双重脱敏。
+  - **等级、别名与远端配额对齐**：修复 macOS 漏识别 `MAX` 等级及子串误判、Windows 遗漏 `monitored_model` 旧别名（`gpt` 及本地化项）、三端 SSH 宿主标签清洗及 Windows 远端配额融合一致性。
+  - **账本与更新稳定性**：修复 0 字节 SQLite WAL 占位文件导致摘要磁盘指纹误失效（PR `#214`）、内存账本自定义区间 fail-closed 校验、rate-lock 异常字段校验、`pricing-watch` 邻近区间容差一致及 macOS DMG 校验取消竞态。
+
 ## [1.4.4] - 2026-12-20
 
 ### Added
@@ -439,7 +455,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.4...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.5...HEAD
+[1.4.5]: https://github.com/Enzoo404/gravitybox/compare/v1.4.4...v1.4.5
 [1.4.4]: https://github.com/Enzoo404/gravitybox/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/Enzoo404/gravitybox/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...v1.4.2

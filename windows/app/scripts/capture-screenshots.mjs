@@ -288,7 +288,7 @@ async function createCompositor(browserCdp, port, brandIconDataUrl) {
 
 async function run() {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.4.4';
+  const version = pkg.version || '1.4.5';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到 Windows 前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }
@@ -304,81 +304,81 @@ async function run() {
     : '';
 
   const { server, origin } = await startDistServer({ preview: false, version });
-  const profileDir = await mkdtemp(join(tmpdir(), 'gb-win-shots-'));
-  let browser = null;
-  const openClients = [];
+  console.log(`== 开始生成 Windows x64 超高清 2x Retina 截图与 Hero 画廊 (v${version}) ==`);
 
-  try {
-    browser = spawn(
-      browserBin,
-      [
-        '--headless=new',
-        '--disable-gpu',
-        '--use-mock-keychain',
-        '--password-store=basic',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-background-networking',
-        '--disable-extensions',
-        `--user-data-dir=${profileDir}`,
-        '--remote-debugging-port=0',
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-    );
+  const combos = [
+    { locale: 'zh-Hans', theme: 'light' },
+    { locale: 'zh-Hans', theme: 'dark' },
+    { locale: 'en', theme: 'light' },
+    { locale: 'en', theme: 'dark' },
+  ];
 
-    const port = await waitUntil(async () => {
-      const raw = await readFile(join(profileDir, 'DevToolsActivePort'), 'utf8');
-      const num = Number(raw.split(/\r?\n/)[0]);
-      return Number.isInteger(num) && num > 0 ? num : null;
-    }, 20000, 'DevToolsActivePort');
+  const captureCombo = async (combo) => {
+    const profileDir = await mkdtemp(join(tmpdir(), 'gb-win-shots-'));
+    let browser = null;
+    const openClients = [];
 
-    const versionInfo = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-    const browserCdp = new MinimalCDP(versionInfo.webSocketDebuggerUrl);
-    await browserCdp.connect();
-    openClients.push(browserCdp);
+    try {
+      browser = spawn(
+        browserBin,
+        [
+          '--headless=new',
+          '--disable-gpu',
+          '--use-mock-keychain',
+          '--password-store=basic',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-background-networking',
+          '--disable-extensions',
+          `--user-data-dir=${profileDir}`,
+          '--remote-debugging-port=0',
+          'about:blank',
+        ],
+        { stdio: 'ignore', windowsHide: true },
+      );
 
-    const compositor = await createCompositor(browserCdp, port, brandIconDataUrl);
-    openClients.push(compositor);
+      const port = await waitUntil(async () => {
+        const raw = await readFile(join(profileDir, 'DevToolsActivePort'), 'utf8');
+        const num = Number(raw.split(/\r?\n/)[0]);
+        return Number.isInteger(num) && num > 0 ? num : null;
+      }, 20000, 'DevToolsActivePort');
 
-    const openWindow = async ({ hash, width, height, theme, locale }) => {
-      const { targetId } = await browserCdp.send('Target.createTarget', { url: 'about:blank' });
-      const pageTarget = await waitUntil(async () => {
-        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-        return list.find(t => t.id === targetId) || null;
-      }, 8000, `target ${hash}`);
-      const cdp = new MinimalCDP(pageTarget.webSocketDebuggerUrl);
-      await cdp.connect();
-      openClients.push(cdp);
-      await cdp.send('Page.enable');
-      await cdp.send('Runtime.enable');
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
-      await cdp.send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-color-scheme', value: theme }],
-      });
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: buildTauriMockInitScript({ version, initialTheme: theme, initialLanguage: locale }),
-      });
-      await cdp.send('Page.navigate', { url: `${origin}/index.html${hash}` });
-      await waitUntil(async () => cdp.evaluate(`document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`), 10000, `render ${hash}`);
-      return { cdp, targetId };
-    };
+      const versionInfo = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const browserCdp = new MinimalCDP(versionInfo.webSocketDebuggerUrl);
+      await browserCdp.connect();
+      openClients.push(browserCdp);
 
-    const closeWindow = async ({ cdp, targetId }) => {
-      try { cdp.close(); } catch {}
-      await browserCdp.send('Target.closeTarget', { targetId }).catch(() => {});
-    };
+      const compositor = await createCompositor(browserCdp, port, brandIconDataUrl);
+      openClients.push(compositor);
 
-    console.log(`== 开始生成 Windows x64 超高清 2x Retina 截图与 Hero 画廊 (v${version}) ==`);
+      const openWindow = async ({ hash, width, height, theme, locale }) => {
+        const { targetId } = await browserCdp.send('Target.createTarget', { url: 'about:blank' });
+        const pageTarget = await waitUntil(async () => {
+          const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+          return list.find(t => t.id === targetId) || null;
+        }, 8000, `target ${hash}`);
+        const cdp = new MinimalCDP(pageTarget.webSocketDebuggerUrl);
+        await cdp.connect();
+        openClients.push(cdp);
+        await cdp.send('Page.enable');
+        await cdp.send('Runtime.enable');
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
+        await cdp.send('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: theme }],
+        });
+        await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+          source: buildTauriMockInitScript({ version, initialTheme: theme, initialLanguage: locale }),
+        });
+        await cdp.send('Page.navigate', { url: `${origin}/index.html${hash}` });
+        await waitUntil(async () => cdp.evaluate(`document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`), 10000, `render ${hash}`);
+        return { cdp, targetId };
+      };
 
-    const combos = [
-      { locale: 'zh-Hans', theme: 'light' },
-      { locale: 'zh-Hans', theme: 'dark' },
-      { locale: 'en', theme: 'light' },
-      { locale: 'en', theme: 'dark' },
-    ];
+      const closeWindow = async ({ cdp, targetId }) => {
+        try { cdp.close(); } catch {}
+        await browserCdp.send('Target.closeTarget', { targetId }).catch(() => {});
+      };
 
-    for (const combo of combos) {
       const { locale, theme } = combo;
       const isDark = theme === 'dark';
       const prefix = filePrefix(combo);
@@ -473,26 +473,32 @@ async function run() {
       const heroName = heroFilename(combo);
       await writeFile(join(outDir, heroName), Buffer.from(heroB64, 'base64'));
       console.log(`✓ 已合成 ${tag} ${heroName} (2560x1440)`);
-    }
-
-    console.log('== Windows x64 全部 44 张超高清截图与 Hero 画廊生成完成 ==');
-  } finally {
-    for (const c of openClients) {
-      try { c.close(); } catch {}
-    }
-    if (browser && browser.exitCode === null) {
-      try { browser.kill('SIGTERM'); } catch {}
-      await new Promise(r => setTimeout(r, 300));
-      if (browser.exitCode === null) {
-        if (process.platform === 'win32' && browser.pid) {
-          await new Promise(res => execFile('taskkill.exe', ['/T', '/F', '/PID', String(browser.pid)], { windowsHide: true }, () => res()));
-        } else {
-          try { browser.kill('SIGKILL'); } catch {}
+    } finally {
+      for (const c of openClients) {
+        try { c.close(); } catch {}
+      }
+      if (browser && browser.exitCode === null) {
+        try { browser.kill('SIGTERM'); } catch {}
+        await new Promise(r => setTimeout(r, 300));
+        if (browser.exitCode === null) {
+          if (process.platform === 'win32' && browser.pid) {
+            await new Promise(res => execFile('taskkill.exe', ['/T', '/F', '/PID', String(browser.pid)], { windowsHide: true }, () => res()));
+          } else {
+            try { browser.kill('SIGKILL'); } catch {}
+          }
         }
       }
+      await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
     }
+  };
+
+  try {
+    for (const combo of combos) {
+      await captureCombo(combo);
+    }
+    console.log('== Windows x64 全部 44 张超高清截图与 Hero 画廊生成完成 ==');
+  } finally {
     await new Promise(r => server.close(() => r()));
-    await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   }
 }
 

@@ -1,7 +1,7 @@
 # GravityBox 工程架构总览
 
 ## 核心定位
-GravityBox (`1.4.4`) 是面向 macOS 14+（Apple Silicon `arm64`）的轻量级 Google Antigravity 正式版伴侣工具箱，并通过 `src/platform/` 与 `windows/` 同仓隔离提供社区共建 Windows x64 支持（响应 `#17` `@dysonkai`；`#27`、`#30`、`#32` `@Agonie0v0`、`#50` `@wjf2016`，由 `package-windows.yml` 产出免构建 `.zip` 与 `-setup.exe`）。Intel (`x86_64`) macOS 支持按宿主架构本地源码验证、打包与更新架构保护（`#29`、`#31` `@lvyandev`），不入官方发布流水线。
+GravityBox (`1.4.5`) 是面向 macOS 14+（Apple Silicon `arm64`）的轻量级 Google Antigravity 正式版伴侣工具箱，并通过 `src/platform/` 与 `windows/` 同仓隔离提供社区共建 Windows x64 支持（响应 `#17` `@dysonkai`；`#27`、`#30`、`#32` `@Agonie0v0`、`#50` `@wjf2016`，由 `package-windows.yml` 产出免构建 `.zip` 与 `-setup.exe`）。Intel (`x86_64`) macOS 支持按宿主架构本地源码验证、打包与更新架构保护（`#29`、`#31` `@lvyandev`），不入官方发布流水线。
 
 核心能力矩阵：
 - **双语 UI 与零侵入热适配**：AppKit / Node / HUD 全链路中英双语（跟随系统 / 简体中文 / English）；CDP 隔离世界零侵入适配 `2.23.0`～`2.42.0`（含 `2.40.0+` `http`/`https` 本地回环、Unified/Legacy 双槽位与 `2.41.1+` `chrome.i18n` 目录及实时官方 `zh-CN` 叠层），支持独立汉化开关、官中自动避让与默认关闭的纯数据词典热同步。
