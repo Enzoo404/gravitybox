@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,8 +34,19 @@ async function createStubHelper(t, bodySource) {
   const helperPath = join(dir, 'stub-helper.mjs');
   const script = `#!/usr/bin/env node\n(() => {\n${bodySource}\n})();\n`;
   await writeFile(helperPath, script, 'utf8');
-  await chmod(helperPath, 0o755);
+  if (!IS_WINDOWS) {
+    await chmod(helperPath, 0o755);
+  }
   return helperPath;
+}
+
+function stubHelperOpts(stubPath, extra = {}) {
+  if (!IS_WINDOWS) return { helperPath: stubPath, ...extra };
+  return {
+    helperPath: stubPath,
+    spawnFn: (_cmd, args, opts) => spawn(process.execPath, [stubPath, ...args], opts),
+    ...extra,
+  };
 }
 
 test('resolveWin32HelperCandidates / resolveWin32HelperPath: 去重、剥离 verbatim 前缀与缺失报错', async () => {
@@ -72,11 +84,6 @@ test('resolveWin32HelperCandidates / resolveWin32HelperPath: 去重、剥离 ver
 });
 
 test('invokeWin32Helper: 正常 JSON、多行末行兜底、非法 JSON、错误码与 sensitiveOutput 脱敏', async (t) => {
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
-
   const stub = await createStubHelper(
     t,
     `
@@ -120,23 +127,30 @@ if (cmd === 'cred-read') {
 `,
   );
 
-  // 正常 JSON
-  const okRes = await peVersion('normal', { helperPath: stub });
+  // 正常 JSON（同时在 POSIX 上额外实测一次 spawnFn 注入路径，验证与 Windows 行为一致）
+  const okRes = await peVersion('normal', stubHelperOpts(stub));
   assert.deepEqual(okRes, {
     fileVersion: '1.4.4',
     productVersion: '1.4.4',
     productName: 'GB',
     companyName: 'Test',
   });
+  if (!IS_WINDOWS) {
+    const viaSpawnFn = await peVersion('normal', {
+      helperPath: stub,
+      spawnFn: (_cmd, args, opts) => spawn(process.execPath, [stub, ...args], opts),
+    });
+    assert.deepEqual(viaSpawnFn, okRes);
+  }
 
   // 多行 stdout 末行兜底解析
-  const multiRes = await peVersion('multiline', { helperPath: stub });
+  const multiRes = await peVersion('multiline', stubHelperOpts(stub));
   assert.equal(multiRes.fileVersion, '2.42.0');
   assert.equal(multiRes.productName, 'Antigravity');
 
   // 非法 JSON + stderr（非敏感命令包含清洗后的 stderr）
   await assert.rejects(
-    () => peVersion('invalid-json', { helperPath: stub }),
+    () => peVersion('invalid-json', stubHelperOpts(stub)),
     (err) =>
       err instanceof Win32HelperError &&
       err.code === 'HELPER_INVALID_RESPONSE' &&
@@ -145,26 +159,26 @@ if (cmd === 'cred-read') {
 
   // 结构化错误码 + 清洗后的 error 文案
   await assert.rejects(
-    () => peVersion('structured-error', { helperPath: stub }),
+    () => peVersion('structured-error', stubHelperOpts(stub)),
     (err) =>
       err instanceof Win32HelperError && err.code === 'ACCESS_DENIED' && err.message === 'cannot read file header',
   );
 
   // 空白 code 回退 HELPER_ERROR
   await assert.rejects(
-    () => peVersion('default-error-code', { helperPath: stub }),
+    () => peVersion('default-error-code', stubHelperOpts(stub)),
     (err) => err instanceof Win32HelperError && err.code === 'HELPER_ERROR' && err.message.includes('HELPER_ERROR'),
   );
 
   // sensitiveOutput=true（credRead）时严禁泄露 error / stderr / stdout 中的秘钥
   await assert.rejects(
-    () => credRead('gemini', 'leak-structured', { helperPath: stub }),
+    () => credRead('gemini', 'leak-structured', stubHelperOpts(stub)),
     (err) =>
       err instanceof Win32HelperError && err.code === 'CRED_BROKEN' && !err.message.includes('SUPER_SECRET_TOKEN_XYZ'),
   );
 
   await assert.rejects(
-    () => credRead('gemini', 'leak-invalid-json', { helperPath: stub }),
+    () => credRead('gemini', 'leak-invalid-json', stubHelperOpts(stub)),
     (err) =>
       err instanceof Win32HelperError &&
       err.code === 'HELPER_INVALID_RESPONSE' &&
@@ -175,11 +189,6 @@ if (cmd === 'cred-read') {
 });
 
 test('invokeWin32Helper: 预取消 AbortSignal、运行中 abort、超时与输出超限', async (t) => {
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
-
   const stub = await createStubHelper(
     t,
     `
@@ -199,14 +208,17 @@ if (mode === 'hang') {
   // 1) 预取消 signal 直接在 spawn 前抛出 AbortError
   const preAborted = new AbortController();
   preAborted.abort(new Error('already cancelled'));
-  await assert.rejects(() => peVersion('hang', { helperPath: stub, signal: preAborted.signal }), /already cancelled/);
+  await assert.rejects(
+    () => peVersion('hang', stubHelperOpts(stub, { signal: preAborted.signal })),
+    /already cancelled/,
+  );
 
   // 2) 运行中 abort 抛 HELPER_ABORTED
   const liveAbort = new AbortController();
   const abortTimer = setTimeout(() => liveAbort.abort(), 80);
   try {
     await assert.rejects(
-      () => peVersion('hang', { helperPath: stub, signal: liveAbort.signal, timeoutMs: 5000 }),
+      () => peVersion('hang', stubHelperOpts(stub, { signal: liveAbort.signal, timeoutMs: 5000 })),
       (err) => err instanceof Win32HelperError && err.code === 'HELPER_ABORTED',
     );
   } finally {
@@ -215,23 +227,18 @@ if (mode === 'hang') {
 
   // 3) 超时强杀抛 HELPER_TIMEOUT（timeoutMs 下限为 500ms）
   await assert.rejects(
-    () => peVersion('hang', { helperPath: stub, timeoutMs: 500 }),
+    () => peVersion('hang', stubHelperOpts(stub, { timeoutMs: 500 })),
     (err) => err instanceof Win32HelperError && err.code === 'HELPER_TIMEOUT',
   );
 
   // 4) stdout 超出 4 MiB 限制抛 HELPER_OUTPUT_TOO_LARGE
   await assert.rejects(
-    () => peVersion('flood', { helperPath: stub, timeoutMs: 3000 }),
+    () => peVersion('flood', stubHelperOpts(stub, { timeoutMs: 5000 })),
     (err) => err instanceof Win32HelperError && err.code === 'HELPER_OUTPUT_TOO_LARGE',
   );
 });
 
 test('credRead / credWrite / credDelete: 正常读写删、未找到与超限错误码', async (t) => {
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
-
   const stub = await createStubHelper(
     t,
     `
@@ -283,21 +290,21 @@ if (cmd === 'cred-delete') {
 `,
   );
 
-  assert.equal(await credRead('gemini', 'present', { helperPath: stub }), 'oauth-json-blob');
-  assert.equal(await credRead('gemini', 'missing', { helperPath: stub }), null);
-  assert.equal(await credRead('gemini', 'null-val', { helperPath: stub }), null);
+  assert.equal(await credRead('gemini', 'present', stubHelperOpts(stub)), 'oauth-json-blob');
+  assert.equal(await credRead('gemini', 'missing', stubHelperOpts(stub)), null);
+  assert.equal(await credRead('gemini', 'null-val', stubHelperOpts(stub)), null);
 
-  await credWrite('gemini', 'antigravity', 'secret-payload-123', { helperPath: stub });
+  await credWrite('gemini', 'antigravity', 'secret-payload-123', stubHelperOpts(stub));
   const oversized = 'X'.repeat(2600);
   await assert.rejects(
-    () => credWrite('gemini', 'antigravity', oversized, { helperPath: stub }),
+    () => credWrite('gemini', 'antigravity', oversized, stubHelperOpts(stub)),
     (err) => err instanceof Win32HelperError && err.code === 'PAYLOAD_TOO_LARGE' && !err.message.includes('XXXX'),
   );
 
-  assert.deepEqual(await credDelete('gemini', 'exists', { helperPath: stub }), { deleted: true });
-  assert.deepEqual(await credDelete('gemini', 'absent', { helperPath: stub }), { deleted: false });
+  assert.deepEqual(await credDelete('gemini', 'exists', stubHelperOpts(stub)), { deleted: true });
+  assert.deepEqual(await credDelete('gemini', 'absent', stubHelperOpts(stub)), { deleted: false });
   await assert.rejects(
-    () => credDelete('gemini', 'broken', { helperPath: stub }),
+    () => credDelete('gemini', 'broken', stubHelperOpts(stub)),
     (err) => err instanceof Win32HelperError && err.code === 'CRED_DELETE_FAILED',
   );
 });
@@ -334,11 +341,6 @@ test('verifyPipeServer 与 sendAuthenticatedPipeRequest: 参数校验、正常�
       }),
     (err) => err instanceof Win32HelperError && err.code === 'INVALID_ARGS',
   );
-
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
 
   const stub = await createStubHelper(
     t,
@@ -412,11 +414,10 @@ if (cmd === 'pipe-request') {
 `,
   );
 
-  const verified = await verifyPipeServer('\\\\.\\pipe\\gravitybox-1234', {
-    expectedPid: 9001,
-    expectedExe: 'node.exe',
-    helperPath: stub,
-  });
+  const verified = await verifyPipeServer(
+    '\\\\.\\pipe\\gravitybox-1234',
+    stubHelperOpts(stub, { expectedPid: 9001, expectedExe: 'node.exe' }),
+  );
   assert.deepEqual(verified, {
     verified: true,
     pipeName: '\\\\.\\pipe\\gravitybox-1234',
@@ -426,7 +427,7 @@ if (cmd === 'pipe-request') {
     reason: null,
   });
 
-  const failedVerify = await verifyPipeServer('\\\\.\\pipe\\gravitybox-mismatch', { helperPath: stub });
+  const failedVerify = await verifyPipeServer('\\\\.\\pipe\\gravitybox-mismatch', stubHelperOpts(stub));
   assert.deepEqual(failedVerify, {
     verified: false,
     pipeName: '\\\\.\\pipe\\gravitybox-mismatch',
@@ -437,14 +438,15 @@ if (cmd === 'pipe-request') {
   });
 
   // 正常 pipe-request
-  const replyRaw = await sendAuthenticatedPipeRequest({
-    pipeName: '\\\\.\\pipe\\gravitybox-1234',
-    expectedPid: 9001,
-    expectedExe: 'node.exe',
-    requestPayload: { command: 'status' },
-    timeoutMs: 100, // 自动 clamp 到 500
-    helperPath: stub,
-  });
+  const replyRaw = await sendAuthenticatedPipeRequest(
+    stubHelperOpts(stub, {
+      pipeName: '\\\\.\\pipe\\gravitybox-1234',
+      expectedPid: 9001,
+      expectedExe: 'node.exe',
+      requestPayload: { command: 'status' },
+      timeoutMs: 100, // 自动 clamp 到 500
+    }),
+  );
   assert.deepEqual(JSON.parse(replyRaw), {
     ok: true,
     echoedPipe: '\\\\.\\pipe\\gravitybox-1234',
@@ -456,36 +458,39 @@ if (cmd === 'pipe-request') {
   // 空响应
   await assert.rejects(
     () =>
-      sendAuthenticatedPipeRequest({
-        pipeName: '\\\\.\\pipe\\gravitybox-1234',
-        expectedPid: 9001,
-        requestPayload: { mode: 'empty' },
-        helperPath: stub,
-      }),
+      sendAuthenticatedPipeRequest(
+        stubHelperOpts(stub, {
+          pipeName: '\\\\.\\pipe\\gravitybox-1234',
+          expectedPid: 9001,
+          requestPayload: { mode: 'empty' },
+        }),
+      ),
     (err) => err instanceof Win32HelperError && err.code === 'PIPE_EMPTY_RESPONSE',
   );
 
   // 超过 4,000,000 字节响应
   await assert.rejects(
     () =>
-      sendAuthenticatedPipeRequest({
-        pipeName: '\\\\.\\pipe\\gravitybox-1234',
-        expectedPid: 9001,
-        requestPayload: { mode: 'too-large' },
-        helperPath: stub,
-      }),
+      sendAuthenticatedPipeRequest(
+        stubHelperOpts(stub, {
+          pipeName: '\\\\.\\pipe\\gravitybox-1234',
+          expectedPid: 9001,
+          requestPayload: { mode: 'too-large' },
+        }),
+      ),
     (err) => err instanceof Win32HelperError && err.code === 'RESPONSE_TOO_LARGE',
   );
 
   // 结构化错误且脱敏
   await assert.rejects(
     () =>
-      sendAuthenticatedPipeRequest({
-        pipeName: '\\\\.\\pipe\\gravitybox-1234',
-        expectedPid: 9001,
-        requestPayload: { mode: 'pipe-err' },
-        helperPath: stub,
-      }),
+      sendAuthenticatedPipeRequest(
+        stubHelperOpts(stub, {
+          pipeName: '\\\\.\\pipe\\gravitybox-1234',
+          expectedPid: 9001,
+          requestPayload: { mode: 'pipe-err' },
+        }),
+      ),
     (err) =>
       err instanceof Win32HelperError &&
       err.code === 'PIPE_IDENTITY_MISMATCH' &&
@@ -498,13 +503,14 @@ if (cmd === 'pipe-request') {
   try {
     await assert.rejects(
       () =>
-        sendAuthenticatedPipeRequest({
-          pipeName: '\\\\.\\pipe\\gravitybox-1234',
-          expectedPid: 9001,
-          requestPayload: { mode: 'hang' },
-          signal: ac.signal,
-          helperPath: stub,
-        }),
+        sendAuthenticatedPipeRequest(
+          stubHelperOpts(stub, {
+            pipeName: '\\\\.\\pipe\\gravitybox-1234',
+            expectedPid: 9001,
+            requestPayload: { mode: 'hang' },
+            signal: ac.signal,
+          }),
+        ),
       (err) => err instanceof Win32HelperError && err.code === 'HELPER_ABORTED',
     );
   } finally {
@@ -521,11 +527,6 @@ test('readSafeFile 与 checkFileOwner: 正常读取、超限、缺失字段、�
     () => checkFileOwner(''),
     (err) => err instanceof Win32HelperError && err.code === 'INVALID_ARGS',
   );
-
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
 
   const stub = await createStubHelper(
     t,
@@ -567,33 +568,33 @@ if (cmd === 'check-file-owner') {
 `,
   );
 
-  const buf = await readSafeFile('C:\\Users\\demo\\config.json', 1024, { helperPath: stub });
+  const buf = await readSafeFile('C:\\Users\\demo\\config.json', 1024, stubHelperOpts(stub));
   assert.equal(buf.toString('utf8'), 'hello-safe');
 
   await assert.rejects(
-    () => readSafeFile('C:\\Users\\demo\\missing-b64.json', 1024, { helperPath: stub }),
+    () => readSafeFile('C:\\Users\\demo\\missing-b64.json', 1024, stubHelperOpts(stub)),
     (err) => err instanceof Win32HelperError && err.code === 'HELPER_INVALID_RESPONSE',
   );
 
   await assert.rejects(
-    () => readSafeFile('C:\\Users\\demo\\oversize.json', 8, { helperPath: stub }),
+    () => readSafeFile('C:\\Users\\demo\\oversize.json', 8, stubHelperOpts(stub)),
     (err) => err instanceof Win32HelperError && err.code === 'FILE_TOO_LARGE',
   );
 
   await assert.rejects(
-    () => readSafeFile('C:\\Users\\demo\\reparse.json', 1024, { helperPath: stub }),
+    () => readSafeFile('C:\\Users\\demo\\reparse.json', 1024, stubHelperOpts(stub)),
     (err) =>
       err instanceof Win32HelperError &&
       err.code === 'REPARSE_POINT_DENIED' &&
       !err.message.includes('secret path leaked'),
   );
 
-  assert.deepEqual(await checkFileOwner('C:\\Users\\demo\\ok.json', { helperPath: stub }), {
+  assert.deepEqual(await checkFileOwner('C:\\Users\\demo\\ok.json', stubHelperOpts(stub)), {
     ownedByCurrentUser: true,
     isReparsePoint: false,
     reason: null,
   });
-  assert.deepEqual(await checkFileOwner('C:\\Users\\demo\\denied.json', { helperPath: stub }), {
+  assert.deepEqual(await checkFileOwner('C:\\Users\\demo\\denied.json', stubHelperOpts(stub)), {
     ownedByCurrentUser: false,
     isReparsePoint: true,
     reason: 'reparse_point',
@@ -611,11 +612,6 @@ test('lsInspect / portOwner / appProcesses / processTree / appGracefulClose / tr
   );
   // trashMove 空路径直接短路返回，无需 helper
   assert.deepEqual(await trashMove(['', '   ']), { moved: [] });
-
-  if (IS_WINDOWS) {
-    t.skip('POSIX shebang 桩脚本仅在非 Windows 平台直接执行');
-    return;
-  }
 
   const stub = await createStubHelper(
     t,
@@ -667,31 +663,33 @@ if (cmd === 'ls-inspect') {
 `,
   );
 
-  const ls = await lsInspect({ exeFilter: 'language_server', helperPath: stub });
+  const ls = await lsInspect(stubHelperOpts(stub, { exeFilter: 'language_server' }));
   assert.deepEqual(ls, [{ pid: 101, exePath: 'C:\\ls.exe', cmdLine: '--port 1', ports: [1234], csrfToken: 'tok-1' }]);
 
-  const owners = await portOwner(9222, { helperPath: stub });
+  const owners = await portOwner(9222, stubHelperOpts(stub));
   assert.deepEqual(owners, [
     { pid: 202, exePath: 'C:\\node.exe', localAddress: '127.0.0.1', port: 9222, sameUserSid: true },
   ]);
 
-  const procs = await appProcesses(['C:\\App', '  '], { helperPath: stub });
+  const procs = await appProcesses(['C:\\App', '  '], stubHelperOpts(stub));
   assert.deepEqual(procs, [{ pid: 303, ppid: 1, exePath: 'C:\\app.exe', cmdLine: '', role: 'ui' }]);
 
-  const tree = await processTree({ helperPath: stub });
+  const tree = await processTree(stubHelperOpts(stub));
   assert.deepEqual(tree, [{ pid: 404, ppid: 1, exeName: 'app.exe', exePath: 'C:\\app.exe', cmdLine: '' }]);
 
-  const closeDefault = await appGracefulClose('C:\\App', { closeTimeoutMs: 500, graceMs: 200, helperPath: stub });
+  const closeDefault = await appGracefulClose('C:\\App', stubHelperOpts(stub, { closeTimeoutMs: 500, graceMs: 200 }));
   assert.deepEqual(closeDefault, { closed: false, remainingPids: [505], reason: 'background_resident' });
 
-  const closeConfirm = await appGracefulClose('C:\\App', {
-    closeTimeoutMs: 500,
-    confirmBackgroundExit: true,
-    includeDetachedDaemons: true,
-    helperPath: stub,
-  });
+  const closeConfirm = await appGracefulClose(
+    'C:\\App',
+    stubHelperOpts(stub, {
+      closeTimeoutMs: 500,
+      confirmBackgroundExit: true,
+      includeDetachedDaemons: true,
+    }),
+  );
   assert.deepEqual(closeConfirm, { closed: true, remainingPids: [], reason: 'background_terminated' });
 
-  const moved = await trashMove(['C:\\Users\\demo\\a.tmp'], { helperPath: stub });
+  const moved = await trashMove(['C:\\Users\\demo\\a.tmp'], stubHelperOpts(stub));
   assert.deepEqual(moved, { moved: ['C:\\Users\\demo\\a.tmp'] });
 });
