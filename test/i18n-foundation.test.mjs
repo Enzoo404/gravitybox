@@ -11,7 +11,6 @@ import {
   bt,
   detectSystemLocales,
   getActiveLocale,
-  listSupportedLocales,
   loadLocalePacks,
   normalizeLocale,
   parseAppleLanguagesOutput,
@@ -70,7 +69,7 @@ test('assets/i18n 语言包结构合法、命名空间 Key 与占位符 100% 对
 });
 
 test('src/i18n 支持语言规范化、系统语言解析、多级回退与旧偏好迁移', async () => {
-  const supported = listSupportedLocales().map((m) => m.code);
+  const supported = [...loadLocalePacks().keys()];
   assert.ok(supported.includes('zh-Hans') && supported.includes('en'));
 
   assert.equal(normalizeLocale('zh-CN'), 'zh-Hans');

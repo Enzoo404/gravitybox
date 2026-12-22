@@ -270,14 +270,25 @@ export function normalizeMonitoredAlias(raw: string | undefined | null): string 
   switch (lower) {
     case '':
     case 'all':
+    case '全部可用模型':
+    case 'all available models':
+    case '全部主力模型':
+    case 'all core models':
       return 'all';
     case 'gemini_all':
+    case 'gemini 全系模型':
+    case 'all gemini models':
+    case 'gemini 全系（含 argon）':
+    case 'all gemini (incl. argon)':
       return 'gemini_all';
     case 'gemini':
+    case 'gemini（基础池）':
+    case 'gemini (base pool)':
       return 'gemini';
     case 'claude':
     case '3p':
     case 'claude/gpt':
+    case 'gpt':
       return 'claude';
     case 'argon':
     case 'gemini argon':

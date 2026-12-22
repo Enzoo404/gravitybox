@@ -12,11 +12,11 @@ import {
   removeIncrementalBatch,
   restoreIncrementalSnapshot,
 } from "../dist/dictionary.js";
-import { coverageMetricSnapshot, coverageScopes, coverageTranslationLookup, createCoverage, extractCoverageStrings, isCoverageNoise, recordCoverageVisit, recountCoverage, resolveCoverageTranslation, shouldHideCoverageRow, filterCoverageEntries } from "../dist/coverage.js";
+import { coverageMetricSnapshot, coverageScopes, coverageTranslationLookup, createCoverage, extractCoverageStrings, isCoverageNoise, recountCoverage, resolveCoverageTranslation, shouldHideCoverageRow } from "../dist/coverage.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { safeRoute, scopedKey, decodeScopedKey, describeContext, previewItemId, selectedPreviewItems } from "../dist/candidates.js";
+import { safeRoute, scopedKey, decodeScopedKey, describeContext } from "../dist/candidates.js";
 import { Controller } from "../dist/controller.js";
 import { fileURLToPath } from "node:url";
 import { validateTranslations } from "../tools/merge-translations.mjs";
@@ -71,7 +71,9 @@ test('B16 覆盖率场景解析只接受“可见界面 <route> <kind>”来源'
 test('B14 counts 不再 status/observed 双计：每个词条恰好一个终态，sum === entries.length', () => {
   const dictionary = dictOf({ Translated: '已翻译' });
   const report = createCoverage([{ id: '/main.js', scope: 'renderer', source: 'a({label:"Translated",description:"Missing"});' }], dictionary, '2.24.0', 'sha');
-  recordCoverageVisit(report, '/settings', { observations: [{ key: '  Translated  ', state: 'verified' }, { key: 'Missing', state: 'untranslated' }] });
+  report.entries.find(e => e.key === 'Translated').observed = 'verified';
+  report.entries.find(e => e.key === 'Missing').observed = 'untranslated';
+  recountCoverage(report);
   assert.equal(sum(report.counts), report.entries.length, '互斥终态计数合计必须等于词条数');
   assert.equal(sum(report.statusCounts), report.entries.length, '扫描状态轴同样覆盖全部词条');
   assert.equal(report.counts.verified, 1, 'observed=verified 单独成桶');
@@ -216,10 +218,6 @@ test('阶段1验证 - B01: 损坏旧词典不被删除，损坏统一词典不�
 describeContractGroup("词典与抽取 · polish", { concurrency: false }, async () => {
 const dictionary=dictionaryFromEntries({});
 const controller=()=>new Controller({appPath:'/unused',profile:'/unused',dictionary,onStatus(){}});
-test('预览子集严格限定为批次成员，区别同词的场景，拒绝空/重复/注入 ID',()=>{
- const entries=[{key:'Open',translationKey:scopedKey('Open','button','/settings')},{key:'Open',translationKey:scopedKey('Open','heading','/')}];const ids=entries.map(previewItemId);assert.notEqual(ids[0],ids[1]);assert.deepEqual(selectedPreviewItems(entries,[ids[1]]),[entries[1]]);
- for(const selection of [[],[ids[0],ids[0]],['injected'],null,'all'])assert.throws(()=>selectedPreviewItems(entries,selection));
-});
 test('来源计数跟随合并后优先级及版本切换，错误重载保留上一份有效数据',async()=>{
  const root=await mkdtemp(join(tmpdir(),'gb-counts-'));const base=join(root,'base'),user=join(root,'user');await mkdir(base);await mkdir(user);const store=new DictionaryStore(base,user);
  try{await writeFile(join(base,'base.json'),JSON.stringify({Save:'保存',Open:'打开'}));await writeFile(join(base,'2.23.2.json'),JSON.stringify({New:'新增'}));await writeFile(join(user,'增量补全-2.23.1.json'),JSON.stringify({Open:'开启'}));await writeFile(join(user,'个人覆盖.json'),JSON.stringify({Save:'存储'}));await store.start();assert.deepEqual(store.layerCounts,{builtin:1,incremental:1,personal:1});await store.selectVersion('2.23.1');assert.deepEqual(store.layerCounts,{builtin:0,incremental:1,personal:1});const version=store.current.version;
@@ -264,11 +262,6 @@ test('静态提取保留首个有效组件语义，不把通用文字全部硬�
  for(const [key,kind]of[['Find hidden settings','placeholder'],['Inspect public status','tooltip'],['Apply changes','button'],['Connection status','heading'],['Review changes','button']])assert.equal(extractedKind(entries.find(e=>e.text===key)?.kinds),kind,key);
  assert.equal(extractedKind(['template','prop']),undefined);
 });
-});
-
-// Fixture state and hooks are scoped to this group; child cases run serially.
-describeContractGroup("词典与抽取 · visual-audit-optimization", { concurrency: false }, async () => {
-test('扫描类型与译文状态独立过滤，观察未生效仍计入待译且分页前筛选',()=>{const rows=[{key:'Save changes',status:'missing'},{key:'Cancel',translation:'取消',status:'translated',observed:'verified'},{key:'Existing translation',translation:'已有译文',status:'translated',observed:'untranslated'},{key:'${count} items',status:'dynamic'},{key:'Quit application',status:'native'},{key:'Main settings',translation:'界面设置',status:'visited',viewType:'route'}];const original=JSON.stringify(rows);assert.deepEqual(filterCoverageEntries(rows,'','missing','ui').map(r=>r.key),['Save changes','Existing translation']);assert.deepEqual(filterCoverageEntries(rows,'','all','dynamic').map(r=>r.key),['${count} items']);assert.deepEqual(filterCoverageEntries(rows,'','verified','ui').map(r=>r.key),['Cancel']);assert.deepEqual(filterCoverageEntries(rows,'界面','all','route').map(r=>r.key),['Main settings']);assert.deepEqual(filterCoverageEntries(rows,'','missing','native'),[]);assert.equal(JSON.stringify(rows),original);});
 });
 
 // Fixture state and hooks are scoped to this group; child cases run serially.

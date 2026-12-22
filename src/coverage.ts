@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { resolveBundleLayout } from './application-target.js';
-import { openAsarArchive, parseAsarHeaderPrefix, resolveAsarEntryRange, type AsarFileEntry } from './asar.js';
+import { openAsarArchive, type AsarFileEntry } from './asar.js';
 import { extractUiStrings, extractedKind, fetchBuffer, foldDictionaryKey, isEnglishSource, normalizeText as normalize } from './bundle.js';
 import { decodeScopedKey } from './candidates.js';
 import type { Dictionary } from './dictionary.js';
@@ -301,23 +301,6 @@ function collectNativeAsarEntries(
   return out;
 }
 
-// Read only this application's first-party ASAR files; do not execute or unpack into its bundle.
-export function asarSources(buffer: Buffer): CoverageSource[] {
-  const { jsonSize, dataOffset } = parseAsarHeaderPrefix(buffer, 8_000_000);
-  if (jsonSize + 16 > buffer.length || dataOffset > buffer.length) throw new Error(bt('coverage.err.invalid_resource_index'));
-  const header = JSON.parse(buffer.subarray(16, 16 + jsonSize).toString()) as unknown;
-  if (!header || typeof header !== 'object' || Array.isArray(header)) {
-    throw new Error(bt('coverage.err.invalid_resource_index'));
-  }
-  const result: CoverageSource[] = [];
-  for (const { path, entry } of collectNativeAsarEntries((header as { files?: Record<string, AsarFileEntry> }).files)) {
-    const range = resolveAsarEntryRange(entry, dataOffset, 2_000_000, { fileSize: buffer.length });
-    if (!range) continue;
-    result.push({ id: `app.asar/${path}`, scope: 'native', source: buffer.subarray(range.offset, range.offset + range.size).toString() });
-  }
-  return result;
-}
-
 export async function nativeSources(appPath: string): Promise<CoverageSource[]> {
   const archive = await openAsarArchive(resolveBundleLayout(appPath).asarPath, 8_000_000);
   try {
@@ -435,21 +418,6 @@ export function coverageMetricSnapshot(report?: CoverageReport): CoverageMetrics
   };
 }
 
-export function recordCoverageVisit(report: CoverageReport, route: string, audit: unknown) {
-  // A report may contain only keys already catalogued, even if a page returns an unexpected payload.
-  const auditObj = audit && typeof audit === 'object' ? (audit as Record<string, unknown>) : null;
-  const observations = new Map<string, string>();
-  const rawObs = Array.isArray(auditObj?.observations) ? auditObj.observations.slice(0, 20000) : [];
-  for (const item of rawObs) {
-    const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
-    if (typeof row?.key === 'string' && typeof row.state === 'string' && ['verified', 'untranslated'].includes(row.state)) {
-      observations.set(normalize(row.key), row.state);
-    }
-  }
-  for (const entry of report.entries) { const state = observations.get(normalize(entry.key)); if (state && !['native', 'preserved'].includes(entry.status)) { entry.observed = state as 'verified' | 'untranslated'; entry.observations = (entry.observations ?? 0) + 1; entry.confidence = 'ui'; if (entry.status === 'review') entry.status = 'missing'; } }
-  report.visits.push({ at: new Date().toISOString(), route: /^\/(?:settings(?:\/[a-z-]+)?|history|customizations(?:\/[a-z-]+)?|automations|feeds(?:\/[a-z-]+)?)?$/.test(route) ? route : '/other', observations: report.entries.filter(e => e.status !== 'native' && observations.has(normalize(e.key))).length, unknownUiCount: Math.max(0, Number(auditObj?.unmatchedCount) || 0), protectedCount: Math.max(0, Number(auditObj?.protectedCount) || 0), truncated: !!auditObj?.truncated });
-  report.visits = report.visits.slice(-100); recountCoverage(report);
-}
 const coverageStatusNames: Record<string,string> = { translated:'词典已覆盖', missing:'缺少译文', unchanged:'原样译文待确认', preserved:'保留名称',review:'候选需人工分类',dynamic:'动态片段待分类',native:'原生界面单独处理',verified:'实机已验证',untranslated:'实机仍为英文' };
 export function coverageMarkdown(report: CoverageReport) {
   const metric = coverageMetricSnapshot(report);
@@ -460,19 +428,4 @@ export function coverageMarkdown(report: CoverageReport) {
   const esc=(s:string)=>s.replace(/\|/g,'\\|').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,' ');
   for(const e of report.entries)lines.push(`| ${esc(e.key)} | ${statusLabel(e.status)}${e.confidence==='literal'?bt('coverage.md.needs_review_suffix'):''} | ${e.observed?statusLabel(e.observed):bt('coverage.md.unchecked')} | ${e.sources.map(esc).join(', ')} |`);
   return lines.join('\n')+'\n';
-}
-
-export function coverageEntryType(entry: {status:string; viewType?:string}): string {
-  if (entry.viewType) return entry.viewType;
-  return ['dynamic','native','preserved','plugin','native-live','route'].includes(entry.status) ? entry.status : 'ui';
-}
-export function filterCoverageEntries<T extends {key:string;translation?:string;status:string;observed?:string;viewType?:string}>(entries:T[], query:string, status:string, type='all'):T[] {
-  const q=query.toLowerCase().replace(/\s+/g,' ').trim().slice(0,200);
-  return entries.filter(e=>{
-    if (shouldHideCoverageRow(e)) return false;
-    if (q && !e.key.replace(/\s+/g,' ').trim().toLowerCase().includes(q) && !(e.translation??'').toLowerCase().includes(q)) return false;
-    if (type!=='all' && coverageEntryType(e)!==type) return false;
-    if (status==='missing') return ['missing','untranslated'].includes(e.status) || ['missing','untranslated'].includes(e.observed??'');
-    return ['all','plugin','native-live','route'].includes(status) || e.status===status || e.observed===status;
-  });
 }

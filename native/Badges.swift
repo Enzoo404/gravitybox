@@ -152,7 +152,7 @@ final class TierBadge: NSView {
 
         static func resolve(_ raw: String) -> Kind {
             switch AccountIdentity.normalizeTier(raw) {
-            case "ULTRA", "ENTERPRISE": return .ultra
+            case "ULTRA", "MAX", "ENTERPRISE": return .ultra
             case "PRO", "TEAM", "PLUS": return .pro
             case "FREE": return .free
             default: return .neutral

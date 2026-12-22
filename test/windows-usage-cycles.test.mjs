@@ -289,3 +289,17 @@ test('Windows SSH host label cleaning and quota fusion match macOS contract', as
   assert.equal(fused.quotaFreshness, 'stale');
   assert.equal(fused.standbyRefreshStatus, undefined);
 });
+
+test('Windows normalizeMonitoredAlias matches Node & macOS legacy aliases (gpt and localized gemini_all)', async (t) => {
+  const { quota } = await loadWindowsUsageCycleModules(t);
+  assert.equal(quota.normalizeMonitoredAlias('gpt'), 'claude');
+  assert.equal(quota.normalizeMonitoredAlias('GPT'), 'claude');
+  assert.equal(quota.normalizeMonitoredAlias('Gemini 全系模型'), 'gemini_all');
+  assert.equal(quota.normalizeMonitoredAlias('All Gemini Models'), 'gemini_all');
+  assert.equal(quota.normalizeMonitoredAlias('Gemini 全系（含 Argon）'), 'gemini_all');
+  assert.equal(quota.normalizeMonitoredAlias('All Gemini (incl. Argon)'), 'gemini_all');
+  assert.equal(quota.normalizeMonitoredAlias('全部可用模型'), 'all');
+  assert.equal(quota.normalizeMonitoredAlias('All Core Models'), 'all');
+  assert.equal(quota.normalizeMonitoredAlias('Gemini（基础池）'), 'gemini');
+  assert.equal(quota.normalizeMonitoredAlias('Gemini (Base Pool)'), 'gemini');
+});

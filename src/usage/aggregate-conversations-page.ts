@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { bt } from '../i18n.js';
+import { bt, getActiveLocale } from '../i18n.js';
+import { getModelMappingEpoch, getRemoteRegistryRevision } from '../model-catalog.js';
 import { resolveContextTierPricing } from '../pricing.js';
 import { resolveLocalPeriodBounds } from '../usage-speed.js';
-import { resolveDatabaseModelFullName, type CustomDateRange, type LedgerEvent } from '../usage-types.js';
+import type { CustomDateRange, LedgerEvent } from '../usage-types.js';
 import {
   calculateLockedEventUsd,
   createCachedUnitPriceParser,
@@ -32,6 +33,7 @@ import {
   type UsageConversationSortBy,
 } from './conversation-id.js';
 import { loadConversationMetadataIndex, type ConversationMetadataIndex } from './conversation-metadata.js';
+import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { V3_EVENTS_SELECT_EVENT_COLS, resolveActiveEventsSource, v3RowToLedgerEvent } from './ledger-schema-v3.js';
 import {
   buildPinnedRevisionCte,
@@ -229,6 +231,9 @@ export function ledgerConversationsPage(
     effectiveTargetEmail,
     effectiveEnvId,
     effectiveLiveFiles,
+    getModelMappingEpoch(),
+    getRemoteRegistryRevision(),
+    getActiveLocale(),
   ]);
   const cachedEntries = getCachedConversationScope(db, scopeCacheKey, metadataIndex);
   if (cachedEntries) {
@@ -369,18 +374,11 @@ export function ledgerConversationsPage(
   const selectLegacyLock = selectRateLockByKeyStmt(db, hasProfiles);
   const parseUnitPriceCached = createCachedUnitPriceParser(256);
   const legacyLockVerifier = createLegacyRateLockVerifier(db);
-  const modelNameCache = new Map<string, string>();
   const buckets = new Map<string, ConversationAccumulator>();
 
   for (const row of rowIterable) {
     const event = typeof row.payload === 'string' ? (JSON.parse(row.payload) as LedgerEvent) : v3RowToLedgerEvent(row);
-    const rawModel = event.model;
-    let resolvedModel = modelNameCache.get(rawModel);
-    if (resolvedModel === undefined) {
-      resolvedModel = resolveDatabaseModelFullName(rawModel, null);
-      modelNameCache.set(rawModel, resolvedModel);
-    }
-    event.model = resolvedModel;
+    const resolvedModel = resolveHydratedModelInfo(event.model, event.thinking_effort).resolved;
     let price = row.unit_price ? parseUnitPriceCached(String(row.unit_price)) : null;
     let existingUsd =
       row.usd !== null && row.usd !== undefined && Number.isFinite(Number(row.usd)) ? Number(row.usd) : null;

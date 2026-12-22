@@ -13,7 +13,6 @@ import {
   savedApplicationChannel,
   allApplicationTargets,
   applicationTarget,
-  channelStateDirectory,
   detectInstalledChannels,
   matchingTargetForLanguageServerCommand,
   probeBundleCapabilities,
@@ -56,7 +55,6 @@ test('仅正式版可作为运行目标，旧持久配置可迁移而显式 Insi
   const stable = applicationTarget('stable', '/synthetic-home');
   assert.equal(stable.bundleId, 'com.google.antigravity');
   assert.equal(stable.profile, defaultAntigravityProfileDir('/synthetic-home', {}));
-  assert.equal(channelStateDirectory('/state', 'stable'), '/state');
   assert.equal(allApplicationTargets().length, 1);
 });
 

@@ -21,10 +21,7 @@ function latestAvailableVendorBundle() {
 }
 
 test('Issue #38 DOM 保护契约：核心数据域锚点在最新官方 bundle 全部有效，且指纹与保护属性完全对齐', async () => {
-  const [engineSrc, deepScanSrc] = await Promise.all([
-    readFile(join(root, 'dist', 'engine.js'), 'utf8'),
-    readFile(join(root, 'runtime', 'deep-scan.js'), 'utf8'),
-  ]);
+  const engineSrc = await readFile(join(root, 'dist', 'engine.js'), 'utf8');
 
   // 1. 校验 PROTECTION_ATTRS 与 EMPTY_PROTECTION_TOKEN 段数自洽
   const attrsMatch = engineSrc.match(/const PROTECTION_ATTRS\s*=\s*\[([^\]]+)\]/);
@@ -43,12 +40,7 @@ test('Issue #38 DOM 保护契约：核心数据域锚点在最新官方 bundle �
     `EMPTY_PROTECTION_TOKEN 长度必须等于 protectionToken 中 '|' 分隔符数量 (${pipeCountInFn})`
   );
 
-  // 2. deep-scan.js 必须同期隔离文件树与工作台区域
-  for (const sel of ['[role="tree"]', '[role="treeitem"]', '[data-side-panel-strip]', '[data-side-panel-body]']) {
-    assert.ok(deepScanSrc.includes(sel), `runtime/deep-scan.js blocked 缺少 ${sel}`);
-  }
-
-  // 3. 死选择器防退化门禁：核对最新官方 bundle 中全部核心数据域锚点命中数 > 0
+  // 2. 死选择器防退化门禁：核对最新官方 bundle 中全部核心数据域锚点命中数 > 0
   const latestVer = latestAvailableVendorBundle();
   if (!latestVer) return;
   const bundleSrc = await readFile(join(root, 'vendor', 'antigravity', latestVer, 'main.js'), 'utf8');

@@ -30,7 +30,6 @@ export const SUPPORTED_BUNDLES = new Map([
   ['2.41.2', '2247c7df07f9863acd02d892f42d6f7510dca8bd547743c2d544a5f427185565'],
   ['2.42.0', '99440909c1456a2bfd01f9c5afd20f7df7e9cef1efe98c496e40aa7a5e3990d2'],
 ]);
-export const VERIFIED_VERSIONS = new Set(SUPPORTED_BUNDLES.keys());
 export const ADDITIONAL_REMOTE_BUNDLES = new Map<string, Set<string>>();
 
 export function isSupportedBundleHash(version: string | undefined, sha256: string | undefined): boolean {
@@ -49,10 +48,6 @@ export function isAnySupportedBundleHash(sha256: string | undefined): boolean {
     if (hashes.has(sha256)) return true;
   }
   return false;
-}
-
-export function isVerifiedVersion(version?: string): boolean {
-  return typeof version === 'string' && VERIFIED_VERSIONS.has(version);
 }
 
 const BUNDLE_VERSION_RE = /^\d+\.\d+\.\d+$/;

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CDP } from '../../dist/cdp.js';
-import { DEEP_STEPS } from '../../dist/deep-scan.js';
 
 export async function runCoreLifecycleChecks(ctx) {
   const {
@@ -11,32 +10,6 @@ export async function runCoreLifecycleChecks(ctx) {
   await check('基础翻译与属性翻译', async () => {
     await until(async () => await text(main, '#settings') === '设置');
     assert.equal(await main.evaluate('document.querySelector("#settings").getAttribute("aria-label")'), '设置');
-  });
-  await check('深度扫描拒绝未发送草稿、只执行登记入口，并恢复页面和编辑区',async()=>{
-    const tree=await main.send('Page.getFrameTree');const context=await main.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'GRAVITYBOX-localization-v1'});
-    assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin([])',context.executionContextId)).ok,false,'A generic non-empty input is an unsaved draft');
-    await main.evaluate('document.querySelector("#input").readOnly=true');
-    for(const html of ['<input id="generic-draft" value="private" />','<div data-testid="attachment-chip">file</div>','<div class="tab dirty">editor</div>','<button aria-label="Stop generating">Stop generating</button>']) {
-      await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="preflight-test">${html}</div>')`);
-      assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin([])',context.executionContextId)).ok,false,'Draft, attachment, dirty editor and generation must block navigation');
-      await main.evaluate('document.querySelector("#preflight-test").remove()');
-    }
-    const plan=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.plan()',context.executionContextId);assert.deepEqual(plan.sort(),DEEP_STEPS.map(s=>s.id).sort());
-    await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="deep-test"><textarea aria-label="Message input" id="deep-draft">Private draft</textarea><button data-gravitybox-deep-step="history" id="deep-history">Open list</button><div data-gravitybox-deep-catalog><div><div><div><div><a href="/customizations/plugins/sample-plugin">Sample</a></div></div></div><p>A public description</p><script>secret-script-must-not-leak</script></div></div></div>');document.querySelector('#deep-history').onclick=()=>history.pushState({},'', '?deep=history')`);
-    assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin(["Settings"])',context.executionContextId)).ok,false);assert.equal(await main.evaluate('document.querySelector("#deep-draft").value'),'Private draft');
-    await main.evaluate('document.querySelector("#deep-draft").value=""');assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin(["Settings"])',context.executionContextId)).ok,true);
-    assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.step("delete")',context.executionContextId)).ok,false);assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.step("history")',context.executionContextId)).ok,true);
-    const sample=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.sample()',context.executionContextId);assert.ok(sample.plugins.some(p=>p.description==='A public description'));assert.equal(JSON.stringify(sample).includes('secret-script'),false);
-    const restored=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.finish()',context.executionContextId);assert.equal(restored.routeRestored,true);assert.equal(restored.editorsMatch,true);
-    await main.evaluate('document.querySelector("#deep-test").remove()');
-  });
-  await check('目录说明异步加载时等待数据就绪，不把空壳页面误记为采集完成',async()=>{
-    const tree=await main.send('Page.getFrameTree');const context=await main.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'GRAVITYBOX-localization-v1'});
-    await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="late-catalog-test"><button data-gravitybox-deep-step="marketplace" id="late-catalog-open">Open catalogue</button><div data-gravitybox-deep-catalog id="late-catalog-root"></div></div>');document.querySelector('#late-catalog-open').onclick=()=>setTimeout(()=>{document.querySelector('#late-catalog-root').innerHTML='<div><a href="/customizations/plugins/late-plugin">Late Plugin</a><p>A late public description</p></div>'},450)`);
-    assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin([])',context.executionContextId)).ok,true);
-    const started=Date.now();const step=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.step("marketplace")',context.executionContextId);assert.equal(step.ok,true);assert.equal(step.limited,false);assert.ok(Date.now()-started>=400);
-    const sample=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.sample()',context.executionContextId);assert.ok(sample.plugins.some(p=>p.id==='late-plugin'));assert.equal((await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.finish()',context.executionContextId)).editorsMatch,true);
-    await main.evaluate('document.querySelector("#late-catalog-test").remove()');
   });
   await check('快捷键避让输入框、重复按键与用户关闭；卸载只清本轮标记',async()=>{
     const tree=await main.send('Page.getFrameTree'),ctx=await main.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'GRAVITYBOX-localization-v1'});

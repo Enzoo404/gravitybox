@@ -16,17 +16,6 @@ export function pluginDisplay(data: unknown, fallback: string): PluginText | und
   if (!description || !safeText(name) || !safeText(description)) return;
   return {id,name,description,source:'installed-manifest',truncated:typeof value.description==='string'&&value.description.length>2000,onlineEligible:false};
 }
-export function appendPluginViews(catalog: PluginCatalog, rows: unknown) {
-  if (!Array.isArray(rows)) return;
-  const seen = new Set(catalog.entries.map(p=>p.id+'\0'+p.description));
-  for(const row of rows.slice(0,250)) {
-    if(!row||!['marketplace-view','installed-view'].includes(row.source))continue;
-    const value=pluginDisplay({name:row.id,displayName:row.name,description:row.description},'');if(!value)continue;
-    const key=value.id+'\0'+value.description;if(seen.has(key))continue;
-    if(catalog.entries.length>=1000){catalog.limited=true;break;}
-    catalog.entries.push({...value,source:row.source,truncated:!!row.truncated||value.truncated});seen.add(key);
-  }
-}
 export async function readPluginCatalog(root: string, signal: AbortSignal): Promise<PluginCatalog> {
   const catalog: PluginCatalog={entries:[],inspectedFiles:0,skipped:0,limited:false,notes:[bt('plugin_catalog.note.manifest_only'),bt('plugin_catalog.note.local_only')]};
   let base: string;

@@ -34,10 +34,10 @@ extension QuotaPresentation {
                 ?? (dict(activeAccount?["quota"])?["subscription_tier"] as? String)
                 ?? ""
         ).trimmingCharacters(in: .whitespacesAndNewlines)
-        let upper = tierRaw.uppercased()
-        let isUltra = upper.contains("ULTRA") || upper.contains("ENTERPRISE")
-        let isPro = !isUltra && (upper.contains("PRO") || upper.contains("AI PREMIUM") || upper.contains("TEAM") || upper.contains("BUSINESS") || upper.contains("WORKSPACE") || upper.contains("PLUS"))
-        let isFree = !isUltra && !isPro && (upper.contains("FREE") || upper.contains("STARTER") || upper.contains("TRIAL"))
+        let normalizedTier = AccountIdentity.normalizeTier(tierRaw)
+        let isUltra = normalizedTier == "ULTRA" || normalizedTier == "MAX" || normalizedTier == "ENTERPRISE"
+        let isPro = normalizedTier == "PRO" || normalizedTier == "TEAM" || normalizedTier == "PLUS"
+        let isFree = normalizedTier == "FREE"
 
         guard let activeAccount else {
             return ActiveScopeProfile(
@@ -84,7 +84,7 @@ extension QuotaPresentation {
             return "gemini_all"
         case "gemini", "gemini（基础池）", "gemini (base pool)":
             return "gemini"
-        case "claude", "3p", "claude/gpt":
+        case "claude", "3p", "claude/gpt", "gpt":
             return "claude"
         case "argon", "gemini 4 argon", "gemini-4-argon":
             return "argon"

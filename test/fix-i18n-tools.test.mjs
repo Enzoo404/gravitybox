@@ -37,7 +37,6 @@ import { copyExecutableFile } from '../tools/package-mac.mjs';
 import { RAW_RESPONSE_MODEL_VARIANTS, validateCatalogMetadata } from '../tools/sync-pricing-feed.mjs';
 import { checkDocs } from '../tools/check-docs.mjs';
 import { parseBenchmarkArgs } from '../tools/benchmark-usage.mjs';
-import { extractFromRunningApp } from '../tools/extract-ui-strings.mjs';
 import { HUD_I18N } from '../runtime/hud-i18n.js';
 import {
   clearObservedIdeModelsForTest,
@@ -747,22 +746,7 @@ test('IT-15 & IT-17: dev watcher 监听 metric-format、verify 跨平台提示�
     }
   );
 
-  // extract-ui-strings.mjs：缺省调用 extractFromRunningApp() 不得抛出 ReferenceError，且 CLI 拒绝缺值参数
-  await assert.rejects(
-    extractFromRunningApp({ app: join(workDir, 'missing.app') }),
-    (err) => {
-      assert.equal(err instanceof ReferenceError, false, '默认 profile=DEFAULT_PROFILE 不得抛 ReferenceError');
-      assert.match(String(err.message), /无法读取本机 Antigravity 版本号/);
-      return true;
-    }
-  );
-  await assert.rejects(
-    extractFromRunningApp({ profile: join(workDir, 'missing-profile') }),
-    (err) => {
-      assert.equal(err instanceof ReferenceError, false, '默认 app=DEFAULT_APP 不得抛 ReferenceError');
-      return true;
-    }
-  );
+  // extract-ui-strings.mjs：CLI 拒绝缺值参数
   await assert.rejects(
     execFileAsync(process.execPath, [join(repoRoot, 'tools/extract-ui-strings.mjs'), '--bundle', '--version', '2.34.0'], { cwd: workDir }),
     (err) => {

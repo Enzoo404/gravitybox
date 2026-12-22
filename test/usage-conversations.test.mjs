@@ -7,9 +7,13 @@ import { DEFAULT_API_PRICES } from '../dist/pricing.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import {
   derivePublicConversationId,
+  ledgerConversationsPage,
   parseValidRateLockPriceJson,
   queryInMemoryUsageConversationsPage,
 } from '../dist/usage-aggregate.js';
+import { setActiveLocale, getActiveLocale } from '../dist/i18n.js';
+import { resetAndRegisterRemoteModelMetadata } from '../dist/model-catalog.js';
+import { clearLedgerConversationsCacheForTests } from '../dist/usage/aggregate-conversations-page.js';
 import { queryInMemoryUsageEventsPage } from '../dist/usage-events-query.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
@@ -976,4 +980,151 @@ test('对话分组缓存跨排序/搜索/分页结果严格一致，并在快照
   assert.equal(pinnedDrill.rows.length, 1);
   assert.equal(pinnedDrill.has_more, true);
   assert.ok(pinnedDrill.next_cursor);
+});
+
+test('CH-7: 匿名会话下钻不因模型规范化失配，原始别名推断思考档位可搜索，且目录/语言变更立即失效缓存', async (t) => {
+  const dir = makeTempDir('gb-conv-ch7-');
+  const ledger = new UsageLedger(dir);
+  const prevLocale = getActiveLocale();
+  t.after(async () => {
+    setActiveLocale(prevLocale);
+    resetAndRegisterRemoteModelMetadata({});
+    clearLedgerConversationsCacheForTests();
+    await ledger.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const nowSec = fixedLocalMiddaySec();
+  // 匿名会话事件：无 db_file / source_id / trajectory_id，且 raw model 含别名与隐含思考档位后缀
+  const anonEv = {
+    event_key: 'ch7-anon-1',
+    timestamp_seconds: nowSec - 120,
+    source_id: '',
+    db_file: '',
+    trajectory_id: '',
+    account_id: 'acc-ch7',
+    account_email: 'dev@example.invalid',
+    account_confidence: 'observed',
+    environment_kind: 'local',
+    environment_id: 'local',
+    environment_label: '',
+    model: 'gemini-3.8-flash-high',
+    input_tokens: 1500,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    output_tokens: 400,
+    total_tokens: 1900,
+    turn_index: 1,
+  };
+
+  await ledger.save([anonEv], { billingPrices: DEFAULT_API_PRICES });
+  const agg = await ledger.aggregate({
+    prices: DEFAULT_API_PRICES,
+    accountId: 'all',
+    environmentId: 'all',
+    accounts: [{ id: 'acc-ch7', email: 'dev@example.invalid' }],
+    now: nowSec + 60,
+  });
+  const snap = agg.ledger_snapshot;
+
+  // 1. 匿名会话列表 ID 必须与下钻 events 查询完全一致
+  const convPage = await ledger.conversations({
+    snapshot: snap,
+    period: 'today',
+    query: '',
+    sortBy: 'recent',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(convPage.total, 1);
+  const anonConvId = convPage.rows[0].conversation_id;
+  assert.equal(anonConvId, derivePublicConversationId(anonEv), '匿名会话 ID 必须基于原始 event.model 派生');
+
+  const drill = await ledger.events({
+    snapshot: snap,
+    period: 'today',
+    query: '',
+    offset: 0,
+    limit: 10,
+    conversationId: anonConvId,
+  });
+  assert.equal(drill.total, 1, '使用匿名会话 ID 下钻必须命中原始事件');
+  assert.equal(drill.rows[0].total_tokens, 1900);
+  assert.equal(drill.rows[0].thinking_effort, 'high');
+
+  // 2. 未显式落 thinking_effort 时，必须保留从原始模型名推断出的思考档位并支持 SQLite / 内存双路搜索
+  const effortSql = await ledger.conversations({
+    snapshot: snap,
+    period: 'today',
+    query: 'high',
+    sortBy: 'recent',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(effortSql.total, 1, 'SQLite 对话搜索必须命中从模型名推断的 high 思考档位');
+
+  const effortMem = queryInMemoryUsageConversationsPage({
+    snapshot: {
+      summary: { generated_at: nowSec + 60, selected_account_id: 'all', selected_environment_id: 'all' },
+      events: [anonEv],
+      prices: DEFAULT_API_PRICES,
+    },
+    period: 'today',
+    query: 'high',
+    sortBy: 'recent',
+    offset: 0,
+    limit: 10,
+    knownAccounts: [{ id: 'acc-ch7', email: 'dev@example.invalid' }],
+    resolvePricing: () => null,
+    resolveCost: () => null,
+  });
+  assert.equal(effortMem.total, 1, '内存对话搜索必须同样命中推断的 high 思考档位');
+
+  // 3. ledgerConversationsPage LRU 缓存必须在模型目录 epoch 变更后立即失效
+  const aliasModel = 'MODEL_PLACEHOLDER_M778_CH7';
+  const aliasEv = {
+    ...anonEv,
+    event_key: 'ch7-alias-1',
+    timestamp_seconds: nowSec - 60,
+    model: aliasModel,
+  };
+  await ledger.save([aliasEv], { billingPrices: DEFAULT_API_PRICES });
+  const aggAlias = await ledger.aggregate({
+    prices: DEFAULT_API_PRICES,
+    accountId: 'all',
+    environmentId: 'all',
+    accounts: [{ id: 'acc-ch7', email: 'dev@example.invalid' }],
+    now: nowSec + 60,
+  });
+  const snapAlias = aggAlias.ledger_snapshot;
+  const db = new DatabaseSync(ledger.path);
+  try {
+    clearLedgerConversationsCacheForTests();
+    const direct1 = ledgerConversationsPage(db, {
+      snapshot: snapAlias,
+      period: 'today',
+      query: aliasModel,
+      sortBy: 'recent',
+      offset: 0,
+      limit: 10,
+    });
+    assert.equal(direct1.total, 1);
+    assert.equal(direct1.rows[0].primary_model, aliasModel);
+
+    resetAndRegisterRemoteModelMetadata({
+      aliases: { [aliasModel]: 'gemini-4-neon' },
+    });
+    const direct2 = ledgerConversationsPage(db, {
+      snapshot: snapAlias,
+      period: 'today',
+      query: 'gemini-4-neon',
+      sortBy: 'recent',
+      offset: 0,
+      limit: 10,
+    });
+    assert.equal(direct2.total, 1, '模型目录 epoch 变更后必须失效对话范围缓存并命中新规范模型');
+    assert.equal(direct2.rows[0].primary_model, 'gemini-4-neon');
+  } finally {
+    db.close();
+  }
 });

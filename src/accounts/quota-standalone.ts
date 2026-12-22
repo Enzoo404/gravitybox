@@ -25,8 +25,6 @@ import {
   formatCountdown,
   isExcludedFromStandaloneModelPool,
   isOrchestratorMetaModel,
-  normalizeCloudModels,
-  normalizeFraction,
   normalizeGroupMemberKey,
 } from './quota-normalize.js';
 import { extractGroupWindows, isGroupAllDisabled } from './quota-merge.js';
@@ -703,62 +701,4 @@ export function buildStandaloneModels(
   }
 
   return list;
-}
-
-interface RawIndependentBucket {
-  modelId: string;
-  displayName?: unknown;
-  remainingFraction: unknown;
-  resetTime?: unknown;
-}
-
-function isRawIndependentBucket(value: unknown): value is RawIndependentBucket {
-  return Boolean(value && typeof value === 'object' && typeof (value as Record<string, unknown>).modelId === 'string');
-}
-
-/** Independent quota endpoint buckets are metering evidence, not model-list defaults. */
-export function normalizeIndependentArgonQuota(
-  payload: unknown,
-  observedAt: number,
-  options?: { allowedModelIds?: ReadonlySet<string> }
-): NormalizedModel[] {
-  const allowedNormalized = options?.allowedModelIds && options.allowedModelIds.size > 0
-    ? new Set(
-        Array.from(options.allowedModelIds)
-          .flatMap(id => {
-            const raw = id.trim().toLowerCase();
-            const base = normalizeBaseModelKey(id).toLowerCase();
-            return [raw, base];
-          })
-          .filter(Boolean)
-      )
-    : null;
-  const rawBuckets = payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>).buckets)
-    ? (payload as Record<string, unknown>).buckets as unknown[]
-    : [];
-  const rows = rawBuckets.filter((b): b is RawIndependentBucket => {
-    if (!isRawIndependentBucket(b) || normalizeFraction(b.remainingFraction) === null) return false;
-    if (isOrchestratorMetaModel(b.modelId, b.displayName)) return false;
-    const rawId = b.modelId.trim().toLowerCase();
-    const baseKey = normalizeBaseModelKey(b.modelId).toLowerCase();
-    if (allowedNormalized && (allowedNormalized.has(rawId) || allowedNormalized.has(baseKey))) {
-      return true;
-    }
-    const family = classifyFamily({ modelId: b.modelId, displayName: b.displayName });
-    return family !== 'gemini' && family !== 'claude';
-  });
-  return normalizeCloudModels(
-    {
-      models: Object.fromEntries(
-        rows.map(b => [
-          b.modelId,
-          {
-            displayName: b.displayName ?? b.modelId,
-            quotaInfo: { remainingFraction: b.remainingFraction, resetTime: b.resetTime },
-          },
-        ])
-      ),
-    },
-    observedAt
-  );
 }

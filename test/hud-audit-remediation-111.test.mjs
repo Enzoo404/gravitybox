@@ -969,7 +969,7 @@ test('P1-05: Controller.pause 就地切换 HUD-only 不断开 CDP，且 queueBoo
 test('P1-01 & P1-02 & P2-02 & P2-03 & P2-08: HudInstance 高水位收敛、闲置后瞬时流式封顶、首轮 0->1 迁移、唤醒重扫时序与样式/单复数修复', async () => {
   assert.match(HUD_STYLES_CSS, /@container hud \(max-width:\s*259\.98px\)/);
 
-  // 实测拆分后的 dist/engine.js（含 deep-scan.js 覆盖层）与 dist/hud-runtime.js 协同下 dispose({ keepHud: true }) 必须完整保留 HUD
+  // 实测拆分后的 dist/engine.js 与 dist/hud-runtime.js 协同下 dispose({ keepHud: true }) 必须完整保留 HUD
   const engineBundleSrc = fs.readFileSync(new URL('../dist/engine.js', import.meta.url), 'utf8');
   const hudBundleSrc = fs.readFileSync(new URL('../dist/hud-runtime.js', import.meta.url), 'utf8');
   let hudDisposeCalls = 0;
@@ -1028,7 +1028,7 @@ test('P1-01 & P1-02 & P2-02 & P2-03 & P2-08: HudInstance 高水位收敛、闲�
   assert.equal(typeof sandbox1.__GRAVITYBOX_HUD_V1__.__hudBuildSig, 'string');
   assert.equal(hudDisposeCalls, 0, '同版本重注入启动时不应对活跃 HUD 触发 dispose');
   sandbox1.__GRAVITYBOX_ENGINE_V1__.dispose({ keepHud: true });
-  assert.equal(hudDisposeCalls, 0, '合并 deep-scan.js 后的 engine.dispose({ keepHud: true }) 不得销毁 HUD');
+  assert.equal(hudDisposeCalls, 0, 'engine.dispose({ keepHud: true }) 不得销毁 HUD');
 
   const sandbox2 = createEngineSandbox();
   runInNewContext(engineBundleSrc, sandbox2, { filename: 'dist-engine-keephud-test-2.js' });

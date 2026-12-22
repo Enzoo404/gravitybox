@@ -564,23 +564,20 @@ test('Main IPC 集成测试: 0.9.0 账号管理、额度策略、Token 用量与
 });
 
 test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中文重载词典、统一投影与守护契约', async t => {
-  const { CACHE_METADATA, getCacheMetadata } = await import('../dist/maintenance-catalog.js');
+  const { getCacheMetadata } = await import('../dist/maintenance-catalog.js');
   const { setActiveLocale, getActiveLocale } = await import('../dist/i18n.js');
   const { projectAccountForIpcNormalized } = await import('../dist/ipc-projections.js');
   const { Tasks } = await import('../dist/tasks.js');
   const prevLocale = getActiveLocale();
   t.after(() => setActiveLocale(prevLocale));
 
-  const catalogKeys = Object.keys(CACHE_METADATA);
-  assert.ok(catalogKeys.length > 0);
   setActiveLocale('zh-Hans');
-  const zhTitle = CACHE_METADATA[catalogKeys[0]].title;
-  assert.equal(zhTitle, getCacheMetadata(catalogKeys[0]).title);
+  const zhTitle = getCacheMetadata('Cache')?.title;
+  assert.ok(zhTitle);
   setActiveLocale('en');
-  const enTitle = CACHE_METADATA[catalogKeys[0]].title;
-  assert.equal(enTitle, getCacheMetadata(catalogKeys[0]).title);
-  assert.notEqual(zhTitle, enTitle, 'CACHE_METADATA 代理必须随运行态语言动态变化');
-  assert.equal(Object.fromEntries(Object.entries(CACHE_METADATA))[catalogKeys[0]].title, enTitle);
+  const enTitle = getCacheMetadata('Cache')?.title;
+  assert.ok(enTitle);
+  assert.notEqual(zhTitle, enTitle, 'getCacheMetadata 必须随运行态语言动态变化');
   setActiveLocale('zh-Hans');
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-p002-'));

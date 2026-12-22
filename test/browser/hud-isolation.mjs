@@ -192,23 +192,7 @@ export async function runHudIsolationChecks(ctx) {
       return n;
     })()`, ctx.executionContextId);
     assert.equal(focusCalls, 1, `重复注入后单次 focus 事件仅应触发 1 次回调，实际 ${focusCalls}`);
-
-    // P1-37: deepScan editorHash 覆盖 contenteditable="plaintext-only"
-    const savedInputVal = await main.evaluate('document.querySelector("#input").value');
-    await main.evaluate(`(() => {
-      document.querySelector("#p1-runtime-probe")?.remove();
-      document.querySelector("#input").value = "";
-      document.body.insertAdjacentHTML("beforeend", '<div id="p1-plain-ed" contenteditable="plaintext-only"></div>');
-    })()`);
-    const beginRes = await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.begin([])', ctx.executionContextId);
-    assert.equal(beginRes.ok, true, JSON.stringify(beginRes));
-    await main.evaluate('document.querySelector("#p1-plain-ed").textContent = "user typed"');
-    const finishRes = await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.deepScan.finish()', ctx.executionContextId);
-    assert.equal(finishRes.editorsMatch, false, 'plaintext-only 编辑区内容变化必须被 editorHash 检测到');
-    await main.evaluate(`(() => {
-      document.querySelector("#p1-plain-ed")?.remove();
-      document.querySelector("#input").value = ${JSON.stringify(savedInputVal)};
-    })()`);
+    await main.evaluate('document.querySelector("#p1-runtime-probe")?.remove()');
   });
   await check('P0-01: 节点原位复用进入保护区后自动恢复原文并注销记录，切语言不覆盖用户新值', async () => {
     const tree = await main.send('Page.getFrameTree');

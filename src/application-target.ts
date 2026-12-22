@@ -370,7 +370,3 @@ export function matchingTargetForLanguageServerCommand(
   }
   return null;
 }
-
-export function channelStateDirectory(stateDir: string, _channel?: ApplicationChannel): string {
-  return stateDir;
-}

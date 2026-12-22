@@ -14,14 +14,21 @@ struct AccountIdentity {
         Self.displayName(name: name, email: email)
     }
 
+    private static func hasTierWord(_ tokenized: String, _ pattern: String) -> Bool {
+        tokenized.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     static func normalizeTier(_ raw: String?) -> String {
-        let value = (raw ?? "").uppercased()
-        if value.contains("ULTRA") { return "ULTRA" }
-        if value.contains("ENTERPRISE") { return "ENTERPRISE" }
-        if value.contains("TEAM") || value.contains("BUSINESS") || value.contains("WORKSPACE") { return "TEAM" }
-        if value.contains("PLUS") { return "PLUS" }
-        if value.range(of: "\\bPRO\\b", options: .regularExpression) != nil || value.contains("AI PREMIUM") { return "PRO" }
-        if value.contains("FREE") || value.contains("STARTER") || value.contains("TRIAL") { return "FREE" }
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let tokenized = trimmed.replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
+        if hasTierWord(tokenized, "\\bULTRA\\b") { return "ULTRA" }
+        if hasTierWord(tokenized, "\\bMAX\\b") { return "MAX" }
+        if hasTierWord(tokenized, "\\bENTERPRISE\\b") { return "ENTERPRISE" }
+        if hasTierWord(tokenized, "\\b(?:TEAM|TEAMS|BUSINESS|WORKSPACE)\\b") { return "TEAM" }
+        if hasTierWord(tokenized, "\\bPLUS\\b") { return "PLUS" }
+        if hasTierWord(tokenized, "\\b(?:PRO|AI\\s+PREMIUM)\\b") { return "PRO" }
+        if hasTierWord(tokenized, "\\b(?:FREE|STARTER|TRIAL)\\b") { return "FREE" }
         return ""
     }
 
