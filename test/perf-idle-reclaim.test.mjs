@@ -156,6 +156,14 @@ test('A3: 磁盘与账本指纹未变化时，即使 UsageLedger Worker 已回�
   const workerExited = await waitFor(() => !manager.ledger.hasActiveWorkerForTest(), 3000);
   assert.equal(workerExited, true, '空闲超过测试 TTL 后 UsageLedger Worker 应已回收');
 
+  // 超过 300ms 历史 backfill 定时器窗口后，新建 v3 账本不得被后台定时器再次唤醒
+  await sleep(360);
+  assert.equal(
+    manager.ledger.hasActiveWorkerForTest(),
+    false,
+    '新建 v3 账本空闲回收并超过 300ms 后不得因旧 backfill 定时器重新拉起 Worker',
+  );
+
   // 模拟只读连接池超时关闭后 SQLite 自动删除 0 字节 -wal 占位文件，且 30s 内存热缓存过期
   await unlink(`${manager.ledger.path}-wal`).catch(() => {});
   for (const entry of manager.cachedSummariesByAccount.values()) {

@@ -2167,4 +2167,71 @@ test('P-R2-1 & P-R2-4: batched computeUsageEventsDigest parity, unified cold/war
   assert.equal(Object.keys(mirrorRaw.entries).length, 135);
 });
 
+test('v2 冻结账本 aggregate 自动触发后台 event_index 回填直至 ready，而 v3 账本收到 schemaVersion=3 后立即抑制后台回填', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-v2-backfill-timer-');
+  const dbPath = join(sandbox.dir, 'usage-ledger-v2.sqlite');
+  const middaySec = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
+  const rawDb = new DatabaseSync(dbPath);
+  try {
+    rawDb.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);
+      CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY,unit_price TEXT NOT NULL,usd REAL NOT NULL);
+      CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL);
+      CREATE TABLE rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);
+      CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);
+      CREATE TABLE ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);
+      PRAGMA user_version = 2;
+    `);
+    const payload = JSON.stringify({
+      event_key: 'v2-bg-evt-1',
+      model: 'gemini-3-flash',
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 150,
+      timestamp_seconds: middaySec - 60,
+    });
+    rawDb.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run('v2-bg-evt-1', middaySec - 60, null, 'gemini-3-flash', payload, middaySec);
+    rawDb.prepare('INSERT INTO event_revisions(seq,event_key,timestamp,payload) VALUES(1,?,?,?)').run('v2-bg-evt-1', middaySec - 60, payload);
+  } finally {
+    rawDb.close();
+  }
+
+  const ledger = new UsageLedger(sandbox.dir);
+  sandbox.register(() => ledger.close());
+  const agg = await ledger.aggregate({
+    prices: { 'gemini-3-flash': { model: 'gemini-3-flash', input: 1, output: 2, cached: 0.1 } },
+    accountId: 'all',
+    accounts: [],
+    now: middaySec,
+  });
+  assert.equal(agg.all_time.totals.request_count, 1);
+
+  // 等待 300ms 后台 idle backfill 自动执行并将 v2 event_index 推进到最新 revision
+  const deadline = Date.now() + 4000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 80));
+    let check;
+    try {
+      check = new DatabaseSync(dbPath, { readOnly: true });
+      const hasMeta = check.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='ledger_meta'").get();
+      if (hasMeta) {
+        const revRow = check.prepare("SELECT value FROM ledger_meta WHERE key='event_index_rev'").get();
+        if (Number(revRow?.value ?? 0) >= 1) {
+          ready = true;
+          break;
+        }
+      }
+    } catch (err) {
+      if (!/locked|busy/i.test(String(err))) throw err;
+    } finally {
+      try { check?.close(); } catch {}
+    }
+  }
+  assert.equal(ready, true, 'v2 冻结账本在 aggregate 后应由后台定时器自动完成 event_index 回填');
+});
+
+
 

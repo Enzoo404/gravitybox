@@ -181,6 +181,15 @@ extension InsightDetailChartCanvasView {
     }
 
     func startMotionTimerIfNeeded() {
+        let hasAnimatedOverlay = targetHighlightRect != nil
+            || animatedHighlightRect != nil
+            || targetCrosshairX != nil
+            || animatedCrosshairX != nil
+        guard hasAnimatedOverlay else {
+            animatedHighlightAlpha = targetHighlightAlpha
+            stopMotionTimer()
+            return
+        }
         guard Design.shouldAnimate(in: self) else {
             animatedHighlightRect = targetHighlightRect
             animatedCrosshairX = targetCrosshairX

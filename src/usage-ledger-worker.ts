@@ -72,11 +72,12 @@ import {
 import {
     LEDGER_SCHEMA_VERSION_V2,
     LEDGER_SCHEMA_VERSION_V3,
+    hasV3EventsTable,
 } from './usage/ledger-schema-v3.js';
 
 export { validLedgerEvent, validSyncReceipt, validLocalSourceReceipt };
 
-function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
+function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schemaVersion?: number }): unknown {
     if (typeof payload.locale === 'string' && payload.locale) setActiveLocale(payload.locale);
     const { path, legacyPath, operation, events, options } = payload;
     syncWorkerRemoteMetadata(path);
@@ -175,6 +176,9 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         }
         if (operation === 'load') return handleLoadOp(db, getLegacyEvents);
         let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        if (outMeta && (version === LEDGER_SCHEMA_VERSION_V2 || version === LEDGER_SCHEMA_VERSION_V3)) {
+            outMeta.schemaVersion = version;
+        }
         if (operation === 'receipts') return handleReceiptsOp(db, version, options);
         if (operation === 'local-source-receipts') return handleLocalSourceReceiptsOp(db, version);
         if (operation === 'load-quota-snapshots') return handleLoadQuotaSnapshotsOp(db, version, options);
@@ -216,6 +220,11 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
         }
         ensureLedgerSchemaInitialized(db, path, version);
+        if (outMeta) {
+            outMeta.schemaVersion = hasV3EventsTable(db)
+                ? LEDGER_SCHEMA_VERSION_V3
+                : LEDGER_SCHEMA_VERSION_V2;
+        }
         if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
         if (operation === 'conversations') return ledgerConversationsPage(db, options as Parameters<typeof ledgerConversationsPage>[1]);
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
@@ -306,12 +315,22 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
 }
 
 if (workerData && typeof workerData === 'object' && typeof workerData.operation === 'string') {
-    try { parentPort?.postMessage({ ok: true, value: runRequest(workerData) }); }
-    catch (error) { parentPort?.postMessage({ ok: false, error: (error as Error).message }); }
+    const meta: { schemaVersion?: number } = {};
+    try {
+        const value = runRequest(workerData, meta);
+        parentPort?.postMessage({ ok: true, value, ...(meta.schemaVersion ? { schemaVersion: meta.schemaVersion } : {}) });
+    } catch (error) {
+        parentPort?.postMessage({ ok: false, error: (error as Error).message });
+    }
 } else {
     parentPort?.on('message', (req: UsageLedgerWorkerMessage) => {
         const id = req?.id;
-        try { parentPort?.postMessage({ id, ok: true, value: runRequest(req) }); }
-        catch (error) { parentPort?.postMessage({ id, ok: false, error: (error as Error).message }); }
+        const meta: { schemaVersion?: number } = {};
+        try {
+            const value = runRequest(req, meta);
+            parentPort?.postMessage({ id, ok: true, value, ...(meta.schemaVersion ? { schemaVersion: meta.schemaVersion } : {}) });
+        } catch (error) {
+            parentPort?.postMessage({ id, ok: false, error: (error as Error).message });
+        }
     });
 }

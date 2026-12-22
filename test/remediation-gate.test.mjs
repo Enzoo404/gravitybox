@@ -44,6 +44,11 @@ test('P0-Batch1: 单账号下钻时请求明细保持严格时间倒序且 HUD �
  // 1) 验证按具体账号筛选 getUsageSummary 后，getUsageEvents 依然严格按时间戳倒序返回
  const convDir=join(dir,'antigravity','conversations');
  await mkdir(convDir,{recursive:true});
+ const realDateNow=Date.now;
+ const anchorBaseMs=new Date(2026,5,15,12,0,0,0).getTime();
+ const realStartMs=realDateNow();
+ Date.now=()=>anchorBaseMs+(realDateNow()-realStartMs);
+ t.after(()=>{Date.now=realDateNow;});
  const nowSec=Math.floor(Date.now()/1000);
  const makeUsageGen=(model,input,tsSec)=>W.encodeLengthDelimited(1,Buffer.concat([
   W.encodeString(19,model),

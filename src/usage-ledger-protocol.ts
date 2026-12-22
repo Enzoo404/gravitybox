@@ -91,5 +91,5 @@ export interface UsageLedgerWorkerMessage extends UsageLedgerWorkerRequestPayloa
 }
 
 export type UsageLedgerWorkerResponse =
-  | { id?: string; ok: true; value: unknown }
+  | { id?: string; ok: true; value: unknown; schemaVersion?: number }
   | { id?: string; ok: false; error: string };

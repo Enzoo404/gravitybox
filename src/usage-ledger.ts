@@ -68,6 +68,7 @@ export class UsageLedger {
     private backfillRetryDelayMs = 120;
     private backfillFailureCount = 0;
     private knownV3 = false;
+    private activeRequestCount = 0;
     private closed = false;
     private closedAndDrained = false;
     private pendingTerminate: Promise<void> | null = null;
@@ -141,7 +142,19 @@ export class UsageLedger {
             if (!active || result?.id !== active.id) return;
             this.inflight = null;
             clearTimeout(active.timer);
-            this.scheduleIdlePark();
+            if (result.ok) {
+                if (result.schemaVersion === 3) {
+                    this.knownV3 = true;
+                    this.backfillPending = false;
+                    this.backfillDeferredSinceMs = null;
+                    this.cancelIdleBackfill();
+                } else if (result.schemaVersion === 2) {
+                    this.knownV3 = false;
+                }
+            }
+            if (this.activeRequestCount === 0) {
+                this.scheduleIdlePark();
+            }
             if (result.ok) active.resolve(result.value);
             else active.reject(new Error(result.error));
         });
@@ -159,11 +172,11 @@ export class UsageLedger {
     }
 
     private scheduleIdlePark(): void {
-        if (!this.worker || this.inflight) return;
+        if (!this.worker || this.inflight || this.activeRequestCount > 0) return;
         this.worker.unref();
         if (this.idleTimer) clearTimeout(this.idleTimer);
         this.idleTimer = setTimeout(() => {
-            if (!this.inflight) this.destroyWorker();
+            if (!this.inflight && this.activeRequestCount === 0) this.destroyWorker();
         }, ledgerIdleTtlMs);
         this.idleTimer.unref();
     }
@@ -295,28 +308,36 @@ export class UsageLedger {
             if (effectiveDeadlineMs !== undefined && Date.now() >= effectiveDeadlineMs) {
                 throw new Error(bt('ledger.err.timeout'));
             }
-            if (operation === 'backfill-index-step') {
-                this.backfillDeferredSinceMs = null;
-                if (this.closed || !existsSync(this.stateDir) || (!existsSync(this.path) && !hasPendingV3MigrationArtifacts(this.path))) {
-                    this.backfillPending = false;
-                    return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
-                }
-                try {
-                    return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && (!existsSync(this.stateDir) || !existsSync(this.path))) {
+            this.activeRequestCount += 1;
+            try {
+                if (operation === 'backfill-index-step') {
+                    this.backfillDeferredSinceMs = null;
+                    if (this.closed || !existsSync(this.stateDir) || (!existsSync(this.path) && !hasPendingV3MigrationArtifacts(this.path))) {
                         this.backfillPending = false;
                         return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
                     }
-                    throw error;
+                    try {
+                        return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && (!existsSync(this.stateDir) || !existsSync(this.path))) {
+                            this.backfillPending = false;
+                            return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
+                        }
+                        throw error;
+                    }
+                }
+                const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
+                if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
+                    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+                    return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
+                }
+                return await runWithTerminateBarrier(false);
+            } finally {
+                this.activeRequestCount = Math.max(0, this.activeRequestCount - 1);
+                if (this.activeRequestCount === 0 && !this.inflight && this.worker && !this.closed) {
+                    this.scheduleIdlePark();
                 }
             }
-            const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
-            if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
-                await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-                return withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
-            }
-            return runWithTerminateBarrier(false);
         };
         const next = this.workerQueue.catch(() => {}).then(execute);
         this.workerQueue = next.catch(() => {});

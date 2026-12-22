@@ -98,17 +98,19 @@ function appendAccountIdentityPair(
 function preloadGlobalScopeAndIdentityPairs(
     conn: DatabaseSync,
     table: string,
+    isV3: boolean,
     activeNonSynth: string,
     asOfExclusiveSec: number,
     includeScopeRollup: boolean,
     pairKeySet: Set<string>,
     accountIdentityPairs: Array<readonly [string, string]>,
 ): LedgerScopeRollup | undefined {
+    const tableScanHint = isV3 ? ' NOT INDEXED' : '';
     if (includeScopeRollup) {
         const globalRows = conn.prepare(
             `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
                     COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-             FROM ${table}
+             FROM ${table}${tableScanHint}
              WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
              GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
         ).all(asOfExclusiveSec) as Array<{
@@ -127,7 +129,7 @@ function preloadGlobalScopeAndIdentityPairs(
         return scopeRollup;
     }
     for (const row of conn.prepare(
-        `SELECT DISTINCT account_id, account_email_lower FROM ${table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
+        `SELECT DISTINCT account_id, account_email_lower FROM ${table}${tableScanHint} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
     ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
         const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
         const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
@@ -172,12 +174,13 @@ export function preloadInsightsMetaFromIndex(
     if (accOnlyFilt.clauses.length === 0) {
         // Single-pass merged rollup: computes years, hasSsh, envTotals, accountIdentityPairs, windowRowCount, and scopeRollup in ONE scan.
         const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
+        const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
         const sql = `SELECT env_kind, env_id, env_label, account_id, account_email_lower,
                             CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
                             ${inWinExpr} AS in_win,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
-                     FROM ${src.table}
+                     FROM ${src.table}${fullScanHint}
                      WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY env_kind, env_id, env_label, account_id, account_email_lower, y, in_win`;
         const rows = (windowStartSec !== null
@@ -254,6 +257,7 @@ export function preloadInsightsMetaFromIndex(
         scopeRollup = preloadGlobalScopeAndIdentityPairs(
             conn,
             src.table,
+            src.isV3,
             activeNonSynth,
             asOfExclusiveSec,
             Boolean(queryOpts.includeScopeRollup),
@@ -366,13 +370,14 @@ export function preloadAnnualMetaFromIndex(
         : [effectiveEndExclusiveSec];
 
     if (filt.clauses.length === 0) {
+        const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
         const sql = `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
                             CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
                             ${inWinExpr} AS in_win,
                             MIN(timestamp) AS min_ts,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
-                     FROM ${src.table}
+                     FROM ${src.table}${fullScanHint}
                      WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY account_id, account_email_lower, env_kind, env_id, env_label, y, in_win`;
         const rows = conn.prepare(sql).all(...inWinParams, asOfExclusiveSec) as Array<{
@@ -421,6 +426,7 @@ export function preloadAnnualMetaFromIndex(
         scopeRollup = preloadGlobalScopeAndIdentityPairs(
             conn,
             src.table,
+            src.isV3,
             activeNonSynth,
             asOfExclusiveSec,
             Boolean(queryOpts.includeScopeRollup),
@@ -492,7 +498,7 @@ export function preloadFallbackAccountIdentityPairs(
     if (hasV3EventsTable(conn)) {
         const pairs: Array<readonly [string, string]> = [];
         for (const row of conn.prepare(
-            "SELECT DISTINCT account_id, account_email_lower FROM events WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+            "SELECT DISTINCT account_id, account_email_lower FROM events NOT INDEXED WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
         ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
             const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
             const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';

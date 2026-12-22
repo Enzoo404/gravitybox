@@ -461,6 +461,8 @@ export function hydrateIndexRowFromColumnar(
         }
     }
     const lockedPrice = lockPriceStr ? parseUnitPrice(lockPriceStr) : null;
+    const rawCreatedSeq = Number(row.created_seq ?? 0);
+    const createdSeq = Number.isSafeInteger(rawCreatedSeq) && rawCreatedSeq > 0 ? rawCreatedSeq : undefined;
     const { dateStr: localDate, hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } = resolveLocalDateParts(ts);
     return {
         event,
@@ -469,6 +471,7 @@ export function hydrateIndexRowFromColumnar(
         lockedPrice,
         lockedUsd,
         hasRawLock,
+        ...(createdSeq !== undefined ? { createdSeq } : {}),
         accountEmailLower: accEmailLower,
         localDate,
         localHour,

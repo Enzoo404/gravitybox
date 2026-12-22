@@ -252,6 +252,188 @@ test('handleUsageReadCommand 覆盖状态、事件分页、对话排序、自定
     true,
   );
   assert.deepEqual(abortedReplies[0], { ok: false, error: 'aborted' });
+
+  // usage_events: explicit custom range without snapshotId, force=true, invalid period fallback, sync rejection swallowed
+  const evForce = createMockCtx({
+    accountSyncedAt: 0,
+  });
+  evForce.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('transient account sync failure');
+  };
+  const evForceReplies = [];
+  assert.equal(
+    await handleUsageReadCommand(
+      'usage_events',
+      {
+        period: 'custom',
+        startDate: '2026-06-01',
+        endDate: '2026-06-03',
+        force: true,
+        accountId: 'acc-1',
+        environmentId: 'ssh:box',
+        pinSnapshot: true,
+        cursor: 'cur-1',
+        offset: 0,
+        limit: 10,
+      },
+      (p) => evForceReplies.push(p),
+      evForce.ctx,
+    ),
+    true,
+  );
+  const evCustomCall = evForce.calls.find((c) => c[0] === 'getUsageEvents');
+  assert.equal(evCustomCall[1], 'custom');
+  assert.ok(evCustomCall[10] && evCustomCall[10].startDate === '2026-06-01');
+  assert.equal(evCustomCall[6], true);
+  assert.equal(evCustomCall[7], true);
+  assert.equal(evCustomCall[8], 'acc-1');
+  assert.equal(evCustomCall[9], 'ssh:box');
+  assert.equal(evCustomCall[11], 'cur-1');
+
+  // usage_events: invalid period falls back to 'today', background sync failure swallowed
+  const evFallback = createMockCtx({ accountSyncedAt: 100 });
+  evFallback.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('bg sync failure');
+  };
+  assert.equal(
+    await handleUsageReadCommand(
+      'usage_events',
+      { period: 'invalid_period', query: 'flash', offset: 0, limit: 5 },
+      () => {},
+      evFallback.ctx,
+    ),
+    true,
+  );
+  const evFbCall = evFallback.calls.find((c) => c[0] === 'getUsageEvents');
+  assert.equal(evFbCall[1], 'today');
+  assert.ok(evFallback.calls.some((c) => c[0] === 'syncRemoteTargetStateAndMaybeTriggerSync'));
+
+  // usage_conversations: custom range with explicit startSec/endExclusiveSec, accountSyncedAt=0 sync rejection, invalid period fallback, aborted signal
+  const convCustom = createMockCtx({ accountSyncedAt: 0 });
+  convCustom.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('conv sync fail');
+  };
+  assert.equal(
+    await handleUsageReadCommand(
+      'usage_conversations',
+      {
+        period: 'custom',
+        startSec: 1_780_000_000,
+        endExclusiveSec: 1_780_086_400,
+        sortBy: 'tokens',
+        accountId: 'acc-2',
+        environmentId: 'local',
+        pinSnapshot: true,
+        offset: 0,
+        limit: 25,
+      },
+      () => {},
+      convCustom.ctx,
+    ),
+    true,
+  );
+  const convCustomCall = convCustom.calls.find((c) => c[0] === 'getUsageConversations');
+  assert.equal(convCustomCall[1], 'custom');
+  assert.equal(convCustomCall[3], 'tokens');
+  assert.ok(convCustomCall[11] && convCustomCall[11].startSec === 1_780_000_000);
+  assert.ok(convCustom.calls.some((c) => c[0] === 'syncRemoteTargetStateAndMaybeTriggerSync'));
+
+  const convBgFail = createMockCtx({ accountSyncedAt: 100 });
+  convBgFail.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('conv bg fail');
+  };
+  assert.equal(
+    await handleUsageReadCommand('usage_conversations', { period: 'bogus', snapshotId: 'snap-x' }, () => {}, convBgFail.ctx),
+    true,
+  );
+  assert.equal(convBgFail.calls.find((c) => c[0] === 'getUsageConversations')[1], 'today');
+
+  const convAbortReplies = [];
+  assert.equal(
+    await handleUsageReadCommand(
+      'usage_conversations',
+      { period: 'today' },
+      (p) => convAbortReplies.push(p),
+      aborted.ctx,
+    ),
+    true,
+  );
+  assert.deepEqual(convAbortReplies[0], { ok: false, error: 'aborted' });
+
+  // usage_summary: custom range, force=true, accountSyncedAt=0 sync fail, generated_at=0 skips sync timestamp, filtered scope, aborted signal
+  const sumCustom = createMockCtx({
+    accountSyncedAt: 0,
+    usageManager: {
+      getUsageSummary: async (...args) => {
+        sumCustom.calls.push(['getUsageSummary', ...args]);
+        const emptyPeriod = {
+          totals: {
+            request_count: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 0,
+            estimated_usd: 0,
+          },
+          by_model: [],
+        };
+        return {
+          generated_at: 0,
+          snapshot_id: 'snap-custom',
+          available_environments: [],
+          available_accounts: [],
+          daily_trends: [],
+          today_hourly: [],
+          today: emptyPeriod,
+          last_7_days: emptyPeriod,
+          last_30_days: emptyPeriod,
+          all_time: emptyPeriod,
+          custom: emptyPeriod,
+        };
+      },
+    },
+  });
+  sumCustom.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('sum sync fail');
+  };
+  const sumReplies = [];
+  assert.equal(
+    await handleUsageReadCommand(
+      'usage_summary',
+      {
+        period: 'custom',
+        startDate: '2026-06-01',
+        endDate: '2026-06-02',
+        force: true,
+        accountId: 'acc-1',
+        environmentId: 'local',
+      },
+      (p) => sumReplies.push(p),
+      sumCustom.ctx,
+    ),
+    true,
+  );
+  assert.equal(sumCustom.calls.some((c) => c[0] === 'setCachedLocalUsageSyncedAtSec'), false);
+  assert.equal(sumCustom.calls.some((c) => c[0] === 'runBoundedRemoteSyncForDemand'), true);
+  const sumCall = sumCustom.calls.find((c) => c[0] === 'getUsageSummary');
+  assert.equal(sumCall[1], true);
+  assert.equal(sumCall[2], 'acc-1');
+  assert.equal(sumCall[3], 'local');
+  assert.ok(sumCall[4] && sumCall[4].startDate === '2026-06-01');
+
+  const sumBgFail = createMockCtx({ accountSyncedAt: 100 });
+  sumBgFail.ctx.syncActiveAccountToUsageManager = async () => {
+    throw new Error('sum bg fail');
+  };
+  assert.equal(await handleUsageReadCommand('usage_summary', { period: '7d' }, () => {}, sumBgFail.ctx), true);
+
+  const sumAbortReplies = [];
+  assert.equal(
+    await handleUsageReadCommand('usage_summary', { period: 'today' }, (p) => sumAbortReplies.push(p), aborted.ctx),
+    true,
+  );
+  assert.deepEqual(sumAbortReplies[0], { ok: false, error: 'aborted' });
 });
 
 test('handleUsageWriteCommand 校验重估模式、落盘偏好并严格拦截外部 feedUrl/url 安全红线', async (t) => {

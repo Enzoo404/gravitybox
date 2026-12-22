@@ -263,10 +263,13 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 rowItem.lockedPrice = compact;
                 rowItem.lockedUsd = cost;
                 if (changedRateMinSeq > 1) {
-                    const firstSeq = selectFirstEventSeq(db, event.event_key, {
-                        fromEvents: firstSequenceFromEvents,
-                        fromRevisions: firstSequence!,
-                    });
+                    const firstSeq =
+                        rowItem.createdSeq !== undefined && rowItem.createdSeq > 0
+                            ? rowItem.createdSeq
+                            : selectFirstEventSeq(db, event.event_key, {
+                                  fromEvents: firstSequenceFromEvents,
+                                  fromRevisions: firstSequence!,
+                              });
                     changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSeq ?? 0));
                 }
             }
@@ -302,12 +305,13 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                     selectedIsEmailForm,
                     targetEmail,
                 });
+                const createdSeqCol = src.isV3 ? ',ei.created_seq' : '';
                 const stmt = db.prepare(
                     `SELECT ei.event_key,ei.timestamp,ei.account_id,ei.account_email,ei.account_email_lower,ei.account_confidence,
                             ei.env_kind,ei.env_id,ei.env_label,ei.model,ei.thinking_effort,
                             ei.input_tokens,ei.output_tokens,ei.cached_tokens,ei.cache_write_tokens,ei.total_tokens,
                             ei.streaming_duration_seconds,ei.ttft_seconds,ei.source_id,ei.db_file,ei.legacy_event_key,ei.is_synthetic,
-                            ei.trajectory_id,ei.execution,
+                            ei.trajectory_id,ei.execution${createdSeqCol},
                             ${ratePriceExpr} AS unit_price,l.usd
                      FROM ${src.table} ei
                      LEFT JOIN rate_locks l ON l.event_key=ei.event_key
@@ -325,13 +329,13 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                                          e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
                                          e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
                                          e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                         e.trajectory_id,e.execution
+                                         e.trajectory_id,e.execution,e.created_seq
                                   FROM events e WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`)
                     : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
                                          e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
                                          e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
                                          e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                         e.trajectory_id,e.execution,
+                                         e.trajectory_id,e.execution,e.created_seq,
                                          ${ratePriceExpr} AS unit_price,l.usd
                                   FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                                   WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
@@ -349,20 +353,22 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             return;
         }
         if (src.isV3) {
+            // Unfiltered full-history v3 scan: bypass non-covering partial indexes (events_active_env_time)
+            // so SQLite performs a sequential table scan instead of random primary-key lookups.
             const stmt = dryRunLocks
                 ? db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
                                      e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
                                      e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
                                      e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                     e.trajectory_id,e.execution
-                              FROM events e WHERE e.is_superseded=0`)
+                                     e.trajectory_id,e.execution,e.created_seq
+                              FROM events e NOT INDEXED WHERE e.is_superseded=0`)
                 : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
                                      e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
                                      e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
                                      e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                     e.trajectory_id,e.execution,
+                                     e.trajectory_id,e.execution,e.created_seq,
                                      ${ratePriceExpr} AS unit_price,l.usd
-                              FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
+                              FROM events e NOT INDEXED LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                               WHERE e.is_superseded=0`);
             for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
                 yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts, dryRunLocks);

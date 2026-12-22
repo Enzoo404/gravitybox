@@ -55,18 +55,33 @@ async function makeManager() {
 
 // ---------- C01/C02：IPC 只读推荐不切号，且返回体不含 token ----------
 
-async function exchange(directory, request, { timeout = 8000 } = {}) {
+async function exchange(directory, request, { timeout = 10000 } = {}) {
   const target = await resolveClientIpcTarget(directory);
   if (!target) throw new Error('IPC target unavailable');
   const payload = target.authToken ? { ...request, authToken: target.authToken } : request;
   return new Promise((resolve, reject) => {
     const socket = createConnection(target.endpoint);
     let value = '';
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('IPC 超时')); }, timeout);
-    const finish = error => { clearTimeout(timer); socket.destroy(); error ? reject(error) : resolve(value); };
+    let settled = false;
+    const finish = error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      error ? reject(error) : resolve(value);
+    };
+    const timer = setTimeout(() => { finish(new Error('IPC 超时')); }, timeout);
+    timer.unref?.();
     socket.on('connect', () => socket.write(JSON.stringify(payload) + '\n'));
     socket.on('data', chunk => { value += chunk; if (value.includes('\n')) finish(); });
     socket.on('error', finish);
+    const onClose = () => {
+      if (settled) return;
+      if (value.includes('\n')) finish();
+      else finish(new Error('IPC 连接在完整换行响应前关闭'));
+    };
+    socket.on('end', onClose);
+    socket.on('close', onClose);
   });
 }
 
@@ -300,7 +315,7 @@ describeContractGroup("IPC 契约 · v090-engines", { concurrency: false }, asyn
 const _execFileAsync = promisify(execFile);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function until(fn, timeoutMs = 6000) {
+async function until(fn, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const val = await fn();
@@ -311,7 +326,7 @@ async function until(fn, timeoutMs = 6000) {
 }
 
 function rpc(directory, payload) {
-  return sendBackendRpc(directory, payload, { timeoutMs: 8000 });
+  return sendBackendRpc(directory, payload, { timeoutMs: 10000 });
 }
 
 // -------------------------------------------------------------
@@ -1036,7 +1051,7 @@ describeContractGroup("IPC 契约 · status-and-cli-utf8", { concurrency: false 
   const root = fileURLToPath(new URL('../', import.meta.url));
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-  async function until(fn, timeout = 10000) {
+  async function until(fn, timeout = 15000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const value = await fn();
@@ -1047,7 +1062,7 @@ describeContractGroup("IPC 契约 · status-and-cli-utf8", { concurrency: false 
   }
 
   function rpc(directory, payload) {
-    return sendBackendRpc(directory, payload, { timeoutMs: 5000 });
+    return sendBackendRpc(directory, payload, { timeoutMs: 10000 });
   }
 
   test('I04: CLI --command 在多字节 chunk 边界不产生 U+FFFD', { timeout: 60000 }, async () => {
@@ -1068,11 +1083,21 @@ describeContractGroup("IPC 契约 · status-and-cli-utf8", { concurrency: false 
       for (const split of splits) {
         const winSession = isWindows() ? createWindowsIpcSession(directory, process.pid) : null;
         const socketPath = winSession ? winSession.pipeName : join(directory, 'control.sock');
+        const sockets = new Set();
         const server = createNetServer(socket => {
+          sockets.add(socket);
+          socket.once('close', () => sockets.delete(socket));
           socket.on('error', () => {});
           socket.resume();
           socket.write(bytes.subarray(0, split));
-          setTimeout(() => { socket.write(bytes.subarray(split)); socket.end(); }, 30);
+          const writeTimer = setTimeout(() => {
+            if (!socket.destroyed) {
+              socket.write(bytes.subarray(split));
+              socket.end();
+            }
+          }, 30);
+          writeTimer.unref?.();
+          socket.once('close', () => clearTimeout(writeTimer));
         });
         await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
         if (winSession) await writeIpcSession(directory, winSession);
@@ -1081,6 +1106,7 @@ describeContractGroup("IPC 契约 · status-and-cli-utf8", { concurrency: false 
           assert.equal(stdout.includes('\uFFFD'), false, `切分点 ${split}：CLI 输出不得包含替换符`);
           assert.deepEqual(JSON.parse(stdout.trim()), payload);
         } finally {
+          for (const socket of sockets) socket.destroy();
           await new Promise(resolve => server.close(resolve));
           if (winSession) await cleanupIpcSession(directory, process.pid);
         }

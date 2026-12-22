@@ -267,3 +267,44 @@ test('request maps missing target, Named Pipe errors, invalid JSON, and command 
   assert.equal(seenCalls[1].timeoutMs, 120000);
   assert.deepEqual(seenCalls[1].payload, { command: 'usage_summary', authToken: 't2' });
 });
+
+test('sendBackendRpc 在对端提前 EOF 且无换行符时立即 fail-fast，不挂起超时', async (t) => {
+  const { sendBackendRpc } = await import('./test-ipc.mjs');
+  const { cleanupIpcSession, createWindowsIpcSession, isWindows, writeIpcSession } = await import(
+    '../dist/platform/index.js'
+  );
+  const { createServer } = await import('node:net');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-eof-'));
+  const winSession = isWindows() ? createWindowsIpcSession(dir, process.pid) : null;
+  const endpoint = winSession ? winSession.pipeName : resolveIpcEndpoint(dir);
+  const sockets = new Set();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      socket.write('{"partial":true');
+      socket.end();
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(endpoint, resolve);
+  });
+  if (winSession) await writeIpcSession(dir, winSession);
+  t.after(async () => {
+    for (const s of sockets) s.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    if (winSession) await cleanupIpcSession(dir, process.pid);
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const startedAt = Date.now();
+  await assert.rejects(
+    sendBackendRpc(dir, { command: 'status' }, { timeoutMs: 5000 }),
+    /closed before newline response/i,
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 2000, `EOF 应立即失败，实际耗时 ${elapsedMs}ms`);
+});

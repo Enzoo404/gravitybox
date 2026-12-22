@@ -68,25 +68,47 @@ export async function sendBackendRpc(stateDir, payload, options = {}) {
   return new Promise((resolveReply, rejectReply) => {
     const sock = createConnection(target.endpoint);
     let buffer = '';
-    sock.on('error', rejectReply);
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.destroy();
+      if (err) rejectReply(err);
+      else resolveReply(value);
+    };
+    const timer = setTimeout(() => {
+      finish(new Error('timeout'));
+    }, timeoutMs);
+    timer.unref?.();
+    sock.on('error', (err) => finish(err));
     sock.on('connect', () => {
       sock.write(JSON.stringify(wirePayload) + '\n');
-    });
-    sock.setTimeout(timeoutMs, () => {
-      sock.destroy();
-      rejectReply(new Error('timeout'));
     });
     sock.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       if (buffer.includes('\n')) {
-        sock.end();
         try {
-          resolveReply(JSON.parse(buffer.split('\n')[0]));
+          finish(null, JSON.parse(buffer.split('\n')[0]));
         } catch (err) {
-          rejectReply(err);
+          finish(err);
         }
       }
     });
+    const onUnexpectedClose = () => {
+      if (settled) return;
+      if (buffer.includes('\n')) {
+        try {
+          finish(null, JSON.parse(buffer.split('\n')[0]));
+        } catch (err) {
+          finish(err);
+        }
+        return;
+      }
+      finish(new Error('IPC socket closed before newline response'));
+    };
+    sock.on('end', onUnexpectedClose);
+    sock.on('close', onUnexpectedClose);
   });
 }
 

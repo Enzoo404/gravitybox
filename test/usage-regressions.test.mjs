@@ -991,7 +991,7 @@ test('B03-10: 两条安全整数大值事件求和超过 MAX_SAFE_INTEGER 时 SQ
   await withTempDir(t, async (dir) => {
     const ledger = new UsageLedger(dir);
     try {
-      const now = Math.floor(Date.now() / 1000) - 60;
+      const now = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
       const huge = Number.MAX_SAFE_INTEGER - 10;
 
       const billingPrices = { 'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 0, output: 0, cached: 0 } };

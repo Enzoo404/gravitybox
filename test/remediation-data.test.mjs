@@ -53,6 +53,11 @@ test('F01: amount receipts never manufacture requests, tokens or dates; legacy e
 });
 
 test('F02/F18: evolving rows upsert once, backfilled timestamps survive offline reads, unknown ownership stays unknown', async t => {
+  const realDateNow = Date.now;
+  const anchorBaseMs = new Date(2026, 5, 15, 12, 0, 0, 0).getTime();
+  const realStartMs = realDateNow();
+  Date.now = () => anchorBaseMs + (realDateNow() - realStartMs);
+  t.after(() => { Date.now = realDateNow; });
   const f = await fixture(t), path = join(f.conv, '11111111-1111-4111-8111-111111111111.db');
   database(path, blob(100, 50, 0));
   const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));

@@ -406,6 +406,7 @@ export interface IndexedLedgerRow {
     lockedPrice: ApiPricing | null;
     lockedUsd: number | null;
     hasRawLock: boolean;
+    createdSeq?: number;
     accountEmailLower: string;
     localDate: string;
     localHour: string;

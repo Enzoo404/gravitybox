@@ -291,21 +291,23 @@ export function buildInsightEventIndexSelectQuery(options: {
     const rateProfileJoin = rateProfilesLeftJoinSql('rl', 'rp', hasRateProfiles);
     const ratePriceExpr = resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
     const accConfExpr = src.isV3 ? "COALESCE(NULLIF(ei.account_confidence, ''), 'unknown') AS account_confidence" : 'ei.account_confidence';
-    const selectCols = options.hasRateLocks
-        ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
+    const buildSelectCols = (tableScanHint: string) =>
+        options.hasRateLocks
+            ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price
-           FROM ${src.table} ei
+           FROM ${src.table} ei${tableScanHint}
            LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
            ${rateProfileJoin}`
-        : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
+            : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   NULL AS lock_usd, NULL AS lock_unit_price
-           FROM ${src.table} ei`;
+           FROM ${src.table} ei${tableScanHint}`;
+    const selectCols = buildSelectCols('');
     if (options.orderBySessionGroup && options.conn) {
         registerSessionGroupKeyFunction(options.conn);
     }
@@ -339,16 +341,22 @@ export function buildInsightEventIndexSelectQuery(options: {
 
     const whereParts = [...baseWhereParts];
     const params = [...baseParams];
+    let hasSelectiveFilter = false;
     if (options.filter) {
         const filt = buildEventIndexFilterWhere(options.filter, 'ei', options.conn);
+        if (filt.clauses.length > 0) hasSelectiveFilter = true;
         whereParts.push(...filt.clauses);
         params.push(...filt.params);
     }
+    const hasLowerTimeBound = typeof options.startSec === 'number' && Number.isFinite(options.startSec) && options.startSec > 0;
+    // Unfiltered full-history v3 scan: avoid non-covering partial indexes (events_active_order / events_active_env_time)
+    // while keeping index lookup plans intact whenever a lower time bound, account, or environment filter is active.
+    const finalSelectCols = src.isV3 && !hasLowerTimeBound && !hasSelectiveFilter ? buildSelectCols(' NOT INDEXED') : selectCols;
     const whereSql = `WHERE ${whereParts.join(' AND ')}`;
     const orderSql = options.orderBySessionGroup
         ? ' ORDER BY gb_session_group_key(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file), ei.timestamp'
         : '';
-    return { sql: `${selectCols} ${whereSql}${orderSql}`, params };
+    return { sql: `${finalSelectCols} ${whereSql}${orderSql}`, params };
 }
 
 export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {

@@ -26,7 +26,7 @@ extension InsightDetailChartCanvasView {
             let ch = min(26, max(10, (availH - gap * 6) / 7.0))
             let gridH = ch * 7 + gap * 6
             let topOffset = padT + max(0, (availH - gridH) / 2.0)
-            let thresholds = Self.quantileThresholds(positiveValues: matrix.flatMap { $0 })
+            let thresholds = cachedHeatmapThresholds
             let lblAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: Design.secondary]
 
             let hasHover = hoveredIndex != nil
@@ -73,22 +73,14 @@ extension InsightDetailChartCanvasView {
             }
 
         case .activityCalendar(let days, let tint):
-            guard !days.isEmpty else { return true }
-            let fmt = DateFormatter()
-            fmt.calendar = Calendar(identifier: .gregorian)
-            fmt.locale = Locale(identifier: "en_US_POSIX")
-            fmt.dateFormat = "yyyy-MM-dd"
-            var dayMap: [String: (requests: Int, tokens: Double)] = [:]
-            var parsedDates: [Date] = []
-            for d in days {
-                dayMap[d.date] = (d.requests, d.tokens)
-                if let dt = fmt.date(from: d.date) { parsedDates.append(dt) }
-            }
-            guard let maxDate = parsedDates.max(), let minDate = parsedDates.min() else { return true }
-            var cal = Calendar(identifier: .gregorian)
-            cal.firstWeekday = 2 // Monday
-            let rawSpanDays = max(1, cal.dateComponents([.day], from: minDate, to: maxDate).day ?? 1)
-            let thresholds = Self.quantileThresholds(positiveValues: days.map(\.requests))
+            guard !days.isEmpty, let cached = cachedActivityCalendar else { return true }
+            let fmt = Self.isoDayFormatter
+            let cal = Self.isoDayCalendar
+            let dayMap = cached.dayMap
+            let minDate = cached.minDate
+            let maxDate = cached.maxDate
+            let rawSpanDays = cached.rawSpanDays
+            let thresholds = cached.thresholds
 
             if rawSpanDays <= 35 {
                 // Short-range Apple Calendar spacious 7-column grid (Mon..Sun) filling full canvas
