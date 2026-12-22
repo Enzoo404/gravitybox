@@ -128,7 +128,8 @@ test('v1.3.2 审计 P1-4: usage-aggregate SQL 下推不得放行含 contextTiers
       is_synthetic_recovered INTEGER NOT NULL
     );
   `);
-  const nowSec = Math.floor(Date.now() / 1000) - 60;
+  const middaySec = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
+  const nowSec = middaySec - 60;
   const payload = JSON.stringify({
     event_key: 'k-tier-cw',
     source_id: 'src-1',
@@ -168,6 +169,7 @@ test('v1.3.2 审计 P1-4: usage-aggregate SQL 下推不得放行含 contextTiers
   });
   db.close();
   // 若被 SQL 下推误放行，estimated_usd 会是 0.01 且 priced_status='priced'；正确回退逐行后因缺 cacheWrite 单价不得盲信旧锁
+  assert.equal(res.today.totals.request_count, 1, '目标事件必须命中 today 区间，避免空结果虚空通过');
   assert.notEqual(res.today.totals.pricing_status, 'priced', '含 contextTiers 但无 cacheWrite 的 cache_write_tokens 事件不得走 SQL 下推盲信旧锁');
 });
 

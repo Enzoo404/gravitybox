@@ -126,9 +126,9 @@
           "minFuncPct": 63
         },
         "dist/ipc/handlers/read-usage.js": {
-          "minLinePct": 71,
-          "minBranchPct": 49,
-          "minFuncPct": 12
+          "minLinePct": 96,
+          "minBranchPct": 90,
+          "minFuncPct": 96
         },
         "dist/ipc/handlers/write-accounts.js": {
           "minLinePct": 98,
@@ -208,6 +208,34 @@
         }
       }
     },
+    "maintenance-integrity": {
+      "label": "本地缓存清理、保险库备份校验与崩溃恢复",
+      "minLinePct": 84,
+      "minBranchPct": 72,
+      "minFuncPct": 85,
+      "files": {
+        "dist/maintenance-integrity.js": {
+          "minLinePct": 86,
+          "minBranchPct": 86,
+          "minFuncPct": 95
+        },
+        "dist/maintenance-journal.js": {
+          "minLinePct": 87,
+          "minBranchPct": 77,
+          "minFuncPct": 78
+        },
+        "dist/maintenance-safety.js": {
+          "minLinePct": 84,
+          "minBranchPct": 63,
+          "minFuncPct": 90
+        },
+        "dist/maintenance-vault.js": {
+          "minLinePct": 82,
+          "minBranchPct": 68,
+          "minFuncPct": 85
+        }
+      }
+    },
     "platform-and-bootstrap": {
       "label": "Windows 助手桥接与启动配置边界",
       "minLinePct": 95,
@@ -269,6 +297,24 @@
           "minLinePct": 95,
           "minBranchPct": 86,
           "minFuncPct": 92
+        }
+      }
+    },
+    "release-updater": {
+      "label": "Release 更新探测、SSRF/重定向与安装包校验守卫",
+      "minLinePct": 86,
+      "minBranchPct": 72,
+      "minFuncPct": 69,
+      "files": {
+        "dist/release-update-checker.js": {
+          "minLinePct": 87,
+          "minBranchPct": 73,
+          "minFuncPct": 66
+        },
+        "dist/release-update-downloader.js": {
+          "minLinePct": 85,
+          "minBranchPct": 70,
+          "minFuncPct": 72
         }
       }
     },
@@ -366,6 +412,34 @@
           "minLinePct": 93,
           "minBranchPct": 83,
           "minFuncPct": 98
+        }
+      }
+    },
+    "usage-revalue": {
+      "label": "账本历史费率重估、冲突审计与镜像校验",
+      "minLinePct": 77,
+      "minBranchPct": 66,
+      "minFuncPct": 77,
+      "files": {
+        "dist/usage/revalue-apply.js": {
+          "minLinePct": 65,
+          "minBranchPct": 67,
+          "minFuncPct": 48
+        },
+        "dist/usage/revalue-audit.js": {
+          "minLinePct": 95,
+          "minBranchPct": 70,
+          "minFuncPct": 95
+        },
+        "dist/usage/revalue-mirror.js": {
+          "minLinePct": 88,
+          "minBranchPct": 64,
+          "minFuncPct": 94
+        },
+        "dist/usage/revalue-preview.js": {
+          "minLinePct": 77,
+          "minBranchPct": 63,
+          "minFuncPct": 77
         }
       }
     }

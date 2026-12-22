@@ -160,6 +160,48 @@ export const CORE_COVERAGE_SUITES = [
     ],
     tests: ['test/account-switch-recovery-units.test.mjs'],
   },
+  {
+    id: 'usage-revalue',
+    label: '账本历史费率重估、冲突审计与镜像校验',
+    include: [
+      'dist/usage/revalue-apply.js',
+      'dist/usage/revalue-audit.js',
+      'dist/usage/revalue-mirror.js',
+      'dist/usage/revalue-preview.js',
+    ],
+    tests: [
+      'test/usage-revalue-branches.test.mjs',
+      'test/remediation-data.test.mjs',
+      'test/remediation-gate.test.mjs',
+      'test/usage-regressions.test.mjs',
+    ],
+  },
+  {
+    id: 'release-updater',
+    label: 'Release 更新探测、SSRF/重定向与安装包校验守卫',
+    include: ['dist/release-update-checker.js', 'dist/release-update-downloader.js'],
+    tests: [
+      'test/release-update-downloader.test.mjs',
+      'test/release-update-web-probe.test.mjs',
+      'test/release-updater-branches.test.mjs',
+    ],
+  },
+  {
+    id: 'maintenance-integrity',
+    label: '本地缓存清理、保险库备份校验与崩溃恢复',
+    include: [
+      'dist/maintenance-integrity.js',
+      'dist/maintenance-journal.js',
+      'dist/maintenance-safety.js',
+      'dist/maintenance-vault.js',
+    ],
+    tests: [
+      'test/maintenance-contracts.test.mjs',
+      'test/maintenance-journal.test.mjs',
+      'test/maintenance-v2.test.mjs',
+      'test/maintenance-integrity-branches.test.mjs',
+    ],
+  },
 ];
 
 function isValidPct(value) {
