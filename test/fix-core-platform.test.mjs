@@ -63,7 +63,6 @@ import {
 import { fetchRemoteBundleHashViaCdp } from '../dist/bundle.js';
 import { atomicRenameWithRetry } from '../dist/platform/fs.js';
 import { acquireProcessLease, withProcessLease } from '../dist/process-lock.js';
-import { traverseDeep } from '../dist/deep-scan.js';
 import { Tasks } from '../dist/tasks.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
 import { recoverAccountCommit, recoverFileSet } from '../dist/files.js';
@@ -849,7 +848,7 @@ test('1A-17: withProcessLease 规范化路径键，等价路径嵌套重入不�
   assert.equal(innerRan, true);
 });
 
-test('1A-19: traverseDeep 抛出 UserIntervention 异常名，Tasks.begin 记为 cancelled 而非 failed', async t => {
+test('1A-19: deep-scan 任务抛出 UserIntervention 异常名，Tasks.begin 记为 cancelled 而非 failed', async t => {
   const dir = await makeTempDir(t, 'gb-tasks-deep-');
   let onFinished;
   const finishedPromise = new Promise(resolve => { onFinished = resolve; });
@@ -860,23 +859,12 @@ test('1A-19: traverseDeep 抛出 UserIntervention 异常名，Tasks.begin 记为
   });
   await tasks.start();
 
-  const fakePage = {
-    async invoke(method) {
-      if (method === 'begin') return { ok: true };
-      if (method === 'step') return { ok: false, userIntervened: true };
-      if (method === 'finish') return { routeRestored: true, editorsMatch: true, scrollRestored: 0, userIntervened: true, message: 'done' };
-      return {};
-    },
-  };
-
   let errName = '';
-  taskId = tasks.begin('deep-scan', 'Deep Scan', async signal => {
-    try {
-      await traverseDeep(fakePage, signal, async () => {}, () => {});
-    } catch (err) {
-      errName = err?.name ?? '';
-      throw err;
-    }
+  taskId = tasks.begin('deep-scan', 'Deep Scan', async () => {
+    const err = new Error('User took control of UI');
+    err.name = 'UserIntervention';
+    errName = err.name;
+    throw err;
   });
   const row = await finishedPromise;
   await tasks.stop();

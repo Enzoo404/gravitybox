@@ -12,6 +12,35 @@ pub(super) fn has_control_or_whitespace(s: &str) -> bool {
         .any(|c| c.is_whitespace() || (c as u32) < 0x20 || (c as u32) == 0x7f)
 }
 
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn contains_redacted_proxy_credentials(userinfo: &str) -> bool {
+    let lower_raw = userinfo.to_ascii_lowercase();
+    if lower_raw.contains("[redacted]") || lower_raw.contains("%5bredacted%5d") {
+        return true;
+    }
+    let decoded_lower = percent_decode_lossy(userinfo).to_ascii_lowercase();
+    decoded_lower.contains("[redacted]")
+}
+
 pub(super) fn is_valid_proxy_host(host: &str) -> bool {
     if host.is_empty() || host.len() > 255 || has_control_or_whitespace(host) {
         return false;
@@ -43,19 +72,26 @@ pub(crate) fn normalize_and_validate_http_proxy_url(raw: &str) -> Option<String>
         }
         (s, &trimmed[idx + 3..])
     } else {
-        // Reject bare disallowed schemes like "socks5:...", "file:...", "javascript:..."
+        // Reject bare disallowed schemes matching Node src/proxy/url.ts DISALLOWED_BARE_SCHEMES
         let lower = trimmed.to_ascii_lowercase();
         if [
+            "javascript:",
+            "vbscript:",
+            "data:",
+            "file:",
+            "ftp:",
+            "mailto:",
             "socks:",
             "socks4:",
             "socks4a:",
             "socks5:",
-            "ftp:",
-            "file:",
-            "javascript:",
-            "data:",
+            "socks5h:",
             "ws:",
             "wss:",
+            "about:",
+            "blob:",
+            "http:",
+            "https:",
         ]
         .iter()
         .any(|p| lower.starts_with(p))
@@ -75,7 +111,10 @@ pub(crate) fn normalize_and_validate_http_proxy_url(raw: &str) -> Option<String>
 
     let (userinfo_prefix, host_port) = if let Some(at_idx) = remainder.rfind('@') {
         let userinfo = &remainder[..at_idx];
-        if userinfo.is_empty() || has_control_or_whitespace(userinfo) {
+        if userinfo.is_empty()
+            || has_control_or_whitespace(userinfo)
+            || contains_redacted_proxy_credentials(userinfo)
+        {
             return None;
         }
         (format!("{}@", userinfo), &remainder[at_idx + 1..])

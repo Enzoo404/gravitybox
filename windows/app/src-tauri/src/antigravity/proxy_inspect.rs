@@ -19,19 +19,81 @@ pub(super) fn split_proxy_url_scheme(s: &str) -> (&str, &str) {
     ("", s)
 }
 
+fn is_bracketed_host(s: &str) -> bool {
+    s.len() >= 3 && s.starts_with('[') && s.ends_with(']') && !s[1..s.len() - 1].contains(']')
+}
+
+fn is_host_port(s: &str) -> bool {
+    let Some(colon) = s.rfind(':') else {
+        return false;
+    };
+    let host = &s[..colon];
+    let port = &s[colon + 1..];
+    if host.is_empty() || port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if host.starts_with('[') {
+        is_bracketed_host(host)
+    } else {
+        !host.contains([':', '@', '/', '?', '#'])
+    }
+}
+
+/// Split authority and optional embedded userInfo from the post-scheme remainder of a proxy URL.
+/// Mirrors `src/proxy/url.ts` and `windows/app/src/lib/proxy-url.ts` so unencoded `/`, `?`, `#`
+/// (and `@`) inside passwords never leak username/password prefixes when redacting.
+fn split_proxy_authority(rest: &str) -> (String, Option<usize>) {
+    let delim_idx = rest.find(['/', '?', '#']);
+    let before_delim = delim_idx.map_or(rest, |i| &rest[..i]);
+    let at_in_before = before_delim.rfind('@');
+    if let Some(at) = at_in_before {
+        if is_host_port(&before_delim[at + 1..]) {
+            return (before_delim.to_string(), Some(at));
+        }
+    }
+    if let Some(d_idx) = delim_idx {
+        if let Some(last_at) = rest.rfind('@') {
+            if last_at > d_idx {
+                let after_at = &rest[last_at + 1..];
+                let after_delim = after_at.find(['/', '?', '#']);
+                let candidate_host_port = after_delim.map_or(after_at, |i| &after_at[..i]);
+                let before_looks_like_broken_userinfo = before_delim.contains(':')
+                    && !is_host_port(before_delim)
+                    && !is_bracketed_host(before_delim);
+                if is_host_port(candidate_host_port)
+                    || (!candidate_host_port.is_empty() && before_looks_like_broken_userinfo)
+                {
+                    return (
+                        format!("{}@{}", &rest[..last_at], candidate_host_port),
+                        Some(last_at),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(at) = at_in_before {
+        return (before_delim.to_string(), Some(at));
+    }
+    (before_delim.to_string(), None)
+}
+
 pub(crate) fn redact_proxy_url_for_compare(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
     let (scheme_prefix, rest) = split_proxy_url_scheme(trimmed);
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..auth_end];
-    let host_port = match authority.rfind('@') {
-        Some(at_idx) => &authority[at_idx + 1..],
-        None => authority,
-    };
-    format!("{scheme_prefix}{host_port}")
+    let (authority, at_idx) = split_proxy_authority(rest);
+    if let Some(at) = at_idx {
+        return format!("{scheme_prefix}{}", &authority[at + 1..]);
+    }
+    if !is_host_port(&authority)
+        && !is_bracketed_host(&authority)
+        && rest.get(authority.len()..).is_some_and(|tail| tail.contains('@'))
+    {
+        return "[REDACTED]".to_string();
+    }
+    format!("{scheme_prefix}{authority}")
 }
 
 pub(super) fn normalize_proxy_for_compare(raw: &str) -> String {

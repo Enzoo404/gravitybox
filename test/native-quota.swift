@@ -698,6 +698,23 @@ import Cocoa
         check(d33Contract.standaloneGroups.map(\.key) == ["argon"], "D3-3: standaloneGroups must filter out disabled and unreported nil-percentage standalone groups")
         check(d33Contract.displayGroups.map(\.key) == ["gemini", "claude", "argon"], "D3-3: displayGroups must match filtered core + standalone groups")
 
+        // Tier classification parity with Node subscription-tier.ts (MAX + word-boundary matching)
+        check(AccountIdentity.normalizeTier("MAX") == "MAX", "MAX tier normalizes to MAX")
+        check(AccountIdentity.normalizeTier("google-ai-max") == "MAX", "Hyphenated MAX tier normalizes to MAX")
+        check(AccountIdentity.normalizeTier("max_trial") == "MAX", "MAX takes priority over TRIAL")
+        check(AccountIdentity.normalizeTier("pro-trial") == "PRO", "PRO takes priority over TRIAL")
+        check(AccountIdentity.normalizeTier("google_ai_teams") == "TEAM", "TEAMS token normalizes to TEAM")
+        check(AccountIdentity.normalizeTier("FREEDOM") == "", "FREEDOM must not match FREE")
+        check(AccountIdentity.normalizeTier("profile-starter") == "FREE", "profile-starter must match STARTER (FREE), not PRO")
+        check(AccountIdentity.normalizeTier("profile_custom") == "", "profile_custom must not match PRO")
+        check(QuotaPresentation.normalizeMonitoredAlias("gpt") == "claude", "gpt alias normalizes to claude")
+        let maxScope = QuotaPresentation.activeScopeProfile(["subscription_tier": "google-ai-max"])
+        check(maxScope.isUltra && !maxScope.isPro && !maxScope.isFree, "MAX tier maps to isUltra scope profile")
+        let freedomScope = QuotaPresentation.activeScopeProfile(["subscription_tier": "FREEDOM"])
+        check(!freedomScope.isUltra && !freedomScope.isPro && !freedomScope.isFree, "FREEDOM must not classify as FREE/PRO/ULTRA")
+        let profileStarterScope = QuotaPresentation.activeScopeProfile(["subscription_tier": "profile-starter"])
+        check(!profileStarterScope.isPro && profileStarterScope.isFree, "profile-starter must classify as FREE, not PRO")
+
         print("\(assertionCount) native quota assertions passed")
     }
 }

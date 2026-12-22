@@ -21,7 +21,6 @@ declare global {
   var __GRAVITYBOX_ENGINE_V1__: any;
   var __GRAVITYBOX_HUD_V1__: any;
   var __GRAVITYBOX_ATTACH_HUD__: any;
-  var __GRAVITYBOX_ATTACH_DEEP_SCAN__: any;
   var __GRAVITYBOX_PENDING_BOOT__: any;
   var __GRAVITYBOX_OBS_FOCUS_DISPOSE__: any;
   var __GRAVITYBOX_HUD_REVISION__: any;
@@ -32,7 +31,6 @@ declare global {
   var __gravityboxUpdateHudMetrics: ((metrics: any) => boolean) | undefined;
   var __gravityboxWindowFocus: ((ts: string) => void) | undefined;
   var __gravityboxLanguageChanged: ((mode: string) => void) | undefined;
-  var __gravityboxDeepScan: any;
 
   // ENGINE_MODULE_FILES 拼装到经典 IIFE 作用域内供 runtime/engine.js（无 import）直接调用的符号
   var SETTINGS_SCREEN_RE: RegExp;

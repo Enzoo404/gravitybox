@@ -222,6 +222,7 @@ export function buildNodeGates({ isMac, isWin }) {
           'src/annual-report.ts',
           'src/usage-insights.ts',
           'tools/poster-void-audit.mjs',
+          'tools/poster-void-geometry.mjs',
           'tools/poster-audit-fixtures.mjs',
           'tools/lib/chrome.mjs',
         ],

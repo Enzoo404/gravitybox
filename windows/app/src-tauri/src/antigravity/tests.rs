@@ -110,6 +110,33 @@ fn proxy_url_and_override_validation_rejects_injection_and_non_http_schemes() {
     assert!(normalize_and_validate_http_proxy_url("http://127.0.0.1:0").is_none());
     assert!(normalize_and_validate_http_proxy_url("http://127.0.0.1:70000").is_none());
     assert!(normalize_and_validate_http_proxy_url("http://127.0.0.1/path").is_none());
+    // Reject all bare disallowed schemes matching Node src/proxy/url.ts
+    for bare in [
+        "vbscript:127.0.0.1:7890",
+        "mailto:user@127.0.0.1:7890",
+        "socks5h:127.0.0.1:7890",
+        "about:127.0.0.1:7890",
+        "blob:127.0.0.1:7890",
+        "http:127.0.0.1:7890",
+        "https:127.0.0.1:7890",
+    ] {
+        assert!(
+            normalize_and_validate_http_proxy_url(bare).is_none(),
+            "bare disallowed scheme must be rejected: {bare}"
+        );
+    }
+    // Reject redacted credential placeholders (raw, mixed case, and percent-encoded)
+    for redacted in [
+        "http://user:[REDACTED]@127.0.0.1:7890",
+        "http://[redacted]@127.0.0.1:7890",
+        "http://user:%5BREDACTED%5D@127.0.0.1:7890",
+        "https://%5bredacted%5d:pass@127.0.0.1:8443",
+    ] {
+        assert!(
+            normalize_and_validate_http_proxy_url(redacted).is_none(),
+            "redacted placeholder credentials must be rejected: {redacted}"
+        );
+    }
 
     // Windows ProxyServer parsing & NO_PROXY sanitization
     let (h, hs, np) = parse_windows_proxy_server_value(
@@ -470,4 +497,23 @@ fn redact_proxy_url_for_compare_ignores_nested_scheme_in_bare_authority_query() 
         redact_proxy_url_for_compare("http://u:SYNTH_SECRET@127.0.0.1:7890/?n=http://x"),
         "http://127.0.0.1:7890"
     );
+    // Passwords containing unencoded URL delimiters (`/`, `?`, `#`) must never leak prefixes
+    for (raw, expected) in [
+        ("http://alice:p?ss@127.0.0.1:7890", "http://127.0.0.1:7890"),
+        ("http://alice:p/ss@127.0.0.1:7890/path", "http://127.0.0.1:7890"),
+        (
+            "https://alice:p#ss@example.invalid:8443",
+            "https://example.invalid:8443",
+        ),
+        ("alice:p?ss/x#y@127.0.0.1:7890", "127.0.0.1:7890"),
+        ("http://alice:p/ss@example.invalid", "http://example.invalid"),
+        ("http://alice:p/ss@", "[REDACTED]"),
+    ] {
+        let out = redact_proxy_url_for_compare(raw);
+        assert_eq!(out, expected, "redaction mismatch for {raw}");
+        assert!(!out.contains("alice"), "username leaked for {raw}: {out}");
+        assert!(!out.contains("p?"), "password prefix leaked for {raw}: {out}");
+        assert!(!out.contains("p/"), "password prefix leaked for {raw}: {out}");
+        assert!(!out.contains("p#"), "password prefix leaked for {raw}: {out}");
+    }
 }

@@ -162,7 +162,7 @@ export class LocalizationCoordinator {
     const key = `engine:${page.origin}${normalizedPath}:${dictionary.version}:${conservative}:${hudEnabled}:${paused}:${effectiveHudLocale}:${shellValidated}:${this.runtimeId}`;
     const cached = this.engineBootCache.get(key);
     if (cached) return cached;
-    const source = `if(typeof window==='undefined'||window.self===window.top){delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
+    const source = `if(typeof window==='undefined'||window.self===window.top){globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
       origin: page.origin,
       path: normalizedPath,
       dictionary,

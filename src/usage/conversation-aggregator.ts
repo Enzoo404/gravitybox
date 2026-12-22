@@ -9,7 +9,7 @@ import {
   type LedgerEvent,
 } from '../usage-types.js';
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
-import { createModelQueryMatcher } from './aggregate-events-page.js';
+import { createModelQueryMatcher } from './model-query-matcher.js';
 import { collectConflictingEmailsFromEvents, matchesUsageAccountFilter } from './aggregate-identity.js';
 import {
   derivePublicConversationId,
@@ -201,7 +201,8 @@ export function accumulateConversationEvent(
     effortSet = new Set<string>();
     acc.modelEfforts.set(resolvedModel, effortSet);
   }
-  const rawEffort = typeof event.thinking_effort === 'string' ? event.thinking_effort.trim() : '';
+  const hydratedEffort = resolveHydratedModelInfo(event.model, event.thinking_effort).effort;
+  const rawEffort = hydratedEffort ?? (typeof event.thinking_effort === 'string' ? event.thinking_effort.trim() : '');
   effortSet.add(rawEffort);
   const dur = event.streaming_duration_seconds;
   if (

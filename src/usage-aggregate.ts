@@ -53,10 +53,8 @@ export {
     stepEventIndexBackfill,
 } from './usage/aggregate-index-backfill.js';
 export { aggregateLedger } from './usage/aggregate-ledger.js';
-export {
-    createModelQueryMatcher,
-    ledgerEventPage,
-} from './usage/aggregate-events-page.js';
+export { createModelQueryMatcher } from './usage/model-query-matcher.js';
+export { ledgerEventPage } from './usage/aggregate-events-page.js';
 export {
     derivePublicConversationId,
     ledgerConversationsPage,

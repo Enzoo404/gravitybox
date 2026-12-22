@@ -74,10 +74,6 @@ export function loadLocalePacks(directory = resolveI18nDirectory()): Map<string,
 const builtinPacks = loadLocalePacks();
 let activeLocale = DEFAULT_LEGACY_LOCALE;
 
-export function listSupportedLocales(packs: Map<string, LocalePack> = builtinPacks): LocaleMeta[] {
-  return [...packs.values()].map((pack) => pack.meta);
-}
-
 /**
  * 将任意系统/用户输入语言标签规范化为已注册的语言 code。
  * 支持常见区域别名（zh-CN -> zh-Hans, zh-TW/HK -> zh-Hant 或回退 zh-Hans, en-US -> en, ja-JP -> ja 等）。

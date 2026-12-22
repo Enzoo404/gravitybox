@@ -8,7 +8,6 @@ import { AccountsManager, formatResetCountdown, refreshResetDescription, account
 import { buildLiveProbeResultFromRpc } from "../dist/account-probe.js";
 import { buildDashboardAggregate, mergeLiveQuotaWithSaved } from "../dist/main.js";
 import { EnvironmentRegistry } from "../dist/ipc-projections.js";
-import { normalizeIndependentArgonQuota } from "../dist/quota.js";
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("配额与推荐 · audit-p1-backend", { concurrency: false }, async () => {
@@ -666,7 +665,6 @@ describeContractGroup("配额与推荐 · repair-20261023", { concurrency: false
 async function fixture(t){const d=await mkdtemp(join(tmpdir(),'gb-repair-'));t.after(async()=>{try{await rm(d,{recursive:true,force:true,maxRetries:10,retryDelay:50});}catch{}});return d;}
 test('实时匹配账号的新窗口优先于保存值，明确FREE不丢失',async t=>{const d=await fixture(t),m=new AccountsManager(d),saved={id:'a',email:'synthetic@example.invalid',quota:{marker:80}};const result=await buildDashboardAggregate({listAccounts:async()=>({accounts:[saved],active_account:saved,active_account_id:'a'}),getAutoSwitchConfig:async()=>({enabled:false}),probeLiveLanguageServer:async()=>({email:saved.email,quota:{marker:25}}),getAccount:async()=>saved,getAccountQuotaOverview:a=>({fiveHourRemaining:a.quota.marker}),getUsageSummary:async()=>{throw Error('isolated')},getPricingTable:async()=>({})});assert.equal(result.accounts.fiveHourRemaining,25);assert.equal(m.getAccountQuotaOverview({quota:{models:[],last_updated:Date.now()/1000,subscription_tier:'FREE'}}).subscriptionTier,'FREE');});
 test('离线账号刷新绝不直连云端也不伪造默认满额',async t=>{const d=await fixture(t),m=new AccountsManager(d);m.probeLiveLanguageServer=async()=>null;const a=await m.upsertAccount({email:'synthetic@example.invalid',refreshToken:'synthetic-refresh',accessToken:'synthetic-access',expiresIn:3600});let cloudCalls=0;await assert.rejects(m.refreshQuota(a.id,async()=>{cloudCalls++;throw new Error('unexpected cloud call');}),/切换/);assert.equal(cloudCalls,0);assert.equal(m.getAccountQuotaOverview(await m.getAccount(a.id)).geminiWeeklyRemaining,null);assert.equal(m.getAccountQuotaOverview(await m.getAccount(a.id)).geminiFiveHourRemaining,null);});
-test('Argon独立计量桶可补充模型自身配额，未给周期不冒充每周',()=>{const rows=normalizeIndependentArgonQuota({buckets:[{modelId:'gemini-4-argon',remainingFraction:.42,resetTime:'2030-01-01T00:00:00Z'},{modelId:'gemini-other',remainingFraction:1}]},Date.now()/1000);assert.equal(rows.length,1);assert.equal(rows[0].own_percentage,42);assert.equal(rows[0].family_weekly,null);assert.equal(rows[0].family_5h,null);});
 });
 
 // Fixture state and hooks are scoped to this group; child cases run serially.

@@ -99,14 +99,13 @@ async function loadAndSyncHudI18n(rawHudI18nSource) {
 }
 
 export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)) {
-  const [engineModuleSources, engineMainSource, deepScanSource] = await Promise.all([
+  const [engineModuleSources, engineMainSource] = await Promise.all([
     Promise.all(
       ENGINE_MODULE_FILES.map(async (name) =>
         stripEsmForClassicRuntime(await readFile(new URL('../runtime/' + name, import.meta.url), 'utf8'))
       )
     ),
     readFile(new URL('../runtime/engine.js', import.meta.url), 'utf8'),
-    readFile(new URL('../runtime/deep-scan.js', import.meta.url), 'utf8'),
   ]);
   const hudSources = await Promise.all(
     HUD_RUNTIME_FILES.map(async (name) => {
@@ -119,7 +118,7 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
     readFile(new URL('regex-safety.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
     readFile(new URL('metric-format.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
   ]);
-  const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${regexSafetySource}\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();\n${deepScanSource}`;
+  const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${regexSafetySource}\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();`;
   const hudBundle = `(function bootstrapGravityBoxHud() {\n'use strict';\n${formatSource}\n${hudSources.join('\n')}\n})();`;
   new Script(engineBundle, { filename: 'GravityBox-engine.js' });
   new Script(hudBundle, { filename: 'GravityBox-hud-runtime.js' });

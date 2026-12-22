@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { DictionaryStore, loadDictionary, loadDictionaryLayers, validateEntries } from '../dist/dictionary.js';
 import { allowedTarget, parseListeners, verifyPageService } from '../dist/discovery.js';
 import { assertLoopback } from '../dist/cdp.js';
-import { isVerifiedVersion, extractUiStrings, findMissingStrings, createPendingList, computeBundleSha256 } from '../dist/bundle.js';
+import { SUPPORTED_BUNDLES, extractUiStrings, findMissingStrings, createPendingList, computeBundleSha256 } from '../dist/bundle.js';
 import { Controller } from '../dist/controller.js';
 import { acquireProcessLease } from '../dist/process-lock.js';
 import { sanitizeError } from '../dist/files.js';
@@ -117,11 +117,10 @@ test('同层新增版本词典层可以覆盖 base，且不会让整份词典加
 });
 
 test('版本弹性适配模式：版本校验与新词探测逻辑', () => {
-  assert.equal(isVerifiedVersion('2.23.0'), true);
-  assert.equal(isVerifiedVersion('2.24.0'), true);
-  assert.equal(isVerifiedVersion('2.23.1'), true);
-  assert.equal(isVerifiedVersion('2.99.0'), false);
-  assert.equal(isVerifiedVersion(undefined), false);
+  assert.equal(SUPPORTED_BUNDLES.has('2.23.0'), true);
+  assert.equal(SUPPORTED_BUNDLES.has('2.24.0'), true);
+  assert.equal(SUPPORTED_BUNDLES.has('2.23.1'), true);
+  assert.equal(SUPPORTED_BUNDLES.has('2.99.0'), false);
 
   const fakeBundle = `
     A.createElement("h1", null, "New Feature Heading");
@@ -162,8 +161,8 @@ test('新词抽取净化规则：准确过滤 LaTeX 宏、HTML 残片与语法�
 });
 
 test('当前支持明确版本，未来版本必须等待适配', () => {
-  assert.equal(isVerifiedVersion('2.23.1'), true);
-  assert.equal(isVerifiedVersion('2.99.0'), false);
+  assert.equal(SUPPORTED_BUNDLES.has('2.23.1'), true);
+  assert.equal(SUPPORTED_BUNDLES.has('2.99.0'), false);
 });
 
 test('Controller 弹性模式：后台异步比对界面包指纹，发现新词自动生成待译清单', async () => {

@@ -217,27 +217,6 @@ export function getCacheMetadata(name: string): CacheItemMetadata | undefined {
   };
 }
 
-export const CACHE_METADATA: Record<string, CacheItemMetadata> = new Proxy({} as Record<string, CacheItemMetadata>, {
-  get(target, prop, receiver) {
-    if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(CACHE_CATALOG_SPECS, prop)) {
-      return getCacheMetadata(prop);
-    }
-    return Reflect.get(target, prop, receiver);
-  },
-  has(_target, prop) {
-    return typeof prop === 'string' && Object.prototype.hasOwnProperty.call(CACHE_CATALOG_SPECS, prop);
-  },
-  ownKeys() {
-    return Object.keys(CACHE_CATALOG_SPECS);
-  },
-  getOwnPropertyDescriptor(_target, prop) {
-    if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(CACHE_CATALOG_SPECS, prop)) {
-      return { enumerable: true, configurable: true, value: getCacheMetadata(prop) };
-    }
-    return undefined;
-  },
-});
-
 const execFileAsync = promisify(execFile);
 const PROCESS_SNAPSHOT_TTL_MS = 250;
 let cachedProcessCommands: { at: number; commands: string[] | null } | null = null;
