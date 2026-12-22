@@ -96,7 +96,7 @@ final class AppUpdateManager {
                 return Self.normalizeVersion(ver)
             }
         }
-        return "1.4.4"
+        return "1.4.5"
     }
 
     var currentBuildDisplay: String {
@@ -121,7 +121,7 @@ final class AppUpdateManager {
                 break
             }
         }
-        return buildStr.isEmpty ? "10404" : buildStr
+        return buildStr.isEmpty ? "10405" : buildStr
     }
 
     static func normalizeVersion(_ raw: String) -> String {

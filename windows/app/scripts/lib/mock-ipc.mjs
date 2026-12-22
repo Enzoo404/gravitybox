@@ -1,5 +1,5 @@
 /** Build the browser init script that installs a faithful Tauri 2 IPC & event mock using synthetic privacy-safe data. */
-export function buildTauriMockInitScript({ version = '1.4.4', initialLanguage = 'zh-Hans', initialTheme = 'light', fixtureProfile = 'default' } = {}) {
+export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 'zh-Hans', initialTheme = 'light', fixtureProfile = 'default' } = {}) {
   const configJson = JSON.stringify({ version, initialLanguage, initialTheme, fixtureProfile });
   return `(() => {
     const SEED = ${configJson};

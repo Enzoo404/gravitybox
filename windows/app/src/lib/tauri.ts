@@ -87,7 +87,7 @@ export async function installWindowsUpdate(version: string, expectedSha256?: str
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
-      version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.4.4',
+      version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.4.5',
       stateDir: 'C:\\Users\\demo\\AppData\\Roaming\\GravityBox',
       pipeName: '\\\\.\\pipe\\gravitybox-dev',
       osLabel: 'Windows x86_64',
