@@ -149,7 +149,8 @@ async function invokeWin32Helper<T extends Record<string, unknown>>(
   const stdinPayload = options.stdinJson !== undefined ? JSON.stringify(options.stdinJson) + '\n' : undefined;
 
   return new Promise<T>((resolveResult, reject) => {
-    const child = spawn(helperPath, args, {
+    const spawnImpl = options.spawnFn ?? spawn;
+    const child = spawnImpl(helperPath, args, {
       stdio: [stdinPayload !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -625,7 +626,7 @@ export async function readSafeFile(
 export async function sendAuthenticatedPipeRequest(
   options: Win32PipeRequestOptions,
 ): Promise<string> {
-  const { pipeName, expectedPid, expectedExe, requestPayload, timeoutMs, helperPath, signal } = options;
+  const { pipeName, expectedPid, expectedExe, requestPayload, timeoutMs, helperPath, signal, spawnFn } = options;
   if (typeof pipeName !== 'string' || !pipeName.trim()) {
     throw new Win32HelperError('INVALID_ARGS', 'pipeName must be a non-empty string');
   }
@@ -644,6 +645,7 @@ export async function sendAuthenticatedPipeRequest(
     {
       helperPath,
       signal,
+      spawnFn,
       timeoutMs: ioTimeoutMs + 3_000,
       sensitiveOutput: true,
       maxOutputBytes: 8 * 1024 * 1024 + 4_096,

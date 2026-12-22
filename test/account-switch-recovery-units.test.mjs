@@ -941,6 +941,23 @@ test('guardAntigravityStopped / archivePreviousJournal / restoreManagedFilesAndK
     (err) => err?.message === bt('switch.err.keychain_updated'),
   );
 
+  // 非常规文件（目录）标志拒绝（跨平台覆盖 applyUnifiedFlagSnapshots 与 inspectOptionalRegularOwnedFlag）
+  const dirFlag = join(root, 'dir-flag');
+  const dirFlagRemove = join(root, 'dir-flag-remove');
+  await mkdir(dirFlag, { recursive: true });
+  await mkdir(dirFlagRemove, { recursive: true });
+  await assert.rejects(
+    () =>
+      applyUnifiedFlagSnapshots(
+        [
+          { path: dirFlag, existedBefore: false, existsAfter: true },
+          { path: dirFlagRemove, existedBefore: true, existsAfter: false },
+        ],
+        'after',
+      ),
+    (err) => err?.message === bt('switch.err.invalid_login_file'),
+  );
+
   // POSIX 符号链接拒绝（补充覆盖 applyUnifiedFlagSnapshots 与 assertRegularOwnedFile）
   if (!IS_WINDOWS) {
     const targetFile = join(root, 'real-target');

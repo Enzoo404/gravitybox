@@ -1,7 +1,11 @@
+import type { spawn } from 'node:child_process';
+
 export interface Win32HelperOptions {
   helperPath?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Internal test-only spawn override (non-serializable, never set by production callers). */
+  spawnFn?: typeof spawn;
 }
 
 export interface Win32LsProcess {

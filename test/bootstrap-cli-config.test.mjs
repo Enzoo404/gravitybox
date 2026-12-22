@@ -6,7 +6,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { loadBootstrapCliConfig, migrateLegacyInsidersConfig } from '../dist/bootstrap/cli-config.js';
 import { bt } from '../dist/i18n.js';
-import { cleanupIpcEndpoint, prepareIpcEndpointForListen, resolveIpcEndpoint } from '../dist/platform/index.js';
+import {
+  cleanupIpcEndpoint,
+  cleanupIpcSession,
+  createWindowsIpcSession,
+  prepareIpcEndpointForListen,
+  resolveIpcEndpoint,
+  resolveWin32HelperPath,
+  writeIpcSession,
+} from '../dist/platform/index.js';
 
 const IS_WINDOWS = process.platform === 'win32';
 
@@ -184,29 +192,25 @@ test('loadBootstrapCliConfig: --heal 拒绝、损坏 config.json 拒绝与非环
 });
 
 test('loadBootstrapCliConfig: stateDir 符号链接拒绝与 .env 常规文件加载/符号链接保护', async (t) => {
-  if (IS_WINDOWS) {
-    t.skip('符号链接测试仅在 POSIX 平台执行');
-    return;
-  }
-
   const root = await makeTempDir(t, 'gb-bootstrap-symlink-');
   const projectRoot = join(root, 'project');
   const realStateDir = join(root, 'real-state');
   const linkStateDir = join(root, 'link-state');
   await mkdir(projectRoot, { recursive: true });
   await mkdir(realStateDir, { recursive: true });
-  await symlink(realStateDir, linkStateDir);
+  // Windows 目录联接（junction）无需管理员权限且 lstat().isSymbolicLink() 为 true
+  await symlink(realStateDir, linkStateDir, IS_WINDOWS ? 'junction' : 'dir');
 
-  // 1) stateDir 为符号链接时拒绝
+  // 1) stateDir 为符号链接/目录联接时拒绝
   await assert.rejects(
     () => loadBootstrapCliConfig(['--state-dir', linkStateDir, '--channel', 'stable'], projectRoot),
     (err) => err?.message === bt('main.state_dir_mismatch'),
   );
 
-  // 2) .env 符号链接不得加载
-  const externalEnv = join(root, 'outside.env');
-  await writeFile(externalEnv, 'GB_TEST_SYMLINK_ENV=should_never_load\n', 'utf8');
-  await symlink(externalEnv, join(realStateDir, '.env'));
+  // 2) 非常规文件（目录或 POSIX 符号链接）.env 不得加载
+  const dirEnvState = join(root, 'dir-env-state');
+  await mkdir(join(dirEnvState, '.env'), { recursive: true });
+  await loadBootstrapCliConfig(['--state-dir', dirEnvState, '--channel', 'stable'], projectRoot);
 
   const envVarSymlink = 'GB_TEST_SYMLINK_ENV';
   const envVarRegular = 'GB_TEST_REGULAR_ENV';
@@ -216,10 +220,15 @@ test('loadBootstrapCliConfig: stateDir 符号链接拒绝与 .env 常规文件�
   delete process.env[envVarRegular];
 
   try {
-    await loadBootstrapCliConfig(['--state-dir', realStateDir, '--channel', 'stable'], projectRoot);
-    assert.equal(process.env[envVarSymlink], undefined);
+    if (!IS_WINDOWS) {
+      const externalEnv = join(root, 'outside.env');
+      await writeFile(externalEnv, 'GB_TEST_SYMLINK_ENV=should_never_load\n', 'utf8');
+      await symlink(externalEnv, join(realStateDir, '.env'));
+      await loadBootstrapCliConfig(['--state-dir', realStateDir, '--channel', 'stable'], projectRoot);
+      assert.equal(process.env[envVarSymlink], undefined);
+    }
 
-    // 3) 常规自有 .env 正常加载
+    // 3) 常规自有 .env 正常加载（全平台）
     const regularStateDir = join(root, 'regular-state');
     await mkdir(regularStateDir, { recursive: true });
     await writeFile(join(regularStateDir, '.env'), `${envVarRegular}=loaded_from_state_env\n`, 'utf8');
@@ -260,21 +269,38 @@ test('loadBootstrapCliConfig: --diagnose 与 --command 分支', async (t) => {
   const parsedDiag = JSON.parse(diagLog.lines[0]);
   assert.equal(typeof parsedDiag.found, 'boolean');
 
-  // 2) --command 在 POSIX 下对接临时 Unix Domain Socket 服务器
-  if (!IS_WINDOWS) {
-    const ipcStateDir = await makeTempDir(t, 'gb-ipc-');
-    const endpoint = resolveIpcEndpoint(ipcStateDir);
-    await prepareIpcEndpointForListen(endpoint, ipcStateDir);
+  // 2) --command 对接临时 IPC 服务器（POSIX UDS / Windows Named Pipe + win-helper）
+  if (!IS_WINDOWS || resolveWin32HelperPath() !== null) {
+    const ipcStateDir = await mkdtemp(join(tmpdir(), 'gb-ipc-'));
+    const winSession = IS_WINDOWS ? createWindowsIpcSession(ipcStateDir, process.pid) : null;
+    const endpoint = winSession ? winSession.pipeName : resolveIpcEndpoint(ipcStateDir);
+    if (!winSession) {
+      await prepareIpcEndpointForListen(endpoint, ipcStateDir);
+    }
+    const sockets = new Set();
     const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
       socket.once('data', (buf) => {
         const req = JSON.parse(buf.toString('utf8').trim());
         socket.end(`${JSON.stringify({ ok: true, cmd: req.command })}\n`);
       });
     });
     await new Promise((resolveListen) => server.listen(endpoint, resolveListen));
+    if (winSession) {
+      await writeIpcSession(ipcStateDir, winSession);
+    }
+    // FIFO 清理：先关闭 socket 与 server，再清理会话与临时目录
     t.after(async () => {
+      for (const s of sockets) s.destroy();
       await new Promise((resolveClose) => server.close(resolveClose));
-      await cleanupIpcEndpoint(endpoint);
+      if (winSession) {
+        await cleanupIpcSession(ipcStateDir, process.pid);
+      } else {
+        await cleanupIpcEndpoint(endpoint);
+      }
+      await rm(ipcStateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
 
     const savedArgv = [...process.argv];
@@ -289,19 +315,19 @@ test('loadBootstrapCliConfig: --diagnose 与 --command 分支', async (t) => {
       cmdLog.restore();
       process.argv = savedArgv;
     }
+  }
 
-    // 未运行的 stateDir 调用 --command 抛 assistant_not_running
-    const idleStateDir = await makeTempDir(t, 'gb-ipc-idle-');
-    const savedArgv2 = [...process.argv];
-    try {
-      process.argv = [savedArgv2[0], savedArgv2[1], '--state-dir', idleStateDir];
-      await assert.rejects(
-        () => loadBootstrapCliConfig(['--command', 'ping'], projectRoot),
-        (err) => err?.message === bt('main.assistant_not_running'),
-      );
-    } finally {
-      process.argv = savedArgv2;
-    }
+  // 未运行的 stateDir 调用 --command 抛 assistant_not_running（全平台）
+  const idleStateDir = await makeTempDir(t, 'gb-ipc-idle-');
+  const savedArgv2 = [...process.argv];
+  try {
+    process.argv = [savedArgv2[0], savedArgv2[1], '--state-dir', idleStateDir];
+    await assert.rejects(
+      () => loadBootstrapCliConfig(['--command', 'ping'], projectRoot),
+      (err) => err?.message === bt('main.assistant_not_running'),
+    );
+  } finally {
+    process.argv = savedArgv2;
   }
 });
 
