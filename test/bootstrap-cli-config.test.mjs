@@ -142,6 +142,12 @@ test('loadBootstrapCliConfig: 合法参数解析、config.json 读取、fixture 
     assert.equal(fallbackRes.config.homeDir, '/Users/demo/env-home');
     assert.equal(fallbackRes.config.appSupportDir, '/Users/demo/env-support');
     assert.equal(fallbackRes.config.configuredChannel, undefined);
+
+    // 未传 --channel/--app/--profile 且 projectRoot === process.cwd() 时走默认通道探测与工作目录 .env 探针
+    const autoChannelRes = await loadBootstrapCliConfig(['--state-dir', emptyStateDir], process.cwd());
+    assert.equal(autoChannelRes.action, 'run');
+    assert.equal(autoChannelRes.config.channel, 'stable');
+    assert.equal(autoChannelRes.config.explicitInstallState, null);
   } finally {
     for (const k of envKeys) {
       if (savedEnv[k] === undefined) delete process.env[k];
@@ -235,6 +241,20 @@ test('loadBootstrapCliConfig: stateDir 符号链接拒绝与 .env 常规文件�
     await loadBootstrapCliConfig(['--state-dir', regularStateDir, '--channel', 'stable'], projectRoot);
     if (typeof process.loadEnvFile === 'function') {
       assert.equal(process.env[envVarRegular], 'loaded_from_state_env');
+
+      // 4) loadEnvFile 抛出非 ENOENT 异常时应静默忽略而不中断启动
+      const origLoadEnvFile = process.loadEnvFile;
+      process.loadEnvFile = () => {
+        const err = new Error('simulated eacces');
+        err.code = 'EACCES';
+        throw err;
+      };
+      try {
+        const ignoredErrRes = await loadBootstrapCliConfig(['--state-dir', regularStateDir, '--channel', 'stable'], projectRoot);
+        assert.equal(ignoredErrRes.action, 'run');
+      } finally {
+        process.loadEnvFile = origLoadEnvFile;
+      }
     }
   } finally {
     if (prevSymlink === undefined) delete process.env[envVarSymlink];
