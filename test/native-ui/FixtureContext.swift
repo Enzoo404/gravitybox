@@ -46,7 +46,7 @@ final class FixtureContext {
         assistant.reachable = true
         self.assistant = assistant
 
-        let initialStatus: [String: Any] = ["mode": "adaptive", "windows": 1, "entries": 4300, "appVersion": "2.42.0", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true]
+        let initialStatus: [String: Any] = ["mode": "adaptive", "windows": 1, "entries": 4300, "appVersion": "2.43.0", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true]
         self.fixtureStatus = initialStatus
         self.status = initialStatus
         assistant.statusValue = LiveStatus(initialStatus)

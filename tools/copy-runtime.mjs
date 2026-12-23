@@ -15,6 +15,7 @@ const ENGINE_MODULE_FILES = [
   'engine-template-rules-core.js',
   'engine-template-rules-legacy.js',
   'engine-template-rules-recent.js',
+  'engine-template-rules-modern.js',
   'engine-template-rules.js',
   'engine-translation-core.js',
   'engine-inline-groups.js',

@@ -1,8 +1,35 @@
+import type { ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { formatCompactTokens, formatInteger, formatUsd } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
 import { displaySshHostLabel } from '../../lib/ssh';
 import type { UsageConversationRow } from '../../lib/types';
+
+function renderHighlightedText(text: string, query: string): ReactNode {
+  const trimmed = query.trim();
+  if (!trimmed) return text;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${escaped})`, 'gi');
+  const parts = text.split(re);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        style={{
+          background: 'rgba(10, 132, 255, 0.22)',
+          color: 'inherit',
+          borderRadius: 3,
+          padding: '0 2px',
+        }}
+      >
+        {part}
+      </mark>
+    ) : (
+      <span key={idx}>{part}</span>
+    ),
+  );
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -35,6 +62,7 @@ export interface UsageLogConversationListProps {
   pageInput: string;
   setPageInput: (v: string) => void;
   scope: string;
+  query: string;
   loading: boolean;
   exporting: boolean;
   error: string | null;
@@ -47,7 +75,7 @@ export interface UsageLogConversationListProps {
   maskText: (raw: string | undefined | null) => string;
   handleClearSearchOnly: () => void;
   handleClearAllFilters: () => void;
-  handleSelectConversation: (conversationId: string, shortCode: string, title?: string) => void;
+  handleSelectConversation: (conversationId: string, shortCode: string, title?: string, workspaceName?: string) => void;
   handlePageStep: (nextOffset: number) => void;
   handleJumpPage: () => void;
   onRetry: () => void;
@@ -63,6 +91,7 @@ export function UsageLogConversationList({
   pageInput,
   setPageInput,
   scope,
+  query,
   loading,
   exporting,
   error,
@@ -107,7 +136,7 @@ export function UsageLogConversationList({
           </div>
         ) : loading && rows.length === 0 ? (
           <div style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 40 }}>
-            {t('usage_log.loading_rows')}
+            {t('usage_log.conv.loading_rows')}
           </div>
         ) : rows.length === 0 ? (
           <div style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 40 }}>
@@ -175,97 +204,109 @@ export function UsageLogConversationList({
               <button
                 key={row.conversation_id}
                 type="button"
-                className="gb-subcard"
+                className="gb-card gb-card-interactive gb-focusable"
                 data-testid={`win-usage-conv-row-${code}`}
                 aria-label={t('usage_log.conv.row_a11y', {
                   code,
                   count: formatInteger(row.request_count, locale),
                 })}
-                onClick={() => handleSelectConversation(row.conversation_id, code, rawTitle || undefined)}
+                onClick={() =>
+                  handleSelectConversation(
+                    row.conversation_id,
+                    code,
+                    rawTitle || undefined,
+                    rawWorkspace || undefined,
+                  )
+                }
                 style={{
                   width: '100%',
                   textAlign: 'left',
-                  padding: '10px 12px',
+                  padding: '10px 13px',
                   display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
+                  alignItems: 'center',
+                  gap: 10,
                   cursor: 'pointer',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 12,
+                        color: 'var(--text)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                      }}
+                    >
+                      {renderHighlightedText(displayTitle, query)}
+                    </span>
+                    {workspaceDisplay && (
+                      <span
+                        className="gb-pill gb-pill-neutral"
+                        style={{
+                          height: 17,
+                          fontSize: 10,
+                          padding: '0 6px',
+                          maxWidth: 132,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {renderHighlightedText(workspaceDisplay, query)}
+                      </span>
+                    )}
+                    {isSsh && (
+                      <span
+                        className="gb-pill gb-pill-neutral"
+                        style={{ height: 17, fontSize: 10, padding: '0 6px', flexShrink: 0 }}
+                      >
+                        {t('usage_log.env.ssh_label', { host: sshHost })}
+                      </span>
+                    )}
+                  </div>
                   <span
+                    className="tabular"
                     style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      color: 'var(--text)',
+                      fontSize: 11,
+                      color: 'var(--text-secondary)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                       minWidth: 0,
                     }}
                   >
-                    {displayTitle}
+                    {metaParts.join(' · ')}
                   </span>
-                  {workspaceDisplay && (
-                    <span
-                      className="gb-pill"
-                      style={{
-                        height: 18,
-                        fontSize: 10,
-                        padding: '0 6px',
-                        maxWidth: 132,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {workspaceDisplay}
-                    </span>
-                  )}
-                  {isSsh && (
-                    <span
-                      className="gb-pill gb-pill-blue"
-                      style={{ height: 18, fontSize: 10, padding: '0 6px', flexShrink: 0 }}
-                    >
-                      {t('usage_log.env.ssh_label', { host: sshHost })}
-                    </span>
-                  )}
-                  <span style={{ flex: 1 }} />
-                  <span
-                    className="tabular"
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      color: row.priced ? 'var(--text)' : 'var(--text-secondary)',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {costText}
-                  </span>
-                  <ChevronRight size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
                 </div>
                 <div
                   style={{
                     display: 'flex',
-                    alignItems: 'center',
-                    gap: 12,
-                    fontSize: 11,
-                    color: 'var(--text-secondary)',
-                    minWidth: 0,
+                    flexDirection: 'column',
+                    alignItems: 'flex-end',
+                    gap: 7,
+                    flexShrink: 0,
                   }}
                 >
                   <span
                     className="tabular"
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12,
+                      color: row.priced ? 'var(--text)' : 'var(--text-secondary)',
+                    }}
                   >
-                    {metaParts.join(' · ')}
+                    {costText}
                   </span>
-                  <span style={{ flex: 1 }} />
-                  <span className="tabular" style={{ fontWeight: 500, color: 'var(--text)', flexShrink: 0 }}>
+                  <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {formatCompactTokens(row.total_tokens, locale, true)} tok
                   </span>
                 </div>
+                <ChevronRight size={13} style={{ color: 'var(--text-secondary)', opacity: 0.65, flexShrink: 0 }} />
               </button>
             );
           })

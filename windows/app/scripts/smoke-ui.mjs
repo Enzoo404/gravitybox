@@ -1100,7 +1100,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.42.0')`), 8000, 'settings loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.43.0')`), 8000, 'settings loaded');
       await assertViewHealthy(main, '设置页-中文', mainErrors);
       await captureShot(main, screenshotDir, '07-settings-zh.png');
 
@@ -1202,7 +1202,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-关于页与受控更新检查', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.42.0')`), 8000, 'about loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.43.0')`), 8000, 'about loaded');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
         btn?.click();
