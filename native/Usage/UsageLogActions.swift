@@ -3,6 +3,106 @@ import UniformTypeIdentifiers
 
 extension UsageLogController {
 
+    func rebuildSortPopupMenu() {
+        let options: [(String, String)] = [
+            ("cost", L10n.t("usage_log.sort.cost")),
+            ("tokens", L10n.t("usage_log.sort.tokens")),
+            ("requests", L10n.t("usage_log.sort.requests")),
+            ("recent", L10n.t("usage_log.sort.recent"))
+        ]
+        sortPopup.removeAllItems()
+        for (key, title) in options {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = key
+            sortPopup.menu?.addItem(item)
+        }
+        if let idx = options.firstIndex(where: { $0.0 == conversationSortBy }) {
+            sortPopup.selectItem(at: idx)
+        } else {
+            sortPopup.selectItem(at: 0)
+        }
+        if let cell = sortPopup.cell as? DesignPopUpCell {
+            cell.visualStyle = .headerPill
+            cell.leadingSymbolName = "arrow.up.arrow.down"
+            cell.customHeight = 26
+            cell.fitsSelectedTitleOnly = true
+            cell.isActiveState = false
+        }
+        _ = Design.syncPopUpWidth(sortPopup, maxWidth: 160)
+        sortPopup.needsDisplay = true
+    }
+
+    @objc func viewModeChanged() {
+        guard !exporting else { return }
+        let selected = viewMode.selectedSegment
+        if selected == 1 && drillConversationId != nil {
+            clearConversationDrilldown()
+            return
+        }
+        if selected == lastCommittedViewMode && drillConversationId == nil {
+            return
+        }
+        lastCommittedViewMode = selected
+        drillConversationId = nil
+        drillConversationCode = nil
+        drillConversationTitle = nil
+        drillConversationWorkspace = nil
+        savedConversationQuery = ""
+        savedConversationOffset = 0
+        offset = 0
+        syncFilterControls()
+        fetch()
+    }
+
+    @objc func sortChanged(_ sender: NSPopUpButton) {
+        let next = (sender.selectedItem?.representedObject as? String) ?? "cost"
+        _ = Design.syncPopUpWidth(sender, maxWidth: 160)
+        guard next != conversationSortBy else { return }
+        conversationSortBy = next
+        offset = 0
+        if isConversationMode { fetch() }
+    }
+
+    func openConversationDrilldown(id: String, code: String, title: String?, workspace: String? = nil) {
+        guard !exporting, !id.isEmpty else { return }
+        searchDebounce?.cancel()
+        savedConversationOffset = offset
+        savedConversationQuery = search.stringValue
+        if !search.stringValue.isEmpty {
+            search.stringValue = ""
+        }
+        drillConversationId = id
+        drillConversationCode = code
+        drillConversationTitle = title
+        drillConversationWorkspace = workspace
+        if viewMode.selectedSegment != 1 {
+            viewMode.selectedSegment = 1
+        }
+        lastCommittedViewMode = 1
+        offset = 0
+        syncFilterControls()
+        fetch()
+    }
+
+    @objc func clearConversationDrilldown() {
+        guard !exporting else { return }
+        searchDebounce?.cancel()
+        drillConversationId = nil
+        drillConversationCode = nil
+        drillConversationTitle = nil
+        drillConversationWorkspace = nil
+        search.stringValue = savedConversationQuery
+        savedConversationQuery = ""
+        if viewMode.selectedSegment != 1 {
+            viewMode.selectedSegment = 1
+        }
+        lastCommittedViewMode = 1
+        offset = savedConversationOffset
+        savedConversationOffset = 0
+        syncFilterControls()
+        fetch()
+    }
+
     func fetch(force: Bool = false, fromSearch: Bool = false) {
         guard let app else { return }
         searchDebounce?.cancel(); loading = true; pageNumber.isEnabled = false
@@ -63,7 +163,8 @@ extension UsageLogController {
                   currentPeriod == requestedPeriod,
                   self.selectedEnvironmentId == requestedEnv,
                   self.selectedAccountId == requestedAcc,
-                  self.isConversationMode == requestedConvMode else {
+                  self.isConversationMode == requestedConvMode,
+                  self.drillConversationId == requestedDrillId else {
                 if acquiring, case .success(let value) = response, let id = value["snapshot_id"] as? String { self.app?.bridge.send(["command":"usage_snapshot_release","snapshotId":id]) { _ in } }
                 return
             }
@@ -216,6 +317,9 @@ extension UsageLogController {
             exportButton.isEnabled = false
             pageNumber.isEnabled = false
             period.isEnabled = false
+            viewMode.isEnabled = false
+            drillContextView.setEnabled(false)
+            sortPopup.isEnabled = false
             environmentPill.isEnabled = false
             accountPopup.isEnabled = false
             search.isEnabled = false
@@ -261,9 +365,12 @@ extension UsageLogController {
                 }
                 exporting = false
                 refreshButton.setBusy(false, available: app?.reachable ?? false)
-                exportButton.isEnabled = total > 0 && self.snapshotID != nil
+                exportButton.isEnabled = !isConversationMode && total > 0 && self.snapshotID != nil
                 pageNumber.isEnabled = total > 0
                 period.isEnabled = true
+                viewMode.isEnabled = true
+                drillContextView.setEnabled(true)
+                sortPopup.isEnabled = true
                 environmentPill.isEnabled = true
                 accountPopup.isEnabled = true
                 search.isEnabled = true
@@ -567,7 +674,7 @@ extension UsageLogController {
         } else if loading {
             symbolName = "magnifyingglass"
             emptyIcon.contentTintColor = Design.secondary
-            emptyTitle.stringValue = L10n.t("usage_log.loading_rows")
+            emptyTitle.stringValue = isConversationMode ? L10n.t("usage_log.conv.loading_rows") : L10n.t("usage_log.loading_rows")
         } else if filterActive {
             symbolName = "line.3.horizontal.decrease.circle"
             emptyIcon.contentTintColor = .secondaryLabelColor
@@ -610,8 +717,8 @@ extension UsageLogController {
         }
         if isConversationMode {
             let card = (tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier("usage-conversation-card"), owner: self) as? UsageConversationCard) ?? UsageConversationCard(frame: .zero)
-            card.configure(rowPayload) { [weak self] convId, shortCode, title in
-                self?.openConversationDrilldown(id: convId, code: shortCode, title: title)
+            card.configure(rowPayload, highlight: search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) { [weak self] convId, shortCode, title, workspace in
+                self?.openConversationDrilldown(id: convId, code: shortCode, title: title, workspace: workspace)
             }
             return card
         }

@@ -2078,5 +2078,245 @@ extension FixtureContext {
             pump()
         }
 
+        // 按对话一级卡片、排序胶囊样式、三态导航与轻量化下钻上下文栏回归验证
+        do {
+            let convState = state.appendingPathComponent("usage-conv-drill-state")
+            try FileManager.default.createDirectory(at: convState, withIntermediateDirectories: true)
+            let convHost = Assistant(state: convState)
+            convHost.configuration = try ConfigurationStore(state: convHost.state)
+            convHost.bridge = BackendBridge(resources: state, state: convHost.state)
+            convHost.reachable = true
+            convHost.cachedAccounts = [
+                ["id": "acc-a", "email": "alpha@example.invalid"],
+                ["id": "acc-b", "email": "beta@example.invalid"]
+            ]
+            var sentCommands: [[String: Any]] = []
+            convHost.bridge.fixtureReply = { payload in
+                sentCommands.append(payload)
+                let cmd = (payload["command"] as? String) ?? ""
+                if cmd == "usage_snapshot_release" {
+                    return ["ok": true]
+                }
+                if cmd == "usage_conversations" {
+                    return [
+                        "ok": true,
+                        "period": payload["period"] ?? "today",
+                        "selected_environment_id": payload["environmentId"] ?? "all",
+                        "selected_account_id": payload["accountId"] ?? "all",
+                        "snapshot_id": "snap-conv-1",
+                        "scope": "本机索引用量总账（含已离线记录）",
+                        "total": 4,
+                        "rows": [
+                            [
+                                "conversation_id": "conv-alpha-111111",
+                                "short_code": "A11111",
+                                "title": "Old And New Loop Status Review",
+                                "workspace_name": "gravitybox",
+                                "source_kind": "ide",
+                                "first_timestamp_seconds": 1766372460,
+                                "last_timestamp_seconds": 1766396040,
+                                "turn_count": 7,
+                                "request_count": 325,
+                                "total_tokens": 88_300_000,
+                                "priced": true,
+                                "estimated_usd": 23.46,
+                                "environment_kind": "local",
+                                "environment_id": "local"
+                            ],
+                            [
+                                "conversation_id": "conv-beta-222222",
+                                "short_code": "B22222",
+                                "title": "External Browser Loop Results Review",
+                                "workspace_name": "gravitybox",
+                                "source_kind": "ide",
+                                "first_timestamp_seconds": 1766366640,
+                                "last_timestamp_seconds": 1766371680,
+                                "turn_count": 5,
+                                "request_count": 300,
+                                "total_tokens": 81_300_000,
+                                "priced": true,
+                                "estimated_usd": 20.16,
+                                "environment_kind": "local",
+                                "environment_id": "local"
+                            ],
+                            [
+                                "conversation_id": "conv-gamma-333333",
+                                "short_code": "C33333",
+                                "title": "ImmortalWrt 24.10.7 Upgrade Issues",
+                                "workspace_name": "运维专家",
+                                "source_kind": "ide",
+                                "first_timestamp_seconds": 1766364420,
+                                "last_timestamp_seconds": 1766367600,
+                                "turn_count": 5,
+                                "request_count": 27,
+                                "total_tokens": 2_240_000,
+                                "priced": true,
+                                "estimated_usd": 1.07,
+                                "environment_kind": "local",
+                                "environment_id": "local"
+                            ],
+                            [
+                                "conversation_id": "conv-delta-444444",
+                                "short_code": "D44444",
+                                "title": "Mac Chrome 账号切换与数据同步",
+                                "workspace_name": "极客空间",
+                                "source_kind": "ide",
+                                "first_timestamp_seconds": 1766382000,
+                                "last_timestamp_seconds": 1766383320,
+                                "turn_count": 10,
+                                "request_count": 35,
+                                "total_tokens": 2_230_000,
+                                "priced": true,
+                                "estimated_usd": 0.67,
+                                "environment_kind": "local",
+                                "environment_id": "local"
+                            ]
+                        ]
+                    ]
+                }
+                if cmd == "usage_events" {
+                    let isDrilled = ((payload["conversationId"] as? String) ?? "").isEmpty == false
+                    return [
+                        "ok": true,
+                        "period": payload["period"] ?? "today",
+                        "selected_environment_id": payload["environmentId"] ?? "all",
+                        "selected_account_id": payload["accountId"] ?? "all",
+                        "snapshot_id": "snap-conv-1",
+                        "scope": "本机索引用量总账（含已离线记录）",
+                        "total": isDrilled ? 325 : 687,
+                        "rows": [
+                            [
+                                "model": "Gemini Neon",
+                                "model_id": "gemini-3-pro-high",
+                                "thinking_effort": "high",
+                                "account_email": "alpha@example.invalid",
+                                "output_tps": 165.1,
+                                "timestamp_seconds": 1766396062,
+                                "input_tokens": 2685,
+                                "output_tokens": 951,
+                                "cached_tokens": 254076,
+                                "cache_write_tokens": 0
+                            ],
+                            [
+                                "model": "Gemini Neon",
+                                "model_id": "gemini-3-pro-high",
+                                "thinking_effort": "high",
+                                "account_email": "alpha@example.invalid",
+                                "output_tps": 267.9,
+                                "timestamp_seconds": 1766396051,
+                                "input_tokens": 2340,
+                                "output_tokens": 615,
+                                "cached_tokens": 253785,
+                                "cache_write_tokens": 0
+                            ],
+                            [
+                                "model": "Gemini Neon",
+                                "model_id": "gemini-3-pro-high",
+                                "thinking_effort": "high",
+                                "account_email": "alpha@example.invalid",
+                                "output_tps": 251.4,
+                                "timestamp_seconds": 1766396036,
+                                "input_tokens": 2965,
+                                "output_tokens": 114,
+                                "cached_tokens": 251479,
+                                "cache_write_tokens": 0
+                            ]
+                        ]
+                    ]
+                }
+                return ["ok": true]
+            }
+
+            let convWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            convWin.appearance = NSAppearance(named: .aqua)
+            convWin.makeKeyAndOrderFront(nil)
+            L10n.shared.setLanguage("zh-Hans", notify: false)
+            let convLog = UsageLogController(app: convHost, period: "today")
+            convLog.availableAccounts = convHost.cachedAccounts
+            convLog.availableEnvironments = [
+                ["id": "local", "kind": "local", "label": "本机"],
+                ["id": "ssh:demo", "kind": "ssh", "label": "prod-box"]
+            ]
+            convLog.show(in: convWin) {}
+            waitUntil(step: 0.01, description: "UsageLogController initial events fetch") { !convLog.loading }
+            pump(0.06)
+
+            // 校验 sortPopup 在 applyControls 之后已完成 .headerPill 26pt 初始化
+            let sortCell = convLog.sortPopup.cell as? DesignPopUpCell
+            check(
+                sortCell?.visualStyle == .headerPill && sortCell?.customHeight == 26 && sortCell?.fitsSelectedTitleOnly == true,
+                "UsageLogController sortPopup must configure .headerPill 26pt after Design.applyControls"
+            )
+            check(convLog.viewMode.selectedSegment == 0 && !convLog.isConversationTab && !convLog.isConversationMode, "Initial viewMode must be events")
+
+            let captureDirPath = ProcessInfo.processInfo.environment["GRAVITYBOX_CAPTURE_USAGE_CONV_DIR"]
+            let captureDir = captureDirPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            if let captureDir {
+                try FileManager.default.createDirectory(at: captureDir, withIntermediateDirectories: true)
+                convLog.sheet.appearance = NSAppearance(named: .aqua)
+                convLog.sheet.contentView?.layoutSubtreeIfNeeded()
+                try capture(convLog.sheet.contentView!, captureDir.appendingPathComponent("light-events.png"))
+            }
+
+            // 切换到「按对话」一级列表
+            convLog.viewMode.selectedSegment = 1
+            convLog.viewModeChanged()
+            waitUntil(step: 0.01, description: "UsageLogController conversations fetch") { !convLog.loading }
+            pump(0.06)
+            check(convLog.isConversationTab && convLog.isConversationMode && !convLog.isConversationDrilldown, "Switching to conversations tab must enter conversation list mode")
+            check(!convLog.sortPopup.isHidden && convLog.drillContextView.isHidden, "Conversation list mode must show sortPopup and hide drillContextView")
+            check(!convLog.exportButton.isEnabled, "Conversation list mode must keep export disabled")
+            if let captureDir {
+                convLog.sheet.appearance = NSAppearance(named: .aqua)
+                convLog.sheet.contentView?.layoutSubtreeIfNeeded()
+                try capture(convLog.sheet.contentView!, captureDir.appendingPathComponent("light-conversations.png"))
+                convLog.sheet.appearance = NSAppearance(named: .darkAqua)
+                convLog.sheet.contentView?.layoutSubtreeIfNeeded()
+                try capture(convLog.sheet.contentView!, captureDir.appendingPathComponent("dark-conversations.png"))
+                convLog.sheet.appearance = NSAppearance(named: .aqua)
+            }
+
+            // 进入具体对话下钻：顶部胶囊必须留在「按对话」，且返回按钮非实心蓝、标题不硬截 21 字
+            convLog.search.stringValue = "Review"
+            convLog.openConversationDrilldown(id: "conv-alpha-111111", code: "A11111", title: "Old And New Loop Status Review", workspace: "gravitybox")
+            waitUntil(step: 0.01, description: "UsageLogController conversation drilldown fetch") { !convLog.loading }
+            pump(0.06)
+            check(convLog.viewMode.selectedSegment == 1, "Conversation drilldown must keep top segmented pill on Conversations (segment 1)")
+            check(convLog.isConversationTab && convLog.isConversationDrilldown && !convLog.isConversationMode, "Drilldown state flags must distinguish tab vs list mode")
+            check(!convLog.drillContextView.isHidden && convLog.sortPopup.isHidden, "Drilldown must show drillContextView and hide sortPopup")
+            check(convLog.drillPillButton.bezelColor == nil, "Drilldown back button must use secondary chrome instead of solid primary blue")
+            check(convLog.drillContextView.titleLabel.stringValue == "Old And New Loop Status Review", "Drilldown context must preserve full title for layout truncation")
+            check(convLog.exportButton.isEnabled, "Conversation drilldown must keep export enabled for scoped events")
+            check(sentCommands.last?["command"] as? String == "usage_events" && sentCommands.last?["conversationId"] as? String == "conv-alpha-111111", "Drilldown must fetch scoped usage_events")
+            if let captureDir {
+                convLog.sheet.appearance = NSAppearance(named: .aqua)
+                convLog.sheet.contentView?.layoutSubtreeIfNeeded()
+                try capture(convLog.sheet.contentView!, captureDir.appendingPathComponent("light-drilldown.png"))
+                convLog.sheet.appearance = NSAppearance(named: .darkAqua)
+                convLog.sheet.contentView?.layoutSubtreeIfNeeded()
+                try capture(convLog.sheet.contentView!, captureDir.appendingPathComponent("dark-drilldown.png"))
+                convLog.sheet.appearance = NSAppearance(named: .aqua)
+            }
+
+            // 下钻态下点击已选中的「按对话」Tab 应返回一级对话列表并恢复搜索词
+            convLog.viewMode.selectedSegment = 1
+            convLog.viewModeChanged()
+            waitUntil(step: 0.01, description: "UsageLogController return to conversations via tab click") { !convLog.loading }
+            check(convLog.viewMode.selectedSegment == 1 && convLog.isConversationMode && !convLog.isConversationDrilldown, "Clicking Conversations tab while drilled down must return to conversation list")
+            check(convLog.search.stringValue == "Review", "Returning to conversation list must restore saved query")
+
+            // 再次下钻并切换回「按请求」Tab 应退出下钻进入全量事件列表
+            convLog.openConversationDrilldown(id: "conv-alpha-111111", code: "A11111", title: "Old And New Loop Status Review", workspace: "gravitybox")
+            waitUntil(step: 0.01, description: "UsageLogController second drilldown fetch") { !convLog.loading }
+            convLog.viewMode.selectedSegment = 0
+            convLog.viewModeChanged()
+            waitUntil(step: 0.01, description: "UsageLogController switch to all events") { !convLog.loading }
+            check(convLog.viewMode.selectedSegment == 0 && !convLog.isConversationTab && convLog.drillConversationId == nil && convLog.drillContextView.isHidden, "Switching to Requests tab must clear drilldown")
+
+            convLog.closeSheet()
+            waitForSheetDetach(on: convWin, description: "UsageLogController conv drill sheet detach")
+            convWin.close()
+        }
+
     }
 }

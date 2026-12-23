@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "dictionaryBaseSha256": "2685095969cc3043ea28b901077ce64d270049f7f539874a0bf6920b8c5b60d8",
+  "dictionaryBaseSha256": "3dba17768321cb7104b9aa74c34f7bd754bde18af65cc382e74664d3002daae5",
   "note": "历史快照的结构和完整性基准；不能替代原始官方字节或历史AST重提取证据",
   "versions": {
     "2.23.0": {
@@ -156,6 +156,13 @@
       "extractor": "i18n-catalog-v1",
       "trust": "explicit-byte-extraction",
       "byteVerifiedAt": "2026-12-18T02:31:04.916Z"
+    },
+    "2.43.0": {
+      "bundleSha256": "3daa6e17dce5426b6ce4672f7603f8bb2d0fb0b1e13eca01ae42e1f5e7710fa7",
+      "snapshotSha256": "acac482fde51ed1de5f2d62a9e2292bb70c5421fd0815c4d6a1a96a2b74876c7",
+      "extractor": "i18n-catalog-v1",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-12-23T01:22:45.581Z"
     }
   }
 }

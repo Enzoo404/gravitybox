@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { Download, RotateCw, Search } from 'lucide-react';
+import { ChevronLeft, Download, RotateCw, Search } from 'lucide-react';
 import { formatAccountOptionLabel } from '../../lib/format';
 import type { AvailableAccountUsageOption, FixedUsagePeriodKey, UsageConversationSortBy } from '../../lib/types';
 import type { NormalizedSshEnv } from '../../lib/ssh';
@@ -10,7 +10,7 @@ export interface UsageLogToolbarProps {
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
   viewMode: 'events' | 'conversations';
   sortBy: UsageConversationSortBy;
-  drillConversation: { id: string; code: string; title?: string } | null;
+  drillConversation: { id: string; code: string; title?: string; workspaceName?: string } | null;
   period: FixedUsagePeriodKey;
   usingCustomRange: boolean;
   customRange: { startDate: string; endDate: string; label?: string } | null;
@@ -69,6 +69,16 @@ export function UsageLogToolbar({
   onPeriodChange,
   onReturnToCustomRange,
 }: UsageLogToolbarProps) {
+  const isConversationList = viewMode === 'conversations' && drillConversation === null;
+  const isConversationDrilldown = viewMode === 'conversations' && drillConversation !== null;
+  const drillTitleText = drillConversation
+    ? !privacyMaskAccounts && drillConversation.title
+      ? drillConversation.title
+      : `#${drillConversation.code}`
+    : '';
+  const drillWorkspaceText =
+    !privacyMaskAccounts && drillConversation?.workspaceName ? drillConversation.workspaceName : '';
+
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -131,7 +141,7 @@ export function UsageLogToolbar({
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || viewMode === 'conversations' || !hasEventRows}
+              disabled={loading || exporting || isConversationList || !hasEventRows}
               aria-haspopup="menu"
               aria-expanded={exportMenuOpen}
               onClick={onToggleExportMenu}
@@ -139,7 +149,7 @@ export function UsageLogToolbar({
               <Download size={12} />
               <span>{exporting ? t('usage_log.loading') : t('usage.export_btn')}</span>
             </button>
-            {exportMenuOpen && !loading && !exporting && viewMode === 'events' && hasEventRows && (
+            {exportMenuOpen && !loading && !exporting && !isConversationList && hasEventRows && (
               <div
                 role="menu"
                 className="gb-dropdown"
@@ -175,9 +185,9 @@ export function UsageLogToolbar({
             type="text"
             className="gb-input"
             style={{ width: '100%', paddingLeft: 30 }}
-            aria-label={viewMode === 'conversations' ? t('usage_log.conv.search_a11y') : t('usage_log.search_a11y')}
+            aria-label={isConversationList ? t('usage_log.conv.search_a11y') : t('usage_log.search_a11y')}
             placeholder={
-              viewMode === 'conversations' ? t('usage_log.conv.search_placeholder') : t('usage_log.search_placeholder')
+              isConversationList ? t('usage_log.conv.search_placeholder') : t('usage_log.search_placeholder')
             }
             value={query}
             disabled={exporting}
@@ -219,40 +229,7 @@ export function UsageLogToolbar({
             ))}
           </select>
         )}
-        {viewMode === 'events' && drillConversation && (
-          <button
-            type="button"
-            className="gb-pill gb-pill-blue tabular"
-            data-testid="win-usage-log-drill-pill"
-            aria-label={t('usage_log.conv.drill_a11y', { code: drillConversation.code })}
-            title={
-              !privacyMaskAccounts && drillConversation.title
-                ? `${t('usage_log.conv.back_to_list')} · ${drillConversation.title}`
-                : t('usage_log.conv.drill_a11y', { code: drillConversation.code })
-            }
-            style={{
-              height: 26,
-              fontSize: 11,
-              padding: '0 9px',
-              cursor: 'pointer',
-              border: 'none',
-              maxWidth: 260,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-            onClick={onClearDrilldown}
-          >
-            {`${t('usage_log.conv.back_to_list')} · ${
-              !privacyMaskAccounts && drillConversation.title
-                ? drillConversation.title.length > 22
-                  ? `${drillConversation.title.slice(0, 21)}…`
-                  : drillConversation.title
-                : `#${drillConversation.code}`
-            }`}
-          </button>
-        )}
-        {viewMode === 'conversations' && (
+        {isConversationList && (
           <select
             className="gb-select"
             data-testid="win-usage-log-conv-sort"
@@ -303,6 +280,61 @@ export function UsageLogToolbar({
           )}
         </div>
       </div>
+
+      {isConversationDrilldown && drillConversation && (
+        <div
+          data-testid="win-usage-log-drill-context"
+          style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, height: 26 }}
+        >
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            data-testid="win-usage-log-drill-pill"
+            aria-label={t('usage_log.conv.drill_a11y', { code: drillConversation.code })}
+            disabled={exporting}
+            style={{ height: 26, padding: '0 9px', gap: 3, flexShrink: 0 }}
+            onClick={onClearDrilldown}
+          >
+            <ChevronLeft size={13} />
+            <span>{t('usage_log.conv.back_to_list')}</span>
+          </button>
+          <span
+            aria-hidden="true"
+            style={{ width: 1, height: 13, background: 'var(--border)', flexShrink: 0 }}
+          />
+          <span
+            title={drillTitleText}
+            style={{
+              fontSize: 12,
+              fontWeight: 500,
+              color: 'var(--text)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              minWidth: 0,
+            }}
+          >
+            {drillTitleText}
+          </span>
+          {drillWorkspaceText && (
+            <span
+              className="gb-pill gb-pill-neutral"
+              style={{
+                height: 17,
+                fontSize: 10,
+                padding: '0 6px',
+                maxWidth: 112,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              {drillWorkspaceText}
+            </span>
+          )}
+        </div>
+      )}
     </>
   );
 }

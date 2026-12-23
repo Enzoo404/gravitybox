@@ -27,7 +27,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     let period = DesignSegmentedControl(labels: [L10n.t("usage.period.today"), L10n.t("usage.period.7d"), L10n.t("usage.period.30d"), L10n.t("usage.period.all")], trackingMode: .selectOne, target: nil, action: nil)
     let viewMode = DesignSegmentedControl(labels: [L10n.t("usage_log.mode.events"), L10n.t("usage_log.mode.conversations")], trackingMode: .selectOne, target: nil, action: nil)
     let sortPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
-    let drillPillButton = button("", target: nil, action: #selector(clearConversationDrilldown))
+    let drillContextView: UsageDrillContextView
+    var drillPillButton: NSButton { drillContextView.backButton }
     let customRangeBadge = pillBadge("", color: Design.blue)
     let environmentPill = EnvironmentContextPill(style: .headerPill, compact: false, minWidth: 68, maxWidth: 180, height: 26)
     let accountPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
@@ -38,9 +39,16 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     var drillConversationId: String?
     var drillConversationCode: String?
     var drillConversationTitle: String?
+    var drillConversationWorkspace: String?
     var savedConversationOffset = 0
     var savedConversationQuery = ""
-    var isConversationMode: Bool { viewMode.selectedSegment == 1 }
+    var lastCommittedViewMode = 0
+    /// 顶部 Tab 是否位于「按对话」（含一级对话列表与下钻具体对话二级视图）。
+    var isConversationTab: Bool { viewMode.selectedSegment == 1 }
+    /// 是否处于「按对话」下钻查看单场对话请求明细的二级视图。
+    var isConversationDrilldown: Bool { isConversationTab && drillConversationId != nil }
+    /// 当前列表是否渲染一级对话聚合卡片（非按请求、非对话下钻）。
+    var isConversationMode: Bool { isConversationTab && drillConversationId == nil }
     var currentPageSize: Int { isConversationMode ? 100 : 200 }
     var customStartDate: String?
     var customEndDate: String?
@@ -159,11 +167,10 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         sortPopup.setContentHuggingPriority(.required, for: .horizontal)
         sortPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
         sortPopup.isHidden = true
-        drillPillButton.bezelColor = Design.blue
-        drillPillButton.controlSize = .small
-        drillPillButton.isHidden = true
-        drillPillButton.identifier = NSUserInterfaceItemIdentifier("usage-log-drill-pill")
-        filterRow = horizontal([drillPillButton, customRangeBadge, environmentPill, accountPopup, flexibleSpace(), sortPopup], spacing: 8)
+        drillContextView = UsageDrillContextView(target: nil, action: #selector(clearConversationDrilldown))
+        drillContextView.isHidden = true
+        filterRow = horizontal([drillContextView, customRangeBadge, environmentPill, accountPopup, flexibleSpace(), sortPopup], spacing: 8)
+        filterRow.setCustomSpacing(12, after: drillContextView)
         filterRow.alignment = .centerY
         filterRow.detachesHiddenViews = true
         filterRow.identifier = NSUserInterfaceItemIdentifier("usage-log-filter-row")
@@ -175,7 +182,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         accountPopup.action = #selector(accountChanged(_:))
         sortPopup.target = self
         sortPopup.action = #selector(sortChanged(_:))
-        drillPillButton.target = self
+        drillContextView.backButton.target = self
         viewMode.selectedSegment = 0
         viewMode.controlSize = .regular
         viewMode.target = self
@@ -183,10 +190,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         viewMode.setAccessibilityLabel(L10n.t("usage_log.mode.a11y"))
         viewMode.identifier = NSUserInterfaceItemIdentifier("usage-log-view-mode")
         viewMode.translatesAutoresizingMaskIntoConstraints = false
-        viewMode.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        viewMode.heightAnchor.constraint(equalToConstant: 28).isActive = true
         viewMode.setContentHuggingPriority(.required, for: .horizontal)
         viewMode.setContentCompressionResistancePriority(.required, for: .horizontal)
-        rebuildSortPopupMenu()
         sheet.title = L10n.t("usage_log.title"); sheet.isReleasedWhenClosed = false; table.rowHeight = 64; table.backgroundColor = .clear
         search.placeholderString = L10n.t("usage_log.search_placeholder"); search.delegate = self; search.setAccessibilityLabel(L10n.t("usage_log.search_a11y"))
         search.isBezeled = false
@@ -302,6 +308,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         let surface = SheetVisualEffectView(); sheet.isOpaque = false; sheet.backgroundColor = .clear; sheet.contentView = surface
         sheet.onCancelOperation = { [weak self] in self?.closeSheet() }
         let content = fixedPage(root); surface.addSubview(content); pin(content, to: surface); Design.applyControls(surface)
+        rebuildSortPopupMenu()
         syncFilterControls()
         languageObserver = NotificationCenter.default.addObserver(
             forName: L10n.didChangeNotification,
@@ -392,7 +399,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             if filterActive {
                 status.stringValue = L10n.t("usage_log.status.no_match")
             } else if total == 0 {
-                status.stringValue = L10n.t("usage_log.status.no_records_period")
+                status.stringValue = isConversationMode ? L10n.t("usage_log.conv.empty") : L10n.t("usage_log.status.no_records_period")
             } else if offset > 0 {
                 status.stringValue = L10n.t("usage_log.status.page_empty", ["total": InterfaceText.formatInteger(total)])
             } else {
@@ -479,23 +486,20 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         accountPopup.isHidden = !(realAccountIds.count > 1 || selectedAccountId != "all")
         sortPopup.isHidden = !isConversationMode
         syncSearchPlaceholder()
-        if let code = drillConversationCode, drillConversationId != nil, !isConversationMode {
+        if let code = drillConversationCode, isConversationDrilldown {
             let masked = AccountIdentity.isPrivacyMaskEnabled
-            let backPrefix = L10n.t("usage_log.conv.back_to_list", fallback: "← 返回对话")
-            if !masked, let rawTitle = drillConversationTitle, !rawTitle.isEmpty {
-                let compactTitle = rawTitle.count > 22 ? "\(rawTitle.prefix(21))…" : rawTitle
-                drillPillButton.title = "\(backPrefix) · \(compactTitle)"
-            } else {
-                drillPillButton.title = "\(backPrefix) · #\(code)"
-            }
-            drillPillButton.toolTip = nil
-            drillPillButton.setAccessibilityLabel(L10n.t("usage_log.conv.drill_a11y", ["code": code]))
-            drillPillButton.isHidden = false
+            drillContextView.update(
+                backTitle: L10n.t("usage_log.conv.back_to_list", fallback: "返回"),
+                conversationTitle: drillConversationTitle,
+                shortCode: code,
+                workspaceName: drillConversationWorkspace,
+                masked: masked
+            )
+            drillContextView.isHidden = false
         } else {
-            drillPillButton.toolTip = nil
-            drillPillButton.isHidden = true
+            drillContextView.isHidden = true
         }
-        filterRow.isHidden = drillPillButton.isHidden && customRangeBadge.isHidden && environmentPill.isHidden && accountPopup.isHidden && sortPopup.isHidden
+        filterRow.isHidden = drillContextView.isHidden && customRangeBadge.isHidden && environmentPill.isHidden && accountPopup.isHidden && sortPopup.isHidden
     }
 
     func syncSearchPlaceholder() {
@@ -508,84 +512,6 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
     }
 
-    func rebuildSortPopupMenu() {
-        let options: [(String, String)] = [
-            ("cost", L10n.t("usage_log.sort.cost")),
-            ("tokens", L10n.t("usage_log.sort.tokens")),
-            ("requests", L10n.t("usage_log.sort.requests")),
-            ("recent", L10n.t("usage_log.sort.recent"))
-        ]
-        sortPopup.removeAllItems()
-        for (key, title) in options {
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.representedObject = key
-            sortPopup.menu?.addItem(item)
-        }
-        if let idx = options.firstIndex(where: { $0.0 == conversationSortBy }) {
-            sortPopup.selectItem(at: idx)
-        } else {
-            sortPopup.selectItem(at: 0)
-        }
-        if let cell = sortPopup.cell as? DesignPopUpCell {
-            cell.visualStyle = .headerPill
-            cell.customHeight = 26
-            cell.fitsSelectedTitleOnly = true
-            cell.isActiveState = false
-        }
-        _ = Design.syncPopUpWidth(sortPopup, maxWidth: 160)
-        sortPopup.needsDisplay = true
-    }
-
-    @objc func viewModeChanged() {
-        guard !exporting else { return }
-        drillConversationId = nil
-        drillConversationCode = nil
-        drillConversationTitle = nil
-        savedConversationQuery = ""
-        offset = 0
-        syncFilterControls()
-        fetch()
-    }
-
-    @objc func sortChanged(_ sender: NSPopUpButton) {
-        let next = (sender.selectedItem?.representedObject as? String) ?? "cost"
-        _ = Design.syncPopUpWidth(sender, maxWidth: 160)
-        guard next != conversationSortBy else { return }
-        conversationSortBy = next
-        offset = 0
-        if isConversationMode { fetch() }
-    }
-
-    func openConversationDrilldown(id: String, code: String, title: String?) {
-        guard !exporting, !id.isEmpty else { return }
-        searchDebounce?.cancel()
-        savedConversationOffset = offset
-        savedConversationQuery = search.stringValue
-        if !search.stringValue.isEmpty {
-            search.stringValue = ""
-        }
-        drillConversationId = id
-        drillConversationCode = code
-        drillConversationTitle = title
-        viewMode.selectedSegment = 0
-        offset = 0
-        syncFilterControls()
-        fetch()
-    }
-
-    @objc func clearConversationDrilldown() {
-        guard !exporting else { return }
-        searchDebounce?.cancel()
-        drillConversationId = nil
-        drillConversationCode = nil
-        drillConversationTitle = nil
-        search.stringValue = savedConversationQuery
-        savedConversationQuery = ""
-        viewMode.selectedSegment = 1
-        offset = savedConversationOffset
-        syncFilterControls()
-        fetch()
-    }
     func show(in window: NSWindow, onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
         guard let app else { return }
@@ -740,7 +666,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     var hasScopeFilter: Bool {
-        selectedEnvironmentId != "all" || selectedAccountId != "all" || drillConversationId != nil
+        let hasEnvOrAccount = selectedEnvironmentId != "all" || selectedAccountId != "all"
+        return hasEnvOrAccount || (drillConversationId != nil && !hasSearchQuery)
     }
 
     /// F08: true when a search term or scope filter is narrowing the list.
@@ -762,7 +689,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         drillConversationId = nil
         drillConversationCode = nil
         drillConversationTitle = nil
+        drillConversationWorkspace = nil
         savedConversationQuery = ""
+        savedConversationOffset = 0
         if selectedEnvironmentId != "all" || selectedAccountId != "all" {
             if let snapshotID { app?.bridge.send(["command": "usage_snapshot_release", "snapshotId": snapshotID]) { _ in } }
             snapshotID = nil

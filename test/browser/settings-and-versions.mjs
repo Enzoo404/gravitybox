@@ -652,6 +652,94 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
       if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
     }
   });
+  await check('Antigravity 2.43.0 独立 Usage / Devices 设置页配额异步渲染、动态模板与新增用户内容保护', async () => {
+    let target, cdp;
+    try {
+      ({ target, cdp } = await openIsolatedPage('/?settingsOpen=true&settingsScreen=Usage'));
+      const html = `
+        <nav aria-label="边栏"><a href="/history">History</a></nav>
+        <div role="dialog" aria-label="Settings">
+          <div data-testid="settings-sidebar">
+            <button data-testid="settings-nav-item-Models" id="v243-nav-models"><span>Models</span></button>
+            <button data-testid="settings-nav-item-Usage" id="v243-nav-usage"><span>Usage</span></button>
+            <button data-testid="settings-nav-item-Devices" id="v243-nav-devices"><span>Devices</span></button>
+          </div>
+          <div data-testid="settings-main-scroller">
+            <h2 id="v243-usage-h2">Usage</h2>
+            <p id="v243-usage-desc">Manage your plan, model quota, and credits.</p>
+            <div id="v243-async-quota-mount"></div>
+          </div>
+        </div>
+        <div data-testid="inline-artifact-comment-quote" id="v243-comment-quote">Settings</div>
+        <div data-testid="inline-artifact-comment-body" id="v243-comment-body">Weekly Limit Remaining</div>
+        <button data-testid="running-subagent-title" id="v243-subagent-title">Settings</button>
+        <div data-testid="mcp-app-context-group-pill" id="v243-mcp-pill"><span>Settings</span></div>
+        <div data-testid="mcp-app-context-group-item">
+          <div id="v243-mcp-item-title">Settings</div>
+          <button id="v243-mcp-item-remove" type="button">Remove</button>
+        </div>
+      `;
+      const asyncQuotaHtml = `
+        <div class="space-y-2">
+          <h3><div class="flex items-center gap-1.5"><span id="v243-gemini-group">Gemini Models</span></div></h3>
+          <div>
+            <div><span id="v243-weekly-title">Weekly Limit Remaining</span></div>
+            <span id="v243-weekly-desc">You have used some of your weekly limit, it will fully refresh in 3 days, 22 hours.</span>
+          </div>
+          <div>
+            <div><span id="v243-fiveh-title">Five Hour Limit Remaining</span></div>
+            <span id="v243-fiveh-hit">You have hit your 5-hour limit, it will refresh in 1 hour, 20 minutes. If on a supported paid plan, you can use AI credits in the interim.</span>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <h3><div class="flex items-center gap-1.5"><span id="v243-claude-group">Claude and GPT models</span></div></h3>
+          <div>
+            <div><span id="v243-daily-title">Daily Limit Remaining</span></div>
+            <span id="v243-fiveh-so-na">You have hit your 5-hour limit, so the weekly limit does not currently apply. Your 5-hour limit will refresh in 2 hours, 15 minutes.</span>
+            <span id="v243-admin-overage">You have hit your weekly limit, it refreshes in 3 days, 4 hours. Contact your administrator for pay-as-you-go overages.</span>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <h3><span id="v243-tp-group">Third-Party Models</span></h3>
+          <span id="v243-mp-sync">Community Hub has not synced yet. Its plugins show up here once it has.</span>
+          <span id="v243-media-load">Click to load video from cdn.example.com</span>
+        </div>
+      `;
+      const baseDict = JSON.parse(await readFile(join(root, 'dict/base.json'), 'utf8'));
+      await cdp.evaluate(`document.body.innerHTML=${JSON.stringify(html)};globalThis.__V243_QUOTA__=${JSON.stringify(asyncQuotaHtml)};`);
+      const engine = await readFile(join(root, 'dist/engine.js'), 'utf8');
+      // 模拟 conservative=true（未验证/保守模式）下同样能正确识别 Usage 与 Devices 设置页并翻译异步挂载的配额卡片
+      await cdp.evaluate(`globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin, path: '/', dictionary: { schema: 1, version: 'v243-settings-1', entries: baseDict }, conservative: true })};\n${engine}`);
+      await until(async () => await text(cdp, '#v243-usage-desc') === '管理您的套餐、模型配额与 AI 额度。');
+      await cdp.evaluate(`document.querySelector('#v243-async-quota-mount').innerHTML = globalThis.__V243_QUOTA__;`);
+      await until(async () => await text(cdp, '#v243-weekly-desc') === '您已使用了部分每周限额，将在 3天 22小时 后完全刷新。');
+      assert.equal(await text(cdp, '#v243-gemini-group'), 'Gemini 系列模型');
+      assert.equal(await text(cdp, '#v243-weekly-title'), '每周剩余限额');
+      assert.equal(await text(cdp, '#v243-fiveh-title'), '5小时剩余限额');
+      assert.equal(await text(cdp, '#v243-fiveh-hit'), '您已达到5小时限额，将在 1小时 20分钟 后刷新。如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度。');
+      assert.equal(await text(cdp, '#v243-claude-group'), 'Claude 与 GPT 系列模型');
+      assert.equal(await text(cdp, '#v243-daily-title'), '每日剩余限额');
+      assert.equal(await text(cdp, '#v243-fiveh-so-na'), '您已达到5小时限额，每周限额当前不适用。您的5小时限额将在 2小时 15分钟 后刷新。');
+      assert.equal(await text(cdp, '#v243-admin-overage'), '您已达到每周限额，将在 3天 4小时 后刷新。如需使用按量付费超额用量，请联系您的管理员。');
+      assert.equal(await text(cdp, '#v243-tp-group'), '第三方模型');
+      assert.equal(await text(cdp, '#v243-mp-sync'), 'Community Hub 尚未同步。同步后，其中的插件会显示在此处。');
+      assert.equal(await text(cdp, '#v243-media-load'), '点击从 cdn.example.com 加载视频');
+      assert.equal(await text(cdp, '#v243-nav-devices'), '设备');
+      // 2.43.0 新增用户内容容器必须保护，仅操作按钮可译
+      assert.equal(await text(cdp, '#v243-comment-quote'), 'Settings');
+      assert.equal(await text(cdp, '#v243-comment-body'), 'Weekly Limit Remaining');
+      assert.equal(await text(cdp, '#v243-subagent-title'), 'Settings');
+      assert.equal(await text(cdp, '#v243-mcp-pill'), 'Settings');
+      assert.equal(await text(cdp, '#v243-mcp-item-title'), 'Settings');
+      assert.equal(await text(cdp, '#v243-mcp-item-remove'), '移除');
+      // Devices URL screen 同样须保持系统设置识别
+      await cdp.evaluate(`history.pushState({}, '', '/?settingsOpen=true&settingsScreen=Devices'); globalThis.__GRAVITYBOX_ENGINE_V1__.refresh();`);
+      await until(async () => await text(cdp, '#v243-weekly-title') === '每周剩余限额');
+    } finally {
+      cdp?.close();
+      if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
+    }
+  });
   await check('Antigravity 2.42.0 /settings-standalone 无 dialog/nav 结构可正常启动并汉化', async () => {
     let target, cdp;
     try {

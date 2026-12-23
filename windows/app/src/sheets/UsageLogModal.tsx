@@ -76,7 +76,12 @@ export function UsageLogModal({
   const [query, setQuery] = useState('');
   const [viewMode, setViewMode] = useState<'events' | 'conversations'>('events');
   const [sortBy, setSortBy] = useState<UsageConversationSortBy>('cost');
-  const [drillConversation, setDrillConversation] = useState<{ id: string; code: string; title?: string } | null>(null);
+  const [drillConversation, setDrillConversation] = useState<{
+    id: string;
+    code: string;
+    title?: string;
+    workspaceName?: string;
+  } | null>(null);
   const savedConvOffsetRef = useRef<number>(0);
   const savedConvQueryRef = useRef<string>('');
   const [offset, setOffset] = useState(0);
@@ -341,17 +346,42 @@ export function UsageLogModal({
     startSec: activeCustomRange?.startSec,
     endExclusiveSec: activeCustomRange?.endExclusiveSec,
   });
-  const activePageSize = viewMode === 'conversations' ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
+  const isConversationList = viewMode === 'conversations' && drillConversation === null;
+  const activePageSize = isConversationList ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
   const totalPages = Math.max(1, Math.ceil(total / activePageSize));
   const currentPage = Math.floor(offset / activePageSize) + 1;
   const hasSearchQuery = Boolean(query.trim());
-  const hasScopeFilter = environmentId !== 'all' || accountId !== 'all' || drillConversation !== null;
+  const hasEnvOrAccountFilter = environmentId !== 'all' || accountId !== 'all';
+  const hasScopeFilter = hasEnvOrAccountFilter || (drillConversation !== null && !hasSearchQuery);
   const hasActiveFilters = hasSearchQuery || hasScopeFilter;
-  const modeParams = { mode: viewMode, sortBy, conversationId: viewMode === 'events' ? drillConversation?.id : undefined };
+  const modeParams = {
+    mode: (isConversationList ? 'conversations' : 'events') as 'events' | 'conversations',
+    sortBy,
+    conversationId: !isConversationList ? drillConversation?.id : undefined,
+  };
 
-  const handleViewModeChange = (nextMode: 'events' | 'conversations') => {
-    if (exporting || nextMode === viewMode) return;
+  const handleClearDrilldown = () => {
+    if (exporting) return;
+    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    const prevOffset = savedConvOffsetRef.current;
+    const prevQuery = savedConvQueryRef.current;
+    savedConvOffsetRef.current = 0;
+    savedConvQueryRef.current = '';
     setDrillConversation(null);
+    setQuery(prevQuery);
+    setViewMode('conversations');
+    setOffset(prevOffset);
+    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: prevQuery, offset: prevOffset, mode: 'conversations', sortBy });
+  };
+  const handleViewModeChange = (nextMode: 'events' | 'conversations') => {
+    if (exporting) return;
+    if (nextMode === 'conversations' && viewMode === 'conversations' && drillConversation !== null) {
+      handleClearDrilldown();
+      return;
+    }
+    if (nextMode === viewMode && drillConversation === null) return;
+    setDrillConversation(null);
+    savedConvOffsetRef.current = 0;
     savedConvQueryRef.current = '';
     setViewMode(nextMode);
     setOffset(0);
@@ -360,32 +390,25 @@ export function UsageLogModal({
   const handleSortByChange = (nextSort: UsageConversationSortBy) => {
     setSortBy(nextSort);
     setOffset(0);
-    if (viewMode === 'conversations') {
+    if (isConversationList) {
       void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, mode: 'conversations', sortBy: nextSort });
     }
   };
-  const handleSelectConversation = (convId: string, code: string, title?: string) => {
+  const handleSelectConversation = (convId: string, code: string, title?: string, workspaceName?: string) => {
     if (exporting) return;
     if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
     savedConvOffsetRef.current = offset;
     savedConvQueryRef.current = query;
     setQuery('');
-    setDrillConversation({ id: convId, code, ...(title ? { title } : {}) });
-    setViewMode('events');
+    setDrillConversation({
+      id: convId,
+      code,
+      ...(title ? { title } : {}),
+      ...(workspaceName ? { workspaceName } : {}),
+    });
+    setViewMode('conversations');
     setOffset(0);
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: '', offset: 0, mode: 'events', conversationId: convId });
-  };
-  const handleClearDrilldown = () => {
-    if (exporting) return;
-    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
-    const prevOffset = savedConvOffsetRef.current;
-    const prevQuery = savedConvQueryRef.current;
-    savedConvQueryRef.current = '';
-    setDrillConversation(null);
-    setQuery(prevQuery);
-    setViewMode('conversations');
-    setOffset(prevOffset);
-    void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: prevQuery, offset: prevOffset, mode: 'conversations', sortBy });
   };
 
   const handleQueryChange = (val: string) => {
@@ -449,6 +472,8 @@ export function UsageLogModal({
   const handleClearAllFilters = () => {
     if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
     if (environmentId !== 'all' || accountId !== 'all') releaseSnapshot();
+    savedConvOffsetRef.current = 0;
+    savedConvQueryRef.current = '';
     setQuery('');
     setEnvironmentId('all');
     setAccountId('all');
@@ -590,7 +615,7 @@ export function UsageLogModal({
           onReturnToCustomRange={handleReturnToCustomRange}
         />
 
-        {viewMode === 'conversations' ? (
+        {isConversationList ? (
           <UsageLogConversationList
             rows={convRows}
             total={total}
@@ -600,6 +625,7 @@ export function UsageLogModal({
             pageInput={pageInput}
             setPageInput={setPageInput}
             scope={scope}
+            query={query}
             loading={loading}
             exporting={exporting}
             error={error}

@@ -187,7 +187,7 @@ export function engineComputeDraftState() {
     );
   });
   const attachments = [...document.querySelectorAll('input[type="file"]')].some((e) => /** @type {HTMLInputElement} */ (e).files?.length > 0) ||
-    [...document.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"]')].some(rendered);
+    [...document.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"],[data-testid="mcp-app-context-group-pill"]')].some(rendered);
   const unsaved = [...document.querySelectorAll('.tab.dirty,[data-dirty="true"],[role="tab"][aria-label*="unsaved" i]')].some(rendered);
   const generating = [...document.querySelectorAll('button,[role="button"]')].some((e) => {
     if (!rendered(e)) return false;

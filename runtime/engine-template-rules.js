@@ -1,9 +1,7 @@
-import {
-  createEngineTemplateRulesCore,
-  formatDuration,
-} from './engine-template-rules-core.js';
+import { createEngineTemplateRulesCore } from './engine-template-rules-core.js';
 import { createEngineTemplateRulesLegacy } from './engine-template-rules-legacy.js';
 import { createEngineTemplateRulesRecent } from './engine-template-rules-recent.js';
+import { createEngineTemplateRulesModern } from './engine-template-rules-modern.js';
 
 export {
   isRepeatableBraceQuantifier,
@@ -70,21 +68,28 @@ export function createEngineTemplateRules({
     // 8. 模型配额与刷新限额动态提示 (如 You have used some of your weekly limit, it will fully refresh in 20 hours, 52 minutes.)
     {
       key: "You have used some of your {period} limit, it will fully refresh in {duration}.",
-      pattern: /^You have (used some of|hit) your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit, it (will fully refresh|will refresh|refreshes) in ([^.]+?)(?:\.\s*(If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier))?\.?$/i,
-      replace: (_, action, period, refreshVerb, time, paidHint) => {
+      pattern: /^You have (used some of|hit) your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit, it (will fully refresh|will refresh|refreshes) in ([^.]+?)(?:\.\s*(If on a supported paid plan, you can use AI credits in the interim(?:\s+or upgrade to a higher tier)?|Contact your administrator for pay-as-you-go overages))?\.?$/i,
+      replace: (_, action, period, refreshVerb, time, tailHint) => {
         const actZh = /hit/i.test(action) ? '已达到' : '已使用了部分';
         const pZh = translateQuotaPeriod(period);
         const verbZh = /fully/i.test(refreshVerb) ? '完全刷新' : '刷新';
         const timeZh = translateQuotaDuration(time);
-        const tailZh = paidHint
-          ? '如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度，或升级至更高层级。'
-          : '';
+        let tailZh = '';
+        if (tailHint) {
+          if (/Contact your administrator/i.test(tailHint)) {
+            tailZh = '如需使用按量付费超额用量，请联系您的管理员。';
+          } else if (/upgrade to a higher tier/i.test(tailHint)) {
+            tailZh = '如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度，或升级至更高层级。';
+          } else {
+            tailZh = '如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度。';
+          }
+        }
         return `您${actZh}${pZh}限额，将在 ${timeZh} 后${verbZh}。${tailZh}`;
       }
     },
     {
       key: "You have hit your {period} limit, the {otherPeriod} limit does not currently apply. Your {refreshPeriod} limit will fully refresh in {duration}.",
-      pattern: /^You have hit your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit, the (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit does not currently apply(?:\.\s*Your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit (will fully refresh|will refresh|refreshes) in ([^.]+?))?\.?$/i,
+      pattern: /^You have hit your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit,\s*(?:so\s+)?the (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit does not currently apply(?:\.\s*Your (weekly|daily|5-hour|five[- ]hour|\d+[- ]?(?:hour|day|minute)|\w+) limit (will fully refresh|will refresh|refreshes) in ([^.]+?))?\.?$/i,
       replace: (_, hitPeriod, otherPeriod, refreshPeriod, refreshVerb, time) => {
         const hitZh = translateQuotaPeriod(hitPeriod);
         const otherZh = translateQuotaPeriod(otherPeriod);
@@ -512,220 +517,7 @@ export function createEngineTemplateRules({
     }
   ];
 
-  const v242Rules = [
-    // 19. 2.42.0 配额、权限、电脑操作、环境、Cookie、语音与上传限制动态模板
-    {
-      key: "Out of quota · resets in {duration}",
-      pattern: /^Out\s+of\s+quota\s*·\s*resets\s+in\s+(<1m|\d+[dhms](?:\s+\d+[dhms])*|[^?!{}\n]{1,40})$/i,
-      replace: (_, d) => {
-        const clean = d.trim();
-        const durZh = /^(?:<1m|\d+[dhms](?:\s+\d+[dhms])*)$/i.test(clean)
-          ? formatDuration(clean)
-          : translateQuotaDuration(clean);
-        return `配额已用完 · ${durZh}后重置`;
-      }
-    },
-    {
-      key: "Your quota for {model} has been reached.",
-      pattern: /^Your\s+quota\s+for\s+([^?!{}\n]{1,120})\s+has\s+been\s+reached\.?$/i,
-      guard: (_, m) => !/^this\s+model$/i.test(m[1].trim()) && !/\.\s|\.$/.test(m[1]),
-      replace: (_, model) => `您使用 ${model} 的配额已用完。`
-    },
-    {
-      key: "Your quota for {model} resets at {time}.",
-      pattern: /^Your\s+quota\s+for\s+([^?!{}\n]{1,120})\s+resets\s+(?:at|on)\s+([^?!{}\n]{1,80}?)\.?$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[1]),
-      replace: (_, model, time) => {
-        const target = /^this\s+model$/i.test(model.trim()) ? '此模型' : model.trim();
-        return `您使用${target === '此模型' ? '此模型' : ` ${target} `}的配额将于 ${time} 重置。`;
-      }
-    },
-    {
-      key: "Your 5-hour usage limit has been reached. It will refresh on {time}.",
-      pattern: /^Your\s+5-hour\s+usage\s+limit\s+has\s+been\s+reached\.\s*It\s+will\s+refresh\s+(?:on|at)\s+([^?!{}\n]{1,80}?)\.?$/i,
-      replace: (_, time) => `您已达到 5 小时用量限额。限额将于 ${time} 刷新。`
-    },
-    {
-      key: "{count} banked resets available",
-      pattern: /^(\d+)\s+banked\s+resets?\s+available$/i,
-      replace: (_, n) => `${n} 次备用重置可用`
-    },
-    {
-      key: "You have {name} — use it now to restore 100%.",
-      pattern: /^You\s+have\s+([^?!{}\n]{1,80})\s+—\s+use\s+it\s+now\s+to\s+restore\s+100%\.?$/i,
-      replace: (_, name) => `您有 ${name}，立即使用即可恢复至 100%。`
-    },
-    {
-      key: "Redeemed {label}! {coverage} is back to 100%.",
-      pattern: /^Redeemed\s+([^?!{}\n]{1,80})!\s*([^?!{}\n]{1,80})\s+(?:is|are)\s+back\s+to\s+100%\.?$/i,
-      replace: (_, label, coverage) => `已兑换 ${label}！${coverage} 已恢复至 100%。`
-    },
-    {
-      key: "Always isn't offered for {app}: it runs as a standalone executable without an app bundle.",
-      pattern: /^Always\s+isn['’]t\s+offered\s+for\s+([^?!{}\n]{1,120}):\s+it\s+runs\s+as\s+a\s+standalone\s+executable\s+without\s+an\s+app\s+bundle\.?$/i,
-      replace: (_, app) => `不支持对 ${app} 设为“始终”：它以独立可执行文件运行，不包含应用包。`
-    },
-    {
-      key: "Allow for {count} minutes",
-      pattern: /^Allow\s+for\s+(\d+)\s+(minutes?|hours?)$/i,
-      replace: (_, n, unit) => `允许 ${n} ${/hour/i.test(unit) ? '小时' : '分钟'}`
-    },
-    {
-      key: "Remote active ({count})",
-      pattern: /^Remote\s+active\s+\((\d+)\)$/i,
-      replace: (_, n) => `远程已连接 (${n})`
-    },
-    {
-      key: "Using computer ({seconds}s)",
-      pattern: /^Using\s+computer\s+\((\d+)s\)$/i,
-      replace: (_, s) => `正在操作电脑 (${s}秒)`
-    },
-    {
-      key: "Using computer · Thinking ({seconds}s)…",
-      pattern: /^Using\s+computer\s*·\s*Thinking\s+\((\d+)s\)(?:…|\.\.\.)$/i,
-      replace: (_, s) => `正在操作电脑 · 思考中 (${s}秒)…`
-    },
-    {
-      key: "Using computer · {apps} · Thinking…",
-      pattern: /^Using\s+computer\s*·\s*([^?!{}\n·]{1,80})\s*·\s*Thinking(?:\s+\((\d+)s\))?(?:…|\.\.\.)$/i,
-      replace: (_, apps, s) =>
-        s ? `正在操作电脑 · ${apps.trim()} · 思考中 (${s}秒)…` : `正在操作电脑 · ${apps.trim()} · 思考中…`
-    },
-    {
-      key: "Using computer · {apps} ({seconds}s)",
-      pattern: /^Using\s+computer\s*·\s*([^?!{}\n·]{1,80})\s+\((\d+)s\)$/i,
-      replace: (_, apps, s) => `正在操作电脑 · ${apps.trim()} (${s}秒)`
-    },
-    {
-      key: "Expires in {time}",
-      pattern: /^Expires\s+in\s+(<1m|\d+[dhms](?:\s+\d+[dhms])*|[^?!{}\n]{1,40})$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[1]),
-      replace: (_, time) => {
-        const clean = time.trim();
-        const durZh = /^(?:<1m|\d+[dhms](?:\s+\d+[dhms])*)$/i.test(clean)
-          ? formatDuration(clean)
-          : translateQuotaDuration(clean);
-        return `${durZh}后过期`;
-      }
-    },
-    {
-      key: "Signed by {authority}",
-      pattern: /^Signed\s+by\s+([^?!{}\n]{1,120})$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[1]),
-      replace: (_, authority) => `由 ${authority} 签名`
-    },
-    {
-      key: "Resuming environment to load {item}",
-      pattern: /^(Resuming|Resume)\s+environment\s+to\s+load\s+([^?!{}\n]{1,120})$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[2]),
-      replace: (_, verb, item) => `${/Resuming/i.test(verb) ? '正在恢复' : '恢复'}环境以加载 ${item}`
-    },
-    {
-      key: "Environment: {name}",
-      pattern: /^Environment:\s*([^?!{}\n]{1,120})$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[1]),
-      replace: (_, name) => `运行环境：${name}`
-    },
-    {
-      key: "Managed by {name}",
-      pattern: /^Managed\s+by\s+(?:(the)\s+([^?!{}\n]{1,100})\s+(automation|plugin)|(plugin)\s+([^?!{}\n]{1,100})|([^?!{}\n]{1,100}))$/i,
-      guard: (_, m) => {
-        const val = (m[2] || m[5] || m[6] || '').trim();
-        return Boolean(val) && !/^your\s+organization$/i.test(val) && !/\.\s|\.$/.test(val);
-      },
-      replace: (_, _the, sidecarName, sidecarKind, _pluginKw, pluginName, orgName) => {
-        if (sidecarName && sidecarKind) {
-          return /automation/i.test(sidecarKind)
-            ? `由自动化任务“${sidecarName.trim()}”管理`
-            : `由“${sidecarName.trim()}”插件管理`;
-        }
-        if (pluginName) return `由“${pluginName.trim()}”插件管理`;
-        return `由 ${orgName.trim()} 管理`;
-      }
-    },
-    {
-      key: "Choose model for {mode}",
-      pattern: /^Choose\s+model\s+for\s+([^?!{}\n]{1,80})$/i,
-      guard: (_, m) => !/\.\s|\.$/.test(m[1]),
-      replace: (_, mode) => `为“${nestedLabel(mode.trim())}”选择模型`
-    },
-    {
-      key: "Imported {count} cookies from Chrome",
-      pattern: /^Imported\s+(\d+)\s+cookies?(?:\s+for\s+([^;?!{}\n]{1,120}?))?(?:\s+from\s+Chrome(?:\s+([^;?!{}\n]{1,80}?))?)?(?:\s+and\s+reloaded\s+([^;?!{}\n]{1,120}?))?(?:\.\s*No\s+cookies\s+found\s+for\s+([^;?!{}\n]{1,120}?)\s+in\s+Chrome|;\s*couldn['’]t\s+import\s+([^;?!{}\n]{1,120}?))?\.?$/i,
-      replace: (_, count, site, profile, reloadedHost, emptySites, failedSites) => {
-        const fromZh = profile ? `从 Chrome（${profile.trim()}）` : '';
-        let out = site
-          ? `已${fromZh}为 ${site.trim()} 导入 ${count} 个 Cookie`
-          : fromZh
-            ? `已${fromZh}导入 ${count} 个 Cookie`
-            : `已导入 ${count} 个 Cookie`;
-        if (!profile && /\bfrom\s+Chrome\b/i.test(_)) {
-          out = site
-            ? `已从 Chrome 为 ${site.trim()} 导入 ${count} 个 Cookie`
-            : `已从 Chrome 导入 ${count} 个 Cookie`;
-        }
-        if (reloadedHost) out += `，并重新加载了 ${reloadedHost.trim()}`;
-        if (emptySites) return `${out}。未在 Chrome 中找到 ${emptySites.trim()} 的 Cookie。`;
-        if (failedSites) return `${out}；无法导入 ${failedSites.trim()}。`;
-        return `${out}。`;
-      }
-    },
-    {
-      key: "Couldn't import cookies for {site}. Try again.",
-      pattern: /^Couldn['’]t\s+import\s+cookies\s+for\s+(?:(\d+)\s+sites?|([^;?!{}\n]{1,120}?))\.\s*Try\s+again\.?$/i,
-      replace: (_, count, site) =>
-        count ? `无法为 ${count} 个站点导入 Cookie，请重试。` : `无法为 ${site.trim()} 导入 Cookie，请重试。`
-    },
-    {
-      key: "Updated {count} sites.",
-      pattern: /^Updated\s+(\d+)\s+sites?(?:\.\s*No\s+cookies\s+found\s+for\s+([^;?!{}\n]{1,120}?)\s+in\s+Chrome|;\s*couldn['’]t\s+import\s+([^;?!{}\n]{1,120}?))?\.?$/i,
-      replace: (_, count, emptySites, failedSites) => {
-        if (emptySites) return `已更新 ${count} 个站点。未在 Chrome 中找到 ${emptySites.trim()} 的 Cookie。`;
-        if (failedSites) return `已更新 ${count} 个站点；无法导入 ${failedSites.trim()}。`;
-        return `已更新 ${count} 个站点。`;
-      }
-    },
-    {
-      key: "Your network blocked voice dictation. Ask your admin to allow {host}.",
-      pattern: /^Your\s+network(?:'s\s+proxy)?\s+blocked\s+voice\s+dictation\.\s*Ask\s+your\s+admin\s+to\s+(exempt\s+([^?!{}\n]{1,120})\s+from\s+TLS\s+inspection|allow\s+connections\s+to\s+([^?!{}\n]{1,120})|allow\s+HTTP\/2\s+to\s+([^?!{}\n]{1,120})\s+and\s+exempt\s+it\s+from\s+TLS\s+inspection|allow\s+HTTP\/2\s+to\s+([^?!{}\n]{1,120}))\.?$/i,
-      replace: (full, _clause, exemptHost, connHost, h2AndTlsHost, h2Host) => {
-        const prefix = /proxy/i.test(full) ? '您的网络代理阻止了语音听写。' : '您的网络阻止了语音听写。';
-        if (exemptHost) return `${prefix}请联系管理员将 ${exemptHost.trim()} 从 TLS 检测中豁免。`;
-        if (connHost) return `${prefix}请联系管理员允许连接到 ${connHost.trim()}。`;
-        if (h2AndTlsHost) return `${prefix}请联系管理员允许向 ${h2AndTlsHost.trim()} 使用 HTTP/2 并将其从 TLS 检测中豁免。`;
-        return `${prefix}请联系管理员允许向 ${h2Host.trim()} 使用 HTTP/2。`;
-      }
-    },
-    {
-      key: "File size exceeds {max}MB limit",
-      pattern: /^(File|Text\s+file|Audio\s+file|Document\s+file|PDF\s+file|Zip\s+file|Total\s+media)\s+size\s+exceeds\s+(\d+(?:\.\d+)?)\s*MB\s+limit$/i,
-      replace: (_, kind, mb) => {
-        /** @type {Record<string, string>} */
-        const kindMap = {
-          file: '文件',
-          'text file': '文本文件',
-          'audio file': '音频文件',
-          'document file': '文档文件',
-          'pdf file': 'PDF 文件',
-          'zip file': 'Zip 文件',
-          'total media': '媒体总',
-        };
-        const label = kindMap[kind.toLowerCase().replace(/\s+/g, ' ')] || '文件';
-        return `${label}大小超过 ${mb} MB 上限`;
-      }
-    },
-    {
-      key: "This file exceeds the {size} upload limit.",
-      pattern: /^(?:This\s+file|The\s+folder\s+"([^"\n]{1,120})")\s+exceeds\s+the\s+([^?!{}\n]{1,40})\s+upload\s+limit\.?$/i,
-      replace: (_, folder, size) =>
-        folder ? `文件夹“${folder}”超过 ${size.trim()} 的上传上限。` : `此文件超过 ${size.trim()} 的上传上限。`
-    },
-    {
-      key: "File exceeds the {limit}MB display limit ({size}MB), so it can't be opened or downloaded here.",
-      pattern: /^File\s+exceeds\s+the\s+(\d+(?:\.\d+)?)MB\s+display\s+limit\s+\((\d+(?:\.\d+)?)MB\),\s*so\s+it\s+can['’]t\s+be\s+opened\s+or\s+downloaded\s+here\.?$/i,
-      replace: (_, limit, size) => `文件超过了 ${limit} MB 的显示上限（${size} MB），因此无法在此处打开或下载。`
-    }
-  ];
+  const modernRules = createEngineTemplateRulesModern({ nestedLabel, translateQuotaDuration });
 
   const rules = [
     ...coreRules,
@@ -733,7 +525,7 @@ export function createEngineTemplateRules({
     ...legacyRules,
     ...recentRules,
     ...v238Rules,
-    ...v242Rules,
+    ...modernRules,
   ];
   for (const rule of rules) {
     rule.inlineOnly = /\{\d+\}/.test(rule.key);

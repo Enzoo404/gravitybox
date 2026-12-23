@@ -65,8 +65,8 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
       dictionarySync: {
         autoSyncEnabled: false,
         active: false,
-        builtinAntigravityVersion: '2.42.0',
-        latestAntigravityVersion: '2.42.0',
+        builtinAntigravityVersion: '2.43.0',
+        latestAntigravityVersion: '2.43.0',
         entryCount: 1420,
         lastCheckAt: nowSec - 1800,
         lastCheckSuccess: true,
@@ -604,7 +604,7 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
             ok: true,
             status: {
               mode: 'connected',
-              appVersion: '2.42.0',
+              appVersion: '2.43.0',
               locale: state.uiConfig.appLanguage === 'en' ? 'en' : 'zh-Hans',
               configuredLanguage: state.uiConfig.appLanguage || 'system',
               translationEnabled: true,
@@ -1457,7 +1457,7 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
                 installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
                 exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
                 installed: true,
-                version: '2.42.0',
+                version: '2.43.0',
                 running: true,
                 debugPortReady: true,
               },

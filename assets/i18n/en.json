@@ -1396,8 +1396,9 @@
     "usage_log.conv.untitled": "Untitled #{code}",
     "usage_log.conv.masked_title": "Hidden conversation #{code}",
     "usage_log.conv.cli_title": "CLI session #{code}",
-    "usage_log.conv.back_to_list": "← Conversations",
+    "usage_log.conv.back_to_list": "Back",
     "usage_log.conv.drill_a11y": "Clear session #{code} filter and return to conversations",
+    "usage_log.conv.loading_rows": "Loading conversations…",
     "usage_log.conv.row_a11y": "View {count} requests in session #{code}",
     "usage_log.conv.status_page": "{scope} · {total} conversations · Showing {start}–{end}",
     "usage_log.conv.empty": "No conversations yet"
