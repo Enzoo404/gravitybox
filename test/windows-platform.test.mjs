@@ -342,7 +342,15 @@ test('main.ts IPC: Windows 随机 Named Pipe 强制校验 authToken、CLI 自动
   let child = null;
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) {
-      try { child.kill(); } catch {}
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3000);
+        timer.unref?.();
+        child.once('close', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try { child.kill(); } catch { clearTimeout(timer); resolve(); }
+      });
     }
     await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });

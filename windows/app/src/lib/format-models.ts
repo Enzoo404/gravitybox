@@ -234,6 +234,8 @@ export function thinkingEffortDisplayLabel(raw: string | null | undefined): stri
   switch (key) {
     case 'minimal':
       return 'Minimal';
+    case 'x_low':
+    case 'xlow':
     case 'extra_low':
     case 'extralow':
       return 'Extra Low';
@@ -243,6 +245,7 @@ export function thinkingEffortDisplayLabel(raw: string | null | undefined): stri
       return 'Medium';
     case 'high':
       return 'High';
+    case 'x_high':
     case 'xhigh':
     case 'extra_high':
     case 'extrahigh':

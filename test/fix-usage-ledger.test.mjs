@@ -2022,7 +2022,9 @@ test('UsageManagerState: sourceGenIndex tracks inserts, slot moves, deletes, and
     stateDir: sandbox.dir,
     geminiDir: join(sandbox.dir, 'gemini'),
   });
-  t.after(() => mgr.close?.());
+  t.after(async () => {
+    await mgr.shutdown();
+  });
 
   const ev1 = makeSimpleEvent({ event_key: 'k1', source_id: 'src-a', generation_index: 3 });
   const ev2 = makeSimpleEvent({ event_key: 'k2', source_id: 'src-a', generation_index: 3, execution: 'exec-1' });

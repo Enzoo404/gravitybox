@@ -65,7 +65,7 @@ export function finalizeAggModelMap(
     extraPriceKeys: string[],
     now: number
 ): ModelTokenUsage[] {
-    return [...map.values()].map(({ speedTracker, thinking_effort, ...model }) => {
+    return [...map.values()].map(({ speedTracker, thinking_effort, cache_write_tokens, ...model }) => {
         const isPriced = model.unpriced_tokens === 0;
         const isPartial = model.unpriced_tokens > 0 && model.unpriced_tokens < model.total_tokens;
         const matchedPricingKey = matchPricingKeys(model.model, extraPriceKeys);
@@ -75,11 +75,12 @@ export function finalizeAggModelMap(
         return {
             ...model,
             ...(thinking_effort ? { thinking_effort } : {}),
+            ...(cache_write_tokens > 0 ? { cache_write_tokens } : {}),
             estimated_usd: Math.round(model.estimated_usd * 1e8) / 1e8,
             priced: isPriced,
-            ...(isPartial ? { partiallyPriced: true } : {}),
             ...(isPriced || isPartial ? {
-                pricingKey: matchedPricingKey,
+                partiallyPriced: !isPriced,
+                pricingKey: matchedPricingKey || model.model,
                 pricingStatus: price ? priceStatus(price, now * 1000) : 'historical',
                 pricingProvenance: price?.provenance ?? null,
             } : {}),

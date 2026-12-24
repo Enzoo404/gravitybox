@@ -351,15 +351,19 @@ function request(stateDir, command) {
 }
 
 test('IPC 将旧 Insiders 配置备份后迁移到正式版，拒绝通道切换', { timeout: 15000 }, async t => {
-  const state = await temporary(t);
+  const state = await mkdtemp(join(tmpdir(), 'gb-channel-'));
+  let child = null;
+  t.after(async () => {
+    if (child) await stopBackendChild(child);
+    await rm(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   await mkdir(join(state, 'profile'));
   await writeFile(join(state, 'config.json'), JSON.stringify({ applicationChannel: 'insiders', futureSetting: 'preserve' }));
-  const child = spawn(
+  child = spawn(
     process.execPath,
     ['dist/main.js', '--state-dir', state, '--profile', join(state, 'profile'), '--gemini-dir', join(state, 'gemini')],
     { env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' }, stdio: 'ignore' },
   );
-  t.after(async () => { await stopBackendChild(child); });
   await waitForBackendReady(state, { timeoutMs: 10000 });
   const ping = await request(state, { command: 'ping' });
   assert.equal(ping.ok, true);

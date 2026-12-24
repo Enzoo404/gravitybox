@@ -160,7 +160,8 @@ enum QuotaPresentation {
         }
         func effectiveStale(at now: Date = Date()) -> Bool {
             if stale { return true }
-            if let resetDate, resetDate <= now { return true }
+            let isStandbySnapshot = standbyMode == "snapshot_cooling" || standbyMode == "snapshot_cooldown_elapsed"
+            if !isStandbySnapshot, isResetOverdue(at: now) { return true }
             return false
         }
         func effectiveResetText(at now: Date = Date(), standbyMode: String? = nil, compact: Bool = false) -> String {

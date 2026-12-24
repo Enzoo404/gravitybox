@@ -8,16 +8,16 @@ export function TierBadge({ tier }: { tier?: string | null }) {
   let cls = 'gb-pill gb-pill-neutral';
   let showStar = false;
 
-  if (upper === 'PRO' || upper === 'PLUS') {
+  if (upper === 'PRO' || upper === 'PLUS' || upper === 'TEAM') {
     cls = 'gb-pill gb-pill-blue';
     showStar = true;
-  } else if (upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE' || upper === 'TEAM') {
+  } else if (upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE') {
     cls = 'gb-pill';
     showStar = true;
   }
 
   const customStyle =
-    upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE' || upper === 'TEAM'
+    upper === 'ULTRA' || upper === 'MAX' || upper === 'ENTERPRISE'
       ? {
           background: 'var(--tier-ultra-bg)',
           color: 'var(--tier-ultra-text)',

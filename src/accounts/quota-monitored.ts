@@ -18,8 +18,19 @@ export type MonitoredModelTarget =
 
 export function parseMonitoredModelTarget(monitoredModel = 'all'): MonitoredModelTarget {
   const trimmed = monitoredModel.trim().toLowerCase();
-  if (!trimmed || trimmed === 'all') return { kind: 'all' };
-  if (trimmed === 'gemini') return { kind: 'gemini' };
+  if (
+    !trimmed ||
+    trimmed === 'all' ||
+    trimmed === '全部可用模型' ||
+    trimmed === 'all available models' ||
+    trimmed === '全部主力模型' ||
+    trimmed === 'all core models'
+  ) {
+    return { kind: 'all' };
+  }
+  if (trimmed === 'gemini' || trimmed === 'gemini（基础池）' || trimmed === 'gemini (base pool)') {
+    return { kind: 'gemini' };
+  }
   if (
     trimmed === 'gemini_all' ||
     trimmed === 'gemini 全系模型' ||
@@ -32,10 +43,20 @@ export function parseMonitoredModelTarget(monitoredModel = 'all'): MonitoredMode
   if (trimmed === 'claude' || trimmed === '3p' || trimmed === 'claude/gpt' || trimmed === 'gpt') {
     return { kind: 'claude' };
   }
-  if (trimmed === 'argon' || trimmed === 'gemini 4 argon' || trimmed === 'gemini-4-argon') {
+  if (
+    trimmed === 'argon' ||
+    trimmed === 'gemini argon' ||
+    trimmed === 'gemini 4 argon' ||
+    trimmed === 'gemini-4-argon'
+  ) {
     return { kind: 'argon' };
   }
-  if (trimmed === 'carbon' || trimmed === 'gemini 4 carbon' || trimmed === 'gemini-4-carbon') {
+  if (
+    trimmed === 'carbon' ||
+    trimmed === 'gemini carbon' ||
+    trimmed === 'gemini 4 carbon' ||
+    trimmed === 'gemini-4-carbon'
+  ) {
     return { kind: 'carbon' };
   }
   return { kind: 'specific', normalized: trimmed, raw: monitoredModel };
