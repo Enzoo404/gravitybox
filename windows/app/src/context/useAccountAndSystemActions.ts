@@ -650,7 +650,7 @@ export function useAccountAndSystemActions({
       if (ok) {
         showToast(t('status.connected'));
       } else {
-        showToast(t('status.offline'), true);
+        showToast(t('backend.error.not_connected'), true);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);

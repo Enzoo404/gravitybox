@@ -217,7 +217,7 @@ export function AnnualReportStage({
                   className="gb-btn gb-btn-sm gb-btn-primary"
                   onClick={onRetry}
                 >
-                  {t('common.retry')}
+                  {t('insights.ui.retry')}
                 </button>
               )}
               {alternativeYears.slice(0, 2).map((yr) => (

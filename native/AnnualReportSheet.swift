@@ -377,7 +377,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         }
         if dataAvailability == "unavailable" {
             let retryBtn = button(
-                L10n.t("common.retry", fallback: "重试"),
+                L10n.t("insights.ui.retry", fallback: "重试"),
                 target: self,
                 action: #selector(retryAnnualReport)
             )

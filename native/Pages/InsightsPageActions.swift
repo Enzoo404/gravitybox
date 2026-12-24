@@ -13,7 +13,7 @@ extension InsightsPage {
                 }
             }
             detailSheet?.notifySnapshotRefreshFailed(
-                errorMessage: L10n.t("status.offline", fallback: "后端服务暂不可用，请稍后重试")
+                errorMessage: L10n.t("backend.error.not_connected", fallback: "后台尚未连接。请稍候，或点击重新连接。")
             )
             return
         }
