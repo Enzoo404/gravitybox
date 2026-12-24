@@ -2,6 +2,19 @@
   "schemaVersion": 1,
   "tolerancePct": 1,
   "domains": {
+    "account-backup": {
+      "label": "账号导出备份脱敏、导入校验与去重",
+      "minLinePct": 98,
+      "minBranchPct": 98,
+      "minFuncPct": 98,
+      "files": {
+        "dist/account-backup.js": {
+          "minLinePct": 98,
+          "minBranchPct": 98,
+          "minFuncPct": 98
+        }
+      }
+    },
     "account-switch-recovery": {
       "label": "切号双槽位、日志脱敏与回滚恢复",
       "minLinePct": 87,
@@ -152,6 +165,19 @@
         }
       }
     },
+    "ipc-projections": {
+      "label": "跨端 IPC 账号与套餐投影归一化",
+      "minLinePct": 98,
+      "minBranchPct": 98,
+      "minFuncPct": 98,
+      "files": {
+        "dist/ipc-projections.js": {
+          "minLinePct": 98,
+          "minBranchPct": 98,
+          "minFuncPct": 98
+        }
+      }
+    },
     "ledger-compaction-save": {
       "label": "账本压缩、一致性备份、保存与旧库迁移",
       "minLinePct": 96,
@@ -251,6 +277,44 @@
           "minLinePct": 95,
           "minBranchPct": 76,
           "minFuncPct": 94
+        }
+      }
+    },
+    "pricing": {
+      "label": "模型定价匹配、校验、时序区间与目录快照",
+      "minLinePct": 85,
+      "minBranchPct": 80,
+      "minFuncPct": 83,
+      "files": {
+        "dist/pricing.js": {
+          "minLinePct": 98,
+          "minBranchPct": 98,
+          "minFuncPct": 98
+        },
+        "dist/pricing/catalog-snapshot.js": {
+          "minLinePct": 94,
+          "minBranchPct": 81,
+          "minFuncPct": 98
+        },
+        "dist/pricing/matcher.js": {
+          "minLinePct": 94,
+          "minBranchPct": 84,
+          "minFuncPct": 98
+        },
+        "dist/pricing/provenance-i18n.js": {
+          "minLinePct": 39,
+          "minBranchPct": 16,
+          "minFuncPct": 48
+        },
+        "dist/pricing/temporal-pricing.js": {
+          "minLinePct": 90,
+          "minBranchPct": 79,
+          "minFuncPct": 98
+        },
+        "dist/pricing/validation.js": {
+          "minLinePct": 62,
+          "minBranchPct": 85,
+          "minFuncPct": 38
         }
       }
     },

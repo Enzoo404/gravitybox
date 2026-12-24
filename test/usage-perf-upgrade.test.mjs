@@ -767,3 +767,53 @@ test('Phase 3 洞察与年度报告性能契约：大账本跳过 ledger.aggrega
   assert.equal(insReused.meta.total_requests, 2);
   assert.equal(annReused.totals.total_requests, 2);
 });
+
+test('T3: computeSummaryDiskFingerprint detects equal-size same-mtime SQLite/WAL overwrites via content sampling', async t => {
+  const { utimes } = await import('node:fs/promises');
+  const { computeSummaryDiskFingerprint } = await import('../dist/usage/summary-disk-fingerprint.js');
+  const sandbox = await createSandbox(t, 'gb-t3-fp-');
+  const ledgerPath = join(sandbox.dir, 'usage-ledger-v2.sqlite');
+  const walPath = `${ledgerPath}-wal`;
+  const archivedPath = join(sandbox.dir, 'usage-archived-events.json');
+  const rateLocksPath = join(sandbox.dir, 'usage-rate-locks.json');
+
+  // Simulate two equal-size writes inside the same Windows 15.625ms NTFS mtime tick
+  const buf1 = Buffer.alloc(256, 0x11);
+  buf1.writeUInt32BE(1, 24); // SQLite file_change_counter = 1
+  const buf2 = Buffer.alloc(256, 0x11);
+  buf2.writeUInt32BE(2, 24); // SQLite file_change_counter = 2
+  const fixedTime = new Date('2026-06-15T12:00:00.000Z');
+  await writeFile(ledgerPath, buf1);
+  await utimes(ledgerPath, fixedTime, fixedTime);
+  await writeFile(walPath, Buffer.alloc(128, 0xaa));
+  await utimes(walPath, fixedTime, fixedTime);
+
+  const mockHost = {
+    ledger: { path: ledgerPath },
+    archivedEventsPath: archivedPath,
+    rateLocksPath,
+    calendarKey: () => '2026-06-15',
+    remoteSyncRevision: 0,
+    getPricingRevision: () => '1',
+    rateLocksRevision: 0,
+    onlineRemoteEnvSig: '',
+    discoveryErrors: [],
+    archivedUnavailable: false,
+    knownAccounts: [],
+    discoveredStats: new Map(),
+  };
+
+  const fp1 = await computeSummaryDiskFingerprint(mockHost, [], 1);
+  await writeFile(ledgerPath, buf2);
+  await utimes(ledgerPath, fixedTime, fixedTime);
+  const fp2 = await computeSummaryDiskFingerprint(mockHost, [], 1);
+  assert.notEqual(fp1, fp2, 'SQLite header change_counter mutation with identical size & mtime must invalidate fingerprint');
+
+  // Equal-size same-mtime WAL tail mutation must also invalidate fingerprint
+  const wal2 = Buffer.alloc(128, 0xaa);
+  wal2[120] = 0xbb;
+  await writeFile(walPath, wal2);
+  await utimes(walPath, fixedTime, fixedTime);
+  const fp3 = await computeSummaryDiskFingerprint(mockHost, [], 1);
+  assert.notEqual(fp2, fp3, 'WAL frame tail mutation with identical size & mtime must invalidate fingerprint');
+});

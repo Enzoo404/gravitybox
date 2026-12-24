@@ -1,14 +1,46 @@
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import type { UsageManagerHost } from './manager-types.js';
 
 /** Maximum window for zero-worker disk-fingerprint reuse (kept strictly below the 600s SQLite snapshot_pins TTL). */
 export const SUMMARY_DISK_REUSE_WINDOW_MS = 480_000;
 
+/**
+ * Lightweight main-thread content sample (<128B) to defeat Windows NTFS 15.625ms mtime tick
+ * collisions when two equal-size writes occur within the same clock tick:
+ * - SQLite header bytes [0..100) include `file_change_counter` (bytes 24..27) and `version_valid_for` (92..95).
+ * - WAL & JSON files sample first 64B + last 64B (covering WAL salt/frame checksums & trailing entries).
+ */
+async function sampleContentTag(filePath: string, size: bigint): Promise<string> {
+  if (size <= 0n) return '0';
+  const totalBytes = Number(size > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : size);
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    fh = await open(filePath, 'r');
+    const hash = createHash('sha256');
+    const headLen = Math.min(100, totalBytes);
+    const headBuf = Buffer.allocUnsafe(headLen);
+    const headRes = await fh.read(headBuf, 0, headLen, 0);
+    if (headRes.bytesRead > 0) hash.update(headBuf.subarray(0, headRes.bytesRead));
+    if (totalBytes > 100) {
+      const tailLen = Math.min(64, totalBytes - headLen);
+      const tailBuf = Buffer.allocUnsafe(tailLen);
+      const tailRes = await fh.read(tailBuf, 0, tailLen, totalBytes - tailLen);
+      if (tailRes.bytesRead > 0) hash.update(tailBuf.subarray(0, tailRes.bytesRead));
+    }
+    return hash.digest('hex').slice(0, 16);
+  } catch {
+    return 'unreadable';
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
 async function statToken(filePath: string): Promise<string> {
   try {
     const st = await lstat(filePath, { bigint: true });
-    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
+    const contentTag = st.isFile() ? await sampleContentTag(filePath, st.size) : 'nonfile';
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}:${contentTag}`;
   } catch {
     return 'missing';
   }
@@ -24,7 +56,8 @@ async function walStatToken(filePath: string): Promise<string> {
   try {
     const st = await lstat(filePath, { bigint: true });
     if (st.size === 0n) return 'empty';
-    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
+    const contentTag = st.isFile() ? await sampleContentTag(filePath, st.size) : 'nonfile';
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}:${contentTag}`;
   } catch {
     return 'empty';
   }
@@ -64,9 +97,9 @@ export async function computeSummaryDiskFingerprint(
   for (const dbPath of sortedPaths) {
     const stat = host.discoveredStats.get(dbPath);
     if (stat) {
-      const walPart = stat.walSize > 0 ? `${Math.trunc(stat.walMtimeMs)}:${stat.walSize}` : 'empty';
+      const walPart = stat.walSize > 0 ? `${stat.walMtimeMs}:${stat.walSize}` : 'empty';
       hash.update(
-        `|${dbPath}=${stat.dev}:${stat.ino}:${Math.trunc(stat.mtimeMs)}:${stat.size}:${walPart}`,
+        `|${dbPath}=${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${walPart}`,
       );
     } else {
       const [dbTok, walTok] = await Promise.all([statToken(dbPath), walStatToken(`${dbPath}-wal`)]);
