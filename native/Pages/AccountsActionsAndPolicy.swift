@@ -651,8 +651,11 @@ extension AccountsPage {
         alert.alertStyle = .warning
         alert.messageText = L10n.t("accounts.delete.confirm_title")
         alert.informativeText = L10n.t("accounts.delete.confirm_body", ["email": shownEmail])
-        alert.addButton(withTitle: L10n.t("accounts.delete.confirm_action"))
-        alert.addButton(withTitle: L10n.t("common.cancel"))
+        let deleteBtn = alert.addButton(withTitle: L10n.t("accounts.delete.confirm_action"))
+        deleteBtn.hasDestructiveAction = true
+        deleteBtn.keyEquivalent = ""
+        let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+        cancelBtn.keyEquivalent = "\u{1b}"
 
         app.presentSheetAlert(alert) { [weak self] resp in
             guard let self, resp == .alertFirstButtonReturn else { return }

@@ -19,7 +19,7 @@ extension EnvironmentContextPill {
             return raw.isEmpty ? L10n.t("ssh.scope.local", fallback: "本机") : raw
         case .ssh:
             let rawHost = item?.hostLabel ?? scope.remoteEnvironmentId ?? ""
-            let cleaned = SshEnvironmentResolver.cleanHostLabel(rawHost)
+            let cleaned = SshEnvironmentResolver.displayHostLabel(rawHost, masked: AccountIdentity.isPrivacyMaskEnabled)
             return cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
         }
     }

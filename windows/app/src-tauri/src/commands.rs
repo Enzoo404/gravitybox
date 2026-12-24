@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -474,6 +474,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
         .map_err(|e| format!("打开外部链接任务失败: {}", e))?
 }
 
+mod annual_window;
 mod export_streams;
 mod path_and_shell;
 pub mod png_batch;
@@ -486,14 +487,11 @@ use export_streams::{
 use export_streams::{
     commit_export_stream_with_sync, export_stream_registry, MAX_ACTIVE_EXPORT_STREAMS, MAX_EXPORT_CHUNK_BYTES,
 };
-use path_and_shell::{
-    compute_annual_window_logical_size, open_folder_sync, open_recycle_bin_sync,
-    percent_encode_query_component, reveal_in_explorer_sync, sanitize_query_token,
-};
 #[cfg(test)]
 use path_and_shell::{
     is_path_within_state_dir, resolve_explorer_exe, validate_dir_path, validate_json_save_path,
 };
+use path_and_shell::{open_folder_sync, open_recycle_bin_sync, reveal_in_explorer_sync};
 pub use png_batch::cleanup_all_png_batches;
 
 #[tauri::command]
@@ -573,16 +571,6 @@ pub fn hide_tray_window_cmd(app: AppHandle) {
     hide_tray_window(&app);
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AnnualWindowParamsEvent {
-    year: Option<i32>,
-    available_years: Vec<i32>,
-    account_id: String,
-    environment_id: String,
-    scope_label: Option<String>,
-}
-
 #[tauri::command]
 pub fn open_annual_report_window(
     app: AppHandle,
@@ -593,102 +581,15 @@ pub fn open_annual_report_window(
     scope_label: Option<String>,
     is_dark: Option<bool>,
 ) -> Result<bool, String> {
-    let safe_account = {
-        let v = sanitize_query_token(account_id.as_deref().unwrap_or("all"), 96);
-        if v.is_empty() {
-            "all".to_string()
-        } else {
-            v
-        }
-    };
-    let safe_env = {
-        let v = sanitize_query_token(environment_id.as_deref().unwrap_or("all"), 96);
-        if v.is_empty() {
-            "all".to_string()
-        } else {
-            v
-        }
-    };
-    let safe_scope = scope_label
-        .as_deref()
-        .map(|s| sanitize_query_token(s, 48))
-        .filter(|s| !s.is_empty());
-    let years: Vec<i32> = available_years
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|y| *y >= 2020 && *y <= 2100)
-        .take(12)
-        .collect();
-    let safe_year = year.filter(|y| *y >= 2020 && *y <= 2100);
-    let dark = is_dark.unwrap_or(false);
-
-    if let Some(existing) = app.get_webview_window("annual") {
-        let payload = AnnualWindowParamsEvent {
-            year: safe_year,
-            available_years: years,
-            account_id: safe_account,
-            environment_id: safe_env,
-            scope_label: safe_scope,
-        };
-        let _ = app.emit_to("annual", "gb:annual-report-params", payload);
-        let _ = crate::apply_window_theme_and_backdrop(&existing, false, dark);
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(true);
-    }
-
-    let screen_logical_h = app
-        .get_webview_window("main")
-        .and_then(|w| w.current_monitor().ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .map(|m| {
-            let scale = m.scale_factor().max(1.0);
-            (m.size().height as f64) / scale
-        })
-        .unwrap_or(900.0);
-    let (target_w, target_h) = compute_annual_window_logical_size(screen_logical_h);
-
-    let mut qs_parts: Vec<String> = Vec::new();
-    if let Some(y) = safe_year {
-        qs_parts.push(format!("year={}", y));
-    }
-    if !years.is_empty() {
-        let joined = years.iter().map(|y| y.to_string()).collect::<Vec<_>>().join(",");
-        qs_parts.push(format!("years={}", joined));
-    }
-    qs_parts.push(format!(
-        "accountId={}",
-        percent_encode_query_component(&safe_account)
-    ));
-    qs_parts.push(format!(
-        "environmentId={}",
-        percent_encode_query_component(&safe_env)
-    ));
-    if let Some(scope) = safe_scope {
-        qs_parts.push(format!("scope={}", percent_encode_query_component(&scope)));
-    }
-    let url = format!("index.html?{}#annual", qs_parts.join("&"));
-
-    let win = WebviewWindowBuilder::new(&app, "annual", WebviewUrl::App(url.into()))
-        .title("Antigravity Replay")
-        .inner_size(target_w, target_h)
-        .resizable(false)
-        .decorations(false)
-        .shadow(true)
-        .center()
-        .visible(false)
-        .build()
-        .map_err(|e| format!("无法创建年度回顾窗口: {}", e))?;
-
-    #[cfg(windows)]
-    {
-        crate::apply_windows_rounded_corners(&win);
-    }
-    let _ = crate::apply_window_theme_and_backdrop(&win, false, dark);
-    let _ = win.show();
-    let _ = win.set_focus();
-    Ok(true)
+    annual_window::open_annual_report_window_impl(
+        app,
+        year,
+        available_years,
+        account_id,
+        environment_id,
+        scope_label,
+        is_dark,
+    )
 }
 
 #[tauri::command]

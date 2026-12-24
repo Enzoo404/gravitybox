@@ -62,7 +62,7 @@ export interface UseAppLifecycleParams {
   refreshAll: (
     force?: boolean,
     opts?: { includeMaintenance?: boolean; includeProxy?: boolean; includeAppInfo?: boolean },
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   refreshAllQuotas: (opts?: { silent?: boolean; rethrow?: boolean }) => Promise<void>;
   showToast: (message: string, error?: boolean) => void;
   askBackgroundExitConfirmation: (

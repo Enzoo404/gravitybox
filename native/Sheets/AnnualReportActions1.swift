@@ -108,10 +108,28 @@ extension AnnualReportSheetController {
                 switch result {
                 case .failure(let err):
                     self.setLoadingOverlayVisible(false)
+                    if self.report == nil {
+                        self.hasData = false
+                        self.dataAvailability = "unavailable"
+                        self.posterStage.clear()
+                        self.applyDataAvailabilityState()
+                        self.rebuildEmptyActions()
+                    }
                     self.showToast(err.localizedDescription, isError: true)
                 case .success(let value):
                     guard let rep = value["report"] as? [String: Any] else {
                         self.setLoadingOverlayVisible(false)
+                        if self.report == nil {
+                            self.hasData = false
+                            self.dataAvailability = "unavailable"
+                            self.posterStage.clear()
+                            self.applyDataAvailabilityState()
+                            self.rebuildEmptyActions()
+                        }
+                        self.showToast(
+                            L10n.t("common.action_incomplete", fallback: "年度回顾加载失败，请重试"),
+                            isError: true
+                        )
                         return
                     }
                     self.report = rep
@@ -282,13 +300,18 @@ extension AnnualReportSheetController {
         var slideSvgs: [String] = []
         var longSvg: String? = nil
         var expired = false
+        var firstPreviewError: String? = nil
 
         group.enter()
         app.bridge.send(slidesPayload) { result in
             DispatchQueue.main.async {
                 defer { group.leave() }
-                if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
-                    expired = true
+                if case .failure(let err) = result {
+                    if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                        expired = true
+                    } else if firstPreviewError == nil {
+                        firstPreviewError = err.localizedDescription
+                    }
                     return
                 }
                 if case .success(let value) = result {
@@ -307,8 +330,12 @@ extension AnnualReportSheetController {
         app.bridge.send(longPayload) { [weak self] result in
             DispatchQueue.main.async {
                 defer { group.leave() }
-                if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
-                    expired = true
+                if case .failure(let err) = result {
+                    if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                        expired = true
+                    } else if firstPreviewError == nil {
+                        firstPreviewError = err.localizedDescription
+                    }
                     return
                 }
                 if case .success(let value) = result, let svg = value["svg"] as? String, !svg.isEmpty {
@@ -338,7 +365,18 @@ extension AnnualReportSheetController {
             }
             fullDeckApplied = true
             self.setLoadingOverlayVisible(false)
-            guard !slideSvgs.isEmpty || longSvg != nil else { return }
+            guard !slideSvgs.isEmpty || longSvg != nil else {
+                let errText = firstPreviewError ?? L10n.t("insights.ui.export.err_render", fallback: "海报预览渲染失败，请重试")
+                self.showToast(errText, isError: true)
+                if !firstFrameApplied && self.previewPageSvgs.allSatisfy({ $0.isEmpty }) {
+                    self.hasData = false
+                    self.dataAvailability = "unavailable"
+                    self.posterStage.clear()
+                    self.applyDataAvailabilityState()
+                    self.rebuildEmptyActions()
+                }
+                return
+            }
             self.snapshotExpiredRetryCount = 0
             // 若 6 页单页请求失败但长卷成功，保留既有单页槽位避免 7 页舞台坍缩为 1 页
             var combined: [String]

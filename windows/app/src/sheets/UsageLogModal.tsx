@@ -500,8 +500,16 @@ export function UsageLogModal({
       return;
     }
     const nextOffset = (n - 1) * activePageSize;
+    if (nextOffset === offset) {
+      setPageInput(String(n));
+      return;
+    }
     setOffset(nextOffset);
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: nextOffset, ...modeParams });
+  };
+
+  const handleCancelExport = () => {
+    exportAbortRef.current?.abort();
   };
 
   const handleExport = async (format: 'json' | 'csv') => {
@@ -592,6 +600,7 @@ export function UsageLogModal({
           query={query}
           loading={loading}
           exporting={exporting}
+          onCancelExport={handleCancelExport}
           hasEventRows={rows.length > 0}
           exportMenuOpen={exportMenuOpen}
           exportMenuRef={exportMenuRef}

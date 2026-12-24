@@ -375,6 +375,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             emptyActionsRow.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        if dataAvailability == "unavailable" {
+            let retryBtn = button(
+                L10n.t("common.retry", fallback: "重试"),
+                target: self,
+                action: #selector(retryAnnualReport)
+            )
+            retryBtn.bezelColor = Design.blue
+            emptyActionsRow.addArrangedSubview(retryBtn)
+        }
         let currentYearInt = Int(selectedYearToken)
         if let altYear = availableYears.first(where: { $0 != currentYearInt }) {
             let btn = button(
@@ -382,7 +391,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 target: self,
                 action: #selector(switchToSuggestedYear(_:))
             )
-            btn.bezelColor = Design.blue
+            if dataAvailability != "unavailable" {
+                btn.bezelColor = Design.blue
+            }
             btn.tag = altYear
             emptyActionsRow.addArrangedSubview(btn)
         }
@@ -394,6 +405,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             )
             emptyActionsRow.addArrangedSubview(allBtn)
         }
+    }
+
+    @objc func retryAnnualReport() {
+        fetchAnnualReport(preserveSlideIndex: false)
     }
 
     @objc func switchToSuggestedYear(_ sender: NSButton) {

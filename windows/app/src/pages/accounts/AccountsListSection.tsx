@@ -112,16 +112,22 @@ export function AccountsListSection({
           }}
         >
           <UserPlus size={32} style={{ color: 'var(--text-secondary)', opacity: 0.7 }} />
-          <div style={{ fontSize: 15, fontWeight: 600 }}>{t('accounts.empty.title')}</div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('accounts.empty.subtitle')}</div>
-          <button
-            type="button"
-            className="gb-btn gb-btn-primary"
-            style={{ marginTop: 8 }}
-            onClick={() => setAddOpen(true)}
-          >
-            {t('accounts.add_btn')}
-          </button>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>
+            {reachable ? t('accounts.empty.title') : t('status.offline')}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            {reachable ? t('accounts.empty.subtitle') : t('assistant_account.service_not_ready')}
+          </div>
+          {reachable && (
+            <button
+              type="button"
+              className="gb-btn gb-btn-primary"
+              style={{ marginTop: 8 }}
+              onClick={() => setAddOpen(true)}
+            >
+              {t('accounts.add_btn')}
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

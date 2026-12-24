@@ -93,6 +93,8 @@ export function MaintenanceModal({
     } else {
       setDetailTab(null);
       setFeedback(null);
+      setRuntimeEnabled(true);
+      setHistoryEnabled(false);
     }
   }, [open, retentionDays, runScan]);
 
@@ -188,13 +190,19 @@ export function MaintenanceModal({
 
   const handleCleanNow = async () => {
     if (busy || selectedScopes.length === 0 || selectedBytes <= 0) return;
-    const procState = await inspectProcessState();
+    setBusy(true);
+    let procState;
+    try {
+      procState = await inspectProcessState();
+    } catch {
+      setBusy(false);
+      return;
+    }
     const { uiRunning, detachedCount, detachedKinds, detachedPids } = procState;
     const detachedOnly = !uiRunning && detachedCount > 0;
     const kindsLabel = formatDetachedDaemonKinds(detachedKinds, t, locale);
 
     if (uiRunning || detachedOnly) {
-      setBusy(true);
       try {
         await backendRequest({ command: 'maintenance_preflight' });
       } catch (err) {
@@ -204,7 +212,6 @@ export function MaintenanceModal({
         showToast(msg, true);
         return;
       }
-      setBusy(false);
 
       const itemCount =
         (runtimeEnabled && runtimeBytes > 0 ? Math.max(1, runtimeEntries.length) : 0) +
@@ -231,11 +238,13 @@ export function MaintenanceModal({
         confirmLabel: detachedOnly
           ? t('maintenance.detached.confirm_action')
           : t('maintenance.simple.confirm_restart_and_clean'),
-        danger: detachedOnly,
+        danger: true,
       });
-      if (!confirmed) return;
+      if (!confirmed) {
+        setBusy(false);
+        return;
+      }
 
-      setBusy(true);
       setFeedback({
         text: detachedOnly ? t('maintenance.simple.status_cleaning') : t('maintenance.simple.status_restarting_clean'),
       });
@@ -266,14 +275,20 @@ export function MaintenanceModal({
 
   const handleRestoreLatest = async () => {
     if (busy || !latestRestorable?.id) return;
-    const procState = await inspectProcessState();
+    setBusy(true);
+    let procState;
+    try {
+      procState = await inspectProcessState();
+    } catch {
+      setBusy(false);
+      return;
+    }
     const { uiRunning, detachedCount, detachedKinds, detachedPids } = procState;
     const detachedOnly = !uiRunning && detachedCount > 0;
     const kindsLabel = formatDetachedDaemonKinds(detachedKinds, t, locale);
     let restartAfter = false;
 
     if (uiRunning || detachedOnly) {
-      setBusy(true);
       try {
         await backendRequest({ command: 'maintenance_preflight' });
       } catch (err) {
@@ -283,7 +298,6 @@ export function MaintenanceModal({
         showToast(msg, true);
         return;
       }
-      setBusy(false);
 
       const confirmed = await askConfirm({
         title: detachedOnly
@@ -295,11 +309,13 @@ export function MaintenanceModal({
         confirmLabel: detachedOnly
           ? t('maintenance.detached.confirm_action')
           : t('maintenance.simple.confirm_restart_and_undo'),
-        danger: detachedOnly,
+        danger: true,
       });
-      if (!confirmed) return;
+      if (!confirmed) {
+        setBusy(false);
+        return;
+      }
 
-      setBusy(true);
       setFeedback({
         text: detachedOnly ? t('maintenance.simple.status_undoing') : t('maintenance.simple.status_restarting_undo'),
       });

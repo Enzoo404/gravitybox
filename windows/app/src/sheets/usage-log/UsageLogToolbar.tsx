@@ -19,6 +19,7 @@ export interface UsageLogToolbarProps {
   query: string;
   loading: boolean;
   exporting: boolean;
+  onCancelExport?: () => void;
   hasEventRows: boolean;
   exportMenuOpen: boolean;
   exportMenuRef: RefObject<HTMLDivElement | null>;
@@ -51,6 +52,7 @@ export function UsageLogToolbar({
   query,
   loading,
   exporting,
+  onCancelExport,
   hasEventRows,
   exportMenuOpen,
   exportMenuRef,
@@ -137,6 +139,11 @@ export function UsageLogToolbar({
             <RotateCw size={12} className={loading ? 'gb-spin' : undefined} />
             <span>{t('common.refresh')}</span>
           </button>
+          {exporting && onCancelExport && (
+            <button type="button" className="gb-btn gb-btn-sm" onClick={onCancelExport}>
+              <span>{t('common.cancel')}</span>
+            </button>
+          )}
           <div ref={exportMenuRef} style={{ position: 'relative' }}>
             <button
               type="button"

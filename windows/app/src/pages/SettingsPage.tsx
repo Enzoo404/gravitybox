@@ -280,6 +280,7 @@ export function SettingsPage() {
   }, [antigravityRunning, maskText, proxyDirtyRelaunch, proxyError, proxyInfo, proxyManualInput, proxyModeDraft, t]);
 
   const handleProxyModeChange = async (nextMode: ProxyMode) => {
+    const prevMode = proxyModeDraft;
     setProxyModeDraft(nextMode);
     setProxyError('');
     const savedEndpoint = stripProxyCredentials(proxyInfo?.manualUrl || config.antigravityProxyManualUrl);
@@ -314,6 +315,7 @@ export function SettingsPage() {
         nextMode === 'off' ? antigravityRunning : updated.runningState !== 'matched',
       );
     } catch (err) {
+      setProxyModeDraft(prevMode);
       setProxyError(err instanceof Error ? err.message : String(err));
     } finally {
       setProxyBusy(false);

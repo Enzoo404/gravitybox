@@ -1566,7 +1566,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
   assert.match(tauriTs, /setTrayAutohideSuppressed\(\s*suppressed: boolean,\s*ensureVisible = false/);
   assert.match(appCtxTsx, /if \(windowRole === 'tray'\) \{\s*await setTrayAutohideSuppressed\(true, true\)/);
   assert.match(trayWindowTsx, /confirmDialog \|\| switchingAccount \|\| relaunching/);
-  assert.match(trayWindowTsx, /if \(status\.mode !== 'debug-port-missing'\) \{\s*void hideTrayWindow\(\);/);
+  assert.match(trayWindowTsx, /if \(status\.mode !== 'debug-port-missing' && !needsProxyRelaunch\) \{\s*void hideTrayWindow\(\);/);
 
   // W-04: 模型目录与远端定价表中的所有 https:// sourceUrl 主机名必须双端白名单放行
   const hosts = new Set(['aistudio.google.com']);

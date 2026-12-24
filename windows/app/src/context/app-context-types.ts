@@ -134,7 +134,7 @@ export interface AppActionsContextValue {
   cancelUpdateDownload: () => Promise<void>;
   demoteUpdateDownloadToBackground: () => void;
   installDownloadedUpdate: () => Promise<void>;
-  refreshAll: (force?: boolean) => Promise<void>;
+  refreshAll: (force?: boolean) => Promise<boolean | void>;
   fetchDashboard: (force?: boolean, environmentId?: string) => Promise<DashboardSummaryReply | null>;
   fetchAccounts: () => Promise<void>;
   fetchAutoSwitch: () => Promise<void>;
@@ -156,7 +156,7 @@ export interface AppActionsContextValue {
   toggleLocalization: (enable: boolean) => Promise<void>;
   toggleHud: (enable: boolean) => Promise<void>;
   openAntigravity: () => Promise<void>;
-  triggerSafeRelaunch: () => Promise<void>;
+  triggerSafeRelaunch: () => Promise<boolean | void>;
   closeAntigravitySafely: (
     timeoutMs?: number,
     purpose?: 'switch' | 'maintenance',

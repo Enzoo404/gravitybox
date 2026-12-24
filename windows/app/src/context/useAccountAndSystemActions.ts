@@ -131,9 +131,9 @@ export function useAccountAndSystemActions({
   );
 
   const refreshAll = useCallback(
-    async (force = false, opts?: { includeProxy?: boolean; includeAppInfo?: boolean }) => {
+    async (force = false, opts?: { includeProxy?: boolean; includeAppInfo?: boolean }): Promise<boolean> => {
       const ok = await fetchStatus({ includeAccounts: true });
-      if (!ok) return;
+      if (!ok) return false;
       const includeProxy = opts?.includeProxy ?? (windowRole === 'main' && force);
       const tasks: Array<Promise<unknown>> = [
         fetchDashboard(force),
@@ -147,6 +147,7 @@ export function useAccountAndSystemActions({
       if (opts?.includeAppInfo) {
         void getAppInfo().then(setAppInfo).catch(() => {});
       }
+      return true;
     },
     [fetchAccounts, fetchAutoSwitch, fetchDashboard, fetchProxy, fetchStatus, windowRole],
   );
@@ -344,8 +345,8 @@ export function useAccountAndSystemActions({
     [locale, sshEnvironments, t],
   );
 
-  const triggerSafeRelaunch = useCallback(async () => {
-    if (relaunching) return;
+  const triggerSafeRelaunch = useCallback(async (): Promise<boolean> => {
+    if (relaunching) return false;
     const hasSsh = sshWindowsCount > 0;
     const masked = Boolean(configRef.current.privacyMaskAccounts);
     const hostsSummary = formatSshHostsForConfirm(activeSshHosts, masked);
@@ -359,18 +360,20 @@ export function useAccountAndSystemActions({
         : t('assistant.safe_relaunch_body'),
       confirmLabel: hasSsh ? t('ssh.relaunch.confirm_btn') : t('assistant.safe_relaunch_confirm'),
     });
-    if (!confirmed) return;
+    if (!confirmed) return false;
     setRelaunching(true);
     try {
       // Step 1: Pure graceful close ONLY (never silently force-kills background processes).
       const first = await safeRelaunchAntigravity(false);
+      let relaunchedOk = first.ok;
       if (first.needsBackgroundExitConfirmation) {
         const bgConfirmed = await askBackgroundExitConfirmation(first.message, 'relaunch');
         if (!bgConfirmed) {
           showToast(t('assistant.win_close.cancelled_toast'));
-          return;
+          return false;
         }
         const second = await safeRelaunchAntigravity(true);
+        relaunchedOk = second.ok;
         showToast(second.message, !second.ok);
       } else {
         showToast(first.message, !first.ok);
@@ -378,6 +381,7 @@ export function useAccountAndSystemActions({
       scheduleTimer(() => void refreshAll(true), 1200);
       // Re-inspect proxy running state after language_server finishes spawning
       scheduleTimer(() => void fetchProxy(true), 3600);
+      return relaunchedOk;
     } catch (err) {
       showToast(
         t('assistant.safe_relaunch_failed', {
@@ -385,6 +389,7 @@ export function useAccountAndSystemActions({
         }),
         true,
       );
+      return false;
     } finally {
       setRelaunching(false);
     }
@@ -641,8 +646,12 @@ export function useAccountAndSystemActions({
   const reconnectBackend = useCallback(async () => {
     try {
       await restartBackend();
-      await refreshAll(true);
-      showToast(t('status.connected'));
+      const ok = await refreshAll(true);
+      if (ok) {
+        showToast(t('status.connected'));
+      } else {
+        showToast(t('status.offline'), true);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }

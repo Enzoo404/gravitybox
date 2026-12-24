@@ -463,8 +463,11 @@ extension CachePage {
                         ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
                         : ""
                     confirm.informativeText = self.buildRunningClearConfirmationBody() + sshNote
-                    confirm.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_clean"))
-                    confirm.addButton(withTitle: L10n.t("common.cancel"))
+                    let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_clean"))
+                    confirmBtn.hasDestructiveAction = true
+                    confirmBtn.keyEquivalent = ""
+                    let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
+                    cancelBtn.keyEquivalent = "\u{1b}"
 
                     self.presentConfirmationAlert(confirm) { [weak self] response in
                         guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
@@ -499,8 +502,11 @@ extension CachePage {
                     "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
                     "count": inspection.detachedDaemons.count
                 ])
-                confirm.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
-                confirm.addButton(withTitle: L10n.t("common.cancel"))
+                let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
+                confirmBtn.hasDestructiveAction = true
+                confirmBtn.keyEquivalent = ""
+                let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
+                cancelBtn.keyEquivalent = "\u{1b}"
                 presentConfirmationAlert(confirm) { [weak self] response in
                     guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
                     self.cleanupDetachedDaemonsThenRun(
@@ -630,8 +636,11 @@ extension CachePage {
                         ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
                         : ""
                     alert.informativeText = L10n.t("maintenance.simple.undo_running_body") + sshNote
-                    alert.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_undo"))
-                    alert.addButton(withTitle: L10n.t("common.cancel"))
+                    let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_undo"))
+                    confirmBtn.hasDestructiveAction = true
+                    confirmBtn.keyEquivalent = ""
+                    let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+                    cancelBtn.keyEquivalent = "\u{1b}"
                     self.presentConfirmationAlert(alert) { [weak self] resp in
                         guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
                         self.syncLiveRunningState()
@@ -666,8 +675,11 @@ extension CachePage {
                 "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
                 "count": inspection.detachedDaemons.count
             ])
-            alert.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
-            alert.addButton(withTitle: L10n.t("common.cancel"))
+            let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
+            confirmBtn.hasDestructiveAction = true
+            confirmBtn.keyEquivalent = ""
+            let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+            cancelBtn.keyEquivalent = "\u{1b}"
             presentConfirmationAlert(alert) { [weak self] resp in
                 guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
                 self.cleanupDetachedDaemonsThenRun(

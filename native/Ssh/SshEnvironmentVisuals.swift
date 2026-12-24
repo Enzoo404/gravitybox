@@ -154,7 +154,7 @@ enum SshEnvironmentVisuals {
             let raw = item.hostLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             cleanTitle = raw.isEmpty ? L10n.t("ssh.scope.local", fallback: "本机") : raw
         case .ssh:
-            let cleaned = SshEnvironmentResolver.cleanHostLabel(item.hostLabel)
+            let cleaned = SshEnvironmentResolver.displayHostLabel(item.hostLabel, masked: AccountIdentity.isPrivacyMaskEnabled)
             cleanTitle = cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
         }
 
@@ -233,7 +233,7 @@ enum SshEnvironmentVisuals {
             case .all, .local:
                 primaryStr = item.hostLabel
             case .ssh:
-                let cleaned = SshEnvironmentResolver.cleanHostLabel(item.hostLabel)
+                let cleaned = SshEnvironmentResolver.displayHostLabel(item.hostLabel, masked: AccountIdentity.isPrivacyMaskEnabled)
                 let base = cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
                 if item.state != .online {
                     primaryStr = "● \(base) · \(item.state.localizedStateLabel)"

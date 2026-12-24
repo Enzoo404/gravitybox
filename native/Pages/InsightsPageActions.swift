@@ -12,6 +12,9 @@ extension InsightsPage {
                     tile.setSkeleton(true, animated: false)
                 }
             }
+            detailSheet?.notifySnapshotRefreshFailed(
+                errorMessage: L10n.t("status.offline", fallback: "后端服务暂不可用，请稍后重试")
+            )
             return
         }
         loading = true
@@ -47,6 +50,9 @@ extension InsightsPage {
                         for tile in self.tileCards.values where tile.isSkeleton {
                             tile.setSkeleton(false, animated: false)
                         }
+                        self.detailSheet?.notifySnapshotRefreshFailed(
+                            errorMessage: L10n.t("common.action_incomplete", fallback: "未能刷新最新快照，请重试")
+                        )
                         return
                     }
                     self.lastFailedAt = .distantPast
@@ -67,44 +73,45 @@ extension InsightsPage {
                     )
                     self.errorBannerBox.isHidden = true
                     self.applyReport(report)
-                    if let sheet = self.detailSheet,
-                       sheet.range == reqRange,
-                       sheet.accountId == reqAccountId,
-                       sheet.environmentId == reqEnvironmentId,
-                       let cards = report["cards"] as? [String: Any],
-                       let updatedCard = cards[sheet.cardId] as? [String: Any] {
-                        sheet.syncFromCommittedReport(
-                            card: updatedCard,
-                            snapshotId: report["snapshot_id"] as? String
-                        )
+                    if let sheet = self.detailSheet {
+                        if sheet.range == reqRange,
+                           sheet.accountId == reqAccountId,
+                           sheet.environmentId == reqEnvironmentId,
+                           let cards = report["cards"] as? [String: Any],
+                           let updatedCard = cards[sheet.cardId] as? [String: Any] {
+                            sheet.syncFromCommittedReport(
+                                card: updatedCard,
+                                snapshotId: report["snapshot_id"] as? String
+                            )
+                        } else {
+                            sheet.notifySnapshotRefreshFailed(
+                                errorMessage: L10n.t("common.action_incomplete", fallback: "当前筛选范围已变化，请重新打开卡片后再导出")
+                            )
+                        }
                     }
                 case .failure(let error):
                     self.refreshButton.setBusy(false, available: self.app.reachable)
                     self.lastFailedAt = Date()
+                    let errMsg = self.app.maskSensitiveText(error.localizedDescription)
                     if self.latestReport == nil && !self.app.reachable && self.app.bridge.isOwnedProcessRunning {
                         // 后端冷启动尚未完成监听：保持骨架等待服务就绪后由 update() 立即补拉，不闪现无意义错误
                         for tile in self.tileCards.values where !tile.isSkeleton {
                             tile.setSkeleton(true, animated: false)
                         }
                         self.errorBannerBox.isHidden = true
+                        self.detailSheet?.notifySnapshotRefreshFailed(errorMessage: errMsg)
                         return
                     }
                     for tile in self.tileCards.values where tile.isSkeleton {
                         tile.setSkeleton(false, animated: false)
                     }
-                    let errMsg = self.app.maskSensitiveText(error.localizedDescription)
                     self.errorBannerLabel.stringValue = L10n.t(
                         "insights.ui.error_banner",
                         ["error": errMsg],
                         fallback: "读取本地洞察失败：\(errMsg)"
                     )
                     self.errorBannerBox.isHidden = false
-                    if let sheet = self.detailSheet,
-                       sheet.range == reqRange,
-                       sheet.accountId == reqAccountId,
-                       sheet.environmentId == reqEnvironmentId {
-                        sheet.notifySnapshotRefreshFailed(errorMessage: errMsg)
-                    }
+                    self.detailSheet?.notifySnapshotRefreshFailed(errorMessage: errMsg)
                 }
             }
         }
