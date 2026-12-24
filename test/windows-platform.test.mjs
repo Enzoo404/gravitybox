@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
-import { access, copyFile, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2230,4 +2230,40 @@ test('A5-01: Windows 导航 5→6 迁移覆盖 1.3.2 首次升级、二次启动
   assert.match(configRs, /const CURRENT_NAVIGATION_VERSION: u32 = 6;/);
   assert.match(configRs, /fn migrate_navigation\(cfg: &mut UiConfig\)/);
   assert.match(configRs, /fn migrates_legacy_five_page_navigation_to_six_pages_once\(/);
+});
+
+test('U1: Windows Tauri Rust 生产源码零未本地化硬编码中文且接入 i18n 模块', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const rustRoot = join(repoRoot, 'windows/app/src-tauri/src');
+  const walk = async (dir) => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    const out = [];
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        out.push(...(await walk(full)));
+      } else if (entry.name.endsWith('.rs') && entry.name !== 'tests.rs' && entry.name !== 'i18n.rs') {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+
+  const files = await walk(rustRoot);
+  assert.ok(files.length >= 14, '应扫描到全部 Windows Tauri Rust 生产模块');
+  const leaks = [];
+  for (const file of files) {
+    const raw = await readFile(file, 'utf8');
+    const prod = raw.split('#[cfg(test)]')[0];
+    const lines = prod.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const code = lines[i].replace(/\/\/.*$/, '');
+      if (!/[\u4e00-\u9fff]/.test(code)) continue;
+      const ctx = lines.slice(Math.max(0, i - 4), Math.min(lines.length, i + 4)).join(' ');
+      if (!/(crate::i18n::|is_english)/.test(ctx)) {
+        leaks.push(`${file.slice(repoRoot.length + 1)}:${i + 1}: ${code.trim()}`);
+      }
+    }
+  }
+  assert.deepEqual(leaks, [], `发现未本地化的 Rust 中文文案:\n${leaks.join('\n')}`);
 });

@@ -215,45 +215,80 @@ fn query_process_exe_path(handle: HANDLE) -> Option<String> {
 
 fn verify_pipe_server_identity(server_pid: u32, expected_exe: Option<&str>) -> Result<(), &'static str> {
     let self_proc = unsafe { GetCurrentProcess() };
-    let self_user =
-        TokenUserBuffer::from_process(self_proc).map_err(|_| "无法验证本机管道服务端用户身份，已拒绝连接")?;
+    let self_user = TokenUserBuffer::from_process(self_proc).map_err(|_| {
+        crate::i18n::tr(
+            "无法验证本机管道服务端用户身份，已拒绝连接",
+            "Unable to verify local pipe server user identity; connection rejected",
+        )
+    })?;
     let Some(self_sid) = self_user.sid_ptr() else {
-        return Err("无法验证本机管道服务端用户身份，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "无法验证本机管道服务端用户身份，已拒绝连接",
+            "Unable to verify local pipe server user identity; connection rejected",
+        ));
     };
     let Some(server_proc) =
         OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid) })
     else {
-        return Err("无法验证本机管道服务端进程身份，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "无法验证本机管道服务端进程身份，已拒绝连接",
+            "Unable to verify local pipe server process identity; connection rejected",
+        ));
     };
 
     // 1. Same Windows user SID
-    let server_user = TokenUserBuffer::from_process(server_proc.0)
-        .map_err(|_| "本机管道服务端用户身份不匹配，已拒绝连接")?;
+    let server_user = TokenUserBuffer::from_process(server_proc.0).map_err(|_| {
+        crate::i18n::tr(
+            "本机管道服务端用户身份不匹配，已拒绝连接",
+            "Local pipe server user identity mismatch; connection rejected",
+        )
+    })?;
     let Some(server_sid) = server_user.sid_ptr() else {
-        return Err("本机管道服务端用户身份不匹配，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "本机管道服务端用户身份不匹配，已拒绝连接",
+            "Local pipe server user identity mismatch; connection rejected",
+        ));
     };
     if unsafe { EqualSid(self_sid, server_sid) } == 0 {
-        return Err("本机管道服务端用户身份不匹配，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "本机管道服务端用户身份不匹配，已拒绝连接",
+            "Local pipe server user identity mismatch; connection rejected",
+        ));
     }
 
     // 2. Compatible integrity level (reject Low-IL / AppContainer squatters)
     let Some(self_rid) = process_integrity_rid(self_proc) else {
-        return Err("本机管道服务端完整性级别校验失败，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "本机管道服务端完整性级别校验失败，已拒绝连接",
+            "Local pipe server integrity check failed; connection rejected",
+        ));
     };
     let Some(server_rid) = process_integrity_rid(server_proc.0) else {
-        return Err("本机管道服务端完整性级别校验失败，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "本机管道服务端完整性级别校验失败，已拒绝连接",
+            "Local pipe server integrity check failed; connection rejected",
+        ));
     };
     if !is_compatible_integrity_rid(server_rid, self_rid) {
-        return Err("本机管道服务端完整性级别不匹配，已拒绝连接");
+        return Err(crate::i18n::tr(
+            "本机管道服务端完整性级别不匹配，已拒绝连接",
+            "Local pipe server integrity mismatch; connection rejected",
+        ));
     }
 
     // 3. Expected executable image filename (production requires `node.exe`)
     if let Some(exp_exe) = expected_exe {
         let Some(exe_path) = query_process_exe_path(server_proc.0) else {
-            return Err("本机管道服务端程序镜像校验失败，已拒绝连接");
+            return Err(crate::i18n::tr(
+                "本机管道服务端程序镜像校验失败，已拒绝连接",
+                "Local pipe server image verification failed; connection rejected",
+            ));
         };
         if !exe_file_name_matches(&exe_path, exp_exe) {
-            return Err("本机管道服务端程序镜像不匹配，已拒绝连接");
+            return Err(crate::i18n::tr(
+                "本机管道服务端程序镜像不匹配，已拒绝连接",
+                "Local pipe server image mismatch; connection rejected",
+            ));
         }
     }
 
@@ -307,7 +342,10 @@ fn open_pipe_verified(
             let rem = remaining_ms(deadline);
             if rem == 0 {
                 return Err(PipeError {
-                    message: "后台响应超时，请稍后重试".to_string(),
+                    message: crate::i18n::tr_s(
+                        "后台响应超时，请稍后重试",
+                        "Backend response timed out; please retry",
+                    ),
                     retryable: true,
                 });
             }
@@ -317,7 +355,10 @@ fn open_pipe_verified(
                 let wait_err = unsafe { GetLastError() };
                 if wait_err == ERROR_FILE_NOT_FOUND || wait_err == ERROR_PATH_NOT_FOUND {
                     return Err(PipeError {
-                        message: "后台尚未连接。请稍候，或点击重新连接。".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台尚未连接。请稍候，或点击重新连接。",
+                            "Backend not connected yet. Wait a moment or click Reconnect.",
+                        ),
                         retryable: true,
                     });
                 }
@@ -327,18 +368,24 @@ fn open_pipe_verified(
         }
         if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
             return Err(PipeError {
-                message: "后台尚未连接。请稍候，或点击重新连接。".to_string(),
+                message: crate::i18n::tr_s(
+                    "后台尚未连接。请稍候，或点击重新连接。",
+                    "Backend not connected yet. Wait a moment or click Reconnect.",
+                ),
                 retryable: true,
             });
         }
         if err == ERROR_ACCESS_DENIED {
             return Err(PipeError {
-                message: "本机管道服务端权限校验失败，已拒绝连接".to_string(),
+                message: crate::i18n::tr_s(
+                    "本机管道服务端权限校验失败，已拒绝连接",
+                    "Local pipe server authorization failed; connection rejected",
+                ),
                 retryable: false,
             });
         }
         return Err(PipeError {
-            message: format!("无法建立本机管道连接 (Win32 error {})", err),
+            message: crate::i18n::tr_err("无法建立本机管道连接", "Unable to connect to local pipe", err),
             retryable: true,
         });
     };
@@ -349,14 +396,20 @@ fn open_pipe_verified(
     if got_pid == 0 || server_pid == 0 {
         drop(pipe);
         return Err(PipeError {
-            message: "无法验证本机管道服务端进程身份，已拒绝连接".to_string(),
+            message: crate::i18n::tr_s(
+                "无法验证本机管道服务端进程身份，已拒绝连接",
+                "Unable to verify local pipe server process identity; connection rejected",
+            ),
             retryable: false,
         });
     }
     if server_pid != session.pid {
         drop(pipe);
         return Err(PipeError {
-            message: "本机管道服务端进程与会话记录不匹配，已拒绝连接".to_string(),
+            message: crate::i18n::tr_s(
+                "本机管道服务端进程与会话记录不匹配，已拒绝连接",
+                "Local pipe server process does not match session record; connection rejected",
+            ),
             retryable: false,
         });
     }
@@ -391,7 +444,7 @@ fn write_all_overlapped(
         let rem = remaining_ms(deadline);
         if rem == 0 {
             return Err(PipeError {
-                message: "本机请求发送超时".to_string(),
+                message: crate::i18n::tr_s("本机请求发送超时", "Local IPC request send timed out"),
                 retryable: false,
             });
         }
@@ -407,7 +460,10 @@ fn write_all_overlapped(
         if ok != 0 {
             if written == 0 {
                 return Err(PipeError {
-                    message: "本机请求未能完整发送".to_string(),
+                    message: crate::i18n::tr_s(
+                        "本机请求未能完整发送",
+                        "Failed to send full local IPC request",
+                    ),
                     retryable: false,
                 });
             }
@@ -420,21 +476,27 @@ fn write_all_overlapped(
             if wait == WAIT_TIMEOUT {
                 cancel_and_drain_overlapped(pipe, &ov);
                 return Err(PipeError {
-                    message: "本机请求发送超时".to_string(),
+                    message: crate::i18n::tr_s("本机请求发送超时", "Local IPC request send timed out"),
                     retryable: false,
                 });
             }
             if wait != WAIT_OBJECT_0 {
                 cancel_and_drain_overlapped(pipe, &ov);
                 return Err(PipeError {
-                    message: "本机请求未能完整发送".to_string(),
+                    message: crate::i18n::tr_s(
+                        "本机请求未能完整发送",
+                        "Failed to send full local IPC request",
+                    ),
                     retryable: false,
                 });
             }
             let res = unsafe { GetOverlappedResult(pipe.0, &ov, &mut written, 1) };
             if res == 0 || written == 0 {
                 return Err(PipeError {
-                    message: "本机请求未能完整发送".to_string(),
+                    message: crate::i18n::tr_s(
+                        "本机请求未能完整发送",
+                        "Failed to send full local IPC request",
+                    ),
                     retryable: false,
                 });
             }
@@ -442,7 +504,7 @@ fn write_all_overlapped(
             continue;
         }
         return Err(PipeError {
-            message: format!("本机请求写入失败 (Win32 error {})", err),
+            message: crate::i18n::tr_err("本机请求写入失败", "Local IPC write failed", err),
             retryable: false,
         });
     }
@@ -461,7 +523,10 @@ fn read_line_overlapped(
             let rem = remaining_ms(deadline);
             if rem == 0 {
                 return Err(PipeError {
-                    message: "后台响应超时，请稍后重试".to_string(),
+                    message: crate::i18n::tr_s(
+                        "后台响应超时，请稍后重试",
+                        "Backend response timed out; please retry",
+                    ),
                     retryable: false,
                 });
             }
@@ -490,7 +555,10 @@ fn read_line_overlapped(
                 reply.extend_from_slice(chunk);
                 if reply.len() > MAX_REPLY_BYTES {
                     return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应超出大小限制",
+                            "Backend response exceeded size limit",
+                        ),
                         retryable: false,
                     });
                 }
@@ -510,7 +578,10 @@ fn read_line_overlapped(
                 }
                 if reply.len() > MAX_REPLY_BYTES {
                     return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应超出大小限制",
+                            "Backend response exceeded size limit",
+                        ),
                         retryable: false,
                     });
                 }
@@ -524,14 +595,20 @@ fn read_line_overlapped(
                 if wait == WAIT_TIMEOUT {
                     cancel_and_drain_overlapped(pipe, &ov);
                     return Err(PipeError {
-                        message: "后台响应超时，请稍后重试".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应超时，请稍后重试",
+                            "Backend response timed out; please retry",
+                        ),
                         retryable: false,
                     });
                 }
                 if wait != WAIT_OBJECT_0 {
                     cancel_and_drain_overlapped(pipe, &ov);
                     return Err(PipeError {
-                        message: "后台响应无效或连接已中断".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应无效或连接已中断",
+                            "Invalid backend reply or connection lost",
+                        ),
                         retryable: false,
                     });
                 }
@@ -545,7 +622,10 @@ fn read_line_overlapped(
                         reply.extend_from_slice(chunk);
                         if reply.len() > MAX_REPLY_BYTES {
                             return Err(PipeError {
-                                message: "后台响应超出大小限制".to_string(),
+                                message: crate::i18n::tr_s(
+                                    "后台响应超出大小限制",
+                                    "Backend response exceeded size limit",
+                                ),
                                 retryable: false,
                             });
                         }
@@ -558,7 +638,10 @@ fn read_line_overlapped(
                         break;
                     }
                     return Err(PipeError {
-                        message: "后台响应无效或连接已中断".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应无效或连接已中断",
+                            "Invalid backend reply or connection lost",
+                        ),
                         retryable: false,
                     });
                 }
@@ -571,7 +654,10 @@ fn read_line_overlapped(
                 reply.extend_from_slice(chunk);
                 if reply.len() > MAX_REPLY_BYTES {
                     return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
+                        message: crate::i18n::tr_s(
+                            "后台响应超出大小限制",
+                            "Backend response exceeded size limit",
+                        ),
                         retryable: false,
                     });
                 }
@@ -584,7 +670,10 @@ fn read_line_overlapped(
                 break;
             }
             return Err(PipeError {
-                message: "后台响应无效或连接已中断".to_string(),
+                message: crate::i18n::tr_s(
+                    "后台响应无效或连接已中断",
+                    "Invalid backend reply or connection lost",
+                ),
                 retryable: false,
             });
         }
@@ -612,7 +701,10 @@ pub(super) fn send_authenticated_request_with_exe(
     let event_handle = unsafe { CreateEventW(null_mut(), 1, 0, null_mut()) };
     let Some(event) = OwnedHandle::new(event_handle) else {
         return Err(PipeError {
-            message: "无法创建异步 IPC 事件句柄".to_string(),
+            message: crate::i18n::tr_s(
+                "无法创建异步 IPC 事件句柄",
+                "Unable to create async IPC event handle",
+            ),
             retryable: false,
         });
     };
@@ -621,7 +713,10 @@ pub(super) fn send_authenticated_request_with_exe(
     let mut authed = payload.clone();
     let Some(map) = authed.as_object_mut() else {
         return Err(PipeError {
-            message: "IPC 请求体必须为 JSON 对象".to_string(),
+            message: crate::i18n::tr_s(
+                "IPC 请求体必须为 JSON 对象",
+                "IPC request body must be a JSON object",
+            ),
             retryable: false,
         });
     };
@@ -633,7 +728,7 @@ pub(super) fn send_authenticated_request_with_exe(
         zeroize_bytes(&mut tok_bytes);
     }
     let mut encoded = encoded_res.map_err(|_| PipeError {
-        message: "请求序列化失败".to_string(),
+        message: crate::i18n::tr_s("请求序列化失败", "Failed to serialize request"),
         retryable: false,
     })?;
     encoded.push(b'\n');
@@ -652,7 +747,10 @@ pub(super) fn send_authenticated_request_with_exe(
     let parsed = serde_json::from_slice::<Value>(line);
     zeroize_bytes(&mut raw);
     let value: Value = parsed.map_err(|_| PipeError {
-        message: "后台响应无效或连接已中断".to_string(),
+        message: crate::i18n::tr_s(
+            "后台响应无效或连接已中断",
+            "Invalid backend reply or connection lost",
+        ),
         retryable: false,
     })?;
 
@@ -661,7 +759,7 @@ pub(super) fn send_authenticated_request_with_exe(
             .get("error")
             .and_then(|v| v.as_str())
             .or_else(|| value.get("message").and_then(|v| v.as_str()))
-            .unwrap_or("操作未完成")
+            .unwrap_or(crate::i18n::tr("操作未完成", "Action incomplete"))
             .to_string();
         return Err(PipeError {
             message: msg,

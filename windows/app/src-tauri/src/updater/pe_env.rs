@@ -29,31 +29,49 @@ fn contains_bytes_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 /// 1) 强校验 DOS `MZ` 头与 `PE\0\0` 签名；
 /// 2) 解析 `.rsrc` 节中的 `VS_FIXEDFILEINFO` `(major, minor, patch, build)` 与 UTF-16LE `ProductName`/`GravityBox` 标识。
 pub fn inspect_pe_installer_metadata(path: &Path) -> Result<PeInstallerMetadata, String> {
-    let mut file = File::open(path).map_err(|e| format!("无法打开安装包进行 PE 校验：{}", e))?;
+    let mut file = File::open(path).map_err(|e| {
+        crate::i18n::tr_err(
+            "无法打开安装包进行 PE 校验",
+            "Unable to open installer for PE verification",
+            e,
+        )
+    })?;
     let file_len = file
         .metadata()
-        .map_err(|e| format!("无法读取安装包元数据：{}", e))?
+        .map_err(|e| crate::i18n::tr_err("无法读取安装包元数据", "Unable to read installer metadata", e))?
         .len();
     if file_len < 128 {
-        return Err("安装包不是有效的 Windows 可执行文件。".to_string());
+        return Err(crate::i18n::tr_s(
+            "安装包不是有效的 Windows 可执行文件。",
+            "Installer is not a valid Windows executable.",
+        ));
     }
     let mut dos = [0u8; 64];
     file.read_exact(&mut dos)
-        .map_err(|_| "安装包 DOS 头读取失败。".to_string())?;
+        .map_err(|_| crate::i18n::tr_s("安装包 DOS 头读取失败。", "Failed to read installer DOS header."))?;
     if &dos[0..2] != b"MZ" {
-        return Err("安装包缺少有效的 MZ 头，已停止更新。".to_string());
+        return Err(crate::i18n::tr_s(
+            "安装包缺少有效的 MZ 头，已停止更新。",
+            "Installer is missing a valid MZ header; update halted.",
+        ));
     }
     let pe_offset = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]) as u64;
     if pe_offset < 64 || pe_offset.saturating_add(24) > file_len {
-        return Err("安装包 PE 偏移无效，已停止更新。".to_string());
+        return Err(crate::i18n::tr_s(
+            "安装包 PE 偏移无效，已停止更新。",
+            "Invalid installer PE offset; update halted.",
+        ));
     }
     file.seek(SeekFrom::Start(pe_offset))
-        .map_err(|_| "安装包 PE 头定位失败。".to_string())?;
+        .map_err(|_| crate::i18n::tr_s("安装包 PE 头定位失败。", "Failed to seek to installer PE header."))?;
     let mut pe_hdr = [0u8; 24];
     file.read_exact(&mut pe_hdr)
-        .map_err(|_| "安装包 PE 头读取失败。".to_string())?;
+        .map_err(|_| crate::i18n::tr_s("安装包 PE 头读取失败。", "Failed to read installer PE header."))?;
     if &pe_hdr[0..4] != b"PE\0\0" {
-        return Err("安装包缺少有效的 PE 签名，已停止更新。".to_string());
+        return Err(crate::i18n::tr_s(
+            "安装包缺少有效的 PE 签名，已停止更新。",
+            "Installer is missing a valid PE signature; update halted.",
+        ));
     }
 
     let num_sections = u16::from_le_bytes([pe_hdr[6], pe_hdr[7]]) as usize;
@@ -72,7 +90,7 @@ pub fn inspect_pe_installer_metadata(path: &Path) -> Result<PeInstallerMetadata,
         });
     }
     file.seek(SeekFrom::Start(sec_table_offset))
-        .map_err(|_| "PE 节表定位失败。".to_string())?;
+        .map_err(|_| crate::i18n::tr_s("PE 节表定位失败。", "Failed to seek to PE section table."))?;
     let mut sec_buf = vec![0u8; num_sections * 40];
     if file.read_exact(&mut sec_buf).is_err() {
         return Ok(PeInstallerMetadata {

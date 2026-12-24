@@ -12,16 +12,25 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
+        .ok_or_else(|| {
+            crate::i18n::tr_s(
+                "保存路径缺少有效父目录",
+                "Save path has no valid parent directory",
+            )
+        })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| crate::i18n::tr_err("无法创建目标目录", "Unable to create target directory", e))?;
 
-    let mut pretty = serde_json::to_string_pretty(&content).map_err(|e| format!("JSON 序列化失败: {}", e))?;
+    let mut pretty = serde_json::to_string_pretty(&content)
+        .map_err(|e| crate::i18n::tr_err("JSON 序列化失败", "JSON serialization failed", e))?;
     pretty.push('\n');
     if pretty.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!(
-            "导出内容超出单次保存上限（{} MiB）",
-            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
-        ));
+        let mib = MAX_SINGLE_SAVE_BYTES / (1024 * 1024);
+        return Err(if crate::i18n::is_english() {
+            format!("Export exceeds single-save limit ({} MiB)", mib)
+        } else {
+            format!("导出内容超出单次保存上限（{} MiB）", mib)
+        });
     }
 
     let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -52,7 +61,7 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
     })();
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件写入失败: {}", err));
+        return Err(crate::i18n::tr_err("文件写入失败", "Failed to write file", err));
     }
 
     let verified_target = match validate_json_save_path(path, state_dir) {
@@ -64,7 +73,7 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
     };
     if let Err(err) = atomic_replace_file(&tmp, &verified_target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件保存失败: {}", err));
+        return Err(crate::i18n::tr_err("文件保存失败", "Failed to save file", err));
     }
     Ok(())
 }
@@ -72,17 +81,25 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
 pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path) -> Result<(), String> {
     use std::io::Write;
     if content.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!(
-            "导出内容超出单次保存上限（{} MiB）",
-            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
-        ));
+        let mib = MAX_SINGLE_SAVE_BYTES / (1024 * 1024);
+        return Err(if crate::i18n::is_english() {
+            format!("Export exceeds single-save limit ({} MiB)", mib)
+        } else {
+            format!("导出内容超出单次保存上限（{} MiB）", mib)
+        });
     }
     let target = validate_export_save_path(path, state_dir, "csv")?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
+        .ok_or_else(|| {
+            crate::i18n::tr_s(
+                "保存路径缺少有效父目录",
+                "Save path has no valid parent directory",
+            )
+        })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| crate::i18n::tr_err("无法创建目标目录", "Unable to create target directory", e))?;
 
     let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
@@ -112,7 +129,7 @@ pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path)
     })();
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件写入失败: {}", err));
+        return Err(crate::i18n::tr_err("文件写入失败", "Failed to write file", err));
     }
 
     let verified_target = match validate_export_save_path(path, state_dir, "csv") {
@@ -124,7 +141,7 @@ pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path)
     };
     if let Err(err) = atomic_replace_file(&tmp, &verified_target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件保存失败: {}", err));
+        return Err(crate::i18n::tr_err("文件保存失败", "Failed to save file", err));
     }
     Ok(())
 }
@@ -138,23 +155,34 @@ pub(super) fn save_binary_file_checked(
     use std::io::Write;
     let normalized_ext = format.trim().to_ascii_lowercase();
     if normalized_ext != "png" {
-        return Err("仅允许导出 PNG 文件".to_string());
+        return Err(crate::i18n::tr_s(
+            "仅允许导出 PNG 文件",
+            "Only PNG files can be exported",
+        ));
     }
     if bytes.is_empty() {
-        return Err("导出内容为空".to_string());
+        return Err(crate::i18n::tr_s("导出内容为空", "Export content is empty"));
     }
     if bytes.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!(
-            "导出内容超出单次保存上限（{} MiB）",
-            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
-        ));
+        let mib = MAX_SINGLE_SAVE_BYTES / (1024 * 1024);
+        return Err(if crate::i18n::is_english() {
+            format!("Export exceeds single-save limit ({} MiB)", mib)
+        } else {
+            format!("导出内容超出单次保存上限（{} MiB）", mib)
+        });
     }
     let target = validate_export_save_path(path, state_dir, &normalized_ext)?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
+        .ok_or_else(|| {
+            crate::i18n::tr_s(
+                "保存路径缺少有效父目录",
+                "Save path has no valid parent directory",
+            )
+        })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| crate::i18n::tr_err("无法创建目标目录", "Unable to create target directory", e))?;
 
     let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
@@ -184,7 +212,7 @@ pub(super) fn save_binary_file_checked(
     })();
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件写入失败: {}", err));
+        return Err(crate::i18n::tr_err("文件写入失败", "Failed to write file", err));
     }
 
     let verified_target = match validate_export_save_path(path, state_dir, &normalized_ext) {
@@ -196,7 +224,7 @@ pub(super) fn save_binary_file_checked(
     };
     if let Err(err) = atomic_replace_file(&tmp, &verified_target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("文件保存失败: {}", err));
+        return Err(crate::i18n::tr_err("文件保存失败", "Failed to save file", err));
     }
     Ok(())
 }
@@ -305,14 +333,20 @@ pub(super) fn open_export_stream_checked(
     let ext = match format.trim().to_ascii_lowercase().as_str() {
         "csv" => "csv",
         "json" => "json",
-        _ => return Err("不支持的导出格式".to_string()),
+        _ => return Err(crate::i18n::tr_s("不支持的导出格式", "Unsupported export format")),
     };
     let target = validate_export_save_path(path, state_dir, ext)?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
+        .ok_or_else(|| {
+            crate::i18n::tr_s(
+                "保存路径缺少有效父目录",
+                "Save path has no valid parent directory",
+            )
+        })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| crate::i18n::tr_err("无法创建目标目录", "Unable to create target directory", e))?;
 
     let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
     let session_id = format!("exp-{}-{}", std::process::id(), seq);
@@ -321,14 +355,17 @@ pub(super) fn open_export_stream_checked(
     let stale_cleanups = {
         let mut map = export_stream_registry()
             .lock()
-            .map_err(|_| "导出会话锁异常".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("导出会话锁异常", "Export session lock error"))?;
         let cleanups = collect_stale_export_streams(&mut map);
         if map.len() >= MAX_ACTIVE_EXPORT_STREAMS {
             drop(map);
             for item in cleanups {
                 item.cleanup();
             }
-            return Err("同时进行的导出任务过多，请稍后重试".to_string());
+            return Err(crate::i18n::tr_s(
+                "同时进行的导出任务过多，请稍后重试",
+                "Too many concurrent export tasks; please retry shortly",
+            ));
         }
         map.insert(
             session_id.clone(),
@@ -375,7 +412,11 @@ pub(super) fn open_export_stream_checked(
             if let Ok(mut map) = export_stream_registry().lock() {
                 map.remove(&session_id);
             }
-            return Err(format!("无法创建导出临时文件: {}", e));
+            return Err(crate::i18n::tr_err(
+                "无法创建导出临时文件",
+                "Unable to create temporary export file",
+                e,
+            ));
         }
     };
 
@@ -385,7 +426,7 @@ pub(super) fn open_export_stream_checked(
             Err(_) => {
                 drop(file);
                 let _ = std::fs::remove_file(&tmp);
-                return Err("导出会话锁异常".to_string());
+                return Err(crate::i18n::tr_s("导出会话锁异常", "Export session lock error"));
             }
         };
         let mut file_opt = Some(file);
@@ -411,9 +452,9 @@ pub(super) fn open_export_stream_checked(
             drop(file_opt);
             let _ = std::fs::remove_file(&tmp);
             return Err(if lock_failed {
-                "导出文件句柄锁异常".to_string()
+                crate::i18n::tr_s("导出文件句柄锁异常", "Export file handle lock error")
             } else {
-                "导出会话已被取消".to_string()
+                crate::i18n::tr_s("导出会话已被取消", "Export session was cancelled")
             });
         }
     }
@@ -427,7 +468,7 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
     let (io_arc, cancelled) = {
         let mut map = export_stream_registry()
             .lock()
-            .map_err(|_| "导出会话锁异常".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("导出会话锁异常", "Export session lock error"))?;
         deferred_cleanups.extend(collect_stale_export_streams(&mut map));
         if chunk_bytes > MAX_EXPORT_CHUNK_BYTES {
             if let Some(c) = collect_cancel_export_session(&mut map, session_id) {
@@ -437,10 +478,12 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
             for item in deferred_cleanups {
                 item.cleanup();
             }
-            return Err(format!(
-                "单次导出分片超出上限（{} MiB）",
-                MAX_EXPORT_CHUNK_BYTES / (1024 * 1024)
-            ));
+            let mib = MAX_EXPORT_CHUNK_BYTES / (1024 * 1024);
+            return Err(if crate::i18n::is_english() {
+                format!("Export chunk exceeds limit ({} MiB)", mib)
+            } else {
+                format!("单次导出分片超出上限（{} MiB）", mib)
+            });
         }
         let total_active_bytes: u64 = map.values().map(|s| s.written_bytes).sum();
         let next_total_bytes = total_active_bytes.saturating_add(chunk_bytes as u64);
@@ -451,7 +494,10 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
                 for item in deferred_cleanups {
                     item.cleanup();
                 }
-                return Err("导出会话不存在或已关闭".to_string());
+                return Err(crate::i18n::tr_s(
+                    "导出会话不存在或已关闭",
+                    "Export session does not exist or is closed",
+                ));
             }
         };
         if session.cancelled.load(Ordering::Acquire) {
@@ -462,14 +508,20 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
             for item in deferred_cleanups {
                 item.cleanup();
             }
-            return Err("导出会话已被取消".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话已被取消",
+                "Export session was cancelled",
+            ));
         }
         if session.committing {
             drop(map);
             for item in deferred_cleanups {
                 item.cleanup();
             }
-            return Err("导出流正在提交，请勿继续写入分片".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出流正在提交，请勿继续写入分片",
+                "Export stream is committing; no further chunks allowed",
+            ));
         }
         let next_stream_bytes = session.written_bytes.saturating_add(chunk_bytes as u64);
         if next_stream_bytes > MAX_EXPORT_STREAM_BYTES || next_total_bytes > MAX_TOTAL_EXPORT_BYTES {
@@ -480,7 +532,10 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
             for item in deferred_cleanups {
                 item.cleanup();
             }
-            return Err("导出体积超出安全上限，已中止导出".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出体积超出安全上限，已中止导出",
+                "Export size exceeded safety limit; export aborted",
+            ));
         }
         session.written_bytes = next_stream_bytes;
         session.expires_at = export_stream_deadline();
@@ -491,13 +546,20 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
     }
 
     let write_res = (|| -> Result<(), String> {
-        let mut guard = io_arc.lock().map_err(|_| "导出文件句柄锁异常".to_string())?;
+        let mut guard = io_arc
+            .lock()
+            .map_err(|_| crate::i18n::tr_s("导出文件句柄锁异常", "Export file handle lock error"))?;
         if cancelled.load(Ordering::Acquire) {
-            return Err("导出会话已被取消".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话已被取消",
+                "Export session was cancelled",
+            ));
         }
-        let file = guard.as_mut().ok_or_else(|| "导出文件句柄尚未就绪".to_string())?;
+        let file = guard
+            .as_mut()
+            .ok_or_else(|| crate::i18n::tr_s("导出文件句柄尚未就绪", "Export file handle is not ready"))?;
         file.write_all(chunk.as_bytes())
-            .map_err(|err| format!("文件写入失败: {}", err))
+            .map_err(|err| crate::i18n::tr_err("文件写入失败", "Failed to write file", err))
     })();
     if let Err(err) = write_res {
         abort_export_stream_if_not_committing(session_id);
@@ -518,21 +580,27 @@ pub(super) fn commit_export_stream_with_sync(
     let (io_arc, cancelled, temp_path, target_path, format, state_dir) = {
         let mut map = export_stream_registry()
             .lock()
-            .map_err(|_| "导出会话锁异常".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("导出会话锁异常", "Export session lock error"))?;
         stale_cleanups.extend(collect_stale_export_streams(&mut map));
         let Some(session) = map.get_mut(session_id) else {
             drop(map);
             for item in stale_cleanups {
                 item.cleanup();
             }
-            return Err("导出会话不存在或已关闭".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话不存在或已关闭",
+                "Export session does not exist or is closed",
+            ));
         };
         if session.committing {
             drop(map);
             for item in stale_cleanups {
                 item.cleanup();
             }
-            return Err("导出流正在提交，请勿重复提交".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出流正在提交，请勿重复提交",
+                "Export stream is already committing",
+            ));
         }
         session.committing = true;
         (
@@ -549,29 +617,45 @@ pub(super) fn commit_export_stream_with_sync(
     }
 
     let sync_result = (|| -> Result<(), String> {
-        let mut guard = io_arc.lock().map_err(|_| "导出文件句柄锁异常".to_string())?;
-        let file = guard.take().ok_or_else(|| "导出文件句柄无效".to_string())?;
+        let mut guard = io_arc
+            .lock()
+            .map_err(|_| crate::i18n::tr_s("导出文件句柄锁异常", "Export file handle lock error"))?;
+        let file = guard
+            .take()
+            .ok_or_else(|| crate::i18n::tr_s("导出文件句柄无效", "Invalid export file handle"))?;
         if cancelled.load(Ordering::Acquire) {
             drop(file);
-            return Err("导出会话已被取消".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话已被取消",
+                "Export session was cancelled",
+            ));
         }
         let res = sync(&file);
         drop(file);
-        res.map_err(|err| format!("文件落盘失败: {}", err))
+        res.map_err(|err| crate::i18n::tr_err("文件落盘失败", "Failed to flush file to disk", err))
     })();
 
     let result = (|| -> Result<(), String> {
         sync_result?;
         if cancelled.load(Ordering::Acquire) {
-            return Err("导出会话已被取消".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话已被取消",
+                "Export session was cancelled",
+            ));
         }
         let target = validate_export_save_path(&target_path.to_string_lossy(), &state_dir, &format)?;
         // Hold per-session io lock across replacement while keeping the global registry lock free.
-        let _io_guard = io_arc.lock().map_err(|_| "导出文件句柄锁异常".to_string())?;
+        let _io_guard = io_arc
+            .lock()
+            .map_err(|_| crate::i18n::tr_s("导出文件句柄锁异常", "Export file handle lock error"))?;
         if cancelled.load(Ordering::Acquire) {
-            return Err("导出会话已被取消".to_string());
+            return Err(crate::i18n::tr_s(
+                "导出会话已被取消",
+                "Export session was cancelled",
+            ));
         }
-        atomic_replace_file(&temp_path, &target).map_err(|err| format!("文件保存失败: {}", err))
+        atomic_replace_file(&temp_path, &target)
+            .map_err(|err| crate::i18n::tr_err("文件保存失败", "Failed to save file", err))
     })();
 
     if let Ok(mut map) = export_stream_registry().lock() {

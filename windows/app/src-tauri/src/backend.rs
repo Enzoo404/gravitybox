@@ -361,7 +361,10 @@ impl BackendManager {
         }
         if budget.count >= MAX_RESTARTS_PER_WINDOW {
             return Err(
-                "后端在 60 秒内重启次数已达上限，已暂停自动重启。请排查日志后点击「重新连接」。".to_string(),
+                crate::i18n::tr_s(
+                    "后端在 60 秒内重启次数已达上限，已暂停自动重启。请排查日志后点击「重新连接」。",
+                    "Backend restart limit reached within 60 seconds; auto-restart paused. Check logs and click Reconnect.",
+                ),
             );
         }
         budget.count += 1;
@@ -391,13 +394,19 @@ impl BackendManager {
         allow_budget_bypass: bool,
     ) -> Result<(), String> {
         if self.shutting_down.load(Ordering::SeqCst) {
-            return Err("应用正在退出，跳过后端启动".to_string());
+            return Err(crate::i18n::tr_s(
+                "应用正在退出，跳过后端启动",
+                "Application is exiting; skipping backend startup",
+            ));
         }
         if self.ping() {
             return Ok(());
         }
         if self.shutting_down.load(Ordering::SeqCst) {
-            return Err("应用正在退出，跳过后端启动".to_string());
+            return Err(crate::i18n::tr_s(
+                "应用正在退出，跳过后端启动",
+                "Application is exiting; skipping backend startup",
+            ));
         }
 
         // Check if our owned child is already running
@@ -416,10 +425,19 @@ impl BackendManager {
         }
 
         let target = self.resolve_runtime_target().ok_or_else(|| {
-            "未找到 GravityBox Node 后端 (dist/main.js)。请先运行根目录 `npm run build` 或重新安装完整包。".to_string()
+            crate::i18n::tr_s(
+                "未找到 GravityBox Node 后端 (dist/main.js)。请先运行根目录 `npm run build` 或重新安装完整包。",
+                "GravityBox Node backend (dist/main.js) not found. Run `npm run build` or reinstall the complete package.",
+            )
         })?;
 
-        fs::create_dir_all(&self.state_dir).map_err(|e| format!("无法创建 GravityBox 数据目录: {}", e))?;
+        fs::create_dir_all(&self.state_dir).map_err(|e| {
+            crate::i18n::tr_err(
+                "无法创建 GravityBox 数据目录",
+                "Unable to create GravityBox data directory",
+                e,
+            )
+        })?;
 
         let cfg = load_config(&self.state_dir);
 
@@ -459,17 +477,28 @@ impl BackendManager {
         cmd.creation_flags(CREATE_NO_WINDOW);
 
         if self.shutting_down.load(Ordering::SeqCst) {
-            return Err("应用正在退出，跳过后端启动".to_string());
+            return Err(crate::i18n::tr_s(
+                "应用正在退出，跳过后端启动",
+                "Application is exiting; skipping backend startup",
+            ));
         }
 
         self.is_booting.store(true, Ordering::SeqCst);
         let child_proc = cmd.spawn().map_err(|e| {
             self.is_booting.store(false, Ordering::SeqCst);
-            format!(
-                "无法启动 GravityBox Node 后端 ({}): {}",
-                target.node_exe.display(),
-                e
-            )
+            if crate::i18n::is_english() {
+                format!(
+                    "Unable to start GravityBox Node backend ({}): {}",
+                    target.node_exe.display(),
+                    e
+                )
+            } else {
+                format!(
+                    "无法启动 GravityBox Node 后端 ({}): {}",
+                    target.node_exe.display(),
+                    e
+                )
+            }
         })?;
 
         #[cfg(windows)]
@@ -590,9 +619,12 @@ impl BackendManager {
             }
         }
 
-        Err(last_err
-            .map(|e| e.message)
-            .unwrap_or_else(|| "后台尚未连接。请稍候，或点击重新连接。".to_string()))
+        Err(last_err.map(|e| e.message).unwrap_or_else(|| {
+            crate::i18n::tr_s(
+                "后台尚未连接。请稍候，或点击重新连接。",
+                "Backend not connected yet. Wait a moment or click Reconnect.",
+            )
+        }))
     }
 
     /// Internal locked child shutdown routine (PE-07): caller MUST hold `self.start_lock`.
@@ -641,7 +673,10 @@ impl BackendManager {
     pub fn restart(&self) -> Result<(), String> {
         let guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.shutting_down.load(Ordering::SeqCst) {
-            return Err("应用正在退出，无法重启后端".to_string());
+            return Err(crate::i18n::tr_s(
+                "应用正在退出，无法重启后端",
+                "Application is exiting; unable to restart backend",
+            ));
         }
         let was_owned = self.owns_process.load(Ordering::SeqCst);
         self.reset_restart_budget();
@@ -655,7 +690,10 @@ impl BackendManager {
             let deadline = Instant::now() + Duration::from_millis(1800);
             while self.ping() && Instant::now() < deadline {
                 if self.shutting_down.load(Ordering::SeqCst) {
-                    return Err("应用正在退出，无法重启后端".to_string());
+                    return Err(crate::i18n::tr_s(
+                        "应用正在退出，无法重启后端",
+                        "Application is exiting; unable to restart backend",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

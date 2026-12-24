@@ -286,20 +286,29 @@ pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, P
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
             return Err(PipeError {
-                message: "无法读取本机服务会话文件".to_string(),
+                message: crate::i18n::tr_s(
+                    "无法读取本机服务会话文件",
+                    "Unable to read local service session file",
+                ),
                 retryable: true,
             });
         }
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(PipeError {
-            message: "本机服务会话文件异常，已拒绝连接".to_string(),
+            message: crate::i18n::tr_s(
+                "本机服务会话文件异常，已拒绝连接",
+                "Invalid local service session file; connection rejected",
+            ),
             retryable: false,
         });
     }
     if meta.len() > MAX_SESSION_FILE_BYTES {
         return Err(PipeError {
-            message: "本机服务会话文件超出大小限制，已拒绝连接".to_string(),
+            message: crate::i18n::tr_s(
+                "本机服务会话文件超出大小限制，已拒绝连接",
+                "Local service session file exceeds size limit; connection rejected",
+            ),
             retryable: false,
         });
     }
@@ -379,7 +388,10 @@ pub fn send_session_ndjson_request(
 ) -> Result<Value, PipeError> {
     let Some(session) = read_ipc_session(state_dir)? else {
         return Err(PipeError {
-            message: "后台尚未连接。请稍候，或点击重新连接。".to_string(),
+            message: crate::i18n::tr_s(
+                "后台尚未连接。请稍候，或点击重新连接。",
+                "Backend not connected yet. Wait a moment or click Reconnect.",
+            ),
             retryable: true,
         });
     };

@@ -156,15 +156,24 @@ fn rename_dir_no_overwrite_with_retry(src: &Path, dst: &Path) -> std::io::Result
 fn validate_batch_parent_dir(parent_dir: &str, state_dir: &Path) -> Result<PathBuf, String> {
     let parent = validate_dir_path(parent_dir)?;
     if is_path_within_state_dir(&parent, state_dir) {
-        return Err("不允许将导出文件写入 GravityBox 数据目录内部".to_string());
+        return Err(crate::i18n::tr_s(
+            "不允许将导出文件写入 GravityBox 数据目录内部",
+            "Exporting inside the GravityBox data directory is not allowed",
+        ));
     }
     if let Ok(canon) = std::fs::canonicalize(&parent) {
         let canon_str = canon.to_string_lossy();
         if is_safe_local_windows_path(&canon_str).is_none() {
-            return Err("目标目录指向非本地路径，已拒绝导出".to_string());
+            return Err(crate::i18n::tr_s(
+                "目标目录指向非本地路径，已拒绝导出",
+                "Target folder resolves outside local disks; export rejected",
+            ));
         }
         if is_path_within_state_dir(&canon, state_dir) {
-            return Err("不允许将导出文件写入 GravityBox 数据目录内部".to_string());
+            return Err(crate::i18n::tr_s(
+                "不允许将导出文件写入 GravityBox 数据目录内部",
+                "Exporting inside the GravityBox data directory is not allowed",
+            ));
         }
     }
     Ok(parent)
@@ -202,17 +211,23 @@ pub(super) fn open_png_batch_checked(
 ) -> Result<String, String> {
     let clean_base = folder_base_name.trim();
     if !is_safe_single_segment_name(clean_base, None) {
-        return Err("批量导出子目录名无效".to_string());
+        return Err(crate::i18n::tr_s(
+            "批量导出子目录名无效",
+            "Invalid batch export subfolder name",
+        ));
     }
     let parent = validate_batch_parent_dir(parent_dir, state_dir)?;
 
     let stale_dirs = {
         let mut map = png_batch_registry()
             .lock()
-            .map_err(|_| "批量导出状态锁定失败".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("批量导出状态锁定失败", "Batch export state lock failed"))?;
         let stale = collect_stale_png_batches(&mut map);
         if map.len() >= MAX_ACTIVE_PNG_BATCHES {
-            return Err("当前同时进行的批量导出任务过多，请稍后再试".to_string());
+            return Err(crate::i18n::tr_s(
+                "当前同时进行的批量导出任务过多，请稍后再试",
+                "Too many concurrent batch export tasks; please retry later",
+            ));
         }
         stale
     };
@@ -227,7 +242,10 @@ pub(super) fn open_png_batch_checked(
         let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".gb-exp-{}", seq));
         if is_path_within_state_dir(&candidate, state_dir) {
-            return Err("不允许将导出文件写入 GravityBox 数据目录内部".to_string());
+            return Err(crate::i18n::tr_s(
+                "不允许将导出文件写入 GravityBox 数据目录内部",
+                "Exporting inside the GravityBox data directory is not allowed",
+            ));
         }
         match std::fs::create_dir(&candidate) {
             Ok(()) => {
@@ -236,18 +254,32 @@ pub(super) fn open_png_batch_checked(
                 break;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(format!("无法创建临时导出目录: {}", err)),
+            Err(err) => {
+                return Err(crate::i18n::tr_err(
+                    "无法创建临时导出目录",
+                    "Unable to create temporary export folder",
+                    err,
+                ))
+            }
         }
     }
-    let staging_dir = staging_dir.ok_or_else(|| "无法创建唯一临时导出目录".to_string())?;
+    let staging_dir = staging_dir.ok_or_else(|| {
+        crate::i18n::tr_s(
+            "无法创建唯一临时导出目录",
+            "Unable to create unique temporary export folder",
+        )
+    })?;
     let session_id = format!("png-batch-{}-{}", std::process::id(), chosen_seq);
 
     let insert_res = {
         let mut map = png_batch_registry()
             .lock()
-            .map_err(|_| "批量导出状态锁定失败".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("批量导出状态锁定失败", "Batch export state lock failed"))?;
         if map.len() >= MAX_ACTIVE_PNG_BATCHES {
-            Err("当前同时进行的批量导出任务过多，请稍后再试".to_string())
+            Err(crate::i18n::tr_s(
+                "当前同时进行的批量导出任务过多，请稍后再试",
+                "Too many concurrent batch export tasks; please retry later",
+            ))
         } else {
             map.insert(
                 session_id.clone(),
@@ -280,41 +312,61 @@ pub(super) fn write_png_batch_file_checked(
     use std::io::Write;
     let clean_name = file_name.trim();
     if !is_safe_single_segment_name(clean_name, Some("png")) {
-        return Err(format!("批量导出文件名无效: {}", clean_name));
+        return Err(crate::i18n::tr_err(
+            "批量导出文件名无效",
+            "Invalid batch export file name",
+            clean_name,
+        ));
     }
     if bytes.is_empty() {
-        return Err(format!("导出文件内容为空: {}", clean_name));
+        return Err(crate::i18n::tr_err(
+            "导出文件内容为空",
+            "Export file content is empty",
+            clean_name,
+        ));
     }
     if bytes.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!(
-            "单张海报超出保存上限（{} MiB）",
-            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
-        ));
+        let mib = MAX_SINGLE_SAVE_BYTES / (1024 * 1024);
+        return Err(if crate::i18n::is_english() {
+            format!("Single poster exceeds save limit ({} MiB)", mib)
+        } else {
+            format!("单张海报超出保存上限（{} MiB）", mib)
+        });
     }
 
     let file_path = {
         let mut map = png_batch_registry()
             .lock()
-            .map_err(|_| "批量导出状态锁定失败".to_string())?;
-        let session = map
-            .get_mut(session_id)
-            .ok_or_else(|| "批量导出会话不存在或已过期".to_string())?;
+            .map_err(|_| crate::i18n::tr_s("批量导出状态锁定失败", "Batch export state lock failed"))?;
+        let session = map.get_mut(session_id).ok_or_else(|| {
+            crate::i18n::tr_s(
+                "批量导出会话不存在或已过期",
+                "Batch export session does not exist or expired",
+            )
+        })?;
         if session.file_count >= MAX_PNG_BATCH_FILES {
-            return Err(format!(
-                "批量导出文件数超出上限（最多 {} 张）",
-                MAX_PNG_BATCH_FILES
-            ));
+            return Err(if crate::i18n::is_english() {
+                format!("Batch export file count exceeded (max {})", MAX_PNG_BATCH_FILES)
+            } else {
+                format!("批量导出文件数超出上限（最多 {} 张）", MAX_PNG_BATCH_FILES)
+            });
         }
         let next_total = session.total_bytes.saturating_add(bytes.len() as u64);
         if next_total > MAX_EXPORT_STREAM_BYTES {
-            return Err(format!(
-                "批量导出总大小超出上限（{} MiB）",
-                MAX_EXPORT_STREAM_BYTES / (1024 * 1024)
-            ));
+            let mib = MAX_EXPORT_STREAM_BYTES / (1024 * 1024);
+            return Err(if crate::i18n::is_english() {
+                format!("Batch export total size exceeded ({} MiB)", mib)
+            } else {
+                format!("批量导出总大小超出上限（{} MiB）", mib)
+            });
         }
         let fold_key = clean_name.to_lowercase();
         if !session.seen_names.insert(fold_key) {
-            return Err(format!("批量导出包含重复文件名: {}", clean_name));
+            return Err(crate::i18n::tr_err(
+                "批量导出包含重复文件名",
+                "Batch export contains duplicate file name",
+                clean_name,
+            ));
         }
         session.file_count += 1;
         session.total_bytes = next_total;
@@ -333,7 +385,7 @@ pub(super) fn write_png_batch_file_checked(
     })();
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&file_path);
-        return Err(format!("海报写入失败: {}", err));
+        return Err(crate::i18n::tr_err("海报写入失败", "Failed to write poster", err));
     }
     Ok(())
 }
@@ -342,18 +394,28 @@ pub(super) fn commit_png_batch_checked(session_id: &str) -> Result<String, Strin
     let session = {
         let mut map = png_batch_registry()
             .lock()
-            .map_err(|_| "批量导出状态锁定失败".to_string())?;
-        map.remove(session_id)
-            .ok_or_else(|| "批量导出会话不存在或已过期".to_string())?
+            .map_err(|_| crate::i18n::tr_s("批量导出状态锁定失败", "Batch export state lock failed"))?;
+        map.remove(session_id).ok_or_else(|| {
+            crate::i18n::tr_s(
+                "批量导出会话不存在或已过期",
+                "Batch export session does not exist or expired",
+            )
+        })?
     };
 
     if session.file_count == 0 {
         remove_dir_all_with_retry(&session.staging_dir);
-        return Err("批量导出内容为空".to_string());
+        return Err(crate::i18n::tr_s(
+            "批量导出内容为空",
+            "Batch export content is empty",
+        ));
     }
     if is_path_within_state_dir(&session.parent_dir, &session.state_dir) {
         remove_dir_all_with_retry(&session.staging_dir);
-        return Err("不允许将导出文件写入 GravityBox 数据目录内部".to_string());
+        return Err(crate::i18n::tr_s(
+            "不允许将导出文件写入 GravityBox 数据目录内部",
+            "Exporting inside the GravityBox data directory is not allowed",
+        ));
     }
 
     for suffix in 1..=999 {
@@ -365,7 +427,10 @@ pub(super) fn commit_png_batch_checked(session_id: &str) -> Result<String, Strin
         let candidate = session.parent_dir.join(&folder_name);
         if is_path_within_state_dir(&candidate, &session.state_dir) {
             remove_dir_all_with_retry(&session.staging_dir);
-            return Err("不允许将导出文件写入 GravityBox 数据目录内部".to_string());
+            return Err(crate::i18n::tr_s(
+                "不允许将导出文件写入 GravityBox 数据目录内部",
+                "Exporting inside the GravityBox data directory is not allowed",
+            ));
         }
         if std::fs::symlink_metadata(&candidate).is_ok() {
             continue;
@@ -375,13 +440,20 @@ pub(super) fn commit_png_batch_checked(session_id: &str) -> Result<String, Strin
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 remove_dir_all_with_retry(&session.staging_dir);
-                return Err(format!("无法提交批量导出目录: {}", err));
+                return Err(crate::i18n::tr_err(
+                    "无法提交批量导出目录",
+                    "Unable to commit batch export folder",
+                    err,
+                ));
             }
         }
     }
 
     remove_dir_all_with_retry(&session.staging_dir);
-    Err("无法创建不冲突的批量导出目录".to_string())
+    Err(crate::i18n::tr_s(
+        "无法创建不冲突的批量导出目录",
+        "Unable to create a non-conflicting batch export folder",
+    ))
 }
 
 pub(super) fn abort_png_batch_checked(session_id: &str) {
@@ -405,27 +477,27 @@ pub async fn png_batch_open(
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || open_png_batch_checked(&parent_dir, &folder_base_name, &state_dir))
         .await
-        .map_err(|e| format!("初始化批量导出失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("初始化批量导出失败", "Failed to initialize batch export", e))?
 }
 
 #[tauri::command]
 pub async fn png_batch_write(session_id: String, file_name: String, bytes: Vec<u8>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || write_png_batch_file_checked(&session_id, &file_name, &bytes))
         .await
-        .map_err(|e| format!("写入批量导出文件失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("写入批量导出文件失败", "Failed to write batch export file", e))?
 }
 
 #[tauri::command]
 pub async fn png_batch_commit(session_id: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || commit_png_batch_checked(&session_id))
         .await
-        .map_err(|e| format!("提交批量导出目录失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("提交批量导出目录失败", "Failed to commit batch export folder", e))?
 }
 
 #[tauri::command]
 pub async fn png_batch_abort(session_id: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || abort_png_batch_checked(&session_id))
         .await
-        .map_err(|e| format!("取消批量导出失败: {}", e))?;
+        .map_err(|e| crate::i18n::tr_err("取消批量导出失败", "Failed to cancel batch export", e))?;
     Ok(())
 }
