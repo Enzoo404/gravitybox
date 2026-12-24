@@ -75,6 +75,7 @@ import {
     loadReceiptSyncTimes,
     runCustomRangeFastPath,
 } from './aggregate-ledger-fastpath.js';
+import { tryRunStandardSqlPushdown } from './aggregate-ledger-sql-pushdown.js';
 import {
     createRateProfileEncoder,
     hasEventSeqColumns,
@@ -465,8 +466,52 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const thirtyStartSeconds = thirty.getTime() / 1000;
     const tomorrowStartSeconds = tomorrow.getTime() / 1000;
 
+    let usedStandardSqlPushdown = false;
+    if (useColumnar && !dryRunLocks) {
+        const pushdownResult = tryRunStandardSqlPushdown({
+            db,
+            revision,
+            rateRevision,
+            selectedAccountId,
+            selectedEnvId,
+            selectedIsEmailForm,
+            targetEmail,
+            liveFileSet,
+            customRange,
+            todayStartSeconds,
+            sevenStartSeconds,
+            thirtyStartSeconds,
+            tomorrowStartSeconds,
+            periods,
+            periodEnvCounters,
+            models,
+            effortModels,
+            periodSpeedTrackers,
+            daily,
+            hourly,
+            customDaily,
+            customHourly,
+            accounts,
+            knownById,
+            knownByEmail,
+            isSharedEmailCached,
+            envStats,
+            allSshEnvsSeen,
+            resolveLocalDateParts,
+        });
+        if (pushdownResult.applied) {
+            usedStandardSqlPushdown = true;
+            unknownCount = pushdownResult.unknownCount;
+            unknownTokens = pushdownResult.unknownTokens;
+            unattributedRequests = pushdownResult.unattributedRequests;
+            unattributedTokens = pushdownResult.unattributedTokens;
+            minPositiveTs = pushdownResult.minPositiveTs;
+        }
+    }
+
     try {
-        for (const rowItem of streamLedgerRows()) {
+        if (!usedStandardSqlPushdown) {
+            for (const rowItem of streamLedgerRows()) {
             const event = rowItem.event;
             if (rowItem.isSynthetic || (!event.source_id && event.db_file && liveFileSet?.has(event.db_file)))
                 continue;
@@ -585,6 +630,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 addDailyTrendEvent(daily, rowItem.localDate, event);
                 if (inToday)
                     addHourlyTrendEvent(hourly, { hourStartSec: rowItem.localHourStartSec, hourStr: rowItem.localHour, offsetSuffix: rowItem.localOffsetSuffix }, event);
+            }
             }
         }
         if (writeTxOpened) {

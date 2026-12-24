@@ -2,8 +2,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
     buildEventIndexFilterWhere,
     isEventIndexCurrent,
-    registerScopedSessionKeyFunction,
+    resolveCanonicalScopedSessionKey,
 } from '../usage-aggregate.js';
+import { createLocalDatePartsResolver } from '../usage-summary-builder.js';
 import { resolveDatabaseModelFullName } from '../usage-types.js';
 import {
     matchesInsightEnvironmentFilter,
@@ -24,6 +25,51 @@ import {
 import { hasV3EventsTable, resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 const ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD = 90_000;
+
+/**
+ * Build an integer `CASE WHEN timestamp >= ? THEN <year> ... END` expression covering the ledger's
+ * local calendar years `[minYear..maxYear]`, eliminating per-row SQLite `strftime(..., 'localtime')` syscalls.
+ */
+function buildLocalYearCaseSql(
+    conn: DatabaseSync,
+    table: string,
+    activeNonSynth: string,
+    asOfExclusiveSec: number,
+): { expr: string; params: number[]; hasRows: boolean } {
+    const boundsRow = conn.prepare(
+        `SELECT MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM ${table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?`
+    ).get(asOfExclusiveSec) as { min_ts?: unknown; max_ts?: unknown } | undefined;
+    const minTs = Number(boundsRow?.min_ts ?? 0);
+    const maxTs = Number(boundsRow?.max_ts ?? 0);
+    if (!Number.isFinite(minTs) || !Number.isFinite(maxTs) || minTs <= 0 || maxTs <= 0 || maxTs < minTs) {
+        return { expr: '0', params: [], hasRows: false };
+    }
+    const minYear = Math.max(2020, Math.min(2100, new Date(minTs * 1000).getFullYear()));
+    const maxYear = Math.max(minYear, Math.min(2100, new Date(maxTs * 1000).getFullYear()));
+    if (maxYear - minYear > 80) {
+        return {
+            expr: "CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER)",
+            params: [],
+            hasRows: true,
+        };
+    }
+    const clauses: string[] = [];
+    const params: number[] = [];
+    // Evaluate descending so each branch is a single `timestamp >= yearStartSec` integer comparison.
+    const nextYearAfterMaxStart = Math.floor(new Date(maxYear + 1, 0, 1, 0, 0, 0, 0).getTime() / 1000);
+    clauses.push('WHEN timestamp >= ? THEN 0');
+    params.push(nextYearAfterMaxStart);
+    for (let y = maxYear; y >= minYear; y--) {
+        const yearStartSec = Math.floor(new Date(y, 0, 1, 0, 0, 0, 0).getTime() / 1000);
+        clauses.push(`WHEN timestamp >= ? THEN ${y}`);
+        params.push(yearStartSec);
+    }
+    return {
+        expr: `CASE ${clauses.join(' ')} ELSE 0 END`,
+        params,
+        hasRows: true,
+    };
+}
 
 export function isEventIndexReadyForInsights(conn: DatabaseSync): boolean {
     if (hasV3EventsTable(conn)) return true;
@@ -171,12 +217,14 @@ export function preloadInsightsMetaFromIndex(
         }
     };
 
+    const yearCase = buildLocalYearCaseSql(conn, src.table, activeNonSynth, asOfExclusiveSec);
+
     if (accOnlyFilt.clauses.length === 0) {
         // Single-pass merged rollup: computes years, hasSsh, envTotals, accountIdentityPairs, windowRowCount, and scopeRollup in ONE scan.
         const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
         const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
         const sql = `SELECT env_kind, env_id, env_label, account_id, account_email_lower,
-                            CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                            ${yearCase.expr} AS y,
                             ${inWinExpr} AS in_win,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
@@ -184,8 +232,8 @@ export function preloadInsightsMetaFromIndex(
                      WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY env_kind, env_id, env_label, account_id, account_email_lower, y, in_win`;
         const rows = (windowStartSec !== null
-            ? conn.prepare(sql).all(windowStartSec, asOfExclusiveSec)
-            : conn.prepare(sql).all(asOfExclusiveSec)) as Array<{
+            ? conn.prepare(sql).all(...yearCase.params, windowStartSec, asOfExclusiveSec)
+            : conn.prepare(sql).all(...yearCase.params, asOfExclusiveSec)) as Array<{
                 env_kind?: unknown;
                 env_id?: unknown;
                 env_label?: unknown;
@@ -221,7 +269,7 @@ export function preloadInsightsMetaFromIndex(
         const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
         const accWhere = [activeNonSynth, 'timestamp > 0', 'timestamp < ?', ...accOnlyFilt.clauses].join(' AND ');
         const sql = `SELECT env_kind, env_id,
-                            CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                            ${yearCase.expr} AS y,
                             ${inWinExpr} AS in_win,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
@@ -229,8 +277,8 @@ export function preloadInsightsMetaFromIndex(
                      WHERE ${accWhere}
                      GROUP BY env_kind, env_id, y, in_win`;
         const params: Array<string | number> = windowStartSec !== null
-            ? [windowStartSec, asOfExclusiveSec, ...accOnlyFilt.params]
-            : [asOfExclusiveSec, ...accOnlyFilt.params];
+            ? [...yearCase.params, windowStartSec, asOfExclusiveSec, ...accOnlyFilt.params]
+            : [...yearCase.params, asOfExclusiveSec, ...accOnlyFilt.params];
         for (const row of conn.prepare(sql).all(...params) as Array<{
             env_kind?: unknown;
             env_id?: unknown;
@@ -271,55 +319,48 @@ export function preloadInsightsMetaFromIndex(
     const preWindowPromptSessionKeys = new Set<string>();
     if (windowStartSec !== null) {
         const cutoff = Math.min(windowStartSec, asOfExclusiveSec);
+        const resolveLocalDateParts = createLocalDatePartsResolver();
         const whereParts = [activeNonSynth, 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses];
-        const sql = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime') AS d FROM ${src.table} WHERE ${whereParts.join(' AND ')}`;
-        for (const row of conn.prepare(sql).all(cutoff, ...fullFilt.params) as Array<{ d?: unknown }>) {
-            if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
+        const sql = `SELECT DISTINCT CAST(timestamp / 900 AS INTEGER) AS qb FROM ${src.table} WHERE ${whereParts.join(' AND ')}`;
+        for (const row of conn.prepare(sql).all(cutoff, ...fullFilt.params) as Array<{ qb?: unknown }>) {
+            const qb = Number(row.qb);
+            if (!Number.isFinite(qb) || qb < 0) continue;
+            const dateStr = resolveLocalDateParts(qb * 900).dateStr;
+            if (dateStr.length === 10) priorActiveDates.add(dateStr);
         }
         // D14 & P0-05: Detect sessions that had prompt-bearing requests before windowStartSec AND also appear in window.
-        // Pre-deduplicate raw session columns in C (SELECT DISTINCT) before invoking JS UDF gb_scoped_session_key
-        // so UDF callbacks scale with unique sessions (~hundreds) rather than raw events (~100k+).
-        const preSessWhere = [
-            activeNonSynth,
-            'timestamp > 0',
-            'timestamp < ?',
-            '(input_tokens + cached_tokens + cache_write_tokens) > 0',
-            ...fullFilt.clauses,
-        ].join(' AND ');
-        const hasAnyPrePrompt = Boolean(
-            conn.prepare(`SELECT 1 AS ok FROM ${src.table} WHERE ${preSessWhere} LIMIT 1`).get(cutoff, ...fullFilt.params)?.ok
-        );
-        if (hasAnyPrePrompt) {
-            registerScopedSessionKeyFunction(conn);
+        // Deduplicate raw session columns in C (SELECT DISTINCT) and intersect in JS without SQLite UDF FFI roundtrips.
+        if (windowRowCount > 0) {
             const inWinWhere = [
                 activeNonSynth,
                 'timestamp >= ?',
                 'timestamp < ?',
                 ...fullFilt.clauses,
             ].join(' AND ');
-            const intersectSql = `
-                SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
-                FROM (
-                    SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
-                    FROM ${src.table}
-                    WHERE ${inWinWhere}
-                )
-                INTERSECT
-                SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
-                FROM (
-                    SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
-                    FROM ${src.table}
-                    WHERE ${preSessWhere}
-                )
-            `;
-            for (const row of conn.prepare(intersectSql).iterate(cutoff, asOfExclusiveSec, ...fullFilt.params, cutoff, ...fullFilt.params) as Iterable<{ sk?: unknown }>) {
-                if (typeof row.sk === 'string' && row.sk) {
-                    try {
-                        const decoded = JSON.parse(row.sk) as unknown;
-                        if (typeof decoded === 'string' && decoded) preWindowPromptSessionKeys.add(decoded);
-                    } catch {
-                        preWindowPromptSessionKeys.add(row.sk);
-                    }
+            const inWinKeys = new Set<string>();
+            for (const row of conn.prepare(
+                `SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
+                 FROM ${src.table}
+                 WHERE ${inWinWhere}`
+            ).iterate(cutoff, asOfExclusiveSec, ...fullFilt.params) as Iterable<Record<string, unknown>>) {
+                const key = resolveCanonicalScopedSessionKey(row);
+                if (key) inWinKeys.add(key);
+            }
+            if (inWinKeys.size > 0) {
+                const preSessWhere = [
+                    activeNonSynth,
+                    'timestamp > 0',
+                    'timestamp < ?',
+                    '(input_tokens + cached_tokens + cache_write_tokens) > 0',
+                    ...fullFilt.clauses,
+                ].join(' AND ');
+                for (const row of conn.prepare(
+                    `SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
+                     FROM ${src.table}
+                     WHERE ${preSessWhere}`
+                ).iterate(cutoff, ...fullFilt.params) as Iterable<Record<string, unknown>>) {
+                    const key = resolveCanonicalScopedSessionKey(row);
+                    if (key && inWinKeys.has(key)) preWindowPromptSessionKeys.add(key);
                 }
             }
         }
@@ -369,10 +410,11 @@ export function preloadAnnualMetaFromIndex(
         ? [bounds.startSec, effectiveEndExclusiveSec]
         : [effectiveEndExclusiveSec];
 
+    const yearCase = buildLocalYearCaseSql(conn, src.table, activeNonSynth, asOfExclusiveSec);
     if (filt.clauses.length === 0) {
         const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
         const sql = `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
-                            CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                            ${yearCase.expr} AS y,
                             ${inWinExpr} AS in_win,
                             MIN(timestamp) AS min_ts,
                             COALESCE(SUM(total_tokens), 0) AS tok,
@@ -380,7 +422,7 @@ export function preloadAnnualMetaFromIndex(
                      FROM ${src.table}${fullScanHint}
                      WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY account_id, account_email_lower, env_kind, env_id, env_label, y, in_win`;
-        const rows = conn.prepare(sql).all(...inWinParams, asOfExclusiveSec) as Array<{
+        const rows = conn.prepare(sql).all(...yearCase.params, ...inWinParams, asOfExclusiveSec) as Array<{
             account_id?: unknown;
             account_email_lower?: unknown;
             env_kind?: unknown;
@@ -404,14 +446,14 @@ export function preloadAnnualMetaFromIndex(
             scopeRollup = mergeScopeRollupRows(rows);
         }
     } else {
-        const sql = `SELECT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+        const sql = `SELECT ${yearCase.expr} AS y,
                             ${inWinExpr} AS in_win,
                             MIN(timestamp) AS min_ts,
                             COUNT(*) AS req
                      FROM ${src.table}
                      WHERE ${whereSql}
                      GROUP BY y, in_win`;
-        for (const row of conn.prepare(sql).all(...inWinParams, ...baseParams) as Array<{
+        for (const row of conn.prepare(sql).all(...yearCase.params, ...inWinParams, ...baseParams) as Array<{
             y?: unknown;
             in_win?: unknown;
             min_ts?: unknown;
@@ -441,10 +483,20 @@ export function preloadAnnualMetaFromIndex(
         const prevWhere = `timestamp >= ? AND timestamp < ? AND ${whereSql}`;
         const prevParams: Array<string | number> = [prevBounds.startSec, prevBounds.endExclusiveSec, ...baseParams];
         const agg = conn.prepare(
-            `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime')) AS active_days FROM ${src.table} WHERE ${prevWhere}`
-        ).get(...prevParams) as { reqs?: unknown; tokens?: unknown; active_days?: unknown } | undefined;
+            `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens FROM ${src.table} WHERE ${prevWhere}`
+        ).get(...prevParams) as { reqs?: unknown; tokens?: unknown } | undefined;
         const reqs = Number(agg?.reqs ?? 0);
         if (reqs > 0) {
+            const resolveLocalDateParts = createLocalDatePartsResolver();
+            const prevActiveDays = new Set<string>();
+            for (const row of conn.prepare(
+                `SELECT DISTINCT CAST(timestamp / 900 AS INTEGER) AS qb FROM ${src.table} WHERE ${prevWhere}`
+            ).all(...prevParams) as Array<{ qb?: unknown }>) {
+                const qb = Number(row.qb);
+                if (!Number.isFinite(qb) || qb < 0) continue;
+                const d = resolveLocalDateParts(qb * 900).dateStr;
+                if (d.length === 10) prevActiveDays.add(d);
+            }
             // D08: Aggregate by raw model in SQL, then normalize to base model in worker so index and fallback paths match identically
             const modelRows = conn.prepare(
                 `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM ${src.table} WHERE ${prevWhere} GROUP BY model`
@@ -469,7 +521,7 @@ export function preloadAnnualMetaFromIndex(
                 year: prevBounds.year,
                 total_tokens: Number(agg?.tokens ?? 0),
                 total_requests: reqs,
-                active_days: Number(agg?.active_days ?? 0),
+                active_days: prevActiveDays.size,
                 top_model: bestBaseModel ? sanitizePublicModelDisplayName(bestBaseModel) : null,
             };
         }

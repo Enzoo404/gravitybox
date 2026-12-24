@@ -328,6 +328,7 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
 }
 
 pub fn update_tray_menu_language(app: &AppHandle, is_english: bool) {
+    crate::i18n::set_english(is_english);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Ok(menu) = build_tray_menu(app, is_english) {
             let _ = tray.set_menu(Some(menu));
@@ -389,7 +390,10 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                     let Some(status_obj) = status_val.as_ref().and_then(|v| v.get("status")) else {
                         let _ = handle.emit(
                             "toast-message",
-                            json!({ "message": "无法获取当前状态，请稍后重试", "error": true }),
+                            json!({
+                                "message": crate::i18n::tr("无法获取当前状态，请稍后重试", "Unable to fetch current status. Please try again shortly."),
+                                "error": true
+                            }),
                         );
                         return;
                     };
@@ -410,7 +414,10 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                     else {
                         let _ = handle.emit(
                             "toast-message",
-                            json!({ "message": "无法读取当前汉化开关状态，请稍后重试", "error": true }),
+                            json!({
+                                "message": crate::i18n::tr("无法读取当前汉化开关状态，请稍后重试", "Unable to read localization toggle state. Please try again."),
+                                "error": true
+                            }),
                         );
                         return;
                     };
@@ -428,7 +435,7 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                             let msg = val
                                 .get("error")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("操作未能完成")
+                                .unwrap_or(crate::i18n::tr("操作未能完成", "Action could not be completed"))
                                 .to_string();
                             let _ = handle.emit("toast-message", json!({ "message": msg, "error": true }));
                             let _ = handle.emit("backend-data-changed", json!({ "command": cmd }));

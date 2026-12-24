@@ -93,14 +93,21 @@ impl ConfigFileLockGuard {
                     if let Err(err) = f.write_all(payload.as_bytes()).and_then(|_| f.sync_all()) {
                         drop(f);
                         let _ = fs::remove_file(&lock_path);
-                        return Err(format!("无法写入配置锁文件: {}", err));
+                        return Err(crate::i18n::tr_err(
+                            "无法写入配置锁文件",
+                            "Unable to write config lock file",
+                            err,
+                        ));
                     }
                     return Ok(Self { lock_path, nonce });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     if let Ok(meta) = fs::symlink_metadata(&lock_path) {
                         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                            return Err("配置锁文件路径异常，已拒绝写入".to_string());
+                            return Err(crate::i18n::tr_s(
+                                "配置锁文件路径异常，已拒绝写入",
+                                "Unsafe config lock path; write rejected",
+                            ));
                         }
                         let age = meta
                             .modified()
@@ -213,12 +220,19 @@ impl ConfigFileLockGuard {
                         }
                     }
                     if Instant::now() >= deadline {
-                        return Err("等待配置文件锁超时，请稍后重试".to_string());
+                        return Err(crate::i18n::tr_s(
+                            "等待配置文件锁超时，请稍后重试",
+                            "Timed out waiting for config lock; please retry",
+                        ));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(err) => {
-                    return Err(format!("无法获取配置文件锁: {}", err));
+                    return Err(crate::i18n::tr_err(
+                        "无法获取配置文件锁",
+                        "Unable to acquire config lock",
+                        err,
+                    ));
                 }
             }
         }
@@ -510,7 +524,10 @@ pub(crate) fn atomic_replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()
 fn read_disk_config_map(config_path: &Path) -> Result<Map<String, Value>, String> {
     if let Ok(meta) = fs::symlink_metadata(config_path) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err("配置文件路径异常（符号链接或目录），已拒绝写入".to_string());
+            return Err(crate::i18n::tr_s(
+                "配置文件路径异常（符号链接或目录），已拒绝写入",
+                "Invalid config file path (symlink or directory); write rejected",
+            ));
         }
         if meta.len() <= MAX_CONFIG_BYTES {
             if let Some(obj) = fs::read_to_string(config_path)
@@ -533,7 +550,8 @@ fn write_config_locked(
 ) -> Result<UiConfig, String> {
     use std::io::Write;
 
-    let known = serde_json::to_value(&clean).map_err(|e| format!("配置序列化失败: {}", e))?;
+    let known = serde_json::to_value(&clean)
+        .map_err(|e| crate::i18n::tr_err("配置序列化失败", "Failed to serialize config", e))?;
     if let Some(obj) = known.as_object() {
         for (k, v) in obj {
             if v.is_null() {
@@ -544,8 +562,8 @@ fn write_config_locked(
         }
     }
 
-    let payload =
-        serde_json::to_string_pretty(&Value::Object(merged)).map_err(|e| format!("配置格式化失败: {}", e))?;
+    let payload = serde_json::to_string_pretty(&Value::Object(merged))
+        .map_err(|e| crate::i18n::tr_err("配置格式化失败", "Failed to format config", e))?;
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -563,12 +581,16 @@ fn write_config_locked(
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("无法写入临时配置: {}", e));
+        return Err(crate::i18n::tr_err(
+            "无法写入临时配置",
+            "Unable to write temporary config",
+            e,
+        ));
     }
 
     if let Err(err) = atomic_replace_file(&tmp_path, config_path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("配置保存失败: {}", err));
+        return Err(crate::i18n::tr_err("配置保存失败", "Failed to save config", err));
     }
     Ok(clean)
 }
@@ -579,10 +601,11 @@ fn write_config_locked(
 pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, String> {
     let patch_obj = patch
         .as_object()
-        .ok_or_else(|| "配置补丁必须为 JSON 对象".to_string())?;
+        .ok_or_else(|| crate::i18n::tr_s("配置补丁必须为 JSON 对象", "Config patch must be a JSON object"))?;
 
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(state_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
+    fs::create_dir_all(state_dir)
+        .map_err(|e| crate::i18n::tr_err("无法创建数据目录", "Unable to create data directory", e))?;
     let _file_lock = ConfigFileLockGuard::acquire(state_dir)?;
     let config_path = state_dir.join("config.json");
     let disk_map = read_disk_config_map(&config_path)?;
@@ -591,7 +614,7 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
         serde_json::from_value::<UiConfig>(Value::Object(disk_map.clone())).unwrap_or_default(),
     );
     let mut known_map = serde_json::to_value(&current_cfg)
-        .map_err(|e| format!("配置序列化失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("配置序列化失败", "Failed to serialize config", e))?
         .as_object()
         .cloned()
         .unwrap_or_default();
@@ -621,8 +644,8 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
         }
     }
 
-    let merged_cfg: UiConfig =
-        serde_json::from_value(Value::Object(known_map)).map_err(|e| format!("配置字段格式无效: {}", e))?;
+    let merged_cfg: UiConfig = serde_json::from_value(Value::Object(known_map))
+        .map_err(|e| crate::i18n::tr_err("配置字段格式无效", "Invalid config field format", e))?;
     let clean = normalize_ui_config(merged_cfg);
     write_config_locked(state_dir, &config_path, disk_map, clean)
 }
@@ -632,7 +655,8 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
 #[allow(dead_code)]
 pub fn save_config(state_dir: &Path, cfg: &UiConfig) -> Result<(), String> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(state_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
+    fs::create_dir_all(state_dir)
+        .map_err(|e| crate::i18n::tr_err("无法创建数据目录", "Unable to create data directory", e))?;
     let _file_lock = ConfigFileLockGuard::acquire(state_dir)?;
     let config_path = state_dir.join("config.json");
     let disk_map = read_disk_config_map(&config_path)?;

@@ -6,13 +6,18 @@ import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-test('1.3.0 集成收口: usage-types.ts 思考档位正则统一从 model-identity.ts 单一事实源导入（零重复）', async () => {
-  const usageTypes = await readFile(join(root, 'src/usage-types.ts'), 'utf8');
-  assert.doesNotMatch(usageTypes, /const\s+THINKING_EFFORT_SUFFIX_TOKENS\s*=/, 'usage-types.ts 不得再本地定义 THINKING_EFFORT_SUFFIX_TOKENS');
-  assert.doesNotMatch(usageTypes, /xhigh\|xlow/, 'usage-types.ts 不得残留思考档位 token 字面量');
-  assert.doesNotMatch(usageTypes, /extra\[\\s-\]\*high/, 'usage-types.ts 不得残留展示档位正则字面量');
+test('1.3.0 集成收口: usage-types.ts 与 model-normalization.ts 思考档位正则统一从 model-identity.ts 单一事实源导入（零重复）', async () => {
+  const [usageTypes, modelNorm] = await Promise.all([
+    readFile(join(root, 'src/usage-types.ts'), 'utf8'),
+    readFile(join(root, 'src/usage/model-normalization.ts'), 'utf8'),
+  ]);
+  for (const [label, src] of [['usage-types.ts', usageTypes], ['model-normalization.ts', modelNorm]]) {
+    assert.doesNotMatch(src, /const\s+THINKING_EFFORT_SUFFIX_TOKENS\s*=/, `${label} 不得再本地定义 THINKING_EFFORT_SUFFIX_TOKENS`);
+    assert.doesNotMatch(src, /xhigh\|xlow/, `${label} 不得残留思考档位 token 字面量`);
+    assert.doesNotMatch(src, /extra\[\\s-\]\*high/, `${label} 不得残留展示档位正则字面量`);
+  }
   for (const name of ['THINKING_EFFORT_SUFFIX_RE', 'TIERED_OR_THINKING_EFFORT_SUFFIX_RE', 'stripDisplayEffortSuffix']) {
-    assert.match(usageTypes, new RegExp(`\\b${name}\\b[\\s\\S]*from '\\./model-identity\\.js'`), `${name} 必须从 model-identity.js 导入`);
+    assert.match(modelNorm, new RegExp(`\\b${name}\\b[\\s\\S]*from '\\.\\./model-identity\\.js'`), `${name} 必须从 model-identity.js 导入`);
   }
 });
 

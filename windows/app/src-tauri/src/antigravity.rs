@@ -176,7 +176,9 @@ fn run_win_helper_with_timeout(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = cmd.spawn().map_err(|e| format!("无法执行 win-helper: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| crate::i18n::tr_err("无法执行 win-helper", "Unable to launch win-helper", e))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let out_reader = std::thread::spawn(move || {
@@ -204,7 +206,10 @@ fn run_win_helper_with_timeout(
                     let _ = child.wait();
                     let _ = out_reader.join();
                     let _ = err_reader.join();
-                    return Err("win-helper 执行超时".to_string());
+                    return Err(crate::i18n::tr_s(
+                        "win-helper 执行超时",
+                        "win-helper execution timed out",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -213,7 +218,11 @@ fn run_win_helper_with_timeout(
                 let _ = child.wait();
                 let _ = out_reader.join();
                 let _ = err_reader.join();
-                return Err(format!("等待 win-helper 失败: {}", e));
+                return Err(crate::i18n::tr_err(
+                    "等待 win-helper 失败",
+                    "Failed waiting for win-helper",
+                    e,
+                ));
             }
         }
     }
@@ -223,16 +232,22 @@ fn run_win_helper_with_timeout(
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let first_line = stdout.lines().next().unwrap_or("").trim();
     if first_line.is_empty() {
-        return Err("win-helper 未返回有效响应".to_string());
+        return Err(crate::i18n::tr_s(
+            "win-helper 未返回有效响应",
+            "win-helper returned no valid response",
+        ));
     }
-    let val: Value =
-        serde_json::from_str(first_line).map_err(|e| format!("win-helper JSON 解析失败: {}", e))?;
+    let val: Value = serde_json::from_str(first_line)
+        .map_err(|e| crate::i18n::tr_err("win-helper JSON 解析失败", "Failed to parse win-helper JSON", e))?;
     if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         let code = val.get("code").and_then(|v| v.as_str()).unwrap_or("");
         let err = val
             .get("error")
             .and_then(|v| v.as_str())
-            .unwrap_or("win-helper 执行失败");
+            .unwrap_or(crate::i18n::tr(
+                "win-helper 执行失败",
+                "win-helper execution failed",
+            ));
         if code.eq_ignore_ascii_case("ACCESS_DENIED") && !err.to_ascii_lowercase().contains("access denied") {
             return Err(format!("ACCESS_DENIED: {}", err));
         }
@@ -451,9 +466,10 @@ use proxy_plan::{
 pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
     let exe = resolve_antigravity_exe();
     if !exe.is_file() {
-        return Err(format!(
-            "未找到 Antigravity 可执行文件：{}",
-            exe.to_string_lossy()
+        return Err(crate::i18n::tr_err(
+            "未找到 Antigravity 可执行文件",
+            "Antigravity executable not found",
+            exe.to_string_lossy(),
         ));
     }
     let mut cmd = Command::new(&exe);
@@ -471,7 +487,8 @@ pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
             cmd.arg(arg);
         }
     }
-    cmd.spawn().map_err(|e| format!("无法启动 Antigravity：{}", e))?;
+    cmd.spawn()
+        .map_err(|e| crate::i18n::tr_err("无法启动 Antigravity", "Unable to launch Antigravity", e))?;
     Ok(())
 }
 
@@ -527,17 +544,33 @@ impl Drop for RelaunchFlightGuard {
 
 fn format_close_failure_message(reason: &str, timeout_ms: u64) -> String {
     if reason == "uipi_access_denied" {
-        "检测到 Antigravity 当前以更高权限（如管理员）运行，受 Windows 安全边界限制无法从普通权限发送关闭消息。请先手动关闭 Antigravity，再重新打开或重试。".to_string()
+        crate::i18n::tr_s(
+            "检测到 Antigravity 当前以更高权限（如管理员）运行，受 Windows 安全边界限制无法从普通权限发送关闭消息。请先手动关闭 Antigravity，再重新打开或重试。",
+            "Antigravity is running with elevated privileges (Administrator). Windows security blocks sending close requests from standard user level. Please quit Antigravity manually and try again.",
+        )
     } else if reason == "visible_window_open" {
-        "检测到 Antigravity 仍有未关闭的可见窗口（例如未保存更改确认框），已停止关闭且未强制终止。请先在 Antigravity 中完成保存或确认关闭，再重试安全重启。".to_string()
+        crate::i18n::tr_s(
+            "检测到 Antigravity 仍有未关闭的可见窗口（例如未保存更改确认框），已停止关闭且未强制终止。请先在 Antigravity 中完成保存或确认关闭，再重试安全重启。",
+            "Antigravity still has open visible windows (e.g. an unsaved changes prompt). Safe relaunch paused without force-killing. Save or close those windows in Antigravity and retry.",
+        )
     } else if reason == "background_resident" {
-        "Antigravity 的可见窗口已全部关闭，但仍有无界面后台/托盘进程驻留。是否确认结束这些无界面后台进程并带调试端口重启？（也可点「取消」自行从系统托盘退出）".to_string()
+        crate::i18n::tr_s(
+            "Antigravity 的可见窗口已全部关闭，但仍有无界面后台/托盘进程驻留。是否确认结束这些无界面后台进程并带调试端口重启？（也可点「取消」自行从系统托盘退出）",
+            "All visible Antigravity windows are closed, but headless background/tray processes remain. Terminate these background processes and relaunch with the debug port? (Or click Cancel and quit from the system tray.)",
+        )
     } else {
         let secs = (timeout_ms / 1000).max(1);
-        format!(
-            "Antigravity 在 {} 秒内未能完全退出，未强制终止可见工作窗口。请先保存工作并手动退出 Antigravity，再通过「打开 Antigravity」重新启动。",
-            secs
-        )
+        if crate::i18n::is_english() {
+            format!(
+                "Antigravity did not exit within {}s. Visible windows were not force-terminated. Save your work, quit Antigravity manually, then reopen it via \"Open Antigravity\".",
+                secs
+            )
+        } else {
+            format!(
+                "Antigravity 在 {} 秒内未能完全退出，未强制终止可见工作窗口。请先保存工作并手动退出 Antigravity，再通过「打开 Antigravity」重新启动。",
+                secs
+            )
+        }
     }
 }
 
@@ -559,8 +592,12 @@ pub fn quit_antigravity_detailed(
 ) -> Result<GracefulCloseOutcome, String> {
     let install_dir = resolve_antigravity_dir();
     let prefix = install_dir.to_string_lossy().to_string();
-    let helper = resolve_win_helper_exe(resource_dir)
-        .ok_or_else(|| "未找到 gravitybox-win-helper.exe，无法安全关闭 Antigravity".to_string())?;
+    let helper = resolve_win_helper_exe(resource_dir).ok_or_else(|| {
+        crate::i18n::tr_s(
+            "未找到 gravitybox-win-helper.exe，无法安全关闭 Antigravity",
+            "gravitybox-win-helper.exe not found; unable to safely close Antigravity",
+        )
+    })?;
     let owned_args = build_graceful_close_args(
         &prefix,
         timeout_ms,
@@ -608,9 +645,10 @@ fn check_probe_state_before_relaunch(state: AntigravityProbeState) -> Result<boo
         )),
         AntigravityProbeState::Running => Ok(true),
         AntigravityProbeState::Stopped => Ok(false),
-        AntigravityProbeState::Unknown => {
-            Err("无法确认 Antigravity 运行状态，已中止安全重启以避免冲突".to_string())
-        }
+        AntigravityProbeState::Unknown => Err(crate::i18n::tr_s(
+            "无法确认 Antigravity 运行状态，已中止安全重启以避免冲突",
+            "Unable to verify whether Antigravity is running; safe relaunch aborted to avoid conflicts",
+        )),
     }
 }
 
@@ -623,7 +661,10 @@ pub fn safe_relaunch_antigravity(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Err("安全重启正在进行中，请稍候".to_string());
+        return Err(crate::i18n::tr_s(
+            "安全重启正在进行中，请稍候",
+            "Safe relaunch is already in progress. Please wait.",
+        ));
     }
     let _flight_guard = RelaunchFlightGuard;
 
@@ -672,7 +713,10 @@ pub fn safe_relaunch_antigravity(
                     debug_port_ready: true,
                     needs_background_exit_confirmation: false,
                     reason: "ready".to_string(),
-                    message: "Antigravity 已带调试端口重启并就绪".to_string(),
+                    message: crate::i18n::tr_s(
+                        "Antigravity 已带调试端口重启并就绪",
+                        "Antigravity relaunched with debug port ready",
+                    ),
                 });
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -683,12 +727,20 @@ pub fn safe_relaunch_antigravity(
                 debug_port_ready: has_live_devtools_port(),
                 needs_background_exit_confirmation: false,
                 reason: "launched".to_string(),
-                message: "Antigravity 已重新启动，等待调试连接就绪".to_string(),
+                message: crate::i18n::tr_s(
+                    "Antigravity 已重新启动，等待调试连接就绪",
+                    "Antigravity relaunched; waiting for debug connection",
+                ),
             });
         }
     }
 
-    Err(last_err.unwrap_or_else(|| "未能自动重新打开 Antigravity，请手动打开".to_string()))
+    Err(last_err.unwrap_or_else(|| {
+        crate::i18n::tr_s(
+            "未能自动重新打开 Antigravity，请手动打开",
+            "Unable to reopen Antigravity automatically; please launch it manually",
+        )
+    }))
 }
 
 #[cfg(test)]

@@ -1445,4 +1445,65 @@ describe('HR-13: HUD 运行时子模块边界与零耦合守卫', () => {
     assert.equal(typeof parseCssColor, 'function');
     assert.equal(typeof computeContrastRatio, 'function');
   });
+
+  it('U10: HUD popover exposes visible pin state, allows sibling hover switching, and dismisses pinned popover on window blur', async () => {
+    const eventsMod = await import('../runtime/hud-instance-events.js');
+    const makeEl = (attrs = {}) => {
+      const attrMap = new Map(Object.entries(attrs));
+      const classes = new Set();
+      return {
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach(c => classes.add(c)),
+          remove: (...cs) => cs.forEach(c => classes.delete(c)),
+          contains: c => classes.has(c),
+        },
+        getAttribute: k => (attrMap.has(k) ? attrMap.get(k) : null),
+        setAttribute: (k, v) => attrMap.set(k, String(v)),
+        removeAttribute: k => attrMap.delete(k),
+        hasAttribute: k => attrMap.has(k),
+      };
+    };
+    const capSession = makeEl({ 'data-capsule-id': 'session' });
+    const capTokens = makeEl({ 'data-capsule-id': 'tokens' });
+    const popSession = makeEl({ 'data-popover-id': 'session', hidden: '' });
+    const popTokens = makeEl({ 'data-popover-id': 'tokens', hidden: '' });
+    const inst = {
+      shadow: { querySelectorAll: () => [] },
+      activePopoverId: null,
+      pinnedPopoverId: null,
+      hoverEnterTimer: null,
+      hoverLeaveTimer: null,
+      getShadowCapsules: () => [capSession, capTokens],
+      getShadowPopovers: () => [popSession, popTokens],
+      getShadowEl: sel => (sel === '#hud-popover-session' ? popSession : sel === '#hud-popover-tokens' ? popTokens : null),
+      repositionActivePopover: () => {},
+      showPopover(id) { eventsMod.hudInstanceShowPopover(this, id); },
+      hideAllPopovers() { eventsMod.hudInstanceHideAllPopovers(this); },
+    };
+
+    // Click pins session capsule and exposes .is-pinned + aria-pressed="true"
+    eventsMod.hudInstanceHandleCapsuleClick(inst, capSession, {});
+    assert.equal(inst.pinnedPopoverId, 'session');
+    assert.equal(capSession.classList.contains('is-pinned'), true);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'true');
+    assert.equal(popSession.classList.contains('is-pinned'), true);
+
+    // Hovering sibling capsule while pinned unpins and switches after 90ms intent delay
+    eventsMod.hudInstanceHandleCapsuleHover(inst, capTokens);
+    await new Promise(r => setTimeout(r, 130));
+    assert.equal(inst.activePopoverId, 'tokens');
+    assert.equal(inst.pinnedPopoverId, null);
+    assert.equal(capSession.classList.contains('is-pinned'), false);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'false');
+
+    // Re-pin and verify hideAllPopovers clears all pin markers
+    eventsMod.hudInstanceHandleCapsuleClick(inst, capTokens, {});
+    assert.equal(capTokens.classList.contains('is-pinned'), true);
+    inst.hideAllPopovers();
+    assert.equal(inst.pinnedPopoverId, null);
+    assert.equal(capTokens.classList.contains('is-pinned'), false);
+    assert.equal(capTokens.getAttribute('aria-pressed'), 'false');
+    assert.equal(popTokens.classList.contains('is-pinned'), false);
+  });
 });

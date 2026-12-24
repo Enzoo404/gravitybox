@@ -24,6 +24,20 @@ import {
 } from './ledger-storage.js';
 import { hasV3EventsTable } from './ledger-schema-v3.js';
 
+const UNPRICED_LOCK_RESULT = Object.freeze({
+    usd: 0,
+    priced: false,
+    cache_saved_usd: 0,
+    cache_read_saved_usd: 0,
+    cache_read_premium_usd: 0,
+    cache_write_saved_usd: 0,
+    cache_write_premium_usd: 0,
+    input_usd: 0,
+    output_usd: 0,
+    cache_read_usd: 0,
+    cache_write_usd: 0,
+});
+
 export function streamInsightEventSamples(
     conn: DatabaseSync,
     onSample: (sample: InsightEventSample) => void,
@@ -61,7 +75,7 @@ export function streamInsightEventSamples(
         rawPrice: unknown,
         eventKey: string,
         legacyKey: string,
-        eventMeta: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
+        getEventMeta: () => Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
         inputTokens: number,
         outputTokens: number,
         cachedTokens: number,
@@ -73,7 +87,7 @@ export function streamInsightEventSamples(
             (effectiveRawPrice === null || effectiveRawPrice === undefined) &&
             legacyKey &&
             selectLockByKey &&
-            (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(eventKey, legacyKey, eventMeta))
+            (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(eventKey, legacyKey, getEventMeta()))
         ) {
             const legacyRow = selectLockByKey.get(legacyKey) as { usd?: unknown; unit_price?: unknown } | undefined;
             if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
@@ -90,19 +104,7 @@ export function streamInsightEventSamples(
             && !isUnpricedZero
             && isValidRateLockPrice(price, cacheWriteTokens, promptTokens);
         if (!priced) {
-            return {
-                usd: 0,
-                priced: false,
-                cache_saved_usd: 0,
-                cache_read_saved_usd: 0,
-                cache_read_premium_usd: 0,
-                cache_write_saved_usd: 0,
-                cache_write_premium_usd: 0,
-                input_usd: 0,
-                output_usd: 0,
-                cache_read_usd: 0,
-                cache_write_usd: 0,
-            };
+            return UNPRICED_LOCK_RESULT;
         }
         const metrics = computeEventCacheMetrics(
             inputTokens,
@@ -144,7 +146,7 @@ export function streamInsightEventSamples(
                 row.lock_unit_price,
                 eventKey,
                 legacyKey,
-                {
+                () => ({
                     db_file: typeof row.db_file === 'string' ? row.db_file : undefined,
                     timestamp_seconds: Number(row.timestamp ?? 0),
                     account_id: typeof row.account_id === 'string' ? row.account_id : undefined,
@@ -153,7 +155,7 @@ export function streamInsightEventSamples(
                     environment_id: typeof row.env_id === 'string' ? row.env_id : undefined,
                     trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : undefined,
                     execution: typeof row.execution === 'string' ? row.execution : undefined,
-                },
+                }),
                 inputTokens,
                 outputTokens,
                 cachedTokens,
@@ -249,7 +251,7 @@ export function streamInsightEventSamples(
         const cacheWriteTokens = Number(ev.cache_write_tokens ?? 0);
         const eventKey = typeof row.event_key === 'string' && row.event_key ? row.event_key : (typeof ev.event_key === 'string' ? ev.event_key : '');
         const legacyKey = typeof ev.legacy_event_key === 'string' ? ev.legacy_event_key : '';
-        const lock = resolveLock(row.lock_usd, row.lock_unit_price, eventKey, legacyKey, ev, inputTokens, outputTokens, cachedTokens, cacheWriteTokens);
+        const lock = resolveLock(row.lock_usd, row.lock_unit_price, eventKey, legacyKey, () => ev, inputTokens, outputTokens, cachedTokens, cacheWriteTokens);
         const accType = ev.account_type === 'consumer' || ev.account_type === 'enterprise_vertex' ? ev.account_type : 'unknown';
         onSample({
             timestamp: Number(ev.timestamp_seconds ?? 0),

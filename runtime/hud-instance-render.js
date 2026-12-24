@@ -323,12 +323,20 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
     Number(s.currentTurnToolDurationSeconds || 0) +
       Math.max(0, Number(liveToolSec || 0) - baseToolSnap)
   );
+  const setMetricTip = (selector, tip) => {
+    const el = q(selector);
+    if (!el) return;
+    el.setAttribute('aria-description', tip);
+    el.setAttribute('title', tip);
+    const row = typeof el.closest === 'function' ? el.closest('.hud-popover-row') : null;
+    if (row) {
+      row.setAttribute('title', tip);
+      row.classList?.add?.('has-tip');
+    }
+  };
   const modelTurnSec = durationText(liveTurnModel, locale);
   const toolTurnSec = durationText(liveTurnTool, locale);
-  q('#val-turn-dur')?.setAttribute(
-    'aria-description',
-    inst.t('turnBreakdownDesc', { model: modelTurnSec, tool: toolTurnSec })
-  );
+  setMetricTip('#val-turn-dur', inst.t('turnBreakdownDesc', { model: modelTurnSec, tool: toolTurnSec }));
   const statusNoteEl = q('#hud-session-status-note');
   if (statusNoteEl) {
     if (isRemoteUnbridged) {
@@ -371,10 +379,10 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
       statusNoteEl.setAttribute('hidden', '');
     }
   }
-  q('#val-ttft')?.setAttribute('aria-description', inst.t('descTtft'));
-  q('#val-tps')?.setAttribute('aria-description', inst.t('descTps'));
-  q('#val-ttft-latest')?.setAttribute('aria-description', inst.t('descTtftLatest'));
-  q('#val-tps-latest')?.setAttribute('aria-description', inst.t('descTpsLatest'));
+  setMetricTip('#val-ttft', inst.t('descTtft'));
+  setMetricTip('#val-tps', inst.t('descTps'));
+  setMetricTip('#val-ttft-latest', inst.t('descTtftLatest'));
+  setMetricTip('#val-tps-latest', inst.t('descTpsLatest'));
 
   const subagentRow = q('#row-subagent-status');
   setTxt('#lbl-subagent-status', inst.t('lblSubagentStatus'));
@@ -476,8 +484,8 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
   setTxt('#val-est-cost', estCostText);
   setTxt('#lbl-cache-saved', inst.t('lblCacheSaved'));
   setTxt('#val-cache-saved', formatUsdDisplay(t.cacheSavedUsd, t.cacheSavedFormatted));
-  q('#val-est-cost')?.setAttribute('aria-description', inst.t('descEstCost'));
-  q('#val-cache-saved')?.setAttribute('aria-description', inst.t('descCacheSaved'));
+  setMetricTip('#val-est-cost', inst.t('descEstCost'));
+  setMetricTip('#val-cache-saved', inst.t('descCacheSaved'));
 
   // 6. 更新 Popover 3 (当前上下文实况 - 100% 真实底层数据)
   const activeRole = activeStageObj?.role;

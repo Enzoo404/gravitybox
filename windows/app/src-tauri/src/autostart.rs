@@ -69,11 +69,21 @@ mod win_autostart {
         let status =
             unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
         if status != ERROR_SUCCESS {
-            return Err(format!("无法打开 Windows 启动项注册表键 (error {})", status));
+            return Err(crate::i18n::tr_err(
+                "无法打开 Windows 启动项注册表键",
+                "Unable to open Windows startup registry key",
+                status,
+            ));
         }
         let guard = RegKeyGuard(hkey);
         if enabled {
-            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前可执行文件路径: {}", e))?;
+            let exe = std::env::current_exe().map_err(|e| {
+                crate::i18n::tr_err(
+                    "无法获取当前可执行文件路径",
+                    "Unable to resolve current executable path",
+                    e,
+                )
+            })?;
             let clean_exe = normalize_run_exe_path(&exe);
             let command = format!("\"{}\" --minimized", clean_exe);
             let wide_cmd = to_wide_null(&command);
@@ -91,14 +101,22 @@ mod win_autostart {
             if set_status == ERROR_SUCCESS {
                 Ok(())
             } else {
-                Err(format!("写入开机自启项失败 (error {})", set_status))
+                Err(crate::i18n::tr_err(
+                    "写入开机自启项失败",
+                    "Failed to write startup entry",
+                    set_status,
+                ))
             }
         } else {
             let del_status = unsafe { RegDeleteValueW(guard.0, value_name.as_ptr()) };
             if del_status == ERROR_SUCCESS || del_status == ERROR_FILE_NOT_FOUND {
                 Ok(())
             } else {
-                Err(format!("移除开机自启项失败 (error {})", del_status))
+                Err(crate::i18n::tr_err(
+                    "移除开机自启项失败",
+                    "Failed to remove startup entry",
+                    del_status,
+                ))
             }
         }
     }

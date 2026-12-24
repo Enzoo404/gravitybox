@@ -209,6 +209,8 @@ ON CONFLICT(event_key) DO UPDATE SET
   db_file=excluded.db_file,
   ingested_at=excluded.ingested_at,
   observed_at=MAX(events.observed_at, excluded.observed_at),
+  created_seq=CASE WHEN events.created_seq>0 THEN events.created_seq ELSE excluded.created_seq END,
+  updated_seq=CASE WHEN excluded.updated_seq>0 THEN excluded.updated_seq ELSE events.updated_seq END,
   is_synthetic=excluded.is_synthetic,
   is_superseded=excluded.is_superseded,
   extra_json=excluded.extra_json`;

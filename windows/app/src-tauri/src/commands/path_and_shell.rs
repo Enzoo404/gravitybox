@@ -116,9 +116,14 @@ pub(super) fn is_safe_local_windows_path(raw: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn validate_dir_path(raw: &str) -> Result<PathBuf, String> {
-    let p = is_safe_local_windows_path(raw).ok_or_else(|| "无效的目录路径".to_string())?;
+    let p = is_safe_local_windows_path(raw)
+        .ok_or_else(|| crate::i18n::tr_s("无效的目录路径", "Invalid directory path"))?;
     if !p.is_dir() {
-        return Err(format!("目标不是有效目录: {}", p.display()));
+        return Err(crate::i18n::tr_err(
+            "目标不是有效目录",
+            "Target is not a valid directory",
+            p.display(),
+        ));
     }
     Ok(p)
 }
@@ -128,15 +133,22 @@ pub(super) fn validate_export_save_path(
     state_dir: &Path,
     expected_ext: &str,
 ) -> Result<PathBuf, String> {
-    let p = is_safe_local_windows_path(raw).ok_or_else(|| "保存路径无效".to_string())?;
+    let p = is_safe_local_windows_path(raw)
+        .ok_or_else(|| crate::i18n::tr_s("保存路径无效", "Invalid save path"))?;
     if let Some(canon) = canonicalize_with_missing_tail(&p) {
         let canon_str = canon.to_string_lossy();
         if is_safe_local_windows_path(&canon_str).is_none() {
-            return Err("保存路径解析后非本地磁盘路径，已拒绝".to_string());
+            return Err(crate::i18n::tr_s(
+                "保存路径解析后非本地磁盘路径，已拒绝",
+                "Save path resolves outside local disks and was rejected",
+            ));
         }
     }
     if is_path_within_state_dir(&p, state_dir) {
-        return Err("不允许将导出文件覆盖写入 GravityBox 数据目录内部".to_string());
+        return Err(crate::i18n::tr_s(
+            "不允许将导出文件覆盖写入 GravityBox 数据目录内部",
+            "Exporting inside the GravityBox data directory is not allowed",
+        ));
     }
     let ext_ok = p
         .extension()
@@ -144,11 +156,18 @@ pub(super) fn validate_export_save_path(
         .map(|ext| ext.eq_ignore_ascii_case(expected_ext))
         .unwrap_or(false);
     if !ext_ok {
-        return Err(format!("仅允许保存为 .{} 文件", expected_ext));
+        return Err(if crate::i18n::is_english() {
+            format!("Only .{} files can be saved", expected_ext)
+        } else {
+            format!("仅允许保存为 .{} 文件", expected_ext)
+        });
     }
     if let Ok(meta) = std::fs::symlink_metadata(&p) {
         if meta.file_type().is_symlink() || meta.is_dir() {
-            return Err("目标路径不允许覆盖目录或符号链接".to_string());
+            return Err(crate::i18n::tr_s(
+                "目标路径不允许覆盖目录或符号链接",
+                "Target path cannot overwrite a directory or symbolic link",
+            ));
         }
     }
     Ok(p)
@@ -165,7 +184,7 @@ pub(super) fn open_folder_sync(path: &str) -> Result<(), String> {
         Command::new(resolve_explorer_exe())
             .arg(&p)
             .spawn()
-            .map_err(|e| format!("无法打开资源管理器: {}", e))?;
+            .map_err(|e| crate::i18n::tr_err("无法打开资源管理器", "Unable to open File Explorer", e))?;
         Ok(())
     }
     #[cfg(not(windows))]
@@ -176,14 +195,19 @@ pub(super) fn open_folder_sync(path: &str) -> Result<(), String> {
 }
 
 pub(super) fn reveal_in_explorer_sync(path: &str) -> Result<(), String> {
-    let p = is_safe_local_windows_path(path).ok_or_else(|| "无效的文件或目录路径".to_string())?;
+    let p = is_safe_local_windows_path(path)
+        .ok_or_else(|| crate::i18n::tr_s("无效的文件或目录路径", "Invalid file or directory path"))?;
     if !p.exists() {
         if let Some(parent) = p.parent() {
             if parent.is_dir() {
                 return open_folder_sync(&parent.to_string_lossy());
             }
         }
-        return Err(format!("路径不存在: {}", p.display()));
+        return Err(crate::i18n::tr_err(
+            "路径不存在",
+            "Path does not exist",
+            p.display(),
+        ));
     }
     #[cfg(windows)]
     {
@@ -191,19 +215,26 @@ pub(super) fn reveal_in_explorer_sync(path: &str) -> Result<(), String> {
         if p.is_file() {
             use std::os::windows::process::CommandExt;
             let raw = format!("/select,\"{}\"", p.display());
-            Command::new(&explorer)
-                .raw_arg(raw)
-                .spawn()
-                .map_err(|e| format!("无法在资源管理器中定位文件: {}", e))?;
+            Command::new(&explorer).raw_arg(raw).spawn().map_err(|e| {
+                crate::i18n::tr_err(
+                    "无法在资源管理器中定位文件",
+                    "Unable to reveal file in File Explorer",
+                    e,
+                )
+            })?;
             Ok(())
         } else if p.is_dir() {
             Command::new(&explorer)
                 .arg(&p)
                 .spawn()
-                .map_err(|e| format!("无法打开目录: {}", e))?;
+                .map_err(|e| crate::i18n::tr_err("无法打开目录", "Unable to open folder", e))?;
             Ok(())
         } else {
-            Err(format!("路径不是有效文件或目录: {}", p.display()))
+            Err(crate::i18n::tr_err(
+                "路径不是有效文件或目录",
+                "Path is not a valid file or directory",
+                p.display(),
+            ))
         }
     }
     #[cfg(not(windows))]
@@ -218,7 +249,7 @@ pub(super) fn open_recycle_bin_sync() -> Result<(), String> {
         Command::new(resolve_explorer_exe())
             .arg("shell:RecycleBinFolder")
             .spawn()
-            .map_err(|e| format!("无法打开回收站: {}", e))?;
+            .map_err(|e| crate::i18n::tr_err("无法打开回收站", "Unable to open Recycle Bin", e))?;
         Ok(())
     }
     #[cfg(not(windows))]

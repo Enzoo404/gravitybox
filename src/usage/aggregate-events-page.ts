@@ -9,7 +9,6 @@ import { getEffectiveModelAliasKeys, getUsageModelDisplayName } from '../model-c
 import { normalizeModelId } from '../model-identity.js';
 import {
     computeEventOutputTps,
-    resolveLocalPeriodBounds,
     roundOutputTps,
 } from '../usage-speed.js';
 import {
@@ -27,6 +26,7 @@ import { createModelQueryMatcher, parseModelQueryEffort } from './model-query-ma
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { isEmailSharedAcrossMultipleIds } from './aggregate-identity.js';
 import {
+    derivePublicConversationId,
     normalizePublicConversationIdFilter,
     registerConversationIdFunctions,
 } from './conversation-id.js';
@@ -34,20 +34,16 @@ import { loadConversationMetadataIndex } from './conversation-metadata.js';
 import {
     createLegacyRateLockVerifier,
     hasLegacyEmailOnlyIndexRows,
-    isEventIndexCurrent,
 } from './aggregate-index-query.js';
 import {
     buildPinnedRevisionCte,
-    hasEventSeqColumns,
-    hasRateProfilesTable,
-    isAppendOnlySinceRevision,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import { resolvePinnedPageContext } from './pinned-snapshot.js';
 import {
     V3_EVENTS_SELECT_EVENT_COLS,
-    resolveActiveEventsSource,
     v3RowToLedgerEvent,
 } from './ledger-schema-v3.js';
 
@@ -156,61 +152,29 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     summariesDbPath?: string;
 }) {
     const { snapshot } = options;
-    if (!snapshot.snapshotId || !db.prepare('SELECT 1 AS pinned FROM snapshot_pins WHERE snapshot_id=? AND expires>=?').get(snapshot.snapshotId, Date.now()))
-        throw Error(bt('usage.err.snapshot_expired'));
-    db.prepare('UPDATE snapshot_pins SET expires=? WHERE snapshot_id=?').run(Date.now() + 600000, snapshot.snapshotId);
-    if (db.prepare('SELECT 1 AS changed FROM rate_changes WHERE version>? AND min_event_seq<=? LIMIT 1').get(snapshot.rateRevision, snapshot.revision))
-        throw Error(bt('usage.err.rates_changed_reexport'));
-    const effectiveCustomRange = options.period === 'custom' ? (options.customRange ?? snapshot.customRange) : undefined;
-    if (options.period === 'custom' && !effectiveCustomRange) {
-        throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-    }
-    const snapshotAccId = snapshot.accountId && snapshot.accountId.trim() ? snapshot.accountId.trim() : 'all';
-    const requestedAccId = options.accountId && options.accountId.trim() ? options.accountId.trim() : undefined;
-    if (snapshotAccId !== 'all' && requestedAccId && requestedAccId !== snapshotAccId) {
-        throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveAccountId = requestedAccId ?? snapshotAccId;
-    const snapshotEnvId = snapshot.environmentId && snapshot.environmentId.trim() ? snapshot.environmentId.trim() : 'all';
-    const requestedEnvId = options.environmentId && options.environmentId.trim() ? options.environmentId.trim() : undefined;
-    if (snapshotEnvId !== 'all' && requestedEnvId && requestedEnvId !== snapshotEnvId) {
-        throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveEnvId = requestedEnvId ?? snapshotEnvId;
-    const {
-        todayDate,
-        tomorrowDate: end,
-        sevenDaysDate,
-        thirtyDaysDate,
-    } = resolveLocalPeriodBounds(snapshot.generatedAt * 1000);
-    const start = options.period === '7d'
-        ? sevenDaysDate
-        : options.period === '30d'
-            ? thirtyDaysDate
-            : todayDate;
     const decodedCursor = typeof options.cursor === 'string' && options.cursor.trim().length > 0
         ? decodeEventPageCursor(options.cursor.trim())
         : null;
-    const colSrc = resolveActiveEventsSource(db);
-    const currentRevision = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    const isExactRevision = snapshot.revision === currentRevision;
-    const canUseAppendOnlyColumnar =
-        !isExactRevision &&
-        snapshot.revision > 0 &&
-        snapshot.revision < currentRevision &&
-        colSrc.isV3 &&
-        hasEventSeqColumns(db) &&
-        (!decodedCursor || decodedCursor.k === 'idx') &&
-        isAppendOnlySinceRevision(db, snapshot.revision);
-    const canUseColumnarIndex =
-        (isExactRevision && isEventIndexCurrent(db, currentRevision)) ||
-        canUseAppendOnlyColumnar;
+    const {
+        effectiveCustomRange,
+        snapshotAccId,
+        effectiveAccountId,
+        effectiveEnvId,
+        start,
+        end,
+        colSrc,
+        canUseAppendOnlyColumnar,
+        canUseColumnarIndex,
+        hasProfiles,
+    } = resolvePinnedPageContext(db, {
+        ...options,
+        allowAppendOnlyColumnar: !decodedCursor || decodedCursor.k === 'idx',
+    });
     const useColumnarIndex = decodedCursor
         ? (decodedCursor.k === 'idx' && canUseColumnarIndex)
         : canUseColumnarIndex;
     const pinnedMaxSeq = useColumnarIndex && canUseAppendOnlyColumnar ? snapshot.revision : null;
     const pinnedCte = useColumnarIndex ? null : buildPinnedRevisionCte(db, snapshot.revision);
-    const hasProfiles = hasRateProfilesTable(db);
     const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
     const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
 
@@ -413,12 +377,59 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push("ei.env_kind='ssh' AND ei.env_id=?");
             params.push(effectiveEnvId);
         }
+        let usedSqlConvTuplePushdown = false;
         if (hasInvalidConversationId) {
             conditions.push('1=0');
         } else if (effectiveConversationId) {
             if (colSrc.isV3) {
-                conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
-                params.push(effectiveConversationId);
+                const preConvWhere = conditions.join(' AND ');
+                const hasAnonymousRows = Boolean(
+                    db.prepare(
+                        `SELECT 1 AS hit FROM events ei WHERE ${preConvWhere} AND ei.source_id='' AND ei.trajectory_id='' AND (ei.db_file='' OR lower(trim(ei.db_file))='token_usage_archive.db') LIMIT 1`
+                    ).get(...params)?.hit
+                );
+                if (!hasAnonymousRows) {
+                    const matchedTuples: Array<[string, string, string, string, string, string]> = [];
+                    const MAX_SQL_CONV_TUPLES = 24;
+                    let overflowed = false;
+                    for (const row of db.prepare(
+                        `SELECT DISTINCT ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file
+                         FROM events ei
+                         WHERE ${preConvWhere}`
+                    ).iterate(...params) as Iterable<Record<string, unknown>>) {
+                        if (derivePublicConversationId(row, convParentMap) === effectiveConversationId) {
+                            if (matchedTuples.length >= MAX_SQL_CONV_TUPLES) {
+                                overflowed = true;
+                                break;
+                            }
+                            matchedTuples.push([
+                                String(row.env_kind ?? 'local'),
+                                String(row.env_id ?? 'local'),
+                                String(row.env_label ?? ''),
+                                String(row.trajectory_id ?? ''),
+                                String(row.source_id ?? ''),
+                                String(row.db_file ?? ''),
+                            ]);
+                        }
+                    }
+                    if (!overflowed) {
+                        usedSqlConvTuplePushdown = true;
+                        if (matchedTuples.length === 0) {
+                            conditions.push('1=0');
+                        } else {
+                            conditions.push(
+                                `(${matchedTuples.map(() => '(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ei.source_id=? AND ei.db_file=?)').join(' OR ')})`
+                            );
+                            for (const tuple of matchedTuples) {
+                                params.push(...tuple);
+                            }
+                        }
+                    }
+                }
+                if (!usedSqlConvTuplePushdown) {
+                    conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
+                    params.push(effectiveConversationId);
+                }
             } else {
                 conditions.push('gb_conv_id_payload(e.payload, ei.event_key)=?');
                 params.push(effectiveConversationId);
@@ -436,7 +447,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                  ${profileJoin}`;
-        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId) {
+        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId && !usedSqlConvTuplePushdown) {
             // Single-pass conversation drill-down: avoids running gb_conv_id() full-table scan twice (COUNT + SELECT).
             const iter = db.prepare(
                 `${pageSelectSql}
