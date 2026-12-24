@@ -235,7 +235,7 @@ async function main() {
       : await orderTestFilesForParallelism(root, selected, { failedFirst: Boolean(parsed.failedFirst) });
 
   const envConcurrency = Number(process.env.GRAVITYBOX_TEST_CONCURRENCY);
-  const defaultConcurrency = Math.max(4, Math.min(16, (availableParallelism?.() ?? 4) + 4));
+  const defaultConcurrency = Math.max(2, Math.min(8, availableParallelism?.() ?? 4));
   const concurrency = Number.isInteger(envConcurrency) && envConcurrency > 0 ? envConcurrency : defaultConcurrency;
   const nodeArgs = ['--test', '--test-reporter=tap'];
   if (ordered.length > 1) {
@@ -257,7 +257,7 @@ async function main() {
 
   const exitCode = await new Promise((resolveExit, reject) => {
     child.once('error', reject);
-    child.once('exit', (code, signal) => {
+    child.once('close', (code, signal) => {
       if (signal) reject(new Error(`测试被 ${signal} 中断`));
       else resolveExit(code ?? 1);
     });

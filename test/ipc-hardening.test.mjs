@@ -40,17 +40,31 @@ async function exchange(directory, chunks, { timeout = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(target.endpoint);
     let value = '';
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('IPC 超时')); }, timeout);
-    const finish = error => { clearTimeout(timer); socket.destroy(); error ? reject(error) : resolve(value); };
+    let settled = false;
+    const finish = error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      error ? reject(error) : resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error('IPC 超时')), timeout);
     socket.on('connect', async () => {
-      for (const chunk of wireChunks) { socket.write(chunk); await sleep(60); }
+      for (const chunk of wireChunks) {
+        if (socket.destroyed || settled) return;
+        socket.write(chunk);
+        await sleep(60);
+      }
     });
     socket.on('data', chunk => {
       value += chunk;
       if (value.includes('\n')) finish();
     });
     socket.on('error', finish);
-    socket.on('close', () => { if (value.includes('\n')) finish(); });
+    socket.on('close', () => {
+      if (value.includes('\n')) finish();
+      else finish(new Error('IPC 连接提前关闭'));
+    });
   });
 }
 

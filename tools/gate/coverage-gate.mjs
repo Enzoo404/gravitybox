@@ -197,6 +197,31 @@ export const CORE_COVERAGE_SUITES = [
       'test/maintenance-integrity-branches.test.mjs',
     ],
   },
+  {
+    id: 'account-backup',
+    label: '账号导出备份脱敏、导入校验与去重',
+    include: ['dist/account-backup.js'],
+    tests: ['test/cockpit-import.test.mjs', 'test/accounts-contracts.test.mjs', 'test/accounts-regressions.test.mjs'],
+  },
+  {
+    id: 'pricing',
+    label: '模型定价匹配、校验、时序区间与目录快照',
+    include: [
+      'dist/pricing.js',
+      'dist/pricing/matcher.js',
+      'dist/pricing/validation.js',
+      'dist/pricing/temporal-pricing.js',
+      'dist/pricing/catalog-snapshot.js',
+      'dist/pricing/provenance-i18n.js',
+    ],
+    tests: ['test/pricing-contracts.test.mjs', 'test/pricing-intervals.test.mjs', 'test/pricing-catalog-sync.test.mjs'],
+  },
+  {
+    id: 'ipc-projections',
+    label: '跨端 IPC 账号与套餐投影归一化',
+    include: ['dist/ipc-projections.js'],
+    tests: ['test/ipc-contracts.test.mjs', 'test/quota-grouping-tiers.test.mjs', 'test/quota-contracts.test.mjs'],
+  },
 ];
 
 function isValidPct(value) {

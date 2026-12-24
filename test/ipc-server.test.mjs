@@ -18,24 +18,38 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
-function sendRawIpc(endpoint, rawPayload) {
+function sendRawIpc(endpoint, rawPayload, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const client = createConnection(endpoint);
     let data = '';
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.destroy();
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => finish(new Error(`IPC response timeout after ${timeoutMs}ms`)), timeoutMs);
     client.setEncoding('utf8');
     client.on('data', (chunk) => {
       data += chunk;
     });
-    client.once('error', reject);
-    client.once('end', () => {
+    client.once('error', (err) => finish(err));
+    const parseAndFinish = () => {
       try {
-        resolve(JSON.parse(data.trim()));
+        finish(null, JSON.parse(data.trim()));
       } catch (err) {
-        reject(new Error(`Invalid JSON response: ${JSON.stringify(data)} (${err.message})`));
+        finish(new Error(`Invalid JSON response: ${JSON.stringify(data)} (${err.message})`));
       }
+    };
+    client.once('end', parseAndFinish);
+    client.once('close', () => {
+      if (!settled) parseAndFinish();
     });
     client.once('connect', () => {
-      client.write(rawPayload);
+      if (!client.destroyed && !settled) client.write(rawPayload);
     });
   });
 }

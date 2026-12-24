@@ -222,6 +222,7 @@ function createMockCdpBrowserServer(pageUrl, dictVersion) {
     receivedMethods,
     async close() {
       for (const s of sockets) s.destroy();
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
     },
   };

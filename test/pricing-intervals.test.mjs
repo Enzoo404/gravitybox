@@ -112,6 +112,7 @@ test('远程价格同步：请求头报告当前构建版本，测试缓存与�
     assert.equal(result.synced, true);
     assert.equal(capturedUserAgent, `GravityBox/${version}`);
   } finally {
+    server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
