@@ -77,12 +77,17 @@ export function extractLocalConversationUuid(ev: ConversationIdentityLike): stri
   return null;
 }
 
-const MAX_HASH_CACHE_ENTRIES = 8192;
+const MAX_HASH_CACHE_ENTRIES = 16_384;
 const CONVERSATION_HASH_CACHE = new Map<string, string>();
 
 function sha256ConversationIdCached(hashInput: string): string {
   const hit = CONVERSATION_HASH_CACHE.get(hashInput);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    // Refresh LRU recency
+    CONVERSATION_HASH_CACHE.delete(hashInput);
+    CONVERSATION_HASH_CACHE.set(hashInput, hit);
+    return hit;
+  }
   const id = createHash('sha256').update(hashInput).digest('hex').slice(0, 12);
   if (CONVERSATION_HASH_CACHE.size >= MAX_HASH_CACHE_ENTRIES) {
     const oldest = CONVERSATION_HASH_CACHE.keys().next().value;
@@ -155,7 +160,7 @@ export function derivePublicConversationIdFromPayloadJson(
 
 export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: ReadonlyMap<string, string>): void {
   const rowIdentityCache = new Map<string, string | null>();
-  const MAX_ROW_IDENTITY_CACHE = 4096;
+  const MAX_ROW_IDENTITY_CACHE = 16_384;
   db.function(
     'gb_conv_id',
     { deterministic: false },
@@ -176,6 +181,9 @@ export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: Re
         const cacheKey = `${String(envKind ?? '')}\0${String(envId ?? '')}\0${String(envLabel ?? '')}\0${String(trajId ?? '')}\0${String(sourceId ?? '')}\0${String(dbFile ?? '')}`;
         const hit = rowIdentityCache.get(cacheKey);
         if (hit !== undefined) {
+          // Refresh LRU recency
+          rowIdentityCache.delete(cacheKey);
+          rowIdentityCache.set(cacheKey, hit);
           if (hit !== null) return hit;
         } else {
           const identity = {
@@ -197,9 +205,11 @@ export function registerConversationIdFunctions(db: DatabaseSync, parentMap?: Re
               resolved = sha256ConversationIdCached(`gb-conv-v1\0group\0${groupKey}`);
             }
           }
-          if (rowIdentityCache.size < MAX_ROW_IDENTITY_CACHE) {
-            rowIdentityCache.set(cacheKey, resolved);
+          if (rowIdentityCache.size >= MAX_ROW_IDENTITY_CACHE) {
+            const oldest = rowIdentityCache.keys().next().value;
+            if (oldest !== undefined) rowIdentityCache.delete(oldest);
           }
+          rowIdentityCache.set(cacheKey, resolved);
           if (resolved !== null) return resolved;
         }
       }
