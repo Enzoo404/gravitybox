@@ -9,6 +9,20 @@ import {
   verifySnapshotIntegrity,
 } from '../dist/maintenance-integrity.js';
 import { computePathFingerprint } from '../dist/maintenance-journal.js';
+import {
+  assertSafeDirectoryChain,
+  collectSupersededFallbackSnapshots,
+  ensureSafeAncestors,
+  extractExpectedSidecars,
+  formatClearedBytesLabel,
+  hasAllExpectedSidecarsPresent,
+  hasForbiddenRelativeSegment,
+  inspectProcessStateForHost,
+  isSqliteSidecarTarget,
+  isTrashPermissionError,
+  probeBrowserStateForHost,
+  probeHostStateForHost,
+} from '../dist/maintenance-safety.js';
 
 function makeManifest(overrides = {}) {
   return {
@@ -194,4 +208,228 @@ test('reverifySnapshotSourceBeforeMove 检测搬运前 TOCTOU 内容替换与删
   // Deleted file -> throws SNAPSHOT_CHANGED_AFTER_PRECHECK
   await unlink(target);
   await assert.rejects(() => reverifySnapshotSourceBeforeMove(target, expected), /SNAPSHOT_CHANGED_AFTER_PRECHECK/);
+});
+
+test('maintenance-safety: sidecar 判定与严格提取、禁区段检测、目录链守卫、快照回收与进程探针回退', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-maint-safety-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  // 1) isSqliteSidecarTarget / hasForbiddenRelativeSegment / isTrashPermissionError / formatClearedBytesLabel
+  assert.equal(isSqliteSidecarTarget('directory', { isUsageDb: true, explicitFlag: true }), false);
+  assert.equal(isSqliteSidecarTarget('file', { explicitFlag: false, isUsageDb: true }), false);
+  assert.equal(isSqliteSidecarTarget('file', { explicitFlag: true }), true);
+  assert.equal(isSqliteSidecarTarget('file', { hasRecordedSidecars: true }), true);
+  assert.equal(isSqliteSidecarTarget('file', { isUsageDb: true }), true);
+  assert.equal(isSqliteSidecarTarget('file', { isSingleLegacyRoot: true }), true);
+  assert.equal(isSqliteSidecarTarget('file', { filePath: '/tmp/foo.sqlite3' }), true);
+  assert.equal(isSqliteSidecarTarget('file', { filePath: '/tmp/foo.txt' }), false);
+
+  assert.equal(hasForbiddenRelativeSegment(dir, dir), true);
+  assert.equal(hasForbiddenRelativeSegment(dir, join(dir, '..', 'outside')), true);
+  assert.equal(hasForbiddenRelativeSegment(dir, join(dir, 'sub', 'State.VSCDB')), true);
+  assert.equal(hasForbiddenRelativeSegment(dir, join(dir, 'sub', 'Local Storage', 'x')), true);
+  assert.equal(hasForbiddenRelativeSegment(dir, join(dir, 'cache', 'safe.bin')), false);
+
+  assert.equal(isTrashPermissionError({ code: 'EPERM' }), true);
+  assert.equal(isTrashPermissionError({ code: 'EACCES' }), true);
+  assert.equal(isTrashPermissionError({ code: 'ENOENT' }), false);
+  assert.equal(isTrashPermissionError(null), false);
+
+  assert.equal(formatClearedBytesLabel(Number.NaN), '0 B');
+  assert.equal(formatClearedBytesLabel(0), '0 B');
+  assert.equal(formatClearedBytesLabel(-5), '0 B');
+  assert.equal(formatClearedBytesLabel(512), '512 B');
+  assert.equal(formatClearedBytesLabel(2_500), '3 KB');
+  assert.equal(formatClearedBytesLabel(2_500_000), '2.5 MB');
+  assert.equal(formatClearedBytesLabel(1_250_000_000), '1.25 GB');
+
+  // 2) assertSafeDirectoryChain & ensureSafeAncestors
+  const rootDir = join(dir, 'root');
+  const fileAsRoot = join(dir, 'root-file');
+  await mkdir(join(rootDir, 'a', 'b'), { recursive: true });
+  await writeFile(fileAsRoot, 'x', 'utf8');
+  await writeFile(join(rootDir, 'not-a-dir'), 'x', 'utf8');
+
+  await ensureSafeAncestors(rootDir, join(rootDir, 'a', 'b', 'leaf.bin'));
+  await assert.rejects(
+    () =>
+      assertSafeDirectoryChain(rootDir, join(dir, 'outside.bin'), {
+        boundaryError: 'BOUNDARY',
+        rootError: 'ROOT',
+        segmentError: 'SEG',
+      }),
+    /BOUNDARY/,
+  );
+  await assert.rejects(
+    () =>
+      assertSafeDirectoryChain(fileAsRoot, join(fileAsRoot, 'child'), {
+        boundaryError: 'BOUNDARY',
+        rootError: 'ROOT',
+        segmentError: 'SEG',
+      }),
+    /ROOT/,
+  );
+  await assert.rejects(
+    () =>
+      assertSafeDirectoryChain(rootDir, join(rootDir, 'not-a-dir', 'leaf'), {
+        boundaryError: 'BOUNDARY',
+        rootError: 'ROOT',
+        segmentError: 'SEG',
+      }),
+    /SEG/,
+  );
+  // allowMissing: true skips ENOENT intermediate segment; allowMissing: false rejects ENOENT
+  await assertSafeDirectoryChain(rootDir, join(rootDir, 'missing-seg', 'leaf'), {
+    allowMissing: true,
+    boundaryError: 'BOUNDARY',
+    rootError: 'ROOT',
+    segmentError: 'SEG',
+  });
+  await assert.rejects(() => ensureSafeAncestors(rootDir, join(rootDir, 'missing-seg', 'leaf')));
+
+  // 3) extractExpectedSidecars & hasAllExpectedSidecarsPresent
+  const fromDb = join(dir, 'orig', 'data.db');
+  const toDb = join(dir, 'vault', 'data.db');
+  await mkdir(join(dir, 'vault'), { recursive: true });
+  await writeFile(`${toDb}-wal`, 'wal', 'utf8');
+
+  assert.deepEqual(extractExpectedSidecars(makeManifest(), { to: '' }), []);
+  assert.deepEqual(extractExpectedSidecars(makeManifest(), { to: toDb }), []);
+
+  const goodWal = { suffix: '-wal', from: `${fromDb}-wal`, to: `${toDb}-wal` };
+  const badSuffix = { suffix: '-evil', from: `${fromDb}-evil`, to: `${toDb}-evil` };
+  const badPath = { suffix: '-shm', from: `${fromDb}-shm`, to: join(dir, 'other', 'data.db-shm') };
+  const nonStrict = extractExpectedSidecars(makeManifest(), {
+    from: fromDb,
+    to: toDb,
+    sidecars: [goodWal, goodWal, badSuffix, badPath, null],
+  });
+  assert.deepEqual(nonStrict, [goodWal]);
+  assert.throws(
+    () =>
+      extractExpectedSidecars(
+        makeManifest(),
+        { from: fromDb, to: toDb, sidecars: [badPath] },
+        { strict: true },
+      ),
+    /SNAPSHOT_SIDECAR_PATH_MISMATCH/,
+  );
+
+  // Legacy clearEvidence / transaction.moves 兼容 + strict 错位抛错
+  const legacyManifest = makeManifest({
+    transaction: {
+      purpose: 'clear',
+      phase: 'committed',
+      moves: [
+        { from: `${fromDb}-wal`, to: `${toDb}-wal`, status: 'moved' },
+        { from: join(dir, 'wrong', 'data.db-shm'), to: `${toDb}-shm`, status: 'moved' },
+      ],
+    },
+  });
+  assert.equal(extractExpectedSidecars(legacyManifest, { from: fromDb, to: toDb }).length, 1);
+  assert.throws(
+    () => extractExpectedSidecars(legacyManifest, { from: fromDb, to: toDb }, { strict: true }),
+    /SNAPSHOT_SIDECAR_PATH_MISMATCH/,
+  );
+
+  assert.equal(await hasAllExpectedSidecarsPresent(makeManifest(), { from: fromDb, to: toDb, sidecars: [goodWal] }), true);
+  assert.equal(
+    await hasAllExpectedSidecarsPresent(makeManifest(), {
+      from: fromDb,
+      to: toDb,
+      sidecars: [goodWal, { suffix: '-shm', from: `${fromDb}-shm`, to: `${toDb}-shm` }],
+    }),
+    false,
+  );
+
+  // 4) collectSupersededFallbackSnapshots
+  assert.deepEqual(await collectSupersededFallbackSnapshots(join(dir, 'does-not-exist'), 'x', 1), []);
+  const fallbackRoot = join(dir, 'fallback');
+  await mkdir(fallbackRoot, { recursive: true });
+  await mkdir(join(fallbackRoot, 'unrelated-dir'), { recursive: true });
+  await writeFile(join(fallbackRoot, 'GravityBox-缓存-9999'), 'file-not-dir', 'utf8');
+
+  const writeSnap = async (id, manifestObj) => {
+    const p = join(fallbackRoot, id);
+    await mkdir(p, { recursive: true });
+    await writeFile(
+      join(p, '恢复清单.json'),
+      typeof manifestObj === 'string' ? manifestObj : JSON.stringify(manifestObj),
+      'utf8',
+    );
+    return p;
+  };
+  await writeSnap('GravityBox-缓存-5000', { id: '5000', transaction: { purpose: 'clear', phase: 'prepared' } });
+  await writeSnap('GravityBox-缓存-4500', '{corrupt-json');
+  await writeSnap('GravityBox-缓存-4000', { id: '4000', transaction: { purpose: 'clear', phase: 'committed' } });
+  const supersededOld = await writeSnap('GravityBox-缓存-3000', {
+    id: '3000',
+    transaction: { purpose: 'clear', phase: 'committed' },
+  });
+  const rolledBackClear = await writeSnap('GravityBox-缓存-2000', {
+    id: '2000',
+    transaction: { purpose: 'clear', phase: 'rolled-back' },
+  });
+  const restoredSnap = await writeSnap('GravityBox-缓存-1000', {
+    id: '1000',
+    restoredAt: '2026-12-24T00:00:00.000Z',
+    transaction: { purpose: 'restore', phase: 'committed' },
+  });
+  const superseded = await collectSupersededFallbackSnapshots(fallbackRoot, 'GravityBox-缓存-4000', 1);
+  assert.deepEqual(superseded.sort(), [supersededOld, rolledBackClear, restoredSnap].sort());
+
+  // 5) probeHostStateForHost / probeBrowserStateForHost / inspectProcessStateForHost
+  const customThrowHost = {
+    useDefaultRunningProbe: false,
+    running: async () => {
+      throw new Error('probe fail');
+    },
+    options: {
+      appPath: '/Applications/Antigravity.app',
+      browserRunning: async () => {
+        throw new Error('browser fail');
+      },
+    },
+    officialAgentDir: () => undefined,
+  };
+  assert.equal(await probeHostStateForHost(customThrowHost), 'unknown');
+  assert.equal(await probeBrowserStateForHost(customThrowHost), 'unknown');
+  const customRes = await inspectProcessStateForHost(customThrowHost);
+  assert.equal(customRes.processProbeUnknown, true);
+  assert.equal(customRes.browserState, 'unknown');
+
+  const noAgentHost = {
+    useDefaultRunningProbe: true,
+    running: async () => false,
+    options: {
+      appPath: '/Applications/Antigravity.app',
+      processProbe: async () => {
+        throw new Error('ps unavailable');
+      },
+    },
+    officialAgentDir: () => undefined,
+  };
+  assert.equal(await probeBrowserStateForHost(noAgentHost), 'stopped');
+  const probeErrRes = await inspectProcessStateForHost(noAgentHost);
+  assert.equal(probeErrRes.hostState, 'unknown');
+  assert.equal(probeErrRes.browserState, 'stopped');
+  assert.equal(probeErrRes.processProbeUnknown, true);
+
+  const agentDir = join(dir, 'agent');
+  const defaultOkHost = {
+    useDefaultRunningProbe: true,
+    running: async () => false,
+    options: {
+      appPath: '/Applications/Antigravity.app',
+      processProbe: async () => [
+        '/Applications/Antigravity.app/Contents/MacOS/Antigravity --type=renderer',
+        `chrome --user-data-dir=${join(agentDir, 'browser_profile')}`,
+      ],
+    },
+    officialAgentDir: () => agentDir,
+  };
+  const runningRes = await inspectProcessStateForHost(defaultOkHost);
+  assert.equal(runningRes.running, true);
+  assert.equal(runningRes.browserBusy, true);
+  assert.equal(runningRes.processProbeUnknown, false);
 });

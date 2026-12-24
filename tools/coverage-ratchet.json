@@ -4,14 +4,14 @@
   "domains": {
     "account-switch-recovery": {
       "label": "切号双槽位、日志脱敏与回滚恢复",
-      "minLinePct": 87,
-      "minBranchPct": 69,
+      "minLinePct": 91,
+      "minBranchPct": 78,
       "minFuncPct": 83,
       "files": {
         "dist/accounts/switch-cli-and-reconcile.js": {
-          "minLinePct": 84,
-          "minBranchPct": 64,
-          "minFuncPct": 78
+          "minLinePct": 91,
+          "minBranchPct": 80,
+          "minFuncPct": 80
         },
         "dist/accounts/switch-journal.js": {
           "minLinePct": 92,
@@ -183,7 +183,7 @@
     "ledger-v3-migration": {
       "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
       "minLinePct": 91,
-      "minBranchPct": 66,
+      "minBranchPct": 68,
       "minFuncPct": 90,
       "files": {
         "dist/usage/ledger-migrate-v3.js": {
@@ -193,7 +193,7 @@
         },
         "dist/usage/ledger-migrate-v3-copy.js": {
           "minLinePct": 98,
-          "minBranchPct": 52,
+          "minBranchPct": 63,
           "minFuncPct": 98
         },
         "dist/usage/ledger-migrate-v3-verify.js": {
@@ -210,8 +210,8 @@
     },
     "maintenance-integrity": {
       "label": "本地缓存清理、保险库备份校验与崩溃恢复",
-      "minLinePct": 84,
-      "minBranchPct": 72,
+      "minLinePct": 88,
+      "minBranchPct": 79,
       "minFuncPct": 85,
       "files": {
         "dist/maintenance-integrity.js": {
@@ -225,9 +225,9 @@
           "minFuncPct": 78
         },
         "dist/maintenance-safety.js": {
-          "minLinePct": 84,
-          "minBranchPct": 63,
-          "minFuncPct": 90
+          "minLinePct": 95,
+          "minBranchPct": 88,
+          "minFuncPct": 92
         },
         "dist/maintenance-vault.js": {
           "minLinePct": 82,
@@ -280,7 +280,7 @@
     "release-integrity": {
       "label": "发布与范围完整性",
       "minLinePct": 95,
-      "minBranchPct": 80,
+      "minBranchPct": 83,
       "minFuncPct": 95,
       "files": {
         "tools/release-integrity.mjs": {
@@ -289,9 +289,9 @@
           "minFuncPct": 98
         },
         "tools/release-publish-checks.mjs": {
-          "minLinePct": 88,
-          "minBranchPct": 62,
-          "minFuncPct": 92
+          "minLinePct": 96,
+          "minBranchPct": 78,
+          "minFuncPct": 96
         },
         "tools/release-scope.mjs": {
           "minLinePct": 95,

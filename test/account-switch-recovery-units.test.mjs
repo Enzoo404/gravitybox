@@ -970,3 +970,299 @@ test('guardAntigravityStopped / archivePreviousJournal / restoreManagedFilesAndK
     );
   }
 });
+
+test('switch-cli-and-reconcile: 补充覆盖 CLI 非常规文件/幂等/缺失分支、回滚校验失败、无库事务与补偿错误收集', async (t) => {
+  const root = await makeTempDir(t, 'gb-switch-extra-');
+  const stateDir = join(root, 'state');
+  const profileDir = join(root, 'profile');
+  const geminiDir = join(root, '.gemini');
+  const dbDir = join(profileDir, 'User', 'globalStorage');
+  const dbPath = join(dbDir, 'state.vscdb');
+  const journalPath = join(stateDir, 'account-switch-journal.json');
+  const rollbackPath = join(stateDir, 'account-switch-rollback.json');
+  const accountsIndexPath = join(stateDir, 'accounts.json');
+
+  await mkdir(join(geminiDir, 'antigravity-cli'), { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(dbDir, { recursive: true });
+
+  // 1) 无 geminiDir / 无 payloadJson / 非 ENOENT 错误重抛
+  assert.deepEqual(getCliCredentialPaths({ stateDir }), []);
+  assert.deepEqual(await syncExistingCliCredentials({ stateDir, geminiDir }, null), { syncedPaths: [], warnings: [] });
+  await assert.rejects(
+    () => isOptionalRegularOwnedFile(root),
+    (err) => err?.message === bt('switch.err.invalid_login_file'),
+  );
+
+  // 2) CLI 路径为目录（非常规文件）时：syncExistingCliCredentials 记 warning，snapshotExistingCliCredentials 跳过
+  const cliTokenPath = join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token');
+  const staleUnifiedPath = join(geminiDir, ANTIGRAVITY_UNIFIED_TOKEN_FILE);
+  await mkdir(cliTokenPath, { recursive: true });
+  await mkdir(staleUnifiedPath, { recursive: true });
+  const nonRegSync = await syncExistingCliCredentials({ stateDir, geminiDir }, '{"token":{"refresh_token":"r"}}', {
+    targetUnified: false,
+  });
+  assert.equal(nonRegSync.syncedPaths.length, 0);
+  assert.equal(nonRegSync.warnings.length, 2);
+
+  const nonRegSnaps = await snapshotExistingCliCredentials(
+    { stateDir, geminiDir },
+    null,
+    makeAccount('a1', 'a@example.invalid', { unified: false }),
+  );
+  assert.deepEqual(nonRegSnaps, []);
+
+  // 3) restoreCliSnapshots 边界：空数组、无 fallback、fallback 无 payload/无 email/写入失败、
+  //    快照跳过（existedBefore=false / [REDACTED_CLI]）、缺失非 deletedAfter、非常规文件、已幂等相等、afterDigest 精确匹配
+  const baseCtx = {
+    stateDir,
+    geminiDir,
+    async getAccount() {
+      return null;
+    },
+  };
+  assert.deepEqual(await restoreCliSnapshots(baseCtx, []), {
+    syncedPaths: [],
+    warnings: [],
+    retryableSnapshots: [],
+    externalConflictPaths: [],
+  });
+  assert.deepEqual(await restoreCliSnapshots(baseCtx, undefined, undefined), {
+    syncedPaths: [],
+    warnings: [],
+    retryableSnapshots: [],
+    externalConflictPaths: [],
+  });
+  assert.equal(await resolveRollbackCliPayload(baseCtx, { files: [], keychainBefore: 'not-valid', unifiedKeychainBefore: null }), null);
+
+  // unifiedKeychainBefore 优先解析
+  const unifiedKc = encodeKeychainOauthPayload(makeAccount('u1', 'u@example.invalid', { unified: true, refreshToken: 'rt-u' }));
+  const fromUnified = await resolveRollbackCliPayload(baseCtx, {
+    files: [],
+    keychainBefore: null,
+    unifiedKeychainBefore: unifiedKc,
+  });
+  assert.ok(fromUnified?.includes('rt-u'));
+
+  // fallback 无 payload / 有 payload 但无 switchedToEmail
+  assert.equal((await restoreCliSnapshots(baseCtx, undefined, { files: [], keychainBefore: null })).syncedPaths.length, 0);
+  assert.equal(
+    (await restoreCliSnapshots(baseCtx, undefined, { files: [], keychainBefore: unifiedKc })).syncedPaths.length,
+    0,
+  );
+
+  // 准备合法普通文件 legacyTokenPath 测 fallback 写入异常 + snapshot 幂等/缺失/afterDigest
+  const legacyTokenPath = join(geminiDir, ANTIGRAVITY_LEGACY_TOKEN_FILE);
+  const beforeText = `${JSON.stringify({ token: { email: 'a@example.invalid', refresh_token: 'rt-a' } })}\n`;
+  const afterText = `${JSON.stringify({ token: { email: 'b@example.test', refresh_token: 'rt-b' } })}\n`;
+  await writeFile(legacyTokenPath, afterText, 'utf8');
+
+  const fbWriteFail = await restoreCliSnapshots(
+    {
+      ...baseCtx,
+      async writeCliText() {
+        throw new Error('EACCES mock');
+      },
+    },
+    undefined,
+    {
+      files: [
+        {
+          path: accountsIndexPath,
+          before: '{}',
+          after: JSON.stringify({
+            current_account_id: 'b1',
+            accounts: [{ id: 'b1', email: 'b@example.test' }],
+          }),
+        },
+      ],
+      keychainBefore: unifiedKc,
+    },
+  );
+  assert.equal(fbWriteFail.retryableSnapshots.length, 1);
+  assert.equal(fbWriteFail.warnings.length, 1);
+
+  // snapshot 综合：跳过 redacted/existedBefore=false，非普通文件 cliTokenPath，缺失文件，afterDigest 匹配恢复，随后再跑一次命中幂等相等
+  const restoreEdge = await restoreCliSnapshots(baseCtx, [
+    { path: legacyTokenPath, existedBefore: false, before: null },
+    { path: legacyTokenPath, existedBefore: true, before: '[REDACTED_CLI]' },
+    { path: cliTokenPath, existedBefore: true, before: beforeText },
+    { path: legacyTokenPath, existedBefore: true, before: beforeText, afterDigest: digestSecretValue(afterText) },
+  ]);
+  assert.deepEqual(restoreEdge.syncedPaths, [legacyTokenPath]);
+  assert.ok(restoreEdge.externalConflictPaths.includes(cliTokenPath));
+
+  const idempotentRes = await restoreCliSnapshots(baseCtx, [
+    { path: legacyTokenPath, existedBefore: true, before: beforeText, afterDigest: digestSecretValue(afterText) },
+  ]);
+  assert.deepEqual(idempotentRes.syncedPaths, [legacyTokenPath]);
+
+  await rm(legacyTokenPath, { force: true });
+  const missingNonDeleted = await restoreCliSnapshots(baseCtx, [
+    { path: legacyTokenPath, existedBefore: true, before: beforeText },
+  ]);
+  assert.deepEqual(missingNonDeleted.externalConflictPaths, [legacyTokenPath]);
+
+  // 4) reconcileRollbackTransaction 边界：
+  //    非法 unifiedFlagSnapshots / cliSnapshots、非法 cliSyncedPaths 类型、db 存在性变化、
+  //    unifiedKeychain 外部篡改、hadDatabase=false + keychainAfter=null 删除 legacy keychain
+  const origIdx = JSON.stringify({ current_account_id: 'a1', accounts: [] });
+  const nextIdx = JSON.stringify({ current_account_id: 'b1', accounts: [] });
+  await writeFile(accountsIndexPath, nextIdx, 'utf8');
+  const kc = createMemoryKeychain({
+    [`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY}`]: 'kc-after',
+    [`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED}`]: 'ukc-external',
+  });
+  const baseJournal = {
+    version: 1,
+    status: 'completed',
+    at: '2026-12-24T00:00:00.000Z',
+    before: {},
+    after: {},
+    files: [{ path: accountsIndexPath, before: origIdx, after: nextIdx }],
+    keychainBefore: null,
+    keychainAfter: 'kc-after',
+    unifiedKeychainBefore: null,
+    unifiedKeychainAfter: 'ukc-after',
+  };
+  const makeRec = (overrides = {}) => ({
+    version: 1,
+    phase: 'committed',
+    databasePath: dbPath,
+    hadDatabase: false,
+    rowsBefore: {},
+    rowsAfter: {},
+    files: [{ path: accountsIndexPath, before: nextIdx, after: origIdx }],
+    keychainBefore: 'kc-after',
+    keychainAfter: null,
+    unifiedKeychainBefore: 'ukc-after',
+    unifiedKeychainAfter: null,
+    originalJournal: baseJournal,
+    ...overrides,
+  });
+  const reconcileCtx = {
+    stateDir,
+    geminiDir,
+    keychain: kc,
+    getProfile: () => profileDir,
+    getTarget: () => ({ appPath: '/app', profile: profileDir }),
+    getJournalPath: () => journalPath,
+    getRollbackPath: () => rollbackPath,
+    database: () => createMemoryDbTx({}),
+    getAccount: async () => null,
+    invalidateRuntimeCaches() {},
+  };
+
+  // 非法 unifiedFlagSnapshots / cliSnapshots
+  await writeFile(
+    rollbackPath,
+    JSON.stringify(makeRec({ unifiedFlagSnapshots: [{ path: join(root, 'evil'), existedBefore: false, existsAfter: true }] })),
+    'utf8',
+  );
+  await assert.rejects(
+    () => reconcileRollbackTransaction(reconcileCtx),
+    (err) => err?.message === bt('switch.err.rollback_identity'),
+  );
+  await writeFile(
+    rollbackPath,
+    JSON.stringify(makeRec({ cliSnapshots: [{ path: join(root, 'evil-cli'), existedBefore: true, before: 'x' }] })),
+    'utf8',
+  );
+  await assert.rejects(
+    () => reconcileRollbackTransaction(reconcileCtx),
+    (err) => err?.message === bt('switch.err.rollback_identity'),
+  );
+
+  // 非法 cliSyncedPaths 类型
+  await writeFile(rollbackPath, JSON.stringify(makeRec()), 'utf8');
+  await writeFile(journalPath, JSON.stringify({ ...baseJournal, cliSyncedPaths: [123] }), 'utf8');
+  await assert.rejects(
+    () => reconcileRollbackTransaction(reconcileCtx),
+    (err) => err?.message === bt('switch.err.journal_modified'),
+  );
+
+  // db 存在性与 hadDatabase 不一致
+  await writeFile(journalPath, JSON.stringify(baseJournal), 'utf8');
+  await writeFile(dbPath, 'unexpected-db', 'utf8');
+  await assert.rejects(
+    () => reconcileRollbackTransaction(reconcileCtx),
+    (err) => err?.message === bt('switch.err.db_changed_rollback_kept'),
+  );
+  await rm(dbPath, { force: true });
+
+  // unifiedKeychain 被外部篡改
+  await assert.rejects(
+    () => reconcileRollbackTransaction(reconcileCtx),
+    (err) => err?.message === bt('switch.err.keychain_external'),
+  );
+
+  // hadDatabase=false + keychainAfter=null 删除 legacy & unified keychain 并提交回滚
+  kc.store.set(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED}`, 'ukc-after');
+  assert.equal(await reconcileRollbackTransaction(reconcileCtx), 'rolled-back');
+  assert.equal(kc.store.has(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY}`), false);
+  assert.equal(kc.store.has(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED}`), false);
+
+  // 5) archivePreviousJournal: 含非时间戳前缀的旧备份文件按 mtime 清理
+  const backupsDir = join(stateDir, 'account-switch-backups');
+  await mkdir(backupsDir, { recursive: true });
+  await writeFile(join(backupsDir, 'legacy-manual-backup.json'), '{}', 'utf8');
+  for (let i = 0; i < 4; i += 1) {
+    await archivePreviousJournal(stateDir, {
+      ...baseJournal,
+      cliSnapshots: [{ path: legacyTokenPath, existedBefore: true, before: 'sec' }],
+    });
+  }
+  const keptBackups = (await readdir(backupsDir)).filter((f) => f.endsWith('.json'));
+  assert.equal(keptBackups.length, 3);
+
+  // 6) restoreManagedFilesAndKeychain: unified 外部篡改拒绝、keychainBefore=null 删除 legacy、多阶段报错收集首个错误
+  await writeFile(accountsIndexPath, nextIdx, 'utf8');
+  kc.store.set(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY}`, 'kc-after');
+  kc.store.set(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED}`, 'ukc-tampered');
+  await assert.rejects(
+    () =>
+      restoreManagedFilesAndKeychain(
+        kc,
+        [{ path: accountsIndexPath, before: origIdx, after: nextIdx }],
+        null,
+        'kc-after',
+        undefined,
+        { unifiedKeychainBefore: null, unifiedKeychainAfter: 'ukc-after' },
+      ),
+    (err) => err?.message === bt('switch.err.keychain_updated'),
+  );
+
+  // deletePassword / writePassword 报错时收集 firstError 并继续执行后续补偿
+  const failingKc = {
+    payloadEncoding: 'go-keyring-base64',
+    async readPassword(_s, account) {
+      return account === ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY ? 'kc-after' : 'ukc-after';
+    },
+    async deletePassword() {
+      throw new Error('delete-kc-failed');
+    },
+    async writePassword() {
+      throw new Error('write-kc-failed');
+    },
+  };
+  const badFlagDir = join(root, 'bad-flag-dir');
+  await mkdir(badFlagDir, { recursive: true });
+  await assert.rejects(
+    () =>
+      restoreManagedFilesAndKeychain(
+        failingKc,
+        [{ path: accountsIndexPath, before: origIdx, after: nextIdx }],
+        null,
+        'kc-after',
+        undefined,
+        {
+          unifiedKeychainBefore: 'ukc-before',
+          unifiedKeychainAfter: 'ukc-after',
+          unifiedFlagSnapshots: [{ path: badFlagDir, existedBefore: true, existsAfter: false }],
+        },
+      ),
+    /delete-kc-failed/,
+  );
+  // 即使 keychain 报错，文件补偿仍然成功落盘
+  assert.equal(await readFile(accountsIndexPath, 'utf8'), origIdx);
+});
