@@ -117,6 +117,7 @@ export function AppProvider({
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const pendingConfirmResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const timersRef = useRef<Set<number>>(new Set());
   const configRef = useRef<UiConfig>(config);
@@ -250,13 +251,26 @@ export function AppProvider({
       if (windowRole === 'tray') {
         await setTrayAutohideSuppressed(true, true).catch(() => {});
       }
+      if (pendingConfirmResolveRef.current) {
+        const staleResolve = pendingConfirmResolveRef.current;
+        pendingConfirmResolveRef.current = null;
+        staleResolve(false);
+      }
       return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (confirmed: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (pendingConfirmResolveRef.current === finish) {
+            pendingConfirmResolveRef.current = null;
+            setConfirmDialog(null);
+          }
+          resolve(confirmed);
+        };
+        pendingConfirmResolveRef.current = finish;
         setConfirmDialog({
           ...opts,
-          resolve: (confirmed: boolean) => {
-            setConfirmDialog(null);
-            resolve(confirmed);
-          },
+          resolve: finish,
         });
       });
     },

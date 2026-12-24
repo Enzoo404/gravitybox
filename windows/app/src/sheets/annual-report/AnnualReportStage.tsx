@@ -9,6 +9,8 @@ import { SafeInlinePosterSvg } from './poster-helpers';
 
 export interface AnnualReportStageProps {
   hasData: boolean;
+  loadFailed?: boolean;
+  onRetry?: () => void;
   totalSlides: number;
   totalGalleryPages: number;
   slides: AnnualReportSlide[];
@@ -43,6 +45,8 @@ export interface AnnualReportStageProps {
 
 export function AnnualReportStage({
   hasData,
+  loadFailed,
+  onRetry,
   totalSlides,
   totalGalleryPages,
   slides,
@@ -197,16 +201,25 @@ export function AnnualReportStage({
               <Sparkles size={18} />
             </span>
             <div style={{ fontSize: 15.5, fontWeight: 700, color: 'var(--text)' }}>
-              {report?.data_availability === 'unavailable'
+              {loadFailed || report?.data_availability === 'unavailable'
                 ? t('annual_report.empty.unavailable_title')
                 : t('annual_report.ui.empty_title')}
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              {report?.data_availability === 'unavailable'
+              {loadFailed || report?.data_availability === 'unavailable'
                 ? t('annual_report.empty.unavailable_body')
                 : t('annual_report.ui.empty_body')}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+              {(loadFailed || report?.data_availability === 'unavailable') && onRetry && (
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm gb-btn-primary"
+                  onClick={onRetry}
+                >
+                  {t('insights.ui.retry')}
+                </button>
+              )}
               {alternativeYears.slice(0, 2).map((yr) => (
                 <button
                   key={yr}

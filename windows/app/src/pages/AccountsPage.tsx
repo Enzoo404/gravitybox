@@ -160,7 +160,13 @@ export function AccountsPage() {
     }
   };
 
+  const [rollbackBusy, setRollbackBusy] = useState(false);
+  const [reordering, setReordering] = useState(false);
+
   const handleRollback = async () => {
+    if (rollbackBusy) return;
+    setRollbackBusy(true);
+    try {
     const procState = await inspectAntigravityProcessState({ allowPreflightFailure: true });
     if (procState.insidersRunning) {
       showToast(t('assistant_account.insiders_running'), true);
@@ -226,14 +232,21 @@ export function AccountsPage() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
+    } finally {
+      setRollbackBusy(false);
+    }
   };
 
   const handleReorder = async (ids: string[]) => {
+    if (reordering) return;
+    setReordering(true);
     try {
       await backendRequest({ command: 'account_reorder', ids });
       await fetchAccounts();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setReordering(false);
     }
   };
 
@@ -405,7 +418,12 @@ export function AccountsPage() {
         >
           <RotateCcw size={16} style={{ color: 'var(--blue)', flexShrink: 0 }} />
           <span style={{ flex: 1, fontSize: 12.5 }}>{t('accounts.pending_recovery')}</span>
-          <button type="button" className="gb-btn gb-btn-primary gb-btn-sm" onClick={handleRollback}>
+          <button
+            type="button"
+            className="gb-btn gb-btn-primary gb-btn-sm"
+            disabled={rollbackBusy || switchingAccount}
+            onClick={() => void handleRollback()}
+          >
             {t('accounts.rollback_btn')}
           </button>
         </div>

@@ -204,7 +204,10 @@ export function InsightsPage({
   );
 
   useEffect(() => {
-    if (!reachable) return;
+    if (!reachable) {
+      setLoading(false);
+      return;
+    }
     const cached = cachedSessionRef.current;
     if (cached && cached.key === queryKey && Date.now() - cached.fetchedAt < SESSION_FRESH_TTL_MS) {
       setCommittedReport({

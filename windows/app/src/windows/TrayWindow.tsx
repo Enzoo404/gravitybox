@@ -50,6 +50,7 @@ export function TrayWindow() {
     updateConfig,
     reachable,
     status,
+    proxyInfo,
     dashboard,
     accounts,
     activeAccountId,
@@ -700,7 +701,10 @@ export function TrayWindow() {
           type="button"
           className="gb-btn gb-btn-sm gb-btn-pill"
           onClick={() => {
-            if (status.mode !== 'debug-port-missing') {
+            const needsProxyRelaunch =
+              Boolean(proxyInfo?.effectiveUrl) &&
+              (proxyInfo?.runningState === 'missing' || proxyInfo?.runningState === 'mismatch');
+            if (status.mode !== 'debug-port-missing' && !needsProxyRelaunch) {
               void hideTrayWindow();
             }
             void openAntigravity();

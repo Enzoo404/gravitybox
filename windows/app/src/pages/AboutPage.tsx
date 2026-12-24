@@ -32,6 +32,11 @@ export const AboutPage = memo(function AboutPage() {
   const agVersion = appInfo?.antigravity?.version || (status.appVersion && status.appVersion !== 'fixture' ? status.appVersion : '');
   const targetAppDisplay = agVersion ? `Antigravity ${agVersion}` : t('about.antigravity_stable');
   const stateDir = appInfo?.stateDir ?? '';
+  const displayStateDir = config.privacyMaskAccounts
+    ? stateDir
+        .replace(/([A-Za-z]:\\Users\\)([^\\]+)/i, '$1***')
+        .replace(/(\/(?:Users|home)\/)([^/]+)/, '$1***')
+    : stateDir;
   const checkingUpdate = updateCheck.status === 'checking';
   const latestTag = updateCheck.latestVersion
     ? updateCheck.latestVersion.startsWith('v')
@@ -333,9 +338,9 @@ export const AboutPage = memo(function AboutPage() {
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
-                title={stateDir}
+                title={displayStateDir}
               >
-                {stateDir}
+                {displayStateDir}
               </span>
               <button
                 type="button"

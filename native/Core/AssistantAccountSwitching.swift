@@ -251,8 +251,11 @@ extension Assistant {
                     "kinds": Self.formatDetachedDaemonKinds(detachedDaemonKinds),
                     "count": detachedDaemonCount
                 ]) + sshWarningSuffix
-                daemonAlert.addButton(withTitle: L10n.t("assistant_account.switch_detached_confirm"))
-                daemonAlert.addButton(withTitle: L10n.t("common.cancel"))
+                let daemonConfirmBtn = daemonAlert.addButton(withTitle: L10n.t("assistant_account.switch_detached_confirm"))
+                daemonConfirmBtn.hasDestructiveAction = true
+                daemonConfirmBtn.keyEquivalent = ""
+                let daemonCancelBtn = daemonAlert.addButton(withTitle: L10n.t("common.cancel"))
+                daemonCancelBtn.keyEquivalent = "\u{1b}"
                 self.presentSheetAlert(daemonAlert) { execute($0 == .alertFirstButtonReturn) }
                 return
             }
@@ -267,8 +270,11 @@ extension Assistant {
                 busyAlert.alertStyle = .warning
                 busyAlert.messageText = L10n.t("assistant_account.switch_prompt_title", ["display": display])
                 busyAlert.informativeText = L10n.t("assistant_account.switch_busy_body") + sshWarningSuffix
-                busyAlert.addButton(withTitle: L10n.t("assistant_account.switch_busy_confirm"))
-                busyAlert.addButton(withTitle: L10n.t("common.cancel"))
+                let busyConfirmBtn = busyAlert.addButton(withTitle: L10n.t("assistant_account.switch_busy_confirm"))
+                busyConfirmBtn.hasDestructiveAction = true
+                busyConfirmBtn.keyEquivalent = ""
+                let busyCancelBtn = busyAlert.addButton(withTitle: L10n.t("common.cancel"))
+                busyCancelBtn.keyEquivalent = "\u{1b}"
                 self.presentSheetAlert(busyAlert) { execute($0 == .alertFirstButtonReturn) }
                 return
             }

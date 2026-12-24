@@ -64,9 +64,9 @@ export interface SettingsEnhancementsAndSyncProps {
   onlineSshCount: number;
   toggleLocalization: (enabled: boolean) => Promise<void>;
   toggleHud: (enabled: boolean) => Promise<void>;
-  triggerSafeRelaunch: () => Promise<void>;
+  triggerSafeRelaunch: () => Promise<boolean | void>;
   updateConfig: (patch: Partial<UiConfig>) => Promise<void>;
-  refreshAll: (force?: boolean) => Promise<void>;
+  refreshAll: (force?: boolean) => Promise<boolean | void>;
   refreshRemoteEnvironments: (envId?: string) => Promise<void>;
 }
 
@@ -202,8 +202,9 @@ export function SettingsEnhancementsAndSync({
                     className="gb-btn gb-btn-primary gb-btn-sm"
                     disabled={relaunching || proxyBusy}
                     onClick={() => {
-                      setProxyDirtyRelaunch(false);
-                      void triggerSafeRelaunch();
+                      void triggerSafeRelaunch().then((relaunched) => {
+                        if (relaunched !== false) setProxyDirtyRelaunch(false);
+                      });
                     }}
                   >
                     <RotateCw size={11.5} className={relaunching ? 'gb-spin' : undefined} />

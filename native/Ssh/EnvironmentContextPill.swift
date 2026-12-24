@@ -429,6 +429,7 @@ final class EnvironmentContextPill: NSView, NSMenuDelegate {
         var selectedId: String
         var isActive: Bool
         let locale: String
+        let privacyMasked: Bool
         let maxWidth: CGFloat
         let minWidth: CGFloat
         let pillHeight: CGFloat
@@ -669,6 +670,7 @@ final class EnvironmentContextPill: NSView, NSMenuDelegate {
             selectedId: resolvedScope.rawEnvironmentId,
             isActive: resolvedActive,
             locale: L10n.shared.currentLocale,
+            privacyMasked: AccountIdentity.isPrivacyMaskEnabled,
             maxWidth: maxWidth,
             minWidth: minWidth,
             pillHeight: pillHeight

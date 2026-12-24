@@ -244,6 +244,8 @@ export function AnnualReportGallery({
   }, [selectedYear]);
 
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [reportLoadFailed, setReportLoadFailed] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
   const expectedPreviewKey = `${scopeSignature}|3:4|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
@@ -270,6 +272,8 @@ export function AnnualReportGallery({
     prevScopeBaseRef.current = scopeBaseSignature;
     setLoadingReport(!sameScopeBase);
     setLoadingPreview(sameScopeBase);
+    setReportLoadFailed(false);
+    setPreviewFailed(false);
     setPreviewReadyKey('');
     if (!sameScopeBase) {
       setPreviewPages([]);
@@ -299,11 +303,13 @@ export function AnnualReportGallery({
             setDiscoveredYears(reply.report.available_years);
           }
           setReportReadyKey(scopeSignature);
-        } else if (reply?.error) {
-          showFloatingToast(reply.error, true, 3200);
+        } else {
+          setReportLoadFailed(true);
+          showFloatingToast(reply?.error || t('common.action_incomplete'), true, 3200);
         }
       } catch (err) {
         if (seq !== reportSeqRef.current) return;
+        setReportLoadFailed(true);
         showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
       } finally {
         if (seq === reportSeqRef.current) {
@@ -320,7 +326,10 @@ export function AnnualReportGallery({
     () => (Array.isArray(report?.slides) ? report.slides : []),
     [report],
   );
-  const hasData = report === null ? true : report.has_data !== false && slides.length > 0;
+  const hasData =
+    report === null
+      ? loadingReport && !reportLoadFailed
+      : report.has_data !== false && slides.length > 0 && !previewFailed;
 
   // Step 2: Progressive WYSIWYG preview hydration — render active slide immediately, then hydrate full 6+1 deck in background
   useEffect(() => {
@@ -411,10 +420,18 @@ export function AnnualReportGallery({
           }
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
+        } else {
+          setPreviewFailed(true);
+          showFloatingToast(pagesReply?.error || t('insights.ui.export.err_render'), true, 3200);
         }
       } catch (err) {
-        if (seq === previewSeqRef.current && isSnapshotExpiredFailure(err)) {
-          setReloadNonce((n) => n + 1);
+        if (seq === previewSeqRef.current) {
+          if (isSnapshotExpiredFailure(err)) {
+            setReloadNonce((n) => n + 1);
+          } else {
+            setPreviewFailed(true);
+            showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+          }
         }
       } finally {
         if (seq === previewSeqRef.current) {
@@ -559,6 +576,8 @@ export function AnnualReportGallery({
 
       <AnnualReportStage
         hasData={hasData}
+        loadFailed={reportLoadFailed || previewFailed}
+        onRetry={() => setReloadNonce((n) => n + 1)}
         totalSlides={totalSlides}
         totalGalleryPages={totalGalleryPages}
         slides={slides}
