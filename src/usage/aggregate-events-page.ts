@@ -26,6 +26,7 @@ import { createModelQueryMatcher, parseModelQueryEffort } from './model-query-ma
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { isEmailSharedAcrossMultipleIds } from './aggregate-identity.js';
 import {
+    derivePublicConversationId,
     normalizePublicConversationIdFilter,
     registerConversationIdFunctions,
 } from './conversation-id.js';
@@ -376,12 +377,59 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push("ei.env_kind='ssh' AND ei.env_id=?");
             params.push(effectiveEnvId);
         }
+        let usedSqlConvTuplePushdown = false;
         if (hasInvalidConversationId) {
             conditions.push('1=0');
         } else if (effectiveConversationId) {
             if (colSrc.isV3) {
-                conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
-                params.push(effectiveConversationId);
+                const preConvWhere = conditions.join(' AND ');
+                const hasAnonymousRows = Boolean(
+                    db.prepare(
+                        `SELECT 1 AS hit FROM events ei WHERE ${preConvWhere} AND ei.source_id='' AND ei.trajectory_id='' AND (ei.db_file='' OR lower(trim(ei.db_file))='token_usage_archive.db') LIMIT 1`
+                    ).get(...params)?.hit
+                );
+                if (!hasAnonymousRows) {
+                    const matchedTuples: Array<[string, string, string, string, string, string]> = [];
+                    const MAX_SQL_CONV_TUPLES = 24;
+                    let overflowed = false;
+                    for (const row of db.prepare(
+                        `SELECT DISTINCT ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file
+                         FROM events ei
+                         WHERE ${preConvWhere}`
+                    ).iterate(...params) as Iterable<Record<string, unknown>>) {
+                        if (derivePublicConversationId(row, convParentMap) === effectiveConversationId) {
+                            if (matchedTuples.length >= MAX_SQL_CONV_TUPLES) {
+                                overflowed = true;
+                                break;
+                            }
+                            matchedTuples.push([
+                                String(row.env_kind ?? 'local'),
+                                String(row.env_id ?? 'local'),
+                                String(row.env_label ?? ''),
+                                String(row.trajectory_id ?? ''),
+                                String(row.source_id ?? ''),
+                                String(row.db_file ?? ''),
+                            ]);
+                        }
+                    }
+                    if (!overflowed) {
+                        usedSqlConvTuplePushdown = true;
+                        if (matchedTuples.length === 0) {
+                            conditions.push('1=0');
+                        } else {
+                            conditions.push(
+                                `(${matchedTuples.map(() => '(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ei.source_id=? AND ei.db_file=?)').join(' OR ')})`
+                            );
+                            for (const tuple of matchedTuples) {
+                                params.push(...tuple);
+                            }
+                        }
+                    }
+                }
+                if (!usedSqlConvTuplePushdown) {
+                    conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
+                    params.push(effectiveConversationId);
+                }
             } else {
                 conditions.push('gb_conv_id_payload(e.payload, ei.event_key)=?');
                 params.push(effectiveConversationId);
@@ -399,7 +447,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                  ${profileJoin}`;
-        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId) {
+        if (!decodedCursor && reusableCursorTotal === null && effectiveConversationId && !usedSqlConvTuplePushdown) {
             // Single-pass conversation drill-down: avoids running gb_conv_id() full-table scan twice (COUNT + SELECT).
             const iter = db.prepare(
                 `${pageSelectSql}

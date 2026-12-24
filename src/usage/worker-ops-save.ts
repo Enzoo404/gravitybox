@@ -198,24 +198,29 @@ export function handleSaveOp(
         existingRevisionSeq: number | null,
         hasLegacyConflict: boolean
     ) => {
+        if (matches.length === 0 && (!legacyKey || legacyKey === targetKey)) {
+            if (hasAnyAliases) deleteSelfAlias.run(targetKey);
+            return;
+        }
         const matchedKeySet = new Set(matches.map(m => m.event_key));
         const newAliasKeys: string[] = [];
         for (let i = matches.length - 1; i >= 0; i--) {
             const match = matches[i]!;
             if (match.event_key === targetKey) continue;
-            const existing = selectExistingAlias.get(match.event_key) as { event_key?: unknown } | undefined;
+            const existing = getExistingAlias(match.event_key);
             if (!existing) {
                 newAliasKeys.push(match.event_key);
             }
         }
+        const existingLegacyAlias = legacyKey && legacyKey !== targetKey ? getExistingAlias(legacyKey) : undefined;
         const legacyKeyHasHistory = Boolean(
             legacyKey &&
             legacyKey !== targetKey &&
             (
                 matchedKeySet.has(legacyKey) ||
+                Boolean(existingLegacyAlias) ||
                 Boolean(previous.get(legacyKey)) ||
-                Boolean(selectRateLock.get(legacyKey)) ||
-                Boolean(selectExistingAlias.get(legacyKey))
+                Boolean(selectRateLock.get(legacyKey))
             )
         );
         const needsLegacyAlias = Boolean(
@@ -223,7 +228,7 @@ export function handleSaveOp(
             legacyKey &&
             legacyKey !== targetKey &&
             legacyKeyHasHistory &&
-            !selectExistingAlias.get(legacyKey)
+            !existingLegacyAlias
         );
         let aliasSeq = existingRevisionSeq;
         if ((newAliasKeys.length > 0 || needsLegacyAlias) && aliasSeq === null) {
@@ -239,44 +244,68 @@ export function handleSaveOp(
             const match = matches[i]!;
             if (match.event_key === targetKey) continue;
             copiedLocks += Number(copyLock.run(targetKey, match.event_key).changes ?? 0);
-            const existing = selectExistingAlias.get(match.event_key) as { event_key?: unknown } | undefined;
+            const existing = getExistingAlias(match.event_key);
             if (!existing) {
-                aliasesWritten += Number(alias(match.event_key, targetKey, effectiveSeq).changes ?? 0);
+                aliasesWritten += runAliasWrite(match.event_key, targetKey, effectiveSeq);
             } else if (existing.event_key !== targetKey) {
                 aliasesWritten += Number(redirectAlias.run(targetKey, String(existing.event_key)).changes ?? 0);
             }
-            aliasesWritten += Number(redirectAlias.run(targetKey, match.event_key).changes ?? 0);
+            if (hasAnyAliases) {
+                aliasesWritten += Number(redirectAlias.run(targetKey, match.event_key).changes ?? 0);
+            }
         }
         if (legacyKey && legacyKey !== targetKey) {
             if (hasLegacyConflict) {
                 // D01: Ambiguous legacy_event_key shared by incompatible canonical events must not redirect/claim alias
-                if (!previous.get(legacyKey)) {
+                if (hasAnyAliases && !previous.get(legacyKey)) {
                     deleteSelfAlias.run(legacyKey);
                 }
             } else if (legacyKeyHasHistory) {
-                const existing = selectExistingAlias.get(legacyKey) as { event_key?: unknown } | undefined;
+                const existing = getExistingAlias(legacyKey);
                 if (!existing) {
-                    aliasesWritten += Number(alias(legacyKey, targetKey, effectiveSeq).changes ?? 0);
+                    aliasesWritten += runAliasWrite(legacyKey, targetKey, effectiveSeq);
                 } else if (existing.event_key !== targetKey && matchedKeySet.has(String(existing.event_key))) {
                     aliasesWritten += Number(redirectAlias.run(targetKey, String(existing.event_key)).changes ?? 0);
                 }
             }
         }
-        deleteSelfAlias.run(targetKey);
+        if (hasAnyAliases) deleteSelfAlias.run(targetKey);
+    };
+
+    let hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
+    const getExistingAlias = (key: string): { event_key?: unknown } | undefined =>
+        hasAnyAliases ? (selectExistingAlias.get(key) as { event_key?: unknown } | undefined) : undefined;
+    const runAliasWrite = (legacyKey: string, targetKey: string, seq: number): number => {
+        const changes = Number(alias(legacyKey, targetKey, seq).changes ?? 0);
+        if (changes > 0) hasAnyAliases = true;
+        return changes;
     };
 
     db.exec('BEGIN IMMEDIATE');
     try {
         for (const rawEvent of eventList) {
             let event: LedgerEvent = { ...rawEvent };
-            let existingCanonical = decodeStoredEventRow(
-                selectCanonicalByAlias.get(event.event_key!, event.event_key!) as Record<string, unknown> | undefined
-            );
+            let existingCanonical = hasAnyAliases
+                ? decodeStoredEventRow(
+                    selectCanonicalByAlias.get(event.event_key!, event.event_key!) as Record<string, unknown> | undefined
+                )
+                : undefined;
             let bindIncomingKeyToCanonical = false;
             let isReverseExecutionBackfill = false;
+            // Cache the initial 35-column primary-key lookup once per incoming event so fallback/reverse/same-key
+            // checks never execute 2-3 redundant `SELECT ... FROM events WHERE event_key=?` roundtrips.
+            let initialSameKeyFetched = false;
+            let initialSameKeyRaw: Record<string, unknown> | undefined;
+            const getInitialSameKeyRaw = (): Record<string, unknown> | undefined => {
+                if (!initialSameKeyFetched) {
+                    initialSameKeyRaw = previous.get(event.event_key!) as Record<string, unknown> | undefined;
+                    initialSameKeyFetched = true;
+                }
+                return initialSameKeyRaw;
+            };
             // Fallback lookup via events_legacy_key index when an incoming legacy-keyed event arrives
             // whose target canonical row never needed a pre-populated placeholder entry in event_aliases.
-            if (!existingCanonical && !previous.get(event.event_key!)) {
+            if (!existingCanonical && !getInitialSameKeyRaw()) {
                 const fallbackCanon = findLegacyCanonicalFallback(event, byLegacyKey, selectExistingAlias);
                 if (fallbackCanon) {
                     existingCanonical = fallbackCanon;
@@ -285,7 +314,7 @@ export function handleSaveOp(
             }
             // P0-01 reverse arrival: an observation missing `execution` arrives after the same
             // (source_id, generation_index) slot was already committed with an explicit `execution`.
-            if (!existingCanonical && !previous.get(event.event_key!)) {
+            if (!existingCanonical && !getInitialSameKeyRaw()) {
                 const reverseCanon = findReverseExecutionCanonical(event, bySourceGenWithExecution, selectExistingAlias);
                 if (reverseCanon) {
                     existingCanonical = reverseCanon;
@@ -350,13 +379,15 @@ export function handleSaveOp(
                                 JSON.stringify(canonicalParsed),
                                 Number(existingCanonical.updated_seq ?? 0)
                             );
-                            if (upsert.run(...ledgerEventToV3BindParams(mergedCanonical, { observedAt: nextObserved })).changes) {
-                                const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
-                                canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
-                                if (setEventSeq && canonicalRevSeq > 0) {
-                                    setEventSeq.run(canonicalRevSeq, canonicalRevSeq, existingCanonical.event_key);
-                                }
-                            }
+                            const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
+                            canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
+                            upsert.run(
+                                ...ledgerEventToV3BindParams(mergedCanonical, {
+                                    observedAt: nextObserved,
+                                    createdSeq: canonicalRevSeq,
+                                    updatedSeq: canonicalRevSeq,
+                                })
+                            );
                         } else if (nextObserved > canonicalObservedAt) {
                             updateObserved.run(nextObserved, existingCanonical.event_key);
                         }
@@ -369,12 +400,12 @@ export function handleSaveOp(
                                 setEventSeq.run(canonicalRevSeq, canonicalRevSeq, existingCanonical.event_key);
                             }
                         }
-                        aliasesWritten += Number(alias(event.event_key, existingCanonical.event_key, canonicalRevSeq).changes ?? 0);
+                        aliasesWritten += runAliasWrite(event.event_key, existingCanonical.event_key, canonicalRevSeq);
                     }
                     if (event.legacy_event_key && event.legacy_event_key !== existingCanonical.event_key) {
                         const { hasConflict: legacyConflictOnCanonical } = findMatchingLegacyRows(byLegacyKey, mergedCanonical, previous);
                         if (!legacyConflictOnCanonical) {
-                            const existingLegacy = selectExistingAlias.get(event.legacy_event_key) as { event_key?: unknown } | undefined;
+                            const existingLegacy = getExistingAlias(event.legacy_event_key);
                             const legacyHasHist = Boolean(
                                 existingLegacy ||
                                 previous.get(event.legacy_event_key) ||
@@ -388,20 +419,21 @@ export function handleSaveOp(
                                         setEventSeq.run(canonicalRevSeq, canonicalRevSeq, existingCanonical.event_key);
                                     }
                                 }
-                                aliasesWritten += Number(alias(event.legacy_event_key, existingCanonical.event_key, canonicalRevSeq).changes ?? 0);
+                                aliasesWritten += runAliasWrite(event.legacy_event_key, existingCanonical.event_key, canonicalRevSeq);
                             } else if (existingLegacy && existingLegacy.event_key !== existingCanonical.event_key && String(existingLegacy.event_key) === event.event_key) {
                                 aliasesWritten += Number(redirectAlias.run(existingCanonical.event_key, String(existingLegacy.event_key)).changes ?? 0);
                             }
                         }
                     }
-                    deleteSelfAlias.run(existingCanonical.event_key);
-                    applyRateLockForEvent(existingCanonical.event_key, mergedCanonical);
+                    if (hasAnyAliases) deleteSelfAlias.run(existingCanonical.event_key);
+                    const canonicalFirstSeq = existingCanonical.created_seq > 0
+                        ? existingCanonical.created_seq
+                        : (canonicalRevSeq ?? undefined);
+                    applyRateLockForEvent(existingCanonical.event_key, mergedCanonical, canonicalFirstSeq);
                     continue;
                 }
             }
-            let sameKeyStored = decodeStoredEventRow(
-                previous.get(event.event_key!) as Record<string, unknown> | undefined
-            );
+            let sameKeyStored = decodeStoredEventRow(getInitialSameKeyRaw());
             if (sameKeyStored) {
                 const existingSameKey = sameKeyStored.parsed;
                 const isCrossEnvCollision = Boolean(
@@ -545,7 +577,7 @@ export function handleSaveOp(
                 const enrichesOlderObservation = isOlderObservation && olderObservationEnrichesNewer(old, event);
                 if (isOlderObservation && legacyMatches.length === 0 && !enrichesOlderObservation) {
                     try {
-                        applyRateLockForEvent(event.event_key!, old);
+                        applyRateLockForEvent(event.event_key!, old, sameKeyStored.created_seq > 0 ? sameKeyStored.created_seq : undefined);
                     } catch (error) {
                         warnThrottled('usage-ledger', 'backfill rate lock for existing event failed', error);
                     }
@@ -564,7 +596,7 @@ export function handleSaveOp(
                             mergeLegacyMetadataIntoEvent(preserved, legacyMatch.parsed, { preserveTargetEnvironment: true });
                         }
                         bindAliases(event.event_key!, preserved, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
-                        applyRateLockForEvent(event.event_key!, preserved);
+                        applyRateLockForEvent(event.event_key!, preserved, sameKeyStored.created_seq > 0 ? sameKeyStored.created_seq : undefined);
                         continue;
                     }
                     // P0-03: Never let a stale observation become the base record or overwrite newer tokens/account/env/model.
@@ -585,7 +617,7 @@ export function handleSaveOp(
                             updateObserved.run(maxObserved, event.event_key!);
                         }
                         bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
-                        applyRateLockForEvent(event.event_key!, old);
+                        applyRateLockForEvent(event.event_key!, old, sameKeyStored.created_seq > 0 ? sameKeyStored.created_seq : undefined);
                         continue;
                     }
                     if (maxObserved > (event.source_observed_at ?? 0)) {
@@ -622,7 +654,6 @@ export function handleSaveOp(
                 }
             }
             const payload = JSON.stringify(event);
-            let insertedSeq: number | null = null;
             if (sameKeyStored) {
                 revisionUndo.preserveBeforeOverwrite(
                     event.event_key!,
@@ -631,15 +662,18 @@ export function handleSaveOp(
                     Number(sameKeyStored.updated_seq ?? 0)
                 );
             }
-            if (upsert.run(...ledgerEventToV3BindParams(event, { observedAt: event.source_observed_at ?? 0 })).changes) {
-                const revInfo = revision.run(event.event_key!, event.timestamp_seconds, payload);
-                insertedSeq = Number(revInfo.lastInsertRowid ?? 0);
-                if (setEventSeq && insertedSeq > 0) {
-                    setEventSeq.run(insertedSeq, insertedSeq, event.event_key!);
-                }
-            }
+            const revInfo = revision.run(event.event_key!, event.timestamp_seconds, payload);
+            const insertedSeq = Number(revInfo.lastInsertRowid ?? 0);
+            upsert.run(
+                ...ledgerEventToV3BindParams(event, {
+                    observedAt: event.source_observed_at ?? 0,
+                    createdSeq: insertedSeq,
+                    updatedSeq: insertedSeq,
+                })
+            );
             bindAliases(event.event_key!, event, event.legacy_event_key, legacyMatches, insertedSeq, hasLegacyConflict);
-            applyRateLockForEvent(event.event_key!, event);
+            const knownFirstSeq = sameKeyStored && sameKeyStored.created_seq > 0 ? sameKeyStored.created_seq : insertedSeq;
+            applyRateLockForEvent(event.event_key!, event, knownFirstSeq);
         }
         if (Number.isFinite(changedRateMinSeq)) {
             db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(changedRateMinSeq);

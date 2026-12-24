@@ -29,6 +29,7 @@ export interface CanonicalCandidateRow {
     event_key: string;
     timestamp: number;
     observed_at: number;
+    created_seq: number;
     updated_seq: number;
     parsed: LedgerEvent;
 }
@@ -39,6 +40,7 @@ export function decodeStoredEventRow(row: Record<string, unknown> | undefined): 
         event_key: row.event_key,
         timestamp: Number(row.timestamp ?? 0),
         observed_at: Number(row.observed_at ?? 0),
+        created_seq: Number(row.created_seq ?? 0),
         updated_seq: Number(row.updated_seq ?? 0),
         parsed: v3RowToLedgerEvent(row),
     };
@@ -118,8 +120,19 @@ export function createSaveRateLockApplier(params: {
     } = params;
     const saveLegacyLockVerifier = createLegacyRateLockVerifier(db, { cacheResults: false });
 
-    return function applyRateLockForEvent(finalKey: string, finalEvent: LedgerEvent): void {
+    return function applyRateLockForEvent(
+        finalKey: string,
+        finalEvent: LedgerEvent,
+        knownFirstSeq?: number | null,
+    ): void {
         if (!billingPrices || finalEvent.timestamp_seconds <= 0 || isSyntheticRecoveredDb(finalEvent.db_file)) return;
+        const resolveFirstSeq = (): number | undefined => {
+            if (typeof knownFirstSeq === 'number' && knownFirstSeq > 0) return knownFirstSeq;
+            return selectFirstEventSeq(db, finalKey, {
+                fromEvents: firstSequenceFromEvents,
+                fromRevisions: firstSequence,
+            });
+        };
         const rawLockRow = selectRateLock.get(finalKey) as { unit_price?: string; usd?: number } | undefined;
         const rawLock = rawLockRow && rawLockRow.unit_price !== undefined
             ? { unit_price: String(rawLockRow.unit_price), usd: Number(rawLockRow.usd) }
@@ -164,11 +177,7 @@ export function createSaveRateLockApplier(params: {
                 );
             if (!rawLock || Number(rawLock.usd) !== nextUsd) {
                 saveRateLock.run(finalKey, rateEncoder.encode(lockPriceJson!), nextUsd);
-                const firstSeq = selectFirstEventSeq(db, finalKey, {
-                    fromEvents: firstSequenceFromEvents,
-                    fromRevisions: firstSequence,
-                });
-                onLockWritten(finalKey, nextUsd, locked, firstSeq);
+                onLockWritten(finalKey, nextUsd, locked, resolveFirstSeq());
             }
             return;
         }
@@ -194,11 +203,7 @@ export function createSaveRateLockApplier(params: {
             const compactPriceObj = compactUnitPrice(resolvedPrice);
             const compactJson = JSON.stringify(compactPriceObj);
             saveRateLock.run(finalKey, rateEncoder.encode(compactJson), nextUsd);
-            const firstSeq = selectFirstEventSeq(db, finalKey, {
-                fromEvents: firstSequenceFromEvents,
-                fromRevisions: firstSequence,
-            });
-            onLockWritten(finalKey, nextUsd, compactPriceObj, firstSeq);
+            onLockWritten(finalKey, nextUsd, compactPriceObj, resolveFirstSeq());
         }
     };
 }
