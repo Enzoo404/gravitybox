@@ -61,45 +61,102 @@ interface CachedConversationScope {
 }
 
 const MAX_CACHED_CONVERSATION_SCOPES_PER_DB = 8;
+const MAX_CACHED_CONVERSATION_SCOPES_GLOBAL = 8;
 let conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
+let conversationScopeCacheByKey = new Map<string, CachedConversationScope>();
+
+function getCachedConversationScopeFromMap(
+  cache: Map<string, CachedConversationScope>,
+  cacheKey: string,
+  metadataIndex: ConversationMetadataIndex,
+): MaterializedConversationEntry[] | null {
+  const hit = cache.get(cacheKey);
+  if (!hit || hit.metadataIndex !== metadataIndex) return null;
+  // Refresh LRU order
+  cache.delete(cacheKey);
+  cache.set(cacheKey, hit);
+  return hit.entries;
+}
+
+function setCachedConversationScopeInMap(
+  cache: Map<string, CachedConversationScope>,
+  cacheKey: string,
+  metadataIndex: ConversationMetadataIndex,
+  entries: MaterializedConversationEntry[],
+  maxEntries: number,
+): void {
+  if (cache.has(cacheKey)) {
+    cache.delete(cacheKey);
+  } else if (cache.size >= maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(cacheKey, { metadataIndex, entries });
+}
 
 function getCachedConversationScope(
   db: DatabaseSync,
+  dbCacheKey: string | undefined,
   scopeKey: string,
   metadataIndex: ConversationMetadataIndex,
 ): MaterializedConversationEntry[] | null {
+  if (dbCacheKey) {
+    return getCachedConversationScopeFromMap(
+      conversationScopeCacheByKey,
+      `${dbCacheKey}\0${scopeKey}`,
+      metadataIndex,
+    );
+  }
   const dbCache = conversationScopeCacheByDb.get(db);
   if (!dbCache) return null;
-  const hit = dbCache.get(scopeKey);
-  if (!hit || hit.metadataIndex !== metadataIndex) return null;
-  // Refresh LRU order
-  dbCache.delete(scopeKey);
-  dbCache.set(scopeKey, hit);
-  return hit.entries;
+  return getCachedConversationScopeFromMap(dbCache, scopeKey, metadataIndex);
 }
 
 function setCachedConversationScope(
   db: DatabaseSync,
+  dbCacheKey: string | undefined,
   scopeKey: string,
   metadataIndex: ConversationMetadataIndex,
   entries: MaterializedConversationEntry[],
 ): void {
+  if (dbCacheKey) {
+    setCachedConversationScopeInMap(
+      conversationScopeCacheByKey,
+      `${dbCacheKey}\0${scopeKey}`,
+      metadataIndex,
+      entries,
+      MAX_CACHED_CONVERSATION_SCOPES_GLOBAL,
+    );
+    return;
+  }
   let dbCache = conversationScopeCacheByDb.get(db);
   if (!dbCache) {
     dbCache = new Map<string, CachedConversationScope>();
     conversationScopeCacheByDb.set(db, dbCache);
   }
-  if (dbCache.has(scopeKey)) {
-    dbCache.delete(scopeKey);
-  } else if (dbCache.size >= MAX_CACHED_CONVERSATION_SCOPES_PER_DB) {
-    const oldestKey = dbCache.keys().next().value;
-    if (oldestKey !== undefined) dbCache.delete(oldestKey);
+  setCachedConversationScopeInMap(
+    dbCache,
+    scopeKey,
+    metadataIndex,
+    entries,
+    MAX_CACHED_CONVERSATION_SCOPES_PER_DB,
+  );
+}
+
+export function clearLedgerConversationsCacheForDb(dbCacheKey?: string): void {
+  if (!dbCacheKey) {
+    conversationScopeCacheByKey.clear();
+    return;
   }
-  dbCache.set(scopeKey, { metadataIndex, entries });
+  const prefix = `${dbCacheKey}\0`;
+  for (const key of conversationScopeCacheByKey.keys()) {
+    if (key.startsWith(prefix)) conversationScopeCacheByKey.delete(key);
+  }
 }
 
 export function clearLedgerConversationsCacheForTests(): void {
   conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
+  conversationScopeCacheByKey = new Map<string, CachedConversationScope>();
 }
 
 export function ledgerConversationsPage(
@@ -117,6 +174,7 @@ export function ledgerConversationsPage(
     customRange?: CustomDateRange;
     liveFiles?: string[];
     summariesDbPath?: string;
+    dbCacheKey?: string;
   },
 ): UsageConversationsPage {
   const { snapshot } = options;
@@ -235,7 +293,10 @@ export function ledgerConversationsPage(
     getRemoteRegistryRevision(),
     getActiveLocale(),
   ]);
-  const cachedEntries = getCachedConversationScope(db, scopeCacheKey, metadataIndex);
+  const dbCacheKey = typeof options.dbCacheKey === 'string' && options.dbCacheKey.trim()
+    ? options.dbCacheKey.trim()
+    : undefined;
+  const cachedEntries = getCachedConversationScope(db, dbCacheKey, scopeCacheKey, metadataIndex);
   if (cachedEntries) {
     return sliceMaterializedConversationsPage(
       cachedEntries,
@@ -414,7 +475,7 @@ export function ledgerConversationsPage(
   }
 
   const materializedEntries = materializeConversationEntries(buckets, metadataIndex);
-  setCachedConversationScope(db, scopeCacheKey, metadataIndex, materializedEntries);
+  setCachedConversationScope(db, dbCacheKey, scopeCacheKey, metadataIndex, materializedEntries);
 
   return sliceMaterializedConversationsPage(
     materializedEntries,

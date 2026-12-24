@@ -393,6 +393,7 @@ export class RemoteEnvCoordinator {
           ...(quotaGuard ? { shouldContinue: quotaGuard } : {}),
         }).then(async probed => {
           if (!autoRefreshEnabled || (quotaGuard && !quotaGuard())) return;
+          const staleAfterSeconds = this.deps.accountsManager.getConfiguredQuotaStaleSeconds();
           for (const s of probed) {
             if (s.state === 'connected' && !s.needsIdentityVerify && s.quota?.models?.length) {
               const remoteEnvId =
@@ -414,7 +415,7 @@ export class RemoteEnvCoordinator {
                   environmentKind: 'ssh',
                   environmentId: remoteEnvId,
                   quota: s.quota,
-                  staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+                  staleAfterSeconds,
                 }).catch(() => {});
               }
             }
@@ -437,6 +438,7 @@ export class RemoteEnvCoordinator {
         ...(quotaGuard ? { shouldContinue: quotaGuard } : {}),
       });
       if (includeQuota && (!quotaGuard || quotaGuard())) {
+        const staleAfterSeconds = this.deps.accountsManager.getConfiguredQuotaStaleSeconds();
         for (const s of sessions) {
           if (s.state === 'connected' && !s.needsIdentityVerify && s.quota?.models?.length) {
             const remoteEnvId =
@@ -458,7 +460,7 @@ export class RemoteEnvCoordinator {
                 environmentKind: 'ssh',
                 environmentId: remoteEnvId,
                 quota: s.quota,
-                staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+                staleAfterSeconds,
               }).catch(() => {});
             }
           }

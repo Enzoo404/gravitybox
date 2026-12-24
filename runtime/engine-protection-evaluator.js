@@ -115,12 +115,19 @@ export function createEngineProtectionEvaluator({
   const protectionTokens = new WeakMap();
   const blockedCache = new WeakMap();
   const eligibleCache = new WeakMap();
+  const userContentCache = new WeakMap();
+  const protectedAncestorCache = new WeakMap();
+  let activeScanEpoch = 0;
+
+  function parentOf(element) {
+    return element.parentElement || (element.getRootNode()?.host ?? null);
+  }
 
   function ancestors(element) {
     const result = [];
     while (element) {
       result.push(element);
-      element = element.parentElement || (element.getRootNode()?.host ?? null);
+      element = parentOf(element);
     }
     return result;
   }
@@ -297,7 +304,36 @@ export function createEngineProtectionEvaluator({
 
   function hasExplicitUserContentProtection(element) {
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    if (activeScanEpoch > 0) {
+      const hit = userContentCache.get(element);
+      if (hit !== undefined && hit.scan === activeScanEpoch) return hit.val;
+      const parent = parentOf(element);
+      const val =
+        matches(element, USER_CONTENT) ||
+        (parent && parent.nodeType === Node.ELEMENT_NODE
+          ? hasExplicitUserContentProtection(parent)
+          : false);
+      userContentCache.set(element, { scan: activeScanEpoch, val });
+      return val;
+    }
     return Boolean(element.closest?.(USER_CONTENT) || ancestors(element).some((el) => matches(el, USER_CONTENT)));
+  }
+
+  function hasProtectedAncestor(element, scan = 0) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    if (scan > 0) {
+      const hit = protectedAncestorCache.get(element);
+      if (hit !== undefined && hit.scan === scan) return hit.val;
+      const parent = parentOf(element);
+      const val =
+        isProtectedElement(element, scan) ||
+        (parent && parent.nodeType === Node.ELEMENT_NODE
+          ? hasProtectedAncestor(parent, scan)
+          : false);
+      protectedAncestorCache.set(element, { scan, val });
+      return val;
+    }
+    return ancestors(element).some((el) => isProtectedElement(el, scan));
   }
 
   function modelUiLabel(element) {
@@ -413,7 +449,10 @@ export function createEngineProtectionEvaluator({
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return true;
     const cached = blockedCache.get(element);
     if (cached !== undefined && cached.scan === scan) return cached.val;
+    const prevScanEpoch = activeScanEpoch;
+    activeScanEpoch = scan;
     let isProt;
+    try {
     // Explicit J01 user-content markers and their descendants are unconditionally protected before any exceptions.
     if (hasExplicitUserContentProtection(element)) {
       isProt = true;
@@ -436,7 +475,10 @@ export function createEngineProtectionEvaluator({
     } else {
       const dialogProjectBtn = element.closest?.('[role="dialog"] button, [role="dialog"] [role="button"]');
       const isDialogProject = Boolean(dialogProjectBtn && projectNames.has(normalize(originalText(dialogProjectBtn))));
-      isProt = isDialogProject || ancestors(element).some((el) => isProtectedElement(el, scan));
+      isProt = isDialogProject || hasProtectedAncestor(element, scan);
+    }
+    } finally {
+      activeScanEpoch = prevScanEpoch;
     }
     blockedCache.set(element, { scan, val: isProt });
     return isProt;

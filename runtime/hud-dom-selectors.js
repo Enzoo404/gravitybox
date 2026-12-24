@@ -183,23 +183,52 @@ export function isSubpaneVisibleInDom(subpane) {
   return true;
 }
 
-export function isNodeVisibleInDom(el, stopAt = null) {
+export function isNodeVisibleInDom(el, stopAt = null, visibilityCache = null) {
   if (!el) return false;
+  if (visibilityCache && visibilityCache.has(el)) {
+    return Boolean(visibilityCache.get(el));
+  }
   const win = typeof window !== 'undefined' ? window : globalThis.window;
+  const visited = visibilityCache ? [] : null;
   let cursor = el;
   let depth = 0;
+  let visible = true;
   while (cursor && cursor !== stopAt && depth++ < 8) {
-    if (cursor.hasAttribute?.('hidden')) return false;
-    if (cursor.style?.display === 'none' || cursor.style?.visibility === 'hidden') return false;
+    if (visibilityCache && visibilityCache.has(cursor)) {
+      visible = Boolean(visibilityCache.get(cursor));
+      break;
+    }
+    if (visited) visited.push(cursor);
+    if (cursor.hasAttribute?.('hidden')) {
+      visible = false;
+      break;
+    }
+    if (cursor.style?.display === 'none' || cursor.style?.visibility === 'hidden') {
+      visible = false;
+      break;
+    }
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const cs = win.getComputedStyle(cursor);
-        if (cs?.display === 'none' || cs?.visibility === 'hidden') return false;
+        if (cs?.display === 'none' || cs?.visibility === 'hidden') {
+          visible = false;
+          break;
+        }
       } catch {}
     }
     cursor = cursor.parentElement || null;
   }
-  return true;
+  if (visited && visibilityCache) {
+    // Only cache when we walked to a definitive hidden node or reached stopAt/root (depth < 8).
+    if (!visible) {
+      for (const n of visited) visibilityCache.set(n, false);
+    } else if (!cursor || cursor === stopAt || visibilityCache.has(cursor)) {
+      for (const n of visited) visibilityCache.set(n, true);
+    } else {
+      visibilityCache.set(el, true);
+    }
+  }
+  return visible;
 }
 
 export function findVisibleOrFirstInDom(root, selector) {
