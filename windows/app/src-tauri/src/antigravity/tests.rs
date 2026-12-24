@@ -507,13 +507,77 @@ fn redact_proxy_url_for_compare_ignores_nested_scheme_in_bare_authority_query() 
         ),
         ("alice:p?ss/x#y@127.0.0.1:7890", "127.0.0.1:7890"),
         ("http://alice:p/ss@example.invalid", "http://example.invalid"),
+        (
+            "http://secret/token@example.invalid/proxy.pac",
+            "http://example.invalid",
+        ),
+        (
+            "http://user:1234/secret@example.invalid",
+            "http://example.invalid",
+        ),
         ("http://alice:p/ss@", "[REDACTED]"),
     ] {
         let out = redact_proxy_url_for_compare(raw);
         assert_eq!(out, expected, "redaction mismatch for {raw}");
         assert!(!out.contains("alice"), "username leaked for {raw}: {out}");
+        assert!(!out.contains("secret"), "secret leaked for {raw}: {out}");
+        assert!(
+            !out.contains("1234"),
+            "numeric pass prefix leaked for {raw}: {out}"
+        );
         assert!(!out.contains("p?"), "password prefix leaked for {raw}: {out}");
         assert!(!out.contains("p/"), "password prefix leaked for {raw}: {out}");
         assert!(!out.contains("p#"), "password prefix leaked for {raw}: {out}");
     }
+}
+
+#[test]
+fn redact_proxy_url_for_display_and_userinfo_check_harden_malformed_and_portless_urls() {
+    use super::proxy_plan::{proxy_url_has_userinfo, redact_proxy_url_for_display};
+
+    for (raw, expected) in [
+        ("http://127.0.0.1:7890", "http://127.0.0.1:7890"),
+        (
+            "http://127.0.0.1:7890/path?email=a@example.test",
+            "http://127.0.0.1:7890",
+        ),
+        (
+            "http://alice:SYNTH_SECRET@127.0.0.1:7890",
+            "http://[REDACTED]@127.0.0.1:7890",
+        ),
+        (
+            "synthuser:SYNTH_SECRET@127.0.0.1:7890/?next=http://example.invalid/",
+            "[REDACTED]@127.0.0.1:7890",
+        ),
+        (
+            "synthuser:p://SYNTH_SECRET@127.0.0.1:7890",
+            "[REDACTED]@127.0.0.1:7890",
+        ),
+        (
+            "http://secret/token@example.invalid/proxy.pac",
+            "http://[REDACTED]@example.invalid",
+        ),
+        (
+            "http://user:1234/SYNTH_SECRET@example.invalid",
+            "http://[REDACTED]@example.invalid",
+        ),
+        ("http://alice:p/ss@", "[REDACTED]"),
+    ] {
+        let out = redact_proxy_url_for_display(raw);
+        assert_eq!(out, expected, "display redaction mismatch for {raw}");
+        assert!(!out.contains("SYNTH_SECRET"), "secret leaked for {raw}: {out}");
+        assert!(!out.contains("synthuser"), "username leaked for {raw}: {out}");
+        assert!(!out.contains("1234"), "numeric pass leaked for {raw}: {out}");
+    }
+
+    assert!(proxy_url_has_userinfo(
+        "synthuser:SYNTH_SECRET@127.0.0.1:7890/?next=http://x"
+    ));
+    assert!(proxy_url_has_userinfo(
+        "http://user:1234/SYNTH_SECRET@example.invalid"
+    ));
+    assert!(proxy_url_has_userinfo("http://secret/token@example.invalid"));
+    assert!(!proxy_url_has_userinfo(
+        "http://127.0.0.1:7890/path?email=a@example.test"
+    ));
 }

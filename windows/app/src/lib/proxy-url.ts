@@ -1,6 +1,26 @@
 const PROXY_RFC3986_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
-const HOST_PORT_RE = /^(?:\[[^\]]+\]|[^:@/?#]+):\d{1,5}$/;
+const HOST_PORT_RE = /^(?:\[[^\]]+\]|[^:@/?#]+):(\d{1,5})$/;
 const BRACKETED_HOST_RE = /^\[[^\]]+\]$/;
+const IPV4_HOST_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const DOTTED_HOST_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+
+function isLikelyProxyHost(host: string): boolean {
+  return (
+    IPV4_HOST_RE.test(host) ||
+    BRACKETED_HOST_RE.test(host) ||
+    host.toLowerCase() === 'localhost' ||
+    DOTTED_HOST_RE.test(host)
+  );
+}
+
+function isLikelyProxyHostPort(candidate: string): boolean {
+  const m = HOST_PORT_RE.exec(candidate);
+  if (!m || !m[1]) return false;
+  const port = Number.parseInt(m[1], 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const host = candidate.slice(0, candidate.lastIndexOf(':'));
+  return isLikelyProxyHost(host);
+}
 
 export function splitProxyScheme(trimmed: string): {
   hasScheme: boolean;
@@ -22,8 +42,8 @@ export function splitProxyScheme(trimmed: string): {
 
 /**
  * Split authority and optional embedded userInfo from the post-scheme remainder of a proxy URL.
- * Mirrors `src/proxy/url.ts` and handles unencoded `/`, `?`, `#` (and `@`) inside passwords
- * when an explicit `@host:port` suffix follows or when the leading segment is broken `user:pass`.
+ * Mirrors `src/proxy/url.ts` and handles unencoded `/`, `?`, `#` (and `@`) inside passwords —
+ * including portless hosts, token-only credentials, and numeric password prefixes.
  */
 export function splitProxyAuthority(rest: string): {
   authority: string;
@@ -42,9 +62,16 @@ export function splitProxyAuthority(rest: string): {
       const afterAt = rest.slice(lastAt + 1);
       const afterDelim = afterAt.search(/[/?#]/);
       const candidateHostPort = afterDelim >= 0 ? afterAt.slice(0, afterDelim) : afterAt;
-      const beforeLooksLikeBrokenUserInfo =
-        beforeDelim.includes(':') && !HOST_PORT_RE.test(beforeDelim) && !BRACKETED_HOST_RE.test(beforeDelim);
-      if (HOST_PORT_RE.test(candidateHostPort) || (candidateHostPort.length > 0 && beforeLooksLikeBrokenUserInfo)) {
+      const beforeIsRealEndpoint = isLikelyProxyHostPort(beforeDelim) || BRACKETED_HOST_RE.test(beforeDelim);
+      const between = rest.slice(delimIdx, lastAt);
+      const beforeIsPortlessPathHost =
+        !beforeDelim.includes(':') &&
+        isLikelyProxyHost(beforeDelim) &&
+        (between.includes('=') || (between.startsWith('/') && /[/?#]/.test(between.slice(1))));
+      if (
+        HOST_PORT_RE.test(candidateHostPort) ||
+        (candidateHostPort.length > 0 && !beforeIsRealEndpoint && !beforeIsPortlessPathHost)
+      ) {
         const effectiveDelim = afterDelim >= 0 ? lastAt + 1 + afterDelim : -1;
         return {
           authority: `${rest.slice(0, lastAt)}@${candidateHostPort}`,
@@ -68,7 +95,19 @@ export function redactProxyUrl(raw: string | null | undefined): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   const { schemePrefix, rest } = splitProxyScheme(trimmed);
-  const { authority, atIdx } = splitProxyAuthority(rest);
-  if (atIdx <= 0) return `${schemePrefix}${authority}`;
+  const { authority, delimIdx, atIdx } = splitProxyAuthority(rest);
+  if (atIdx < 0) {
+    if (
+      delimIdx >= 0 &&
+      rest.slice(delimIdx).includes('@') &&
+      !isLikelyProxyHostPort(authority) &&
+      !BRACKETED_HOST_RE.test(authority) &&
+      !isLikelyProxyHost(authority)
+    ) {
+      return `${schemePrefix}***`;
+    }
+    return `${schemePrefix}${authority}`;
+  }
+  if (atIdx === 0) return `${schemePrefix}${authority}`;
   return `${schemePrefix}***@${authority.slice(atIdx + 1)}`;
 }

@@ -409,6 +409,41 @@ enum SystemProxyResolver {
         return !hostPart.contains(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == "@" })
     }
 
+    private static func isLikelyProxyHost(_ host: Substring) -> Bool {
+        if host.isEmpty { return false }
+        if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 3 {
+            return !host.dropFirst().dropLast().contains("]")
+        }
+        if host.lowercased() == "localhost" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) }) {
+            return true
+        }
+        if parts.count >= 2 {
+            return parts.allSatisfy { label in
+                guard !label.isEmpty,
+                      let first = label.unicodeScalars.first,
+                      let last = label.unicodeScalars.last else { return false }
+                let isAlnum: (UnicodeScalar) -> Bool = { s in
+                    (s.value >= 48 && s.value <= 57) || (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122)
+                }
+                guard isAlnum(first) && isAlnum(last) else { return false }
+                return label.unicodeScalars.allSatisfy { isAlnum($0) || $0.value == 45 }
+            }
+        }
+        return false
+    }
+
+    private static func isLikelyProxyHostPort(_ candidate: Substring) -> Bool {
+        guard isProxyHostPort(candidate), let colonIdx = candidate.lastIndex(of: ":") else {
+            return false
+        }
+        let hostPart = candidate[..<colonIdx]
+        let portPart = candidate[candidate.index(after: colonIdx)...]
+        guard let port = Int(portPart), port >= 1 && port <= 65535 else { return false }
+        return isLikelyProxyHost(hostPart)
+    }
+
     private static func splitProxyAuthority(_ rest: Substring) -> (authority: Substring, authorityEnd: Substring.Index, atIndex: Substring.Index?) {
         let delimIdx = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
         let beforeDelim = rest[..<delimIdx]
@@ -423,11 +458,15 @@ enum SystemProxyResolver {
             let afterAt = rest[rest.index(after: lastAt)...]
             let afterDelim = afterAt.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterAt.endIndex
             let candidateHostPort = afterAt[..<afterDelim]
-            let beforeLooksLikeBrokenUserInfo =
-                beforeDelim.contains(":")
-                && !isProxyHostPort(beforeDelim)
-                && !(beforeDelim.hasPrefix("[") && beforeDelim.hasSuffix("]"))
-            if isProxyHostPort(candidateHostPort) || (!candidateHostPort.isEmpty && beforeLooksLikeBrokenUserInfo) {
+            let beforeIsRealEndpoint =
+                isLikelyProxyHostPort(beforeDelim)
+                || (beforeDelim.hasPrefix("[") && beforeDelim.hasSuffix("]") && beforeDelim.count >= 3)
+            let between = rest[delimIdx..<lastAt]
+            let beforeIsPortlessPathHost =
+                !beforeDelim.contains(":")
+                && isLikelyProxyHost(beforeDelim)
+                && (between.contains("=") || (between.hasPrefix("/") && between.dropFirst().contains(where: { $0 == "/" || $0 == "?" || $0 == "#" })))
+            if isProxyHostPort(candidateHostPort) || (!candidateHostPort.isEmpty && !beforeIsRealEndpoint && !beforeIsPortlessPathHost) {
                 return (rest[..<afterDelim], afterDelim, lastAt)
             }
         }
@@ -451,6 +490,13 @@ enum SystemProxyResolver {
         }
 
         guard let atIndex else {
+            if authorityEnd < rest.endIndex,
+               rest[authorityEnd...].contains("@"),
+               !isLikelyProxyHostPort(authority),
+               !(authority.hasPrefix("[") && authority.hasSuffix("]") && authority.count >= 3),
+               !isLikelyProxyHost(authority) {
+                return "\(schemePrefix)[REDACTED]"
+            }
             return "\(schemePrefix)\(authority)\(pathOnly)"
         }
         let userInfo = authority[..<atIndex]
