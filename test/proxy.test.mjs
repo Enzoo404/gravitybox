@@ -1042,6 +1042,23 @@ test('redactProxyUrl preserves credential-free URLs and redacts embedded credent
     redactProxyUrl('http://user:pa/ss@example.test'),
     'http://user:[REDACTED]@example.test'
   );
+  // Portless proxy/PAC URLs with token-only slash/query/hash or numeric password prefix must redact & detect
+  for (const [raw, expected] of [
+    ['http://secret/token@example.invalid/proxy.pac', 'http://[REDACTED]@example.invalid'],
+    ['http://secret?foo=bar@example.invalid', 'http://[REDACTED]@example.invalid'],
+    ['http://secret#frag@example.invalid', 'http://[REDACTED]@example.invalid'],
+    ['http://user:1234/secret@example.invalid', 'http://user:[REDACTED]@example.invalid'],
+    ['http://user:1234?secret@example.invalid', 'http://user:[REDACTED]@example.invalid'],
+    ['http://user:1234#secret@example.invalid', 'http://user:[REDACTED]@example.invalid'],
+    ['http://user:1234/secret@[::1]', 'http://user:[REDACTED]@[::1]'],
+    ['http://proxy.example.test/proxy.pac?email=a@example.test', 'http://proxy.example.test'],
+    ['http://alice:p/ss@', 'http://[REDACTED]'],
+  ]) {
+    assert.equal(redactProxyUrl(raw), expected, `redactProxyUrl mismatch for ${raw}`);
+  }
+  assert.equal(proxyUrlHasCredentials('http://secret/token@example.invalid/proxy.pac'), true);
+  assert.equal(proxyUrlHasCredentials('http://user:1234/secret@example.invalid'), true);
+  assert.equal(proxyUrlHasCredentials('http://proxy.example.test/proxy.pac?email=a@example.test'), false);
   assert.equal(
     containsRedactedProxyCredentials('http://user:[REDACTED]/123@127.0.0.1:7890'),
     true
@@ -1090,6 +1107,14 @@ test('Windows proxy-url & proxy-helpers redact passwords containing unencoded /,
   assert.equal(winRedact('http://user:pa/ss@[::1]:7890/pac?k=v#h'), 'http://***@[::1]:7890');
   assert.equal(winRedact('user:pa/ss@127.0.0.1:7890'), '***@127.0.0.1:7890');
   assert.equal(winRedact('http://user:pa/ss@example.test'), 'http://***@example.test');
+  assert.equal(winRedact('http://secret/token@example.invalid/proxy.pac'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://secret?foo@example.invalid'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://secret#frag@example.invalid'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://user:1234/secret@example.invalid'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://user:1234?secret@example.invalid'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://user:1234#secret@example.invalid'), 'http://***@example.invalid');
+  assert.equal(winRedact('http://alice:p/ss@'), 'http://***');
+  assert.equal(winRedact('http://proxy.example.test/proxy.pac?email=a@example.test'), 'http://proxy.example.test');
   assert.equal(winRedact('http://@127.0.0.1:7890'), 'http://@127.0.0.1:7890');
   // Must not misclassify @ inside query/fragment of a credential-free proxy URL
   assert.equal(winRedact('http://127.0.0.1:7890/path?email=a@example.test'), 'http://127.0.0.1:7890');
@@ -1103,6 +1128,9 @@ test('Windows proxy-url & proxy-helpers redact passwords containing unencoded /,
   assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://user:[REDACTED]/123@127.0.0.1:7890'), true);
   assert.equal(winHelpers.hasRedactedProxyPlaceholder('http://127.0.0.1:7890/p?x=[REDACTED]@example.test'), false);
   assert.equal(winHelpers.stripProxyCredentials('http://user:pa/ss@127.0.0.1:7890'), 'http://127.0.0.1:7890');
+  assert.equal(winHelpers.stripProxyCredentials('http://127.0.0.1:7890/path?email=a@example.test'), 'http://127.0.0.1:7890');
+  assert.equal(winHelpers.stripProxyCredentials('http://user:1234/secret@example.invalid'), 'http://example.invalid');
+  assert.equal(winHelpers.stripProxyCredentials('http://secret/token@example.invalid'), 'http://example.invalid');
   // Cross-platform manual proxy validation parity (bare disallowed schemes & control chars)
   assert.equal(winHelpers.validateManualProxyInput('http://127.0.0.1:7890'), true);
   assert.equal(winHelpers.validateManualProxyInput('127.0.0.1:7890'), true);

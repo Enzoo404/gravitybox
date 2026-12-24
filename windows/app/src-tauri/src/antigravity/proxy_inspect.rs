@@ -19,11 +19,38 @@ pub(super) fn split_proxy_url_scheme(s: &str) -> (&str, &str) {
     ("", s)
 }
 
-fn is_bracketed_host(s: &str) -> bool {
+pub(super) fn is_bracketed_host(s: &str) -> bool {
     s.len() >= 3 && s.starts_with('[') && s.ends_with(']') && !s[1..s.len() - 1].contains(']')
 }
 
-fn is_host_port(s: &str) -> bool {
+pub(super) fn is_likely_proxy_host(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    if is_bracketed_host(host) || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    if parts.len() >= 2 {
+        return parts.iter().all(|label| {
+            let bytes = label.as_bytes();
+            !bytes.is_empty()
+                && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        });
+    }
+    false
+}
+
+pub(super) fn is_host_port(s: &str) -> bool {
     let Some(colon) = s.rfind(':') else {
         return false;
     };
@@ -39,10 +66,26 @@ fn is_host_port(s: &str) -> bool {
     }
 }
 
+pub(super) fn is_likely_proxy_host_port(s: &str) -> bool {
+    if !is_host_port(s) {
+        return false;
+    }
+    let Some(colon) = s.rfind(':') else {
+        return false;
+    };
+    let Ok(port) = s[colon + 1..].parse::<u32>() else {
+        return false;
+    };
+    if port == 0 || port > 65535 {
+        return false;
+    }
+    is_likely_proxy_host(&s[..colon])
+}
+
 /// Split authority and optional embedded userInfo from the post-scheme remainder of a proxy URL.
 /// Mirrors `src/proxy/url.ts` and `windows/app/src/lib/proxy-url.ts` so unencoded `/`, `?`, `#`
-/// (and `@`) inside passwords never leak username/password prefixes when redacting.
-fn split_proxy_authority(rest: &str) -> (String, Option<usize>) {
+/// (and `@`) inside passwords — including portless hosts and numeric password prefixes — never leak.
+pub(super) fn split_proxy_authority(rest: &str) -> (String, Option<usize>) {
     let delim_idx = rest.find(['/', '?', '#']);
     let before_delim = delim_idx.map_or(rest, |i| &rest[..i]);
     let at_in_before = before_delim.rfind('@');
@@ -57,11 +100,17 @@ fn split_proxy_authority(rest: &str) -> (String, Option<usize>) {
                 let after_at = &rest[last_at + 1..];
                 let after_delim = after_at.find(['/', '?', '#']);
                 let candidate_host_port = after_delim.map_or(after_at, |i| &after_at[..i]);
-                let before_looks_like_broken_userinfo = before_delim.contains(':')
-                    && !is_host_port(before_delim)
-                    && !is_bracketed_host(before_delim);
+                let before_is_real_endpoint =
+                    is_likely_proxy_host_port(before_delim) || is_bracketed_host(before_delim);
+                let between = &rest[d_idx..last_at];
+                let before_is_portless_path_host = !before_delim.contains(':')
+                    && is_likely_proxy_host(before_delim)
+                    && (between.contains('=')
+                        || (between.starts_with('/') && between[1..].contains(['/', '?', '#'])));
                 if is_host_port(candidate_host_port)
-                    || (!candidate_host_port.is_empty() && before_looks_like_broken_userinfo)
+                    || (!candidate_host_port.is_empty()
+                        && !before_is_real_endpoint
+                        && !before_is_portless_path_host)
                 {
                     return (
                         format!("{}@{}", &rest[..last_at], candidate_host_port),
@@ -87,8 +136,9 @@ pub(crate) fn redact_proxy_url_for_compare(raw: &str) -> String {
     if let Some(at) = at_idx {
         return format!("{scheme_prefix}{}", &authority[at + 1..]);
     }
-    if !is_host_port(&authority)
+    if !is_likely_proxy_host_port(&authority)
         && !is_bracketed_host(&authority)
+        && !is_likely_proxy_host(&authority)
         && rest.get(authority.len()..).is_some_and(|tail| tail.contains('@'))
     {
         return "[REDACTED]".to_string();

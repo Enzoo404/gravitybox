@@ -213,6 +213,89 @@ export async function commitAccountAndIndex(accountPath:string,accountData:unkno
 const REDACTED_KEY = '[REDACTED_API_KEY]';
 const REDACTED_TOKEN = '[REDACTED_TOKEN]';
 const SECRET_SENTINEL = (index: number) => `\u0000${index}\u0000`;
+const URL_HOST_PORT_RE = /^(?:\[[0-9a-fA-F:.]+\]|[^:@/?#]+):(\d{1,5})$/;
+const URL_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const URL_BRACKETED_IPV6_RE = /^\[[0-9a-fA-F:.]+\]$/;
+const URL_DOTTED_HOST_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+const URL_SINGLE_HOST_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/;
+
+function isLikelyUrlHost(host: string): boolean {
+  return (
+    URL_IPV4_RE.test(host) ||
+    URL_BRACKETED_IPV6_RE.test(host) ||
+    host.toLowerCase() === 'localhost' ||
+    URL_DOTTED_HOST_RE.test(host)
+  );
+}
+
+function isLikelyUrlHostPort(candidate: string): boolean {
+  const m = URL_HOST_PORT_RE.exec(candidate);
+  if (!m || !m[1]) return false;
+  const port = Number.parseInt(m[1], 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const host = candidate.slice(0, candidate.lastIndexOf(':'));
+  return isLikelyUrlHost(host);
+}
+
+function isPlausibleCandidateUrlHost(candidate: string): boolean {
+  if (!candidate) return false;
+  if (URL_HOST_PORT_RE.test(candidate)) {
+    const port = Number.parseInt(candidate.slice(candidate.lastIndexOf(':') + 1), 10);
+    return Number.isInteger(port) && port >= 1 && port <= 65535;
+  }
+  return isLikelyUrlHost(candidate) || URL_SINGLE_HOST_RE.test(candidate);
+}
+
+function formatRedactedUrlUserInfo(userInfo: string): string {
+  const colonIdx = userInfo.indexOf(':');
+  const hasExplicitPassword = colonIdx >= 0 && colonIdx < userInfo.length - 1;
+  // 若用户名自身包含 `@`（如邮箱用户名）则整段脱敏避免泄漏邮箱与凭据；否则保留无敏感前缀（含裸密码前缀 `:`）并脱敏密码
+  if (hasExplicitPassword && !userInfo.slice(0, colonIdx).includes('@')) {
+    return `${userInfo.slice(0, colonIdx)}:${REDACTED_KEY}`;
+  }
+  return REDACTED_KEY;
+}
+
+function redactUrlCredentialsInToken(scheme: string, rest: string): string {
+  if (!rest.includes('@')) return `${scheme}${rest}`;
+  const delimIdx = rest.search(/[/?#]/);
+  const beforeDelim = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
+  const suffix = delimIdx >= 0 ? rest.slice(delimIdx) : '';
+  const atInBefore = beforeDelim.lastIndexOf('@');
+  if (atInBefore > 0 && URL_HOST_PORT_RE.test(beforeDelim.slice(atInBefore + 1))) {
+    const userInfo = beforeDelim.slice(0, atInBefore);
+    const hostPort = beforeDelim.slice(atInBefore + 1);
+    return `${scheme}${formatRedactedUrlUserInfo(userInfo)}@${hostPort}${suffix}`;
+  }
+  if (delimIdx >= 0) {
+    const lastAt = rest.lastIndexOf('@');
+    if (lastAt > delimIdx) {
+      const afterAt = rest.slice(lastAt + 1);
+      const afterDelim = afterAt.search(/[/?#]/);
+      const candidateHost = afterDelim >= 0 ? afterAt.slice(0, afterDelim) : afterAt;
+      const afterSuffix = afterDelim >= 0 ? afterAt.slice(afterDelim) : '';
+      const beforeIsEndpoint = isLikelyUrlHostPort(beforeDelim) || URL_BRACKETED_IPV6_RE.test(beforeDelim);
+      const between = rest.slice(delimIdx, lastAt);
+      const beforeIsPortlessPathHost =
+        !beforeDelim.includes(':') &&
+        isLikelyUrlHost(beforeDelim) &&
+        (between.includes('=') || (between.startsWith('/') && /[/?#]/.test(between.slice(1))));
+      if (
+        URL_HOST_PORT_RE.test(candidateHost) ||
+        (isPlausibleCandidateUrlHost(candidateHost) && !beforeIsEndpoint && !beforeIsPortlessPathHost)
+      ) {
+        const userInfo = rest.slice(0, lastAt);
+        return `${scheme}${formatRedactedUrlUserInfo(userInfo)}@${candidateHost}${afterSuffix}`;
+      }
+    }
+  }
+  if (atInBefore > 0) {
+    const userInfo = beforeDelim.slice(0, atInBefore);
+    const hostPart = beforeDelim.slice(atInBefore + 1);
+    return `${scheme}${formatRedactedUrlUserInfo(userInfo)}@${hostPart}${suffix}`;
+  }
+  return `${scheme}${rest}`;
+}
 
 export function sanitizeError(msg: string, secrets: (string | undefined | null)[] = []): string {
   let cleaned = String(msg ?? '');
@@ -222,30 +305,9 @@ export function sanitizeError(msg: string, secrets: (string | undefined | null)[
   cleaned = cleaned.replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:bearer|basic|digest|token)\s+[^\s,;]+/gi, `$1${REDACTED_TOKEN}`);
   cleaned = cleaned.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, `$1 ${REDACTED_TOKEN}`);
   cleaned = cleaned.replace(
-    /\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s"'<>()\[\]{},;]+)@((?:\[[^\]]+\]|[^\s/"'<>()\[\]{},;:@]+):\d{1,5})/gi,
-    (_full, scheme: string, userInfo: string, hostPort: string) => {
-      const colonIdx = userInfo.indexOf(':');
-      const hasExplicitPassword = colonIdx >= 0 && colonIdx < userInfo.length - 1;
-      if (hasExplicitPassword && !userInfo.slice(0, colonIdx).includes('@')) {
-        return `${scheme}${userInfo.slice(0, colonIdx)}:${REDACTED_KEY}@${hostPort}`;
-      }
-      return `${scheme}${REDACTED_KEY}@${hostPort}`;
-    },
+    /\b((?:https?|socks4a?|socks5h?|socks):\/\/)((?:\[[0-9a-fA-F:.]+\]|[^\s"'<>()\[\]{},;])+)/gi,
+    (_full, scheme: string, rest: string) => redactUrlCredentialsInToken(scheme, rest),
   );
-  cleaned = cleaned.replace(/\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s/"'<>()\[\]{},;]+)/gi, (full, scheme: string, authority: string) => {
-    const atIdx = authority.lastIndexOf('@');
-    if (atIdx < 0) return full;
-    const userInfo = authority.slice(0, atIdx);
-    const hostPort = authority.slice(atIdx + 1);
-    if (!userInfo) return full;
-    const colonIdx = userInfo.indexOf(':');
-    const hasExplicitPassword = colonIdx >= 0 && colonIdx < userInfo.length - 1;
-    // 若用户名自身包含 `@`（如邮箱用户名）则整段脱敏避免泄漏邮箱与凭据；否则保留无敏感前缀（含裸密码前缀 `:`）并脱敏密码
-    if (hasExplicitPassword && !userInfo.slice(0, colonIdx).includes('@')) {
-      return `${scheme}${userInfo.slice(0, colonIdx)}:${REDACTED_KEY}@${hostPort}`;
-    }
-    return `${scheme}${REDACTED_KEY}@${hostPort}`;
-  });
   cleaned = cleaned.replace(/(?<![A-Za-z0-9_-])(?:1\/\/[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{4,}|AIza[A-Za-z0-9_-]{4,}|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9]{4,}|xox[baprs]-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g, REDACTED_KEY);
   cleaned = cleaned.replace(/\u0000(\d+)\u0000/g, REDACTED_KEY);
   return cleaned.length > 300 ? `${cleaned.slice(0, 300)}...` : cleaned;

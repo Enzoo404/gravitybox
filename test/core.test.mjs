@@ -427,6 +427,27 @@ test('T3-02: sanitizeError 在紧凑 JSON 与逗号分隔多 URL 中完整脱敏
   const multiUrl = sanitizeError('http://u1:PASS1@127.0.0.1:8080,http://u2:PASS2@127.0.0.1:8081');
   assert.ok(!multiUrl.includes('PASS1') && !multiUrl.includes('PASS2'), `must redact both passwords: ${multiUrl}`);
   assert.ok(multiUrl.includes('http://u1:[REDACTED_API_KEY]@127.0.0.1:8080,http://u2:[REDACTED_API_KEY]@127.0.0.1:8081'), multiUrl);
+
+  // Portless URLs with unencoded `/`, `?`, `#`, numeric password prefix, IPv4/IPv6/domain must never leak
+  for (const [raw, secret, expectedHost] of [
+    ['connect https://user:p/ss@example.invalid/pac', 'p/ss', '@example.invalid/pac'],
+    ['connect http://user:a/b@127.0.0.1/status', 'a/b', '@127.0.0.1/status'],
+    ['connect https://user:p/ss@[::1]/pac', 'p/ss', '@[::1]/pac'],
+    ['connect http://user:1234/secret@example.invalid', '1234/secret', '@example.invalid'],
+    ['connect http://tok/secret@example.invalid', 'tok/secret', '@example.invalid'],
+    ['connect https://alice@example.test:p/ss@example.invalid/p', 'p/ss', '@example.invalid/p'],
+    ['connect http://user:a/b?c#d@127.0.0.1', 'a/b?c#d', '@127.0.0.1'],
+  ]) {
+    const out = sanitizeError(raw);
+    assert.ok(!out.includes(secret), `must redact secret in portless URL: ${out}`);
+    assert.ok(out.includes('[REDACTED_API_KEY]'), `must emit redaction marker: ${out}`);
+    assert.ok(out.includes(expectedHost), `must preserve host/path (${expectedHost}): ${out}`);
+  }
+  // Credential-free URLs with @ in path/query must not be corrupted into proxy redactions
+  const pathEmail = sanitizeError('GET https://api.github.com/users/alice@example.test/profile');
+  assert.equal(pathEmail, 'GET https://api.github.com/users/alice@example.test/profile');
+  const queryEmail = sanitizeError('GET http://127.0.0.1:7890/path?email=a@example.test');
+  assert.equal(queryEmail, 'GET http://127.0.0.1:7890/path?email=a@example.test');
 });
 
 test('P2-02: isLanguageServerCommandForTarget 拒绝无引号跨参数 .exe 伪造', () => {

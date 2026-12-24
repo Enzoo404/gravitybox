@@ -157,28 +157,28 @@ pub(crate) fn normalize_and_validate_http_proxy_url(raw: &str) -> Option<String>
     ))
 }
 
-fn redact_proxy_url_for_display(raw: &str) -> String {
+pub(crate) fn redact_proxy_url_for_display(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Some(scheme_idx) = trimmed.find("://") {
-        let scheme = &trimmed[..scheme_idx + 3];
-        let rest = &trimmed[scheme_idx + 3..];
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let auth = &rest[..end];
-        if let Some(at_idx) = auth.rfind('@') {
-            return format!("{}[REDACTED]@{}", scheme, &auth[at_idx + 1..]);
-        }
-        if rest[end..].contains('@') {
+    let (scheme_prefix, rest) = super::proxy_inspect::split_proxy_url_scheme(trimmed);
+    let (authority, at_idx) = super::proxy_inspect::split_proxy_authority(rest);
+    if let Some(at) = at_idx {
+        let host = &authority[at + 1..];
+        if host.is_empty() {
             return "[REDACTED]".to_string();
         }
-        return format!("{}{}", scheme, auth);
+        return format!("{scheme_prefix}[REDACTED]@{host}");
     }
-    if trimmed.contains('@') {
+    if !super::proxy_inspect::is_likely_proxy_host_port(&authority)
+        && !super::proxy_inspect::is_bracketed_host(&authority)
+        && !super::proxy_inspect::is_likely_proxy_host(&authority)
+        && rest.get(authority.len()..).is_some_and(|tail| tail.contains('@'))
+    {
         return "[REDACTED]".to_string();
     }
-    trimmed.to_string()
+    format!("{scheme_prefix}{authority}")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -503,12 +503,19 @@ pub(crate) fn resolve_launch_proxy_plan(state_dir: Option<&Path>) -> Option<Laun
 }
 
 pub(super) fn proxy_url_has_userinfo(url: &str) -> bool {
-    let rest = match url.find("://") {
-        Some(idx) => &url[idx + 3..],
-        None => url,
-    };
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest[..auth_end].contains('@')
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (_scheme_prefix, rest) = super::proxy_inspect::split_proxy_url_scheme(trimmed);
+    let (authority, at_idx) = super::proxy_inspect::split_proxy_authority(rest);
+    if at_idx.is_some() {
+        return true;
+    }
+    !super::proxy_inspect::is_likely_proxy_host_port(&authority)
+        && !super::proxy_inspect::is_bracketed_host(&authority)
+        && !super::proxy_inspect::is_likely_proxy_host(&authority)
+        && rest.get(authority.len()..).is_some_and(|tail| tail.contains('@'))
 }
 
 /// Build Chromium `--proxy-server` and `--proxy-bypass-list` CLI flags so Electron's

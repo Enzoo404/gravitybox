@@ -34,19 +34,10 @@ export function stripProxyCredentials(raw?: string | null): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   const { schemePrefix, rest } = splitProxyScheme(trimmed);
-  const delimIdx = rest.search(/[/?#]/);
-  // Fail-closed: if `@` appears after `/`/`?`/`#`, an unencoded char inside credentials truncated authority
-  if (delimIdx >= 0 && rest.slice(delimIdx).includes('@')) {
-    const lastAt = rest.lastIndexOf('@');
-    const afterAt = rest.slice(lastAt + 1);
-    const cleanEnd = afterAt.search(/[/?#]/);
-    const hostPort = cleanEnd >= 0 ? afterAt.slice(0, cleanEnd) : afterAt;
-    return hostPort ? `${schemePrefix}${hostPort}` : '';
-  }
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
+  const { authority, atIdx } = splitProxyAuthority(rest);
   if (atIdx < 0) return `${schemePrefix}${authority}`;
-  return `${schemePrefix}${authority.slice(atIdx + 1)}`;
+  const hostPort = authority.slice(atIdx + 1);
+  return hostPort ? `${schemePrefix}${hostPort}` : '';
 }
 
 export function validateManualProxyInput(raw: string): boolean {
