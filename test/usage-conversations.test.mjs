@@ -13,7 +13,10 @@ import {
 } from '../dist/usage-aggregate.js';
 import { setActiveLocale, getActiveLocale } from '../dist/i18n.js';
 import { resetAndRegisterRemoteModelMetadata } from '../dist/model-catalog.js';
-import { clearLedgerConversationsCacheForTests } from '../dist/usage/aggregate-conversations-page.js';
+import {
+  clearLedgerConversationsCacheForDb,
+  clearLedgerConversationsCacheForTests,
+} from '../dist/usage/aggregate-conversations-page.js';
 import { queryInMemoryUsageEventsPage } from '../dist/usage-events-query.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
@@ -1161,6 +1164,34 @@ test('CH-7: 匿名会话下钻不因模型规范化失配，原始别名推断�
       });
       assert.equal(secondPage.total, 2);
       assert.equal(preparedSql, 0, '跨 DatabaseSync 句柄命中 dbCacheKey 缓存后不得重复扫描 events 表');
+
+      // 按 dbCacheKey 定向失效后应重新查询，空参数调用应清空所有跨句柄缓存
+      clearLedgerConversationsCacheForDb('worker-db-key-p1');
+      const afterInvalidate = ledgerConversationsPage(dbB, {
+        snapshot: snapAlias,
+        period: 'today',
+        query: '',
+        sortBy: 'recent',
+        offset: 0,
+        limit: 10,
+        dbCacheKey: 'worker-db-key-p1',
+      });
+      assert.equal(afterInvalidate.total, 2);
+      assert.ok(preparedSql > 0, 'clearLedgerConversationsCacheForDb 定向失效后必须触发重新查询');
+
+      const sqlBeforeClearAll = preparedSql;
+      clearLedgerConversationsCacheForDb();
+      const afterClearAll = ledgerConversationsPage(dbB, {
+        snapshot: snapAlias,
+        period: 'today',
+        query: '',
+        sortBy: 'recent',
+        offset: 0,
+        limit: 10,
+        dbCacheKey: 'worker-db-key-p1',
+      });
+      assert.equal(afterClearAll.total, 2);
+      assert.ok(preparedSql > sqlBeforeClearAll, 'clearLedgerConversationsCacheForDb() 清空后必须触发重新查询');
     } finally {
       dbB.close();
     }
