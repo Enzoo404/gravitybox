@@ -78,9 +78,6 @@ function createMockCtx(overrides = {}) {
         all_time: emptyPeriod,
       };
     },
-    previewRevalueHistory: async (mode) => ({ previewId: 'prev-1', mode, affected: 3 }),
-    revalueHistory: async (confirm, opts) => ({ confirm, ...opts, updated: 3 }),
-    restoreRevalueHistory: async (previewId, confirm) => ({ previewId, confirm, restored: 3 }),
     setAutoRemotePricingSync: (enabled) => {
       calls.push(['setAutoRemotePricingSync', enabled]);
     },
@@ -436,7 +433,7 @@ test('handleUsageReadCommand 覆盖状态、事件分页、对话排序、自定
   assert.deepEqual(sumAbortReplies[0], { ok: false, error: 'aborted' });
 });
 
-test('handleUsageWriteCommand 校验重估模式、落盘偏好并严格拦截外部 feedUrl/url 安全红线', async (t) => {
+test('handleUsageWriteCommand 落盘定价同步偏好并严格拦截外部 feedUrl/url 安全红线', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-usage-write-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -445,31 +442,9 @@ test('handleUsageWriteCommand 校验重估模式、落盘偏好并严格拦截�
   const reply = (p) => replies.push(p);
 
   assert.equal(await handleUsageWriteCommand('unknown_write', {}, reply, ctx), 'unhandled');
-
-  assert.equal(await handleUsageWriteCommand('api_pricing_revalue_preview', {}, reply, ctx), 'replied');
-  assert.equal(replies.at(-1).preview.mode, 'force_all');
-
-  assert.equal(
-    await handleUsageWriteCommand(
-      'api_pricing_revalue',
-      { mode: 'unpriced_only', confirm: true, previewId: 'p1' },
-      reply,
-      ctx,
-    ),
-    'replied',
-  );
-  assert.equal(replies.at(-1).mode, 'unpriced_only');
-
-  await assert.rejects(
-    () => handleUsageWriteCommand('api_pricing_revalue_preview', { mode: 'bogus_mode' }, reply, ctx),
-    /Unsupported revalue mode/,
-  );
-
-  assert.equal(
-    await handleUsageWriteCommand('api_pricing_revalue_rollback', { previewId: 'p1', confirm: true }, reply, ctx),
-    'replied',
-  );
-  assert.equal(replies.at(-1).restored, 3);
+  assert.equal(await handleUsageWriteCommand('api_pricing_revalue_preview', {}, reply, ctx), 'unhandled');
+  assert.equal(await handleUsageWriteCommand('api_pricing_revalue', {}, reply, ctx), 'unhandled');
+  assert.equal(await handleUsageWriteCommand('api_pricing_revalue_rollback', {}, reply, ctx), 'unhandled');
 
   assert.equal(await handleUsageWriteCommand('pricing_sync_set', { enabled: true }, reply, ctx), 'replied');
   const savedPref = JSON.parse(await readFile(join(dir, 'pricing-preferences.json'), 'utf8'));

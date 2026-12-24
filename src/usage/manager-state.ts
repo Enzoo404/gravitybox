@@ -93,8 +93,6 @@ export class UsageManagerStateBase {
   public inFlightByKey = new Map<string, InFlightSummaryEntry>();
   public pendingForcedByKey = new Map<string, SharedInFlightHandle<TokenUsageSummary>>();
   public scanInFlight?: { promise: Promise<void>; forced: boolean };
-  public pricingMutation?: Promise<unknown>;
-  public pricingRevalueApplying?: Promise<void>;
   public ledgerSaveQueue: Promise<unknown> = Promise.resolve();
   public quotaSnapshotDedupCache = new Map<string, QuotaSnapshotDedupEntry>();
   /** R2-P2-01: Committed-only baseline for quota snapshot dedup; failure rollback restores from here, never from an uncommitted in-flight entry. */

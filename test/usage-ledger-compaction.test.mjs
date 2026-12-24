@@ -128,20 +128,6 @@ test('Ledger compaction: rate_profiles normalization, zero placeholder aliases, 
   assert.equal(aggAfterReplay.all_time.totals.request_count, 40, 'legacy replay must deduplicate via events_legacy_key fallback');
   assert.equal(aggAfterReplay.all_time.totals.total_tokens, aggBeforeReplay.all_time.totals.total_tokens);
   assert.ok(Math.abs(aggAfterReplay.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd) < 1e-8);
-
-  // Full revalue preview -> apply -> restore roundtrip with normalized rate_profiles
-  const doubledPrices = {
-    'gemini-4-neon': makeLongPrice('gemini-4-neon', 6, 30, 0.3),
-    'gemini-3.8-flash': makeLongPrice('gemini-3.8-flash', 1.5, 7.5, 0.15),
-  };
-  const preview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: doubledPrices, accounts: [], now });
-  assert.ok(Math.abs(Number(preview.after) - Number(preview.before) * 2) < 1e-6);
-  await ledger.revalue({ action: 'apply', mode: 'force_all', previewId: String(preview.previewId), confirmed: true, prices: doubledPrices, accounts: [], now });
-  const aggApplied = await ledger.aggregate({ prices: doubledPrices, accounts: [], now });
-  assert.ok(Math.abs(aggApplied.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd * 2) < 1e-6);
-  await ledger.revalue({ action: 'restore', previewId: String(preview.previewId), confirmed: true, prices: doubledPrices, accounts: [], now });
-  const aggRestored = await ledger.aggregate({ prices, accounts: [], now });
-  assert.ok(Math.abs(aggRestored.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd) < 1e-6);
 });
 
 test('Ledger compaction: on-demand event_revisions undo preserves snapshot_pins MVCC visibility across prune and overwrite', async (t) => {

@@ -348,11 +348,6 @@ test('v2 存储治理: 清理历史 Subagent .db 前自动固化本地 Token 账
     const eventsAfterClear = await usageMgr.getUsageEvents('all', '', 0, 20, undefined, false, true);
     assert.equal(eventsAfterClear.total, 3);
 
-    // 验证历史重估功能对已归档事件同样兼容无误
-    const revalued = await usageMgr.revalueHistory(true, { previewId: (await usageMgr.previewRevalueHistory()).previewId });
-    assert.equal(revalued.before, baselineUsd);
-    assert.equal(revalued.after, baselineUsd);
-
     // 3. 从废纸篓一键原位还原 subDb 后，验证 event_key 幂等去重，绝不重复双倍计费
     const restored = await m.restore(basename(cleared.restorePath));
     assert.equal(restored.restored, 1);

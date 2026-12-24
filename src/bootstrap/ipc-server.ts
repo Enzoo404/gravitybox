@@ -214,8 +214,6 @@ export function createIpcServer(deps: {
       }
       if (command === 'stop') {
         ipcCtx.tasks.cancel();
-      } else if (['pause', 'restore'].includes(command)) {
-        ipcCtx.cancelRunningDeepScan();
       }
       // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
       if (isConcurrentReadCommand(command, payload)) {

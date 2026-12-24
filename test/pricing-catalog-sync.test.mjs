@@ -1679,7 +1679,6 @@ test('2026-12-01 审计批次2：跨UTC边界窗口指纹、时序对象priceSta
     calculateEstimatedUsd,
   } = await import('../dist/pricing.js');
   const { saveCustomPricingCache } = await import('../dist/usage-pricing.js');
-  const { revalueLedger } = await import('../dist/usage-revalue.js');
 
   // 1) 跨 2026-12-01T00:00:00Z 边界时窗口指纹立即变化，触发 pricingRevision 与摘要缓存失效
   const sigBefore = computeActivePricingWindowSignature(DEFAULT_API_PRICES, Date.parse('2026-11-30T23:59:58Z') / 1000);
@@ -1721,51 +1720,6 @@ test('2026-12-01 审计批次2：跨UTC边界窗口指纹、时序对象priceSta
   });
   const savedCustom = JSON.parse(await readFile(customPath, 'utf8'));
   assert.equal(savedCustom['free-custom-model'].provenance?.verification, 'user');
-
-  // 6) revalueLedger 预览在 cacheWrite: 0 补齐场景下（usd 不变但 unit_price 变更）正确统计 changedCount=1
-  const ledgerDbPath = join(dir, 'usage-ledger-v2.sqlite');
-  const db = new DatabaseSync(ledgerDbPath);
-  try {
-    db.exec(`
-      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
-      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
-      CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL);
-      CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY, event_key TEXT NOT NULL, created_seq INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE rate_changes(version INTEGER PRIMARY KEY, min_event_seq INTEGER NOT NULL);
-      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    `);
-    const nov25 = Math.floor(Date.parse('2026-11-25T12:00:00Z') / 1000);
-    const evKey = 'a'.repeat(64);
-    const payload = JSON.stringify({
-      event_key: evKey,
-      source_id: 'src-1',
-      model: 'gemini-4-neon',
-      input_tokens: 15_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      cache_write_tokens: 10_000,
-      total_tokens: 25_000,
-      timestamp_seconds: nov25,
-    });
-    db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run(evKey, nov25, null, 'gemini-4-neon', payload, nov25);
-    db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)').run(evKey, nov25, payload);
-    // 旧锁缺少 cacheWrite 字段，但 usd 恰好也是 0.045
-    db.prepare('INSERT INTO rate_locks VALUES(?,?,?)').run(evKey, JSON.stringify({ model: 'gemini-4-neon', input: 3, output: 15, cached: 0.15 }), 0.045);
-    db.prepare('INSERT INTO rate_changes VALUES(1,1)').run();
-    const preview = revalueLedger(db, ledgerDbPath, {
-      action: 'preview',
-      mode: 'unpriced_only',
-      prices: DEFAULT_API_PRICES,
-      accounts: [],
-      now: Math.floor(Date.parse('2026-12-01T12:00:00Z') / 1000),
-    });
-    assert.equal(preview.before, 0);
-    assert.equal(preview.after, 0.045);
-    assert.equal(preview.changedCount, 1);
-    assert.equal(preview.samples.length, 1);
-  } finally {
-    db.close();
-  }
 });
 
 test('[11-01] 冷启动加载缺失合法日期 feedVersion 的远端定价缓存绝不删除或覆盖内置权威定价，仅补充未知模型键', async (t) => {

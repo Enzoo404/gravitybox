@@ -162,18 +162,13 @@ export const CORE_COVERAGE_SUITES = [
   },
   {
     id: 'usage-revalue',
-    label: '账本历史费率重估、冲突审计与镜像校验',
+    label: '账本历史重估收尾日志结算与费率锁镜像校验',
     include: [
       'dist/usage/revalue-apply.js',
-      'dist/usage/revalue-audit.js',
       'dist/usage/revalue-mirror.js',
-      'dist/usage/revalue-preview.js',
     ],
     tests: [
       'test/usage-revalue-branches.test.mjs',
-      'test/remediation-data.test.mjs',
-      'test/remediation-gate.test.mjs',
-      'test/usage-regressions.test.mjs',
     ],
   },
   {

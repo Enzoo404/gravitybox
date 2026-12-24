@@ -163,21 +163,15 @@ test('P1-Batch2: 归档容量裁剪、只读 StateDb、四档套餐权重与基�
  );
  assert.equal(rec.bestCandidate?.id,accPro.id,'真实 PRO 账号优先级必须高于等级未确认账号');
 
- // 3) ledger-reviews 未应用的预览自动裁剪上限 (<=5)，且池化 UsageLedger Worker 连续请求稳定
+ // 3) 池化 UsageLedger Worker 连续写入与占位符模型汇总稳定
  const ledger=track(new UsageLedger(dir));
  const nowTs=Math.floor(Date.now()/1000);
  await ledger.save([
   {event_key:'ev-1',source_id:'s1',model:'gemini-3.8-flash',input_tokens:100,output_tokens:50,cached_tokens:0,total_tokens:150,timestamp_seconds:nowTs},
   {event_key:'ev-placeholder',source_id:'s2',model:'MODEL_PLACEHOLDER_M669',input_tokens:1000000,output_tokens:0,cached_tokens:0,total_tokens:1000000,timestamp_seconds:nowTs},
  ]);
- let placeholderPreview;
- for(let i=0;i<7;i++){
-  placeholderPreview=await ledger.revalue({action:'preview',prices:{'gemini-3.8-flash':{input:0.5,output:1.5,cached:0.05}},accounts:[]});
- }
- assert.equal(placeholderPreview.unverifiableCount,0,'MODEL_PLACEHOLDER_M669 应在 revalueLedger 中归一化至 gemini-3.8-flash');
- assert.ok(placeholderPreview.after>=0.5,'占位符事件重估金额应命中定价');
- const reviewReceipts=(await readdir(join(dir,'ledger-reviews'))).filter(f=>/^[0-9a-f-]{36}\.json$/i.test(f));
- assert.ok(reviewReceipts.length<=5,`ledger-reviews 未应用预览应裁剪至 <=5 份，实际 ${reviewReceipts.length}`);
+ const placeholderAgg=await ledger.aggregate({prices:{'gemini-3.8-flash':{input:0.5,output:1.5,cached:0.05}},accountId:'all',accounts:[],now:nowTs});
+ assert.ok(placeholderAgg.all_time.estimated_usd>=0.5,'MODEL_PLACEHOLDER_M669 应在聚合中归一化至 gemini-3.8-flash 并命中定价');
 
  // 4) Worker 隔离只读 readAntigravityStateDb 与公共格式化工具核验
  const vscdbPath=join(dir,'state.vscdb');
@@ -245,7 +239,7 @@ test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧�
  const dir=await mkdtemp(join(tmpdir(),'gb-release-p0-'));
  const track=registerDirCleanup(t,dir);
 
- // 1) revalueHistory('apply' / 'restore') 同步更新 usage-rate-locks.json，杜绝被移除费率锁在重启后复活
+ // 1) 历史费率锁在价格表更新后保持不可变（usage-rate-locks.json 持久化完整保留）
  const convDir=join(dir,'antigravity','conversations');
  await mkdir(convDir,{recursive:true});
  const nowSec=Math.floor(Date.now()/1000)-30;
@@ -269,28 +263,11 @@ test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧�
  const beforeJson=await readFile(join(dir,'usage-rate-locks.json'),'utf8');
  assert.equal(Object.keys(JSON.parse(beforeJson).entries).length,2);
 
- // 更新价格表：model-keep 涨至 $5，model-drop 移除未核实的 cacheWrite 费率（1B-07：缺 cacheWrite 时保留原合法锁 $2 不归零）
+ // 更新价格表后历史已锁费率保持原值 $3，重启新实例后依旧严格一致
  await usageMgr.savePricingTable({
   'model-keep':{model:'model-keep',input:5,output:1,cached:0},
   'model-drop':{model:'model-drop',input:1,output:1,cached:0},
  });
- const preview1=await usageMgr.previewRevalueHistory();
- assert.equal(preview1.before,3);
- assert.equal(preview1.after,7);
- assert.equal(preview1.unverifiableCount,1);
- await usageMgr.revalueHistory(true,{previewId:preview1.previewId});
- const appliedJson=JSON.parse(await readFile(join(dir,'usage-rate-locks.json'),'utf8'));
- assert.equal(Object.keys(appliedJson.entries).length,2,'重估后保留缺 cacheWrite 合法锁并同步更新已重估费率锁至 usage-rate-locks.json');
- assert.equal(Object.values(appliedJson.entries).reduce((sum,e)=>sum+Number(e.usd),0),7);
-
- // 重启新实例后验证重估后的新费率锁持久化生效，且支持连续二次预览
- const restartedMgr=track(new UsageStatsManager({geminiDir:dir,stateDir:dir}));
- assert.equal((await restartedMgr.getUsageSummary(true)).all_time.estimated_usd,7);
- const preview2=await restartedMgr.previewRevalueHistory();
- assert.equal(preview2.before,7);
-
- // 回退第一次重估后，磁盘 JSON 与总金额均精确恢复为原值 $3（2 条锁）
- await restartedMgr.restoreRevalueHistory(preview1.previewId,true);
  assert.equal((await track(new UsageStatsManager({geminiDir:dir,stateDir:dir})).getUsageSummary(true)).all_time.estimated_usd,3);
  assert.equal(Object.keys(JSON.parse(await readFile(join(dir,'usage-rate-locks.json'),'utf8')).entries).length,2);
 

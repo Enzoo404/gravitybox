@@ -381,11 +381,9 @@ test('P1-13 & P1-14 & P2-19: app/backend 命名空间禁绝占位符冲突重名
     }
   }
 
-  // P2-19: 英文 category(s) 语法修正与深度扫描报告文件名双语键就绪
+  // P2-19: 英文 category(s) 语法修正
   assert.equal(enPack.app['maintenance.simple.confirm_running_detail'].includes('category(s)'), false);
   assert.equal(enPack.app['maintenance.simple.confirm_running_detail'].includes('categories'), true);
-  assert.equal(zhPack.backend['deep_scan.report_filename'], '界面深度扫描报告.md');
-  assert.equal(enPack.backend['deep_scan.report_filename'], 'UI-Deep-Scan-Report.md');
 
   // P1-14: Controller 在 zh-Hans 环境下暂停网页翻译时，status.locale 与文案仍保持中文，不强切为英文
   const { Controller } = await import('../dist/controller.js');

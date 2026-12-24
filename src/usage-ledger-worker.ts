@@ -49,7 +49,6 @@ import {
     handleImportLegacyBaselineOp,
     handlePurgeForkedClonesOp,
     handleRecordQuotaSnapshotsOp,
-    handleRevalueOp,
     handleSaveLocksOp,
 } from './usage/worker-ops-write.js';
 import { handleSaveOp } from './usage/worker-ops-save.js';
@@ -295,7 +294,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             }
         }
         if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);
-        if (operation === 'revalue') return handleRevalueOp(db, path, legacyPath, options as Parameters<typeof handleRevalueOp>[3], getLegacyEvents);
         if (operation === 'save-locks') return handleSaveLocksOp(db, path, options as Parameters<typeof handleSaveLocksOp>[2]);
         if (operation === 'import-legacy-baseline') return handleImportLegacyBaselineOp(db, path, legacyPath, getLegacyEvents);
         if (operation === 'aggregate') return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);

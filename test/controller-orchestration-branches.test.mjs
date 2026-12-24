@@ -13,13 +13,7 @@ import {
   transitionActiveSessionsToObserveOnlyForHost,
 } from '../dist/controller/lifecycle-actions.js';
 import { runBackgroundBundleInspection } from '../dist/controller/localization-bundle-inspector.js';
-import {
-  isCoverageEntryEditable,
-  loadOrRefreshCoverageReport,
-  prepareCoverageEditTarget,
-  prepareDeepScanPayload,
-  runMetadataScanReport,
-} from '../dist/controller/localization-diagnostics.js';
+import { loadOrRefreshCoverageReport } from '../dist/controller/localization-diagnostics.js';
 import { StaleExecutionContextError } from '../dist/controller/types.js';
 import { createCoverage } from '../dist/coverage.js';
 
@@ -35,30 +29,15 @@ function makeDictionary(version = '1.0.0', entries = { Settings: '设置' }) {
   };
 }
 
-test('localization-diagnostics: editability, coverage load/refresh/recount, edit target, and deep-scan guards', async (t) => {
+test('localization-diagnostics: coverage load, refresh, and recount', async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'gb-ctrl-diag-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
-  assert.equal(isCoverageEntryEditable({ key: 'Save', confidence: 'ui', status: 'missing', sources: [] }), true);
-  assert.equal(isCoverageEntryEditable({ key: 'Save', confidence: 'ui', status: 'native', sources: [] }), false);
-  assert.equal(isCoverageEntryEditable({ key: 'Save', confidence: 'literal', status: 'missing', sources: [] }), false);
-
   let status = { appVersion: '2.42.0', bundleSha256: 'sha-a' };
   let dict = makeDictionary('1.0.0', { Settings: '设置', '@ui:/settings|button|Submit': '提交' });
-  let fixture = undefined;
-  let endpoint = undefined;
-  const published = [];
   const deps = {
-    getEndpoint: () => endpoint,
     getStatus: () => status,
-    getDictionary: () => dict,
-    getFixture: () => fixture,
-    getAppPath: () => '/Users/demo/NonExistent.app',
-    getProfile: () => '/Users/demo/profile',
     getStateDir: () => stateDir,
-    activeAppPath: () => '/Users/demo/NonExistent.app',
-    publish: (mode, msg) => published.push([mode, msg]),
-    t: (key) => key,
   };
   const state = {
     coverage: undefined,
@@ -110,27 +89,10 @@ test('localization-diagnostics: editability, coverage load/refresh/recount, edit
   assert.equal(settingsEntry?.translation, '系统设置');
   assert.equal(settingsEntry?.observed, undefined);
 
-  // prepareCoverageEditTarget: non-string throw, non-editable throw, general key & scoped key success
-  await assert.rejects(() => prepareCoverageEditTarget(deps, state, 123), /select_entry/);
-  await assert.rejects(() => prepareCoverageEditTarget(deps, state, 'Literal Hint'), /not_editable/);
-  const generalEdit = await prepareCoverageEditTarget(deps, state, 'Settings');
-  assert.equal(generalEdit.key, 'Settings');
-  assert.equal(generalEdit.value, '系统设置');
-  const editTarget = await prepareCoverageEditTarget(deps, state, 'Submit');
-  assert.equal(editTarget.key, '@ui:/settings|button|Submit');
-  assert.equal(editTarget.value, '提交确认');
-
   // Version mismatch invalidates cached coverage
   status = { appVersion: '2.43.0', bundleSha256: 'sha-b' };
   assert.equal(await loadOrRefreshCoverageReport(deps, state), undefined);
   assert.equal(state.coverage, undefined);
-
-  // prepareDeepScanPayload & runMetadataScanReport error guards (fixture unsupported + unconnected app)
-  fixture = { port: 9999, origin: 'http://127.0.0.1:9999' };
-  await assert.rejects(() => prepareDeepScanPayload(deps, state), /fixture_unsupported/);
-  fixture = undefined;
-  await assert.rejects(() => prepareDeepScanPayload(deps, state), /connect_app_first/);
-  await assert.rejects(() => runMetadataScanReport(deps, state, new AbortController().signal), /connect_app_first/);
 });
 
 test('localization-bundle-inspector: extraction, PII filtering, report writes, conservative upgrade, and upstream overlay push', async (t) => {

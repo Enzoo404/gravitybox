@@ -13,7 +13,7 @@ import {
   cleanAndLocalizeRefreshError,
   localizeStoredQuotaError,
 } from '../dist/accounts.js';
-import { replaceTopicRow } from '../dist/account-state.js';
+import { replaceTopicRow } from '../dist/upstream/state-vscdb-schema.js';
 import { bt, getActiveLocale, setActiveLocale } from '../dist/i18n.js';
 import { ProtobufWriter as Writer } from '../dist/protobuf.js';
 

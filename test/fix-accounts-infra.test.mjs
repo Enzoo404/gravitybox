@@ -26,7 +26,7 @@ import {
 } from '../dist/accounts.js';
 import { AccountSwitchService } from '../dist/account-switch.js';
 import { buildAccountQuotaOverview, subscriptionTierRank } from '../dist/account-quota.js';
-import { decodeTopicRow, removeTopicRow, replaceTopicRow } from '../dist/account-state.js';
+import { decodeTopicRow, removeTopicRow, replaceTopicRow } from '../dist/upstream/state-vscdb-schema.js';
 import {
   WindowsCredentialManagerAdapter,
   buildMacKeychainAddCommand,

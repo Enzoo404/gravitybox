@@ -4,7 +4,6 @@ import { openAsarArchive, type AsarFileEntry } from './asar.js';
 import { extractUiStrings, extractedKind, fetchBuffer, foldDictionaryKey, isEnglishSource, normalizeText as normalize } from './bundle.js';
 import { decodeScopedKey } from './candidates.js';
 import type { Dictionary } from './dictionary.js';
-import type { DeepReport } from './deep-scan.js';
 import { bt, getActiveLocale } from './i18n.js';
 
 export type CoverageSource = { id: string; scope: 'renderer' | 'native'; source: string };
@@ -22,7 +21,6 @@ export type CoverageReport = {
   observedCounts?: Record<string, number>;
   visits: { at: string; route: string; observations: number; unknownUiCount: number; protectedCount: number; truncated: boolean }[];
   auditExpiresAt?: string;
-  deep?: DeepReport;
   limits: string[];
 };
 

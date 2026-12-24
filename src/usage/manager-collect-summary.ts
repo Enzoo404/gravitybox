@@ -343,10 +343,6 @@ export async function getUsageSummary(
   signal?: AbortSignal,
 ): Promise<TokenUsageSummary> {
   if (signal?.aborted) throw createAbortError();
-  while (host.pricingMutation) {
-    await host.pricingMutation.catch(() => {});
-    if (signal?.aborted) throw createAbortError();
-  }
   const accKey = accountId || 'all';
   const envKey = environmentId || 'all';
   const cacheKey = host.getSummaryCacheKey(accKey, envKey, customRange);

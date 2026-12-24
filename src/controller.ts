@@ -651,18 +651,6 @@ export class Controller {
   public coverageReport(): Promise<CoverageReport | undefined> {
     return this.localization.coverageReport();
   }
-  public coverageEditable(entry: CoverageReport['entries'][number]): boolean {
-    return this.localization.coverageEditable(entry);
-  }
-  public prepareCoverageEdit(key: unknown) {
-    return this.localization.prepareCoverageEdit(key);
-  }
-  public prepareDeepScan() {
-    return this.localization.prepareDeepScan();
-  }
-  public metadataScan(signal: AbortSignal, nativeInput?: unknown, onCommit?: () => void) {
-    return this.localization.metadataScan(signal, nativeInput, onCommit);
-  }
 
   // --- Remote SSH registry delegations ---
   public getEnvironmentWindowCounts(): Map<string, number> {

@@ -602,7 +602,6 @@ export async function shutdownManager(host: UsageManagerHost, timeoutMs = 3000):
       Promise.allSettled([
         host.ledgerSaveQueue.catch(() => {}),
         host.persistSaveChain.catch(() => {}),
-        host.pricingMutation ? host.pricingMutation.catch(() => {}) : Promise.resolve(),
       ]),
       new Promise<void>((resolvePromise) => {
         timer = setTimeout(resolvePromise, waitMs);

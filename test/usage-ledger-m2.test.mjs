@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -635,95 +635,6 @@ test('M2-4: observed > inferred > unknown > legacy 归属合并只升不降，�
     assert.equal(rowAlias?.account_confidence, 'observed');
     assert.equal(rowAlias?.account_id, 'acc-alias-obs');
     assert.equal(rowAlias?.account_email, 'alias-obs@example.invalid');
-  });
-});
-
-test('M2-5: usage-revalue 拦截外部修改派生镜像且不覆盖，恢复原镜像后预览/应用/回滚全绿，SQLite 内部守卫依然生效', async t => {
-  await withTempDir(t, async dir => {
-    const ledger = new UsageLedger(dir);
-    const now = Math.floor(Date.now() / 1000) - 60;
-    const k1 = shaKey('m2-revalue-1');
-
-    const initialPrices = { 'rev-model': { model: 'rev-model', input: 1, output: 2, cached: 0.1 } };
-    const nextPrices = { 'rev-model': { model: 'rev-model', input: 4, output: 2, cached: 0.1 } };
-
-    await ledger.save(
-      [
-        {
-          event_key: k1,
-          source_id: 'src-rev-1',
-          model: 'rev-model',
-          input_tokens: 1_000_000,
-          output_tokens: 0,
-          cached_tokens: 0,
-          total_tokens: 1_000_000,
-          timestamp_seconds: now,
-        },
-      ],
-      { billingPrices: initialPrices }
-    );
-
-    const preview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: nextPrices, accounts: [], now });
-    assert.equal(preview.before, 1);
-    assert.equal(preview.after, 4);
-
-    // 模拟派生 usage-rate-locks.json 发生重写/格式化：apply 必须拒绝并保留外部文件，待恢复原镜像后再完成 apply/restore
-    const ratesJsonPath = join(dir, 'usage-rate-locks.json');
-    const originalRaw = await readFile(ratesJsonPath, 'utf8');
-    const reformatted = JSON.stringify(JSON.parse(originalRaw), null, 2) + '\n';
-    await writeFile(ratesJsonPath, reformatted);
-    await assert.rejects(
-      ledger.revalue({
-        action: 'apply',
-        previewId: preview.previewId,
-        confirmed: true,
-        prices: nextPrices,
-        accounts: [],
-        now,
-      }),
-      /变化|changed/i
-    );
-    assert.equal(await readFile(ratesJsonPath, 'utf8'), reformatted);
-
-    await writeFile(ratesJsonPath, originalRaw);
-    const applied = await ledger.revalue({
-      action: 'apply',
-      previewId: preview.previewId,
-      confirmed: true,
-      prices: nextPrices,
-      accounts: [],
-      now,
-    });
-    assert.equal(applied.after, 4);
-    assert.equal((await ledger.aggregate({ prices: nextPrices, accountId: 'all', accounts: [], now })).all_time.estimated_usd, 4);
-
-    const restored = await ledger.revalue({
-      action: 'restore',
-      previewId: preview.previewId,
-      confirmed: true,
-      prices: nextPrices,
-      accounts: [],
-      now,
-    });
-    assert.equal(restored.after, 1);
-    assert.equal((await ledger.aggregate({ prices: {}, accountId: 'all', accounts: [], now })).all_time.estimated_usd, 1);
-
-    // 若 SQLite 内部费率锁发生变化（sourceFeesDigest 改变），apply 仍必须拦截
-    const preview2 = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: nextPrices, accounts: [], now });
-    await ledger.saveLocks({
-      [k1]: { usd: 9, price: { model: 'rev-model', input: 9, output: 2, cached: 0.1 } },
-    });
-    await assert.rejects(
-      ledger.revalue({
-        action: 'apply',
-        previewId: preview2.previewId,
-        confirmed: true,
-        prices: nextPrices,
-        accounts: [],
-        now,
-      }),
-      /变化|changed/i
-    );
   });
 });
 
