@@ -423,6 +423,7 @@ test('lifecycle-actions: observe-only, pause, resume, setLocale, and configureHu
   };
 
   // transitionActiveSessionsToObserveOnlyForHost + error cleanup branch
+  pages.set('s-detaching', makeSession('s-detaching', { detaching: true }));
   pages.set(
     's-err',
     makeSession('s-err', {
@@ -440,6 +441,7 @@ test('lifecycle-actions: observe-only, pause, resume, setLocale, and configureHu
   };
   await transitionActiveSessionsToObserveOnlyForHost(host);
   assert.equal(pages.has('s-err'), false);
+  assert.equal(pages.has('s-detaching'), true);
   assert.equal(pages.get('s1').languageMode, 'en');
 
   // pauseForHost (normal + debug-port-missing)
@@ -452,13 +454,22 @@ test('lifecycle-actions: observe-only, pause, resume, setLocale, and configureHu
   await pauseForHost(host);
   assert.ok(events.some((e) => e[0] === 'publish' && e[1] === 'debug-port-missing'));
 
-  // resumeInternalForHost from paused + locale='en' + browser sync failure fallback
+  // resumeInternalForHost from paused + locale='en' + browser sync failure fallback + error isolation
+  pages.set('s-resume-err', makeSession('s-resume-err'));
+  const origApplyDocReg = host.sessions.applyDocumentRegistration;
+  host.sessions.applyDocumentRegistration = async (s) => {
+    if (s.targetId === 's-resume-err') throw new Error('doc reg failed');
+    return origApplyDocReg(s);
+  };
   host.sessions.browser = {};
   host.sessions.sync = async () => {
     throw new Error('sync broke');
   };
   locale = 'en';
   await resumeInternalForHost(host);
+  host.sessions.applyDocumentRegistration = origApplyDocReg;
+  pages.delete('s-detaching');
+  assert.equal(pages.has('s-resume-err'), false);
   assert.equal(paused, false);
   assert.equal(locale, 'zh-Hans');
   assert.equal(configuredLang, 'zh-Hans');

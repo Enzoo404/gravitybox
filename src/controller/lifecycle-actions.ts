@@ -35,39 +35,41 @@ export async function transitionActiveSessionsToObserveOnlyForHost(
 ): Promise<void> {
   await host.sessions.waitForSyncIdle();
   host.hud.clearActivePanes();
-  for (const [id, session] of [...host.sessions.pages.entries()]) {
-    if (session.detaching) continue;
-    try {
-      await session.updateChain.catch(() => {});
-      host.hud.detachTarget(id);
-      if (session.registration) {
-        await session.cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: session.registration }).catch(() => {});
-        session.registration = undefined;
-        session.registeredVerifiedBundle = undefined;
-        session.registeredFullTranslation = undefined;
+  await Promise.all(
+    [...host.sessions.pages.entries()].map(async ([id, session]) => {
+      if (session.detaching) return;
+      try {
+        await session.updateChain.catch(() => {});
+        host.hud.detachTarget(id);
+        if (session.registration) {
+          await session.cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: session.registration }).catch(() => {});
+          session.registration = undefined;
+          session.registeredVerifiedBundle = undefined;
+          session.registeredFullTranslation = undefined;
+        }
+        const observeCtxId = session.contextId;
+        const observeNavGen = session.navigationGeneration ?? 0;
+        if (isValidExecutionContextId(observeCtxId)) {
+          await host.sessions
+            .evaluateInIsolatedWorld(
+              session,
+              observeCtxId,
+              observeNavGen,
+              '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())'
+            )
+            .catch(() => {});
+          await host.sessions.installObserveFocusListener(session);
+        }
+        session.languageMode = 'en';
+        session.upstreamNativeLocalized = false;
+        session.bootedConservative = undefined;
+      } catch {
+        host.sessions.remoteRegistry.markRemoteSessionDisconnected(session);
+        await host.sessions.detach(session);
+        host.sessions.pages.delete(id);
       }
-      const observeCtxId = session.contextId;
-      const observeNavGen = session.navigationGeneration ?? 0;
-      if (isValidExecutionContextId(observeCtxId)) {
-        await host.sessions
-          .evaluateInIsolatedWorld(
-            session,
-            observeCtxId,
-            observeNavGen,
-            '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())'
-          )
-          .catch(() => {});
-        await host.sessions.installObserveFocusListener(session);
-      }
-      session.languageMode = 'en';
-      session.upstreamNativeLocalized = false;
-      session.bootedConservative = undefined;
-    } catch {
-      host.sessions.remoteRegistry.markRemoteSessionDisconnected(session);
-      await host.sessions.detach(session);
-      host.sessions.pages.delete(id);
-    }
-  }
+    })
+  );
 }
 
 export async function resumeHudOnlyForHost(host: ControllerLifecycleHost): Promise<void> {
@@ -106,44 +108,46 @@ export async function resumeInternalForHost(host: ControllerLifecycleHost): Prom
   host.sessions.resetRetryState();
   host.clearBootCaches();
   if (wasPaused && host.sessions.pages.size) {
-    for (const [id, session] of [...host.sessions.pages.entries()]) {
-      if (session.detaching) continue;
-      session.languageMode = undefined;
-      try {
-        const resumePrepTask = session.updateChain
-          .catch(() => {})
-          .then(async () => {
-            if (session.detaching || host.sessions.stopped || host.sessions.pages.get(id) !== session) return;
-            if (host.getHudEnabled()) {
-              await host.hud.attachBridge(session);
-            }
-            const resumeCtxId = session.contextId;
-            const resumeNavGen = session.navigationGeneration ?? 0;
-            if (isValidExecutionContextId(resumeCtxId)) {
-              await host.sessions
-                .evaluateInIsolatedWorld(
-                  session,
-                  resumeCtxId,
-                  resumeNavGen,
-                  host.getHudEnabled()
-                    ? '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))'
-                    : '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())'
-                )
-                .catch(err => {
-                  if (!(err instanceof StaleExecutionContextError)) throw err;
-                });
-            }
-            await host.sessions.applyDocumentRegistration(session);
-          });
-        session.updateChain = resumePrepTask;
-        await resumePrepTask;
-        await host.queueBootstrap(session, false);
-      } catch {
-        host.sessions.remoteRegistry.markRemoteSessionDisconnected(session);
-        await host.sessions.detach(session);
-        host.sessions.pages.delete(id);
-      }
-    }
+    await Promise.all(
+      [...host.sessions.pages.entries()].map(async ([id, session]) => {
+        if (session.detaching) return;
+        session.languageMode = undefined;
+        try {
+          const resumePrepTask = session.updateChain
+            .catch(() => {})
+            .then(async () => {
+              if (session.detaching || host.sessions.stopped || host.sessions.pages.get(id) !== session) return;
+              if (host.getHudEnabled()) {
+                await host.hud.attachBridge(session);
+              }
+              const resumeCtxId = session.contextId;
+              const resumeNavGen = session.navigationGeneration ?? 0;
+              if (isValidExecutionContextId(resumeCtxId)) {
+                await host.sessions
+                  .evaluateInIsolatedWorld(
+                    session,
+                    resumeCtxId,
+                    resumeNavGen,
+                    host.getHudEnabled()
+                      ? '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))'
+                      : '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())'
+                  )
+                  .catch(err => {
+                    if (!(err instanceof StaleExecutionContextError)) throw err;
+                  });
+              }
+              await host.sessions.applyDocumentRegistration(session);
+            });
+          session.updateChain = resumePrepTask;
+          await resumePrepTask;
+          await host.queueBootstrap(session, false);
+        } catch {
+          host.sessions.remoteRegistry.markRemoteSessionDisconnected(session);
+          await host.sessions.detach(session);
+          host.sessions.pages.delete(id);
+        }
+      })
+    );
   }
   try {
     if (host.sessions.browser) await host.sessions.sync();

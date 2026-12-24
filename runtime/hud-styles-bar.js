@@ -103,6 +103,11 @@ export const HUD_STYLES_BAR_CSS = `
   box-shadow: var(--hud-seg-shadow-hover);
 }
 
+.capsule.is-pinned {
+  border-color: var(--hud-accent-blue);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hud-accent-blue) 38%, transparent), var(--hud-seg-shadow-hover);
+}
+
 .capsule:focus-visible {
   background-color: var(--hud-bg-hover);
   border-color: var(--hud-accent-blue);

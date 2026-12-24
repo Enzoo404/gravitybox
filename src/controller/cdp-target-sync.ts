@@ -69,13 +69,15 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
     if (!permittedIds.has(retryId)) host.unverifiedLocalRetries.delete(retryId);
   }
 
-  for (const [id, session] of host.pages) {
-    const target = permitted.find(t => t.id === id);
-    if (!target) {
-      host.remoteRegistry.markRemoteSessionDisconnected(session);
-      await host.detach(session);
-      host.pages.delete(id);
-    } else {
+  await Promise.all(
+    [...host.pages.entries()].map(async ([id, session]) => {
+      const target = permitted.find(t => t.id === id);
+      if (!target) {
+        host.remoteRegistry.markRemoteSessionDisconnected(session);
+        await host.detach(session);
+        host.pages.delete(id);
+        return;
+      }
       let prevOrigin = '';
       let nextOrigin = '';
       let prevIsFixture = false;
@@ -105,7 +107,7 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
             );
             const reverified = await originCheck;
             if (!reverified) {
-              continue;
+              return;
             }
           } else if (target.url !== session.url) {
             session.url = target.url;
@@ -121,235 +123,237 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
           host.pages.delete(id);
         }
       }
-    }
-  }
+    })
+  );
 
   status.errors = [];
   const activeApp = host.activeAppPath();
   let hasPendingRemoteProbe = false;
-  for (const target of permitted) {
-    if (host.pages.has(target.id)) continue;
-    if (host.stopped) break;
-    let tempCdp: CDP | undefined;
-    try {
-      const browserContextId = browserContextByTargetId.get(target.id);
-      let sourceKind: WindowSourceKind = 'local';
-      let remoteKey: string | undefined;
-      let hostLabel: string | undefined;
-      let machineId: string | undefined;
-
-      if (host.hasFixture) {
-        sourceKind = 'local';
-      } else {
-        const serviceKind = await host.inspectPageState(target.url, activeApp);
-        if (serviceKind === 'local') {
-          sourceKind = 'local';
-          if (browserContextId) host.localBrowserContextIds.add(browserContextId);
-        } else if (serviceKind === 'foreign') {
-          status.errors.push(host.t('controller.err.window_unverified'));
-          continue;
-        } else {
-          if (!host.verifyRemoteWindow && !supportsSshRemoteBridge(host.endpoint.appVersion)) {
-            status.errors.push(host.t('controller.err.window_unverified'));
-            continue;
-          }
-          const prevPending = host.pendingRemoteTargets.get(target.id);
-          if (prevPending && prevPending.url === target.url && prevPending.exhausted) {
-            status.errors.push(host.t('controller.err.window_unverified'));
-            continue;
-          }
-          const socketURL = assertLoopback(target.webSocketDebuggerUrl);
-          if (Number(socketURL.port) !== host.endpoint.port) {
-            throw new Error(host.t('controller.err.window_port_mismatch'));
-          }
-          tempCdp = new CDP(socketURL.href);
-          await tempCdp.connect();
-          if (host.stopped) {
-            tempCdp.close();
-            tempCdp = undefined;
-            break;
-          }
-          const verification = await verifyRemoteWindowTarget(host, {
-            appVersion: host.endpoint.appVersion,
-            antigravityPid: host.endpoint.pid,
-            url: target.url,
-            cdp: tempCdp,
-            browserContextId,
-          });
-          const effectiveVerification = await enforceRemoteBundleCorroboration(
-            host,
-            verification,
-            tempCdp,
-            host.endpoint.appVersion
-          );
-          if (effectiveVerification.status === 'verified') {
-            sourceKind = 'remote';
-            remoteKey = effectiveVerification.identity.remoteKey;
-            hostLabel = cleanHostLabel(effectiveVerification.identity.hostLabel) || effectiveVerification.identity.hostLabel;
-            machineId = effectiveVerification.identity.machineId;
-            host.pendingRemoteTargets.delete(target.id);
-          } else {
-            tempCdp.close();
-            tempCdp = undefined;
-            if (effectiveVerification.status === 'pending') {
-              const tries = (prevPending && prevPending.url === target.url ? prevPending.tries : 0) + 1;
-              const exhausted = tries >= 30;
-              host.pendingRemoteTargets.set(target.id, { url: target.url, tries, exhausted });
-              if (!exhausted) {
-                hasPendingRemoteProbe = true;
-                continue;
-              }
-              status.errors.push(host.t('controller.err.window_unverified'));
-              continue;
-            }
-            host.pendingRemoteTargets.delete(target.id);
-            status.errors.push(host.t('controller.err.window_unverified'));
-            continue;
-          }
-        }
-      }
-
-      if (host.stopped) {
-        tempCdp?.close();
-        break;
-      }
-      const socketURL = assertLoopback(target.webSocketDebuggerUrl);
-      if (Number(socketURL.port) !== host.endpoint.port) {
-        tempCdp?.close();
-        throw new Error(host.t('controller.err.window_port_mismatch'));
-      }
-      const cdp = tempCdp ?? new CDP(socketURL.href);
-      if (!tempCdp) await cdp.connect();
-      tempCdp = undefined;
-      if (host.stopped) {
-        cdp.close();
-        break;
-      }
-      const environmentId = sourceKind === 'remote'
-        ? resolveSessionRemoteEnvironmentId({ hostLabel, machineId, remoteKey })
-        : 'local';
-      let initialOrigin: string | undefined;
+  await Promise.all(
+    permitted.map(async target => {
+      if (host.pages.has(target.id)) return;
+      if (host.stopped) return;
+      let tempCdp: CDP | undefined;
       try {
-        const parsedOrigin = new URL(target.url).origin;
-        if (parsedOrigin && parsedOrigin !== 'null') initialOrigin = parsedOrigin;
-      } catch {}
-      const session: PageSession = {
-        cdp,
-        targetId: target.id,
-        navigationGeneration: 0,
-        url: target.url,
-        updateChain: Promise.resolve(),
-        sourceKind,
-        verifiedOrigin: initialOrigin,
-        remoteKey,
-        environmentId,
-        machineId,
-        hostLabel,
-        browserContextId,
-        lastFocusedAt: Date.now(),
-      };
-      if (sourceKind === 'remote') {
-        session.rpcClient = new SshRemoteRpcClient({
-          cdp,
-          getContextId: () => session.contextId,
-        });
-        host.remoteRegistry.upsertConnectedRemoteSession(session);
-      } else {
-        host.remoteRegistry.recordLocalFocus(session.lastFocusedAt ?? 0);
-      }
-      host.pages.set(target.id, session);
-      cdp.on('disconnected', () => {
-        host.onTargetDetached(target.id);
-        if (!session.detaching && host.pages.get(target.id) === session) {
-          host.pages.delete(target.id);
-          host.remoteRegistry.markRemoteSessionDisconnected(session);
-          host.scheduleSync();
-        }
-      });
-      cdp.on('Page.frameNavigated', event => {
-        if (!event.frame?.parentId) {
-          host.onTargetContextCleared(target.id);
-          session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
-          session.contextId = undefined;
-          if (session.sourceKind === 'remote' && event.frame?.url) {
-            let nextOrigin = '';
-            try {
-              nextOrigin = new URL(event.frame.url).origin;
-            } catch {}
-            if (nextOrigin && nextOrigin !== 'null' && nextOrigin !== session.verifiedOrigin) {
-              invalidateRemoteSessionIdentity(host, session, nextOrigin);
-              const nextUrl = event.frame.url;
-              const reverifyPromise = session.updateChain
-                .catch(() => {})
-                .then(async () => {
-                  if (host.stopped || session.detaching || host.pages.get(target.id) !== session) {
-                    return false;
-                  }
-                  return reverifyRemoteOriginChange(host, session, nextUrl);
-                });
-              session.updateChain = reverifyPromise.then(
-                () => {},
-                () => {}
-              );
-              void reverifyPromise
-                .then(verified => {
-                  if (!verified || host.stopped || session.detaching || host.pages.get(target.id) !== session) {
-                    return;
-                  }
-                  return host.onQueueBootstrap(session);
-                })
-                .catch(() => host.scheduleSync(1500));
+        const browserContextId = browserContextByTargetId.get(target.id);
+        let sourceKind: WindowSourceKind = 'local';
+        let remoteKey: string | undefined;
+        let hostLabel: string | undefined;
+        let machineId: string | undefined;
+
+        if (host.hasFixture) {
+          sourceKind = 'local';
+        } else {
+          const serviceKind = await host.inspectPageState(target.url, activeApp);
+          if (serviceKind === 'local') {
+            sourceKind = 'local';
+            if (browserContextId) host.localBrowserContextIds.add(browserContextId);
+          } else if (serviceKind === 'foreign') {
+            status.errors.push(host.t('controller.err.window_unverified'));
+            return;
+          } else {
+            if (!host.verifyRemoteWindow && !supportsSshRemoteBridge(host.endpoint.appVersion)) {
+              status.errors.push(host.t('controller.err.window_unverified'));
+              return;
+            }
+            const prevPending = host.pendingRemoteTargets.get(target.id);
+            if (prevPending && prevPending.url === target.url && prevPending.exhausted) {
+              status.errors.push(host.t('controller.err.window_unverified'));
+              return;
+            }
+            const socketURL = assertLoopback(target.webSocketDebuggerUrl);
+            if (Number(socketURL.port) !== host.endpoint.port) {
+              throw new Error(host.t('controller.err.window_port_mismatch'));
+            }
+            tempCdp = new CDP(socketURL.href);
+            await tempCdp.connect();
+            if (host.stopped) {
+              tempCdp.close();
+              tempCdp = undefined;
+              return;
+            }
+            const verification = await verifyRemoteWindowTarget(host, {
+              appVersion: host.endpoint.appVersion,
+              antigravityPid: host.endpoint.pid,
+              url: target.url,
+              cdp: tempCdp,
+              browserContextId,
+            });
+            const effectiveVerification = await enforceRemoteBundleCorroboration(
+              host,
+              verification,
+              tempCdp,
+              host.endpoint.appVersion
+            );
+            if (effectiveVerification.status === 'verified') {
+              sourceKind = 'remote';
+              remoteKey = effectiveVerification.identity.remoteKey;
+              hostLabel = cleanHostLabel(effectiveVerification.identity.hostLabel) || effectiveVerification.identity.hostLabel;
+              machineId = effectiveVerification.identity.machineId;
+              host.pendingRemoteTargets.delete(target.id);
+            } else {
+              tempCdp.close();
+              tempCdp = undefined;
+              if (effectiveVerification.status === 'pending') {
+                const tries = (prevPending && prevPending.url === target.url ? prevPending.tries : 0) + 1;
+                const exhausted = tries >= 30;
+                host.pendingRemoteTargets.set(target.id, { url: target.url, tries, exhausted });
+                if (!exhausted) {
+                  hasPendingRemoteProbe = true;
+                  return;
+                }
+                status.errors.push(host.t('controller.err.window_unverified'));
+                return;
+              }
+              host.pendingRemoteTargets.delete(target.id);
+              status.errors.push(host.t('controller.err.window_unverified'));
               return;
             }
           }
-          void host.onQueueBootstrap(session).catch(() => {
-            if (!session.detaching && !host.stopped) {
-              session.contextId = undefined;
-              host.scheduleSync(300);
-            }
+        }
+
+        if (host.stopped) {
+          tempCdp?.close();
+          return;
+        }
+        const socketURL = assertLoopback(target.webSocketDebuggerUrl);
+        if (Number(socketURL.port) !== host.endpoint.port) {
+          tempCdp?.close();
+          throw new Error(host.t('controller.err.window_port_mismatch'));
+        }
+        const cdp = tempCdp ?? new CDP(socketURL.href);
+        if (!tempCdp) await cdp.connect();
+        tempCdp = undefined;
+        if (host.stopped) {
+          cdp.close();
+          return;
+        }
+        const environmentId = sourceKind === 'remote'
+          ? resolveSessionRemoteEnvironmentId({ hostLabel, machineId, remoteKey })
+          : 'local';
+        let initialOrigin: string | undefined;
+        try {
+          const parsedOrigin = new URL(target.url).origin;
+          if (parsedOrigin && parsedOrigin !== 'null') initialOrigin = parsedOrigin;
+        } catch {}
+        const session: PageSession = {
+          cdp,
+          targetId: target.id,
+          navigationGeneration: 0,
+          url: target.url,
+          updateChain: Promise.resolve(),
+          sourceKind,
+          verifiedOrigin: initialOrigin,
+          remoteKey,
+          environmentId,
+          machineId,
+          hostLabel,
+          browserContextId,
+          lastFocusedAt: Date.now(),
+        };
+        if (sourceKind === 'remote') {
+          session.rpcClient = new SshRemoteRpcClient({
+            cdp,
+            getContextId: () => session.contextId,
           });
+          host.remoteRegistry.upsertConnectedRemoteSession(session);
+        } else {
+          host.remoteRegistry.recordLocalFocus(session.lastFocusedAt ?? 0);
         }
-      });
-      cdp.on('Page.navigatedWithinDocument', () => host.scheduleSync());
-      cdp.on('Runtime.executionContextsCleared', () => {
-        host.onTargetContextCleared(target.id);
-        session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
-        session.contextId = undefined;
-        if (!session.detaching && !host.stopped) host.scheduleSync(300);
-      });
-      await cdp.send('Page.enable');
-      await cdp.send('Runtime.enable');
-      await cdp.send('Runtime.addBinding', { name: '__gravityboxLanguageChanged', executionContextName: WORLD });
-      await cdp.send('Runtime.addBinding', { name: '__gravityboxWindowFocus', executionContextName: WORLD });
-      await host.onTargetAttached(session);
-      cdp.on('Runtime.bindingCalled', event => {
-        if (event.name === '__gravityboxLanguageChanged' && event.executionContextId === session.contextId && ['zh', 'en'].includes(event.payload)) {
-          host.onLanguageChanged(session, event.payload);
-        } else if (event.name === '__gravityboxWindowFocus' && event.executionContextId === session.contextId) {
-          const focusChanged = host.remoteRegistry.recordWindowFocus(session, Date.now());
-          host.scheduleFocusPublish(focusChanged);
-        } else if (event.name === HUD_BRIDGE_BINDING_NAME && host.isHudEnabled() && event.executionContextId === session.contextId) {
-          host.onHudBridgeBinding(target.id, event.payload);
+        host.pages.set(target.id, session);
+        cdp.on('disconnected', () => {
+          host.onTargetDetached(target.id);
+          if (!session.detaching && host.pages.get(target.id) === session) {
+            host.pages.delete(target.id);
+            host.remoteRegistry.markRemoteSessionDisconnected(session);
+            host.scheduleSync();
+          }
+        });
+        cdp.on('Page.frameNavigated', event => {
+          if (!event.frame?.parentId) {
+            host.onTargetContextCleared(target.id);
+            session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
+            session.contextId = undefined;
+            if (session.sourceKind === 'remote' && event.frame?.url) {
+              let nextOrigin = '';
+              try {
+                nextOrigin = new URL(event.frame.url).origin;
+              } catch {}
+              if (nextOrigin && nextOrigin !== 'null' && nextOrigin !== session.verifiedOrigin) {
+                invalidateRemoteSessionIdentity(host, session, nextOrigin);
+                const nextUrl = event.frame.url;
+                const reverifyPromise = session.updateChain
+                  .catch(() => {})
+                  .then(async () => {
+                    if (host.stopped || session.detaching || host.pages.get(target.id) !== session) {
+                      return false;
+                    }
+                    return reverifyRemoteOriginChange(host, session, nextUrl);
+                  });
+                session.updateChain = reverifyPromise.then(
+                  () => {},
+                  () => {}
+                );
+                void reverifyPromise
+                  .then(verified => {
+                    if (!verified || host.stopped || session.detaching || host.pages.get(target.id) !== session) {
+                      return;
+                    }
+                    return host.onQueueBootstrap(session);
+                  })
+                  .catch(() => host.scheduleSync(1500));
+                return;
+              }
+            }
+            void host.onQueueBootstrap(session).catch(() => {
+              if (!session.detaching && !host.stopped) {
+                session.contextId = undefined;
+                host.scheduleSync(300);
+              }
+            });
+          }
+        });
+        cdp.on('Page.navigatedWithinDocument', () => host.scheduleSync());
+        cdp.on('Runtime.executionContextsCleared', () => {
+          host.onTargetContextCleared(target.id);
+          session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
+          session.contextId = undefined;
+          if (!session.detaching && !host.stopped) host.scheduleSync(300);
+        });
+        await cdp.send('Page.enable');
+        await cdp.send('Runtime.enable');
+        await cdp.send('Runtime.addBinding', { name: '__gravityboxLanguageChanged', executionContextName: WORLD });
+        await cdp.send('Runtime.addBinding', { name: '__gravityboxWindowFocus', executionContextName: WORLD });
+        await host.onTargetAttached(session);
+        cdp.on('Runtime.bindingCalled', event => {
+          if (event.name === '__gravityboxLanguageChanged' && event.executionContextId === session.contextId && ['zh', 'en'].includes(event.payload)) {
+            host.onLanguageChanged(session, event.payload);
+          } else if (event.name === '__gravityboxWindowFocus' && event.executionContextId === session.contextId) {
+            const focusChanged = host.remoteRegistry.recordWindowFocus(session, Date.now());
+            host.scheduleFocusPublish(focusChanged);
+          } else if (event.name === HUD_BRIDGE_BINDING_NAME && host.isHudEnabled() && event.executionContextId === session.contextId) {
+            host.onHudBridgeBinding(target.id, event.payload);
+          }
+        });
+        await host.onQueueBootstrap(session, false);
+        if (!host.isObserveOnly() && !session.detaching && !host.stopped && !session.registration && host.pages.get(target.id) === session) {
+          await host.refreshRegistration(session);
         }
-      });
-      await host.onQueueBootstrap(session, false);
-      if (!host.isObserveOnly() && !session.detaching && !host.stopped && !session.registration && host.pages.get(target.id) === session) {
-        await host.refreshRegistration(session);
+      } catch (error) {
+        tempCdp?.close();
+        const failed = host.pages.get(target.id);
+        if (failed) {
+          await host.detach(failed);
+          host.pages.delete(target.id);
+        }
+        status.errors.push(
+          (error as Error).message === host.t('controller.err.unrecognized_structure')
+            ? (error as Error).message
+            : host.t('controller.err.window_inject_failed')
+        );
       }
-    } catch (error) {
-      tempCdp?.close();
-      const failed = host.pages.get(target.id);
-      if (failed) {
-        await host.detach(failed);
-        host.pages.delete(target.id);
-      }
-      status.errors.push(
-        (error as Error).message === host.t('controller.err.unrecognized_structure')
-          ? (error as Error).message
-          : host.t('controller.err.window_inject_failed')
-      );
-    }
-  }
+    })
+  );
 
   const localRetryTargetIds: string[] = [];
   for (const target of permitted) {

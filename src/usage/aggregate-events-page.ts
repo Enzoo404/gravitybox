@@ -9,7 +9,6 @@ import { getEffectiveModelAliasKeys, getUsageModelDisplayName } from '../model-c
 import { normalizeModelId } from '../model-identity.js';
 import {
     computeEventOutputTps,
-    resolveLocalPeriodBounds,
     roundOutputTps,
 } from '../usage-speed.js';
 import {
@@ -34,20 +33,16 @@ import { loadConversationMetadataIndex } from './conversation-metadata.js';
 import {
     createLegacyRateLockVerifier,
     hasLegacyEmailOnlyIndexRows,
-    isEventIndexCurrent,
 } from './aggregate-index-query.js';
 import {
     buildPinnedRevisionCte,
-    hasEventSeqColumns,
-    hasRateProfilesTable,
-    isAppendOnlySinceRevision,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import { resolvePinnedPageContext } from './pinned-snapshot.js';
 import {
     V3_EVENTS_SELECT_EVENT_COLS,
-    resolveActiveEventsSource,
     v3RowToLedgerEvent,
 } from './ledger-schema-v3.js';
 
@@ -156,61 +151,29 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     summariesDbPath?: string;
 }) {
     const { snapshot } = options;
-    if (!snapshot.snapshotId || !db.prepare('SELECT 1 AS pinned FROM snapshot_pins WHERE snapshot_id=? AND expires>=?').get(snapshot.snapshotId, Date.now()))
-        throw Error(bt('usage.err.snapshot_expired'));
-    db.prepare('UPDATE snapshot_pins SET expires=? WHERE snapshot_id=?').run(Date.now() + 600000, snapshot.snapshotId);
-    if (db.prepare('SELECT 1 AS changed FROM rate_changes WHERE version>? AND min_event_seq<=? LIMIT 1').get(snapshot.rateRevision, snapshot.revision))
-        throw Error(bt('usage.err.rates_changed_reexport'));
-    const effectiveCustomRange = options.period === 'custom' ? (options.customRange ?? snapshot.customRange) : undefined;
-    if (options.period === 'custom' && !effectiveCustomRange) {
-        throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-    }
-    const snapshotAccId = snapshot.accountId && snapshot.accountId.trim() ? snapshot.accountId.trim() : 'all';
-    const requestedAccId = options.accountId && options.accountId.trim() ? options.accountId.trim() : undefined;
-    if (snapshotAccId !== 'all' && requestedAccId && requestedAccId !== snapshotAccId) {
-        throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveAccountId = requestedAccId ?? snapshotAccId;
-    const snapshotEnvId = snapshot.environmentId && snapshot.environmentId.trim() ? snapshot.environmentId.trim() : 'all';
-    const requestedEnvId = options.environmentId && options.environmentId.trim() ? options.environmentId.trim() : undefined;
-    if (snapshotEnvId !== 'all' && requestedEnvId && requestedEnvId !== snapshotEnvId) {
-        throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveEnvId = requestedEnvId ?? snapshotEnvId;
-    const {
-        todayDate,
-        tomorrowDate: end,
-        sevenDaysDate,
-        thirtyDaysDate,
-    } = resolveLocalPeriodBounds(snapshot.generatedAt * 1000);
-    const start = options.period === '7d'
-        ? sevenDaysDate
-        : options.period === '30d'
-            ? thirtyDaysDate
-            : todayDate;
     const decodedCursor = typeof options.cursor === 'string' && options.cursor.trim().length > 0
         ? decodeEventPageCursor(options.cursor.trim())
         : null;
-    const colSrc = resolveActiveEventsSource(db);
-    const currentRevision = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    const isExactRevision = snapshot.revision === currentRevision;
-    const canUseAppendOnlyColumnar =
-        !isExactRevision &&
-        snapshot.revision > 0 &&
-        snapshot.revision < currentRevision &&
-        colSrc.isV3 &&
-        hasEventSeqColumns(db) &&
-        (!decodedCursor || decodedCursor.k === 'idx') &&
-        isAppendOnlySinceRevision(db, snapshot.revision);
-    const canUseColumnarIndex =
-        (isExactRevision && isEventIndexCurrent(db, currentRevision)) ||
-        canUseAppendOnlyColumnar;
+    const {
+        effectiveCustomRange,
+        snapshotAccId,
+        effectiveAccountId,
+        effectiveEnvId,
+        start,
+        end,
+        colSrc,
+        canUseAppendOnlyColumnar,
+        canUseColumnarIndex,
+        hasProfiles,
+    } = resolvePinnedPageContext(db, {
+        ...options,
+        allowAppendOnlyColumnar: !decodedCursor || decodedCursor.k === 'idx',
+    });
     const useColumnarIndex = decodedCursor
         ? (decodedCursor.k === 'idx' && canUseColumnarIndex)
         : canUseColumnarIndex;
     const pinnedMaxSeq = useColumnarIndex && canUseAppendOnlyColumnar ? snapshot.revision : null;
     const pinnedCte = useColumnarIndex ? null : buildPinnedRevisionCte(db, snapshot.revision);
-    const hasProfiles = hasRateProfilesTable(db);
     const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
     const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
 
