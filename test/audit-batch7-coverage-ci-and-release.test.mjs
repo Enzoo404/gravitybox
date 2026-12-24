@@ -939,3 +939,188 @@ test('[15] 发布前校验全矩阵：初建草稿可编辑，12 类独立异常
   assert.equal(published.attestations.exe.sha256, shas.exe);
   assert.equal(published.ci.selectedRuns.length, 2);
 });
+
+test('[16] release-publish-checks 边界分支：非法 SHA/仓库、分页超限、自定义分支、失真/直传 statement 与多证明回退', async () => {
+  // 1) verifyDualPlatformCiSuccess: 非法 commit SHA
+  await assert.rejects(() => verifyDualPlatformCiSuccess(async () => ({}), 'not-a-sha'), /提交 SHA 无效/);
+
+  // 2) workflow_runs 响应结构非法 / 超出 10 页上限
+  await assert.rejects(
+    () => verifyDualPlatformCiSuccess(async () => ({ workflow_runs: null }), COMMIT),
+    /运行列表响应无效/,
+  );
+  await assert.rejects(
+    () =>
+      verifyDualPlatformCiSuccess(
+        async () => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })) }),
+        COMMIT,
+      ),
+    /超出查询上限/,
+  );
+
+  // 3) jobs 超出 10 页上限 & 翻页合并 + run.id 缺失 + 非 strictMetadata status 回退 + 自定义 allowedBranches (RegExp & string)
+  const goodRunsCustom = [
+    {
+      id: 801,
+      run_attempt: 1,
+      head_sha: COMMIT,
+      head_branch: 'hotfix/1.4.2',
+      event: 'workflow_dispatch',
+      path: '.github/workflows/ci.yml',
+      conclusion: 'success', // 非 strictMetadata 时由 conclusion 推断 completed
+      created_at: '2026-12-17T03:00:00Z',
+    },
+    {
+      id: 802,
+      run_attempt: 1,
+      head_sha: COMMIT,
+      head_branch: 'custom-release',
+      event: 'push',
+      path: '.github/workflows/ci-windows.yml',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-17T03:00:00Z',
+    },
+  ];
+  const pagedOk = await verifyDualPlatformCiSuccess(
+    async (path) => {
+      if (path.startsWith('actions/runs?')) return { workflow_runs: goodRunsCustom };
+      if (path.includes('801/attempts/1/jobs?per_page=100') && !path.includes('page=2')) {
+        return {
+          jobs: [
+            ...Array.from({ length: 99 }, (_, i) => ({ name: `Extra ${i}`, status: 'completed', conclusion: 'success' })),
+            allSuccessJobs('.github/workflows/ci.yml')[0],
+          ],
+        };
+      }
+      if (path.includes('801/attempts/1/jobs?per_page=100&page=2')) {
+        return { jobs: allSuccessJobs('.github/workflows/ci.yml').slice(1) };
+      }
+      if (path.includes('802/attempts/1/jobs')) {
+        return { jobs: allSuccessJobs('.github/workflows/ci-windows.yml') };
+      }
+      throw new Error(`unexpected ${path}`);
+    },
+    COMMIT,
+    { allowedBranches: [/^hotfix\//, 'custom-release'], strictMetadata: false },
+  );
+  assert.equal(pagedOk.selectedRuns.length, 2);
+
+  // jobs 列表超过 10 页上限抛错
+  await assert.rejects(
+    () =>
+      verifyDualPlatformCiSuccess(
+        async (path) => {
+          if (path.startsWith('actions/runs?')) return { workflow_runs: makeGoodCiRuns() };
+          return { jobs: Array.from({ length: 100 }, (_, i) => ({ name: `j-${i}`, status: 'completed', conclusion: 'success' })) };
+        },
+        COMMIT,
+        { repository: REPO, strictMetadata: true },
+      ),
+    /作业列表超出查询上限/,
+  );
+
+  // 最新运行缺少有效 run.id & 空分支名
+  await assert.rejects(
+    () =>
+      verifyDualPlatformCiSuccess(
+        async () => ({
+          workflow_runs: [
+            { ...makeGoodCiRuns()[0], id: 0 },
+            { ...makeGoodCiRuns()[1], head_branch: '   ' },
+          ],
+        }),
+        COMMIT,
+        { repository: REPO, strictMetadata: true },
+      ),
+    /缺少有效 run\.id/,
+  );
+
+  // 4) verifyArtifactProvenanceAttestations: 非法 repo / 非法 SHA / API 抛错 / 多条不良证明解析与末条成功回退
+  const shas = { dmg: '1'.repeat(64), zip: '2'.repeat(64), exe: '3'.repeat(64) };
+  const context = { tag: TAG, version: VERSION, commit: COMMIT };
+  const dmgName = `GravityBox-${VERSION}-arm64.dmg`;
+  const zipName = `GravityBox-${VERSION}-win-x64.zip`;
+  const exeName = `GravityBox-${VERSION}-win-x64-setup.exe`;
+
+  await assert.rejects(
+    () => verifyArtifactProvenanceAttestations({ api: async () => ({}), context, expectedShas: shas, repository: 'bad-repo' }),
+    /缺少有效的 GitHub 仓库标识/,
+  );
+
+  await assert.rejects(
+    () =>
+      verifyArtifactProvenanceAttestations({
+        api: async () => {
+          throw new Error('network down');
+        },
+        context,
+        expectedShas: { dmg: 'short', zip: shas.zip, exe: shas.exe },
+        repository: REPO,
+      }),
+    /缺少有效 SHA-256.*查询来源证明失败/,
+  );
+
+  // 多条证明：依次覆盖 verificationResult.verified=false、缺 payload、损坏 JSON、非对象 JSON、
+  // 非 SLSA predicateType、subject 不匹配、workflow.path 不匹配、workflow.ref 不匹配，
+  // 最终由直接 statement 对象 + subject 无 name + workflow.commit 直接匹配通过！
+  const badRecords = [
+    { verificationResult: { verified: false } },
+    { bundle: { dsseEnvelope: {} } },
+    { bundle: { dsseEnvelope: { payload: Buffer.from('{bad-json', 'utf8').toString('base64') } } },
+    { bundle: { dsseEnvelope: { payload: Buffer.from('"just-a-string"', 'utf8').toString('base64') } } },
+    makeAttestationBundle({ sha256: shas.dmg, name: dmgName, predicateType: 'https://example.invalid/other' }),
+    makeAttestationBundle({ sha256: shas.dmg, name: 'wrong-name.dmg' }),
+    makeAttestationBundle({ sha256: shas.dmg, name: dmgName, workflowPath: '.github/workflows/other.yml' }),
+    makeAttestationBundle({ sha256: shas.dmg, name: dmgName, ref: 'refs/tags/v0.0.1' }),
+  ];
+
+  // 先验证全部不良记录时汇总失败原因
+  await assert.rejects(
+    () =>
+      verifyArtifactProvenanceAttestations({
+        api: async (path) => {
+          if (path.endsWith(shas.dmg)) return { attestations: badRecords };
+          if (path.endsWith(shas.zip)) return { attestations: [makeAttestationBundle({ sha256: shas.zip, name: zipName })] };
+          return { attestations: [makeAttestationBundle({ sha256: shas.exe, name: exeName })] };
+        },
+        context,
+        expectedShas: shas,
+        repository: REPO,
+      }),
+    /predicateType 非 SLSA.*subject 摘要或文件名.*签发工作流不匹配.*签发标签 ref 不匹配/,
+  );
+
+  // 再验证直接 statement + 无 subject.name + workflow.commit 在末尾兜底成功
+  const directStatementRecord = {
+    statement: {
+      predicateType: 'https://slsa.dev/provenance/v1',
+      subject: [{ digest: { sha256: shas.dmg } }],
+      predicate: {
+        buildDefinition: {
+          externalParameters: {
+            workflow: {
+              repository: `https://github.com/${REPO}/`,
+              path: '.github/workflows/release.yml',
+              ref: `refs/tags/${TAG}`,
+              commit: COMMIT,
+            },
+          },
+        },
+      },
+    },
+  };
+  const verified = await verifyArtifactProvenanceAttestations({
+    api: async (path) => {
+      if (path.endsWith(shas.dmg)) return { attestations: [...badRecords, directStatementRecord] };
+      if (path.endsWith(shas.zip)) return { attestations: [makeAttestationBundle({ sha256: shas.zip, name: zipName })] };
+      return { attestations: [makeAttestationBundle({ sha256: shas.exe, name: exeName })] };
+    },
+    context,
+    expectedShas: shas,
+    repository: REPO,
+  });
+  assert.equal(verified.dmg.sha256, shas.dmg);
+  assert.equal(verified.zip.sha256, shas.zip);
+  assert.equal(verified.exe.sha256, shas.exe);
+});

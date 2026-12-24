@@ -2219,3 +2219,144 @@ test('F01: v2 -> v3 migration rejects tampered project/trajectory, revision payl
     }
   }
 });
+
+test('copyV2DataIntoV3Stage: covers legacy schema omissions, alias created_seq, snapshot_pins/maintenance, null quota meta, and rollback on failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-v3-copy-branches-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  // 1) Legacy v2 schema: no observed_at, no created_seq/updated_seq, no rate_profiles,
+  //    no event_alias_sequences, legacy event_aliases with created_seq + invalid/self rows,
+  //    sync_receipts missing incomplete/unresolved_ts_offset, quota_obs missing optional columns,
+  //    plus snapshot_pins, ledger_maintenance, and missing ledger_instance_id.
+  const legacySrcPath = join(dir, 'legacy-src.sqlite');
+  const legacyStagePath = join(dir, 'legacy-stage.sqlite');
+  const srcDb = new DatabaseSync(legacySrcPath);
+  const stageDb = new DatabaseSync(legacyStagePath);
+  try {
+    srcDb.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL);
+      CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY, event_key TEXT NOT NULL, created_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE ledger_maintenance(key TEXT PRIMARY KEY, last_run INTEGER NOT NULL);
+      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, cursor_offset INTEGER NOT NULL, step_offset INTEGER NOT NULL, last_modified_sec REAL NOT NULL, step_count INTEGER NOT NULL, committed_at INTEGER NOT NULL);
+      CREATE TABLE quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT, account_email TEXT, account_email_lower TEXT, subscription_tier TEXT, environment_kind TEXT, environment_id TEXT, pool_key TEXT, pool_display_name TEXT, is_standalone INTEGER, included_subfamilies TEXT, excluded_subfamilies TEXT, window_kind TEXT, cycle_start_sec INTEGER, cycle_reset_sec INTEGER, cycle_bucket_sec INTEGER, min_remaining_pct REAL, latest_remaining_pct REAL, max_used_pct REAL, first_observed_at INTEGER, last_observed_at INTEGER, peak_observed_at INTEGER, observation_count INTEGER, source TEXT);
+      CREATE TABLE quota_cycle_snapshot_observations(snapshot_key TEXT NOT NULL, observed_at INTEGER NOT NULL, remaining_pct REAL NOT NULL, PRIMARY KEY(snapshot_key, observed_at));
+    `);
+
+    const k1 = shaKey('legacy-ev-1');
+    const kOld = shaKey('legacy-ev-old');
+    const evPayload = JSON.stringify({
+      event_key: k1,
+      model: 'gemini-3.1-pro',
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 150,
+      timestamp_seconds: 1_760_000_000,
+    });
+    srcDb
+      .prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)')
+      .run(k1, 1_760_000_000, null, 'gemini-3.1-pro', evPayload);
+    srcDb
+      .prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)')
+      .run(5, k1, 1_760_000_000, evPayload);
+    srcDb
+      .prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)')
+      .run(9, k1, 1_760_000_001, evPayload);
+    srcDb
+      .prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)')
+      .run(k1, '{"input":1,"output":2}', 0.0002);
+    srcDb
+      .prepare('INSERT INTO event_aliases(legacy_key, event_key, created_seq) VALUES(?, ?, ?)')
+      .run(kOld, k1, 7);
+    // Self-alias and empty-key alias must be skipped cleanly
+    srcDb.prepare('INSERT INTO event_aliases(legacy_key, event_key, created_seq) VALUES(?, ?, ?)').run(k1, k1, 8);
+    srcDb.prepare('INSERT INTO event_aliases(legacy_key, event_key, created_seq) VALUES(?, ?, ?)').run('', k1, 9);
+    srcDb
+      .prepare('INSERT INTO snapshot_pins(snapshot_id, revision, expires) VALUES(?, ?, ?)')
+      .run('pin-1', 9, 1_800_000_000);
+    srcDb
+      .prepare('INSERT INTO ledger_maintenance(key, last_run) VALUES(?, ?)')
+      .run('prune_superseded', 1_760_000_010);
+    srcDb.prepare('INSERT INTO ledger_meta(key, value) VALUES(?, ?)').run('event_index_version', '2');
+    srcDb.prepare('INSERT INTO ledger_meta(key, value) VALUES(?, ?)').run('custom_meta', 'kept');
+    srcDb
+      .prepare('INSERT INTO sync_receipts VALUES(?, ?, ?, ?, ?, ?, ?)')
+      .run('src-legacy', 'local', 10, 2, 1_760_000_000, 2, 1_760_000_005);
+    srcDb
+      .prepare(
+        'INSERT INTO quota_cycle_snapshots VALUES(?, NULL, NULL, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)',
+      )
+      .run('snap-nulls', 'pool-x', '5h');
+    srcDb
+      .prepare('INSERT INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct) VALUES(?, ?, ?)')
+      .run('snap-nulls', 1_760_000_000, 88.5);
+
+    createV3BaseTables(stageDb);
+    copyV2DataIntoV3Stage(srcDb, stageDb);
+
+    const evRow = stageDb.prepare('SELECT observed_at, created_seq, updated_seq FROM events WHERE event_key=?').get(k1);
+    assert.equal(Number(evRow.observed_at), 0);
+    assert.equal(Number(evRow.created_seq), 5);
+    assert.equal(Number(evRow.updated_seq), 9);
+
+    const aliasSeq = stageDb.prepare('SELECT created_seq FROM event_alias_sequences WHERE legacy_key=?').get(kOld);
+    assert.equal(Number(aliasSeq.created_seq), 7);
+    assert.equal(Number(stageDb.prepare('SELECT COUNT(*) AS n FROM event_aliases').get().n), 1);
+
+    assert.equal(Number(stageDb.prepare('SELECT COUNT(*) AS n FROM snapshot_pins').get().n), 1);
+    assert.equal(Number(stageDb.prepare('SELECT COUNT(*) AS n FROM ledger_maintenance').get().n), 1);
+    assert.equal(stageDb.prepare("SELECT value FROM ledger_meta WHERE key='custom_meta'").get()?.value, 'kept');
+    assert.equal(stageDb.prepare("SELECT value FROM ledger_meta WHERE key='event_index_version'").get(), undefined);
+    assert.ok(stageDb.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get()?.value);
+
+    const receipt = stageDb.prepare("SELECT incomplete, unresolved_ts_offset FROM sync_receipts WHERE source_id='src-legacy'").get();
+    assert.equal(Number(receipt.incomplete), 0);
+    assert.equal(Number(receipt.unresolved_ts_offset), -1);
+
+    const obs = stageDb.prepare("SELECT subscription_tier, has_meta FROM quota_cycle_snapshot_observations WHERE snapshot_key='snap-nulls'").get();
+    assert.equal(obs.subscription_tier, null);
+    assert.equal(Number(obs.has_meta), 0);
+  } finally {
+    srcDb.close();
+    stageDb.close();
+  }
+
+  // 2) Minimal v2 schema with only events table (all optional tables absent) + sqlite_sequence insert branch
+  const minimalSrcPath = join(dir, 'minimal-src.sqlite');
+  const minimalStagePath = join(dir, 'minimal-stage.sqlite');
+  const minSrc = new DatabaseSync(minimalSrcPath);
+  const minStage = new DatabaseSync(minimalStagePath);
+  try {
+    minSrc.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+    `);
+    // Populate sqlite_sequence on src without inserting any rows into event_revisions (pruned table)
+    minSrc.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)').run(77, 'gone', 1, '{}');
+    minSrc.exec('DELETE FROM event_revisions;');
+    createV3BaseTables(minStage);
+    copyV2DataIntoV3Stage(minSrc, minStage);
+    const seqRow = minStage.prepare("SELECT seq FROM sqlite_sequence WHERE name='event_revisions'").get();
+    assert.equal(Number(seqRow?.seq), 77);
+  } finally {
+    minSrc.close();
+    minStage.close();
+  }
+
+  // 3) Failure mid-copy rolls back cleanly and rethrows
+  const badStagePath = join(dir, 'bad-stage.sqlite');
+  const badSrc = new DatabaseSync(minimalSrcPath, { readOnly: true });
+  const badStage = new DatabaseSync(badStagePath);
+  try {
+    // Missing events table in stageDb forces copyV2DataIntoV3Stage to throw and hit ROLLBACK
+    assert.throws(() => copyV2DataIntoV3Stage(badSrc, badStage));
+    assert.equal(Number(badStage.prepare('PRAGMA user_version').get().user_version), 0);
+  } finally {
+    badSrc.close();
+    badStage.close();
+  }
+});
