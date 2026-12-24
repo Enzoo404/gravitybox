@@ -5,11 +5,5 @@ export {
     writeRateLocksJsonMirror,
 } from './usage/revalue-mirror.js';
 export {
-    inspectConflictingLegacyRateLocks,
-    type ConflictingLegacyRateLockAudit,
-    type SuspiciousLegacyRateLockItem,
-} from './usage/revalue-audit.js';
-export {
-    revalueLedger,
     settlePendingRevalueJournal,
 } from './usage/revalue-apply.js';

@@ -416,30 +416,20 @@
       }
     },
     "usage-revalue": {
-      "label": "账本历史费率重估、冲突审计与镜像校验",
-      "minLinePct": 77,
-      "minBranchPct": 66,
-      "minFuncPct": 77,
+      "label": "账本历史重估收尾日志结算与费率锁镜像校验",
+      "minLinePct": 85,
+      "minBranchPct": 68,
+      "minFuncPct": 90,
       "files": {
         "dist/usage/revalue-apply.js": {
-          "minLinePct": 65,
-          "minBranchPct": 67,
-          "minFuncPct": 48
-        },
-        "dist/usage/revalue-audit.js": {
-          "minLinePct": 95,
+          "minLinePct": 85,
           "minBranchPct": 70,
           "minFuncPct": 95
         },
         "dist/usage/revalue-mirror.js": {
-          "minLinePct": 88,
+          "minLinePct": 85,
           "minBranchPct": 64,
-          "minFuncPct": 94
-        },
-        "dist/usage/revalue-preview.js": {
-          "minLinePct": 77,
-          "minBranchPct": 63,
-          "minFuncPct": 77
+          "minFuncPct": 90
         }
       }
     }

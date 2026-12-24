@@ -18,13 +18,7 @@ import {
   type ExtractedString,
 } from '../bundle.js';
 import { runBackgroundBundleInspection } from './localization-bundle-inspector.js';
-import {
-  isCoverageEntryEditable,
-  loadOrRefreshCoverageReport,
-  prepareCoverageEditTarget,
-  prepareDeepScanPayload,
-  runMetadataScanReport,
-} from './localization-diagnostics.js';
+import { loadOrRefreshCoverageReport } from './localization-diagnostics.js';
 import {
   StaleExecutionContextError,
   type AssistantStatus,
@@ -553,21 +547,5 @@ export class LocalizationCoordinator {
 
   public async coverageReport(): Promise<CoverageReport | undefined> {
     return loadOrRefreshCoverageReport(this.deps, this.diagnosticsState());
-  }
-
-  public coverageEditable(entry: CoverageReport['entries'][number]): boolean {
-    return isCoverageEntryEditable(entry);
-  }
-
-  public async prepareCoverageEdit(key: unknown) {
-    return prepareCoverageEditTarget(this.deps, this.diagnosticsState(), key);
-  }
-
-  public async prepareDeepScan() {
-    return prepareDeepScanPayload(this.deps, this.diagnosticsState());
-  }
-
-  public async metadataScan(signal: AbortSignal, nativeInput?: unknown, onCommit?: () => void) {
-    return runMetadataScanReport(this.deps, this.diagnosticsState(), signal, nativeInput, onCommit);
   }
 }

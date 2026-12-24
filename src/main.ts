@@ -213,7 +213,6 @@ async function run() {
     const { ensureDictionaryReady, applyLocalePreference } = localization.bindController({
       controller: runtime.controller,
       usageManager: services.usageManager,
-      cancelRunningDeepScan: runtime.cancelRunningDeepScan,
     });
     runtime.setEnsureDictionaryReady(ensureDictionaryReady);
 
@@ -275,7 +274,6 @@ async function run() {
       ensureDictionaryReady: () => ensureDictionaryReady(),
       ensureDictionaryFeedHydrated: () => localization.ensureDictionaryFeedHydrated(),
       setExplicitTranslationPreference: enabled => localization.setExplicitTranslationPreference(enabled),
-      cancelRunningDeepScan: () => runtime.cancelRunningDeepScan(),
       maybeScheduleAutoPricingSync: (reason, unpricedKeys) => maybeScheduleAutoPricingSync(reason, unpricedKeys),
       maybeScheduleAutoDictionarySync: reason => maybeScheduleAutoDictionarySync(reason),
       awaitWriteAndCacheChains: async () => {

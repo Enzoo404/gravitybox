@@ -7,9 +7,7 @@ import {
     isCompatibleLegacyEventMatch,
     isValidRateLockPrice,
     safeRollback,
-    type AggregateOptions,
 } from '../usage-aggregate.js';
-import { revalueLedger } from '../usage-revalue.js';
 import {
     validQuotaCycleSnapshotInput,
     type QuotaCycleSnapshotInput,
@@ -20,7 +18,6 @@ import {
     ensureQuotaObsMetaColumns,
     getDbIdentity,
     hasCompletedLegacyImport,
-    refreshImportedRatesStamp,
     syncRateLocksJsonMirrorIfBounded,
 } from './worker-validation.js';
 import {
@@ -558,34 +555,6 @@ export function handlePurgeForkedClonesOp(
         }
     }
     return { deleted };
-}
-
-export function handleRevalueOp(
-    db: DatabaseSync,
-    path: string,
-    legacyPath: string,
-    options: AggregateOptions & {
-        action: 'preview' | 'apply' | 'restore';
-        mode?: 'force_all' | 'unpriced_only' | 'conflicting_legacy_only';
-        targetEventKeys?: ReadonlyArray<string>;
-        previewId?: string;
-        confirmed?: boolean;
-    },
-    getLegacyEvents: () => LedgerEvent[]
-) {
-    if (!hasCompletedLegacyImport(db)) {
-        ensureImportedLegacyBaseline(db, path, legacyPath, getLegacyEvents(), options?.action === 'preview');
-    } else if (options?.action === 'preview') {
-        try { ensureImportedLegacyRates(db, path); } catch {}
-    }
-    reconcileDuplicateLegacyAliases(db);
-    repairConflictingLegacyAliases(db);
-    const revResult = revalueLedger(db, path, options);
-    if (options?.action === 'apply' || options?.action === 'restore') {
-        invalidateAggregateIndexCache(getDbIdentity(path));
-        refreshImportedRatesStamp(path, db);
-    }
-    return revResult;
 }
 
 export function handleSaveLocksOp(

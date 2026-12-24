@@ -9,12 +9,7 @@ import { internRateLockPrice } from './manager-persistence.js';
 export function runSerializedLedgerSave<T>(host: UsageManagerHost, fn: () => Promise<T>): Promise<T> {
   const run = host.ledgerSaveQueue
     .catch(() => {})
-    .then(async () => {
-      while (host.pricingRevalueApplying) {
-        await host.pricingRevalueApplying.catch(() => {});
-      }
-      return fn();
-    });
+    .then(() => fn());
   host.ledgerSaveQueue = run;
   return run;
 }

@@ -13,23 +13,12 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { AggregateOptions } from '../usage-aggregate.js';
 import { bt } from '../i18n.js';
 import {
     hasRateProfilesTable,
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
-
-export type RevalueMode = 'force_all' | 'unpriced_only' | 'conflicting_legacy_only';
-
-export type RevalueLedgerOptions = AggregateOptions & {
-    action: 'preview' | 'apply' | 'restore';
-    mode?: RevalueMode;
-    targetEventKeys?: ReadonlyArray<string>;
-    previewId?: string;
-    confirmed?: boolean;
-};
 
 export interface RevalueJournal {
     previewId: string;
@@ -55,7 +44,7 @@ export interface RevalueReceipt {
     priceDigest: string;
     backup: string;
     candidate: string;
-    mode?: RevalueMode;
+    mode?: string;
     approvedTargetKeys?: string[];
     before: number;
     after: number;
@@ -85,10 +74,6 @@ function renameFileSyncWithRetry(src: string, dest: string, beforeReplace?: () =
             if (sleepBuf) Atomics.wait(sleepBuf, 0, 0, Math.min(200, 20 * (2 ** attempt)));
         }
     }
-}
-
-export function revalueDigest(value: unknown): string {
-    return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 export function feesDigest(db: DatabaseSync): string {
@@ -141,14 +126,6 @@ export function readRateMirror(path: string): Buffer | null {
     } finally {
         closeSync(fd);
     }
-}
-
-export function rateMirrorDigest(bytes: Buffer | null): string | null {
-    return bytes === null ? null : createHash('sha256').update(bytes).digest('hex');
-}
-
-export function currentRateMirrorDigest(path: string): string | null {
-    return rateMirrorDigest(readRateMirror(path));
 }
 
 export function serializeRateLocks(db: DatabaseSync): Buffer {

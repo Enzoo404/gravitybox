@@ -7,10 +7,6 @@ import {
   migrateLegacyIncrementalDictionaries,
   DictionaryStore,
   validateTemplateRules,
-  readIncrementalEntries,
-  removeIncrementalEntries,
-  removeIncrementalBatch,
-  restoreIncrementalSnapshot,
 } from "../dist/dictionary.js";
 import { coverageMetricSnapshot, coverageScopes, coverageTranslationLookup, createCoverage, extractCoverageStrings, isCoverageNoise, recountCoverage, resolveCoverageTranslation, shouldHideCoverageRow } from "../dist/coverage.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm, readdir } from "node:fs/promises";
@@ -224,11 +220,10 @@ test('来源计数跟随合并后优先级及版本切换，错误重载保留�
   await writeFile(join(user,'个人覆盖.json'),'{broken');await store.reload();assert.equal(store.current.version,version);assert.deepEqual(store.layerCounts,{builtin:0,incremental:1,personal:1});assert.ok(store.lastError);
  }finally{store.close();await rm(root,{recursive:true,force:true});}
 });
-test('巡检编辑仅允许明确 UI，保留场景，修改后失效旧实机验证且不虚构新验证',async()=>{
- const c=controller();c.coverage={schema:1,dictionaryVersion:dictionary.version,entries:[{key:'Inspect view',status:'missing',confidence:'ui',sources:['可见界面 /settings button'],observed:'untranslated'},{key:'File',status:'native',confidence:'ui',sources:['native']},{key:'Updated {time}',status:'dynamic',confidence:'ui',sources:['内置动态规则']},{key:'Ambiguous label',status:'missing',confidence:'ui',sources:['可见界面 /settings button','可见界面 /history heading']}],counts:{}};
- const edit=await c.prepareCoverageEdit('Inspect view');assert.equal(edit.key,scopedKey('Inspect view','button','/settings'));assert.equal(edit.context,'设置 · 按钮');
- for(const key of ['File','Updated {time}','Ambiguous label','Unknown text'])await assert.rejects(c.prepareCoverageEdit(key));
- c.options.dictionary=dictionaryFromEntries({[edit.key]:'检查视图'});const report=await c.coverageReport();assert.equal(report.entries[0].translation,'检查视图');assert.equal(report.entries[0].status,'translated');assert.equal(report.entries[0].observed,undefined);assert.equal(report.counts.verified,undefined);
+test('覆盖率报告刷新译文后失效旧实机验证且不虚构新验证',async()=>{
+ const c=controller();c.coverage={schema:1,dictionaryVersion:dictionary.version,entries:[{key:'Inspect view',status:'missing',confidence:'ui',sources:['可见界面 /settings button'],observed:'untranslated'},{key:'File',status:'native',confidence:'ui',sources:['native']},{key:'Updated {time}',status:'dynamic',confidence:'ui',sources:['内置动态规则']}],counts:{}};
+ const editKey=scopedKey('Inspect view','button','/settings');
+ c.options.dictionary=dictionaryFromEntries({[editKey]:'检查视图'});const report=await c.coverageReport();assert.equal(report.entries[0].translation,'检查视图');assert.equal(report.entries[0].status,'translated');assert.equal(report.entries[0].observed,undefined);assert.equal(report.counts.verified,undefined);
 });
 });
 
@@ -1299,93 +1294,6 @@ describeContractGroup("词典与抽取 · incremental-and-version-switch", { con
       assert.equal(result.ok, true);
       assert.match(result.degraded ?? '', /个人覆盖|JSON|格式/);
     } finally { store.close(); await cleanup(dir); }
-  });
-
-  test('B18 按 key 删除增量词条：原子写、快照、按批次撤销', async () => {
-    const { dir, userDir } = await workspace('gb-p2-remove-');
-    try {
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '甲', B: '乙', C: '丙' }));
-      const snapshotPath = join(dir, 'undo-batch-1.json');
-      const before = await readIncrementalEntries(userDir);
-      assert.equal(before.exists, true);
-      const result = await removeIncrementalEntries(userDir, ['A', 'C'], { snapshotPath, batchId: 'batch-1', expectedDigest: before.digest });
-      assert.deepEqual(result.removed, ['A', 'C']);
-      assert.deepEqual(result.missing, []);
-      assert.equal(result.remaining, 1);
-      assert.equal(result.snapshot?.batchId, 'batch-1');
-      assert.deepEqual(await readJson(join(userDir, INCREMENTAL)), { B: '乙' });
-      assert.notEqual((await readIncrementalEntries(userDir)).digest, before.digest);
-
-      const snapshot = await readJson(snapshotPath);
-      assert.equal(snapshot.schema, 1);
-      assert.equal(snapshot.batchId, 'batch-1');
-      assert.deepEqual(snapshot.removed, { A: '甲', C: '丙' });
-
-      const restore = await restoreIncrementalSnapshot(userDir, snapshotPath);
-      assert.deepEqual(restore.restored, ['A', 'C']);
-      assert.deepEqual(await readJson(join(userDir, INCREMENTAL)), { A: '甲', B: '乙', C: '丙' });
-    } finally { await cleanup(dir); }
-  });
-
-  test('B18 按批次删除、幂等 miss 与 dryRun 不写盘', async () => {
-    const { dir, userDir } = await workspace('gb-p2-batch-');
-    try {
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '甲', B: '乙' }));
-      const dry = await removeIncrementalEntries(userDir, ['B'], { dryRun: true });
-      assert.equal(dry.dryRun, true);
-      assert.deepEqual(dry.removed, ['B']);
-      assert.deepEqual(await readJson(join(userDir, INCREMENTAL)), { A: '甲', B: '乙' }, 'dryRun 不得写盘');
-
-      const snapshotPath = join(dir, 'undo-b2.json');
-      const batch = await removeIncrementalBatch(userDir, { id: 'batch-2', keys: ['B'] }, { snapshotPath });
-      assert.equal(batch.remaining, 1);
-      assert.equal((await readJson(snapshotPath)).batchId, 'batch-2');
-
-      const missing = await removeIncrementalEntries(userDir, ['B', '不存在']);
-      assert.deepEqual(missing.removed, []);
-      assert.deepEqual(missing.missing, ['B', '不存在']);
-      assert.equal(missing.remaining, 1, '删除不存在的键是幂等的，不报错也不改文件');
-    } finally { await cleanup(dir); }
-  });
-
-  test('B18 并发保护：expectedDigest 过期与损坏增量层都拒绝删除且保留原文件', async () => {
-    const { dir, userDir } = await workspace('gb-p2-cas-');
-    try {
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '甲' }));
-      const stale = (await readIncrementalEntries(userDir)).digest;
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '甲', B: '乙' }));
-      await assert.rejects(removeIncrementalEntries(userDir, ['A'], { expectedDigest: stale }), /增量词典已在其他位置修改/);
-      assert.deepEqual(await readJson(join(userDir, INCREMENTAL)), { A: '甲', B: '乙' });
-
-      const broken = '{ broken json';
-      await writeFile(join(userDir, INCREMENTAL), broken);
-      await assert.rejects(removeIncrementalEntries(userDir, ['A']), /无法解析，已保留原文件/);
-      assert.equal(await readFile(join(userDir, INCREMENTAL), 'utf8'), broken, '损坏文件必须原样保留');
-
-      await assert.rejects(removeIncrementalEntries(userDir, []), /至少一个/);
-      await assert.rejects(removeIncrementalEntries(userDir, ['   ']), /非空文本/);
-    } finally { await cleanup(dir); }
-  });
-
-  test('B18 撤销冲突保护与场景键删除', async () => {
-    const { dir, userDir } = await workspace('gb-p2-restore-');
-    try {
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '甲', '@ui:/settings|button|Strong': '强' }));
-      const snapshotPath = join(dir, 'undo.json');
-      const removed = await removeIncrementalEntries(userDir, ['A', '@ui:/settings|button|Strong'], { snapshotPath });
-      assert.deepEqual(removed.removed.sort(), ['@ui:/settings|button|Strong', 'A'], 'scoped 场景键同样可按 key 删除');
-      assert.deepEqual(await readJson(join(userDir, INCREMENTAL)), {});
-
-      await writeFile(join(userDir, INCREMENTAL), JSON.stringify({ A: '新甲' }));
-      const keep = await restoreIncrementalSnapshot(userDir, snapshotPath, { overwriteExisting: false });
-      assert.deepEqual(keep.skipped, ['A']);
-      assert.equal(keep.restored.includes('@ui:/settings|button|Strong'), true);
-      assert.equal((await readJson(join(userDir, INCREMENTAL))).A, '新甲', 'overwriteExisting:false 不得覆盖现值');
-
-      const overwrite = await restoreIncrementalSnapshot(userDir, snapshotPath);
-      assert.equal((await readJson(join(userDir, INCREMENTAL))).A, '甲', '默认撤销可恢复被删除的原文');
-      assert.equal(overwrite.remaining, 2);
-    } finally { await cleanup(dir); }
   });
 
   test('B17 迁移只压平受支持版本的碎片层，未来版本文件保留且不生效', async () => {

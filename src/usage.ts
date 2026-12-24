@@ -84,21 +84,6 @@ export class UsageStatsManager extends UsageManagerStateBase implements UsageMan
     return pricing.hydratePricingCatalog(this);
   }
 
-  previewRevalueHistory(mode: 'force_all' | 'unpriced_only' = 'force_all') {
-    return pricing.previewRevalueHistory(this, mode);
-  }
-
-  revalueHistory(
-    confirmed = false,
-    options?: { mode?: 'force_all' | 'unpriced_only'; previewId?: string },
-  ): Promise<{ before: number; after: number; message: string }> {
-    return pricing.revalueHistory(this, confirmed, options);
-  }
-
-  restoreRevalueHistory(previewId: string, confirmed = false) {
-    return pricing.restoreRevalueHistory(this, previewId, confirmed);
-  }
-
   loadRateLocks(): Promise<void> {
     return persistence.loadRateLocks(this);
   }

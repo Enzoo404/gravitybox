@@ -14,16 +14,6 @@ import {
   migrateLegacyIncrementalDictionaries,
   INCREMENTAL_DICTIONARY_FILE,
   incrementalDictionaryPath,
-  readIncrementalEntries,
-  removeIncrementalEntries,
-  removeIncrementalBatch,
-  restoreIncrementalSnapshot,
-} from './dictionary-incremental.js';
-import type {
-  IncrementalSnapshot,
-  IncrementalRemovalOptions,
-  IncrementalRemoval,
-  IncrementalBatch,
 } from './dictionary-incremental.js';
 
 import type { DeclarativeTemplateRule, Dictionary } from './dictionary-types.js';
@@ -34,16 +24,6 @@ export {
   migrateLegacyIncrementalDictionaries,
   INCREMENTAL_DICTIONARY_FILE,
   incrementalDictionaryPath,
-  readIncrementalEntries,
-  removeIncrementalEntries,
-  removeIncrementalBatch,
-  restoreIncrementalSnapshot,
-};
-export type {
-  IncrementalSnapshot,
-  IncrementalRemovalOptions,
-  IncrementalRemoval,
-  IncrementalBatch,
 };
 export type LayerCounts = { builtin:number; incremental:number; personal:number };
 export function sourceCategory(source:string):keyof LayerCounts { return source.endsWith('个人覆盖.json') ? 'personal' : source.includes('增量补全') ? 'incremental' : (source.startsWith('内置') || source.startsWith('Built-in') || source.startsWith('远端') || source.startsWith('Remote') || source.startsWith(bt('dictionary.source.builtin')) || source.startsWith(bt('dictionary.source.remote'))) ? 'builtin' : 'personal'; }

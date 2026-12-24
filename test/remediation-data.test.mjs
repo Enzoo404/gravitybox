@@ -147,7 +147,7 @@ test('F14: validate the full policy patch before the first mutation', async t =>
   }
 });
 
-test('F06: history changes require a concrete preview, keep a full before copy, reject drift and can roll back',async t=>{
+test('F06: published historical pricing stays locked across price table updates',async t=>{
  const f=await fixture(t),m=f.track(new UsageStatsManager({stateDir:f.state,geminiDir:f.gemini}));
  const timestamp=Math.floor(Date.now()/1000)-5;
  m.discoverDatabaseFiles=async()=>['synthetic'];
@@ -155,13 +155,7 @@ test('F06: history changes require a concrete preview, keep a full before copy, 
  await m.savePricingTable({'review-model':{model:'review-model',input:1,output:2,cached:.1}});
  assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1);
  await m.savePricingTable({'review-model':{model:'review-model',input:2,output:3,cached:.1}});
- assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1,'Published history stays locked before explicit review');
- await assert.rejects(m.revalueHistory(true),/预览/);
- const preview=await m.previewRevalueHistory();assert.equal(preview.before,1);assert.equal(preview.after,2);assert.ok(existsSync(preview.backup));assert.ok(existsSync(preview.candidate));
- assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1,'Preview must not modify the active amount');
- await m.revalueHistory(true,{previewId:preview.previewId});assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,2);
- await m.restoreRevalueHistory(preview.previewId,true);assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1);
- const stale=await m.previewRevalueHistory();await m.savePricingTable({'review-model':{model:'review-model',input:3,output:4,cached:.1}});await assert.rejects(m.revalueHistory(true,{previewId:stale.previewId}),/变化/);
+ assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1,'Published history stays locked across price table updates');
 });
 
 test('F15: indexed aggregation pins a revision and streams large history without a main-process history array',async t=>{

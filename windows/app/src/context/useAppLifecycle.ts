@@ -277,7 +277,6 @@ export function useAppLifecycle({
         const invalidateUsage =
           !cmd ||
           cmd.startsWith('pricing_sync') ||
-          cmd.startsWith('usage_revalue') ||
           cmd.startsWith('maintenance_') ||
           cmd === 'remote_quota_refresh' ||
           cmd.startsWith('account_');

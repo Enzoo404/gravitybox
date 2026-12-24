@@ -478,10 +478,6 @@ export async function ensureFreshLedgerForReport(
     };
   }
   try {
-    while (host.pricingMutation) {
-      await host.pricingMutation.catch(() => {});
-      if (effectiveSignal?.aborted) throw createAbortError();
-    }
     if (!host.usageLedgerLoaded && host.ledger?.path && existsSync(host.ledger.path)) {
       await host.loadUsageLedger().catch(() => {});
       if (effectiveSignal?.aborted) throw createAbortError();

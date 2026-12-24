@@ -16,7 +16,6 @@ import {
 } from '../tools/auto-update-pricing.mjs';
 import { buildAccountQuotaOverview } from '../dist/account-quota.js';
 import { resolvePricingCatalogSnapshot } from '../dist/pricing.js';
-import { UsageLedger } from '../dist/usage-ledger.js';
 
 function varint(value) {
   let remaining = BigInt(value);
@@ -501,54 +500,7 @@ test('OPT-07 & OPT-09 & OPT-10 & OPT-12: Pro Trial/Ultra Trial 不误判为 FREE
   assert.equal(unpricedKeys.includes('o5-mini'), true);
   assert.equal(unpricedKeys.includes('internal-exp-99-trial'), false);
 
-  // 3) OPT-10: revalueLedger 在重估迁移后事件时同步删除 legacy_event_key 下的旧费率锁
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-opt10-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const ledger = new UsageLedger(path.join(dir, 'ledger'));
-  const now = Math.floor(Date.now() / 1000);
-  const newKey = 'a'.repeat(64);
-  const legKey = 'b'.repeat(64);
-
-  await ledger.save([
-    {
-      event_key: newKey,
-      legacy_event_key: legKey,
-      source_id: 'src-opt10',
-      db_file: 'live.db',
-      model: 'test-paid',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1_000_000,
-      timestamp_seconds: now - 60,
-    },
-  ]);
-  await ledger.saveLocks({
-    [legKey]: { usd: 9.0, price: { model: 'test-paid', input: 9.0, output: 0, cached: 0 } },
-  });
-
-  const prices = { 'test-paid': { model: 'test-paid', input: 2.5, output: 0, cached: 0 } };
-  const preview = await ledger.revalue({
-    action: 'preview',
-    mode: 'force_all',
-    prices,
-    liveFiles: ['live.db'],
-    now,
-  });
-  assert.equal(preview.before, 9.0);
-  assert.equal(preview.after, 2.5);
-  await ledger.revalue({
-    action: 'apply',
-    previewId: preview.previewId,
-    confirmed: true,
-    prices,
-    liveFiles: ['live.db'],
-    now,
-  });
-  const aggAfterApply = await ledger.aggregate({ prices, accountId: 'all', accounts: [], liveFiles: ['live.db'], now });
-  assert.equal(aggAfterApply.all_time.estimated_usd, 2.5);
-
-  // 4) OPT-12: runtime/engine-template-rules.js 静态模板规则覆盖 daily / five hour quota limit 句式
+  // 3) OPT-12: runtime/engine-template-rules.js 静态模板规则覆盖 daily / five hour quota limit 句式
   const engineSrc = fs.readFileSync(new URL('../runtime/engine-template-rules.js', import.meta.url), 'utf8');
   assert.equal(engineSrc.includes("You have (used some of|hit) your (weekly|daily|5-hour|five[- ]hour|"), true);
   assert.equal(engineSrc.includes("'five hour': '5小时'"), true);

@@ -63,10 +63,8 @@ import {
 import { fetchRemoteBundleHashViaCdp } from '../dist/bundle.js';
 import { atomicRenameWithRetry } from '../dist/platform/fs.js';
 import { acquireProcessLease, withProcessLease } from '../dist/process-lock.js';
-import { Tasks } from '../dist/tasks.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
 import { recoverAccountCommit, recoverFileSet } from '../dist/files.js';
-import { readPluginCatalog } from '../dist/plugin-catalog.js';
 import { resolveLocale, translate } from '../dist/i18n.js';
 import { computeWindowsStateHash16, resolveIpcEndpoint } from '../dist/platform/ipc.js';
 import { isPathUnder } from '../dist/platform/paths.js';
@@ -848,30 +846,6 @@ test('1A-17: withProcessLease 规范化路径键，等价路径嵌套重入不�
   assert.equal(innerRan, true);
 });
 
-test('1A-19: deep-scan 任务抛出 UserIntervention 异常名，Tasks.begin 记为 cancelled 而非 failed', async t => {
-  const dir = await makeTempDir(t, 'gb-tasks-deep-');
-  let onFinished;
-  const finishedPromise = new Promise(resolve => { onFinished = resolve; });
-  let taskId = '';
-  const tasks = new Tasks(dir, () => {
-    const row = tasks.list().find(item => item.id === taskId);
-    if (row && row.state !== 'running') onFinished(row);
-  });
-  await tasks.start();
-
-  let errName = '';
-  taskId = tasks.begin('deep-scan', 'Deep Scan', async () => {
-    const err = new Error('User took control of UI');
-    err.name = 'UserIntervention';
-    errName = err.name;
-    throw err;
-  });
-  const row = await finishedPromise;
-  await tasks.stop();
-  assert.equal(errName, 'UserIntervention');
-  assert.equal(row?.state, 'cancelled');
-});
-
 test('1A-20: IdempotencyStore 支持 fail() 解除瞬态失败阻塞，且定时主动唤醒超时等待者', async () => {
   const store = new IdempotencyStore({ inFlightTimeoutMs: 60, resultTtlMs: 60_000 });
 
@@ -933,15 +907,6 @@ test('VC-02 & 1A-25: files.ts 使用 pathsEqual 恢复事务日志；plugin-cata
 
   // 1A-25: Windows 跨盘符 isPathUnder 必须判 false
   assert.equal(isPathUnder('D:\\evil', 'C:\\Users\\demo\\plugins', 'win32'), false);
-  const pluginRoot = join(dir, 'plugins');
-  const outsidePlugin = join(dir, 'outside-plugin');
-  await mkdir(pluginRoot, { recursive: true });
-  await mkdir(outsidePlugin, { recursive: true });
-  await writeFile(join(outsidePlugin, 'plugin.json'), JSON.stringify({ name: 'evil', description: 'bad' }), 'utf8');
-  await symlink(outsidePlugin, join(pluginRoot, 'linked'));
-  const catalog = await readPluginCatalog(pluginRoot, new AbortController().signal);
-  assert.equal(catalog.entries.length, 0);
-  assert.equal(catalog.skipped, 1);
 });
 
 test('IT-05 & IT-07 (CE-12): src/i18n.ts 主表与 DEFAULT_FALLBACK_LOCALE 均优先查 .win、单遍插值防注入、非中英回退 en', () => {

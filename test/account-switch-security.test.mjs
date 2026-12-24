@@ -554,7 +554,7 @@ test('P1-42: 切号归档与回滚日志采用白名单脱敏，agentManagerInit
 test('P0-02: 切入无 project_id 账号仅移除 enterpriseGcpProjectId，逐字节保留无关企业偏好并在撤销时完整还原', async () => {
   const env = await setupSandbox();
   try {
-    const { replaceTopicRow } = await import('../dist/account-state.js');
+    const { replaceTopicRow } = await import('../dist/upstream/state-vscdb-schema.js');
     const { ProtobufWriter } = await import('../dist/protobuf.js');
 
     // 1. 纯 base64 形态：同时含无关 sentinel 与 enterpriseGcpProjectId
@@ -595,7 +595,7 @@ test('P0-02: 切入无 project_id 账号仅移除 enterpriseGcpProjectId，逐�
 
     const parsedAfter = JSON.parse(afterVal);
     assert.equal(parsedAfter.version, 1, 'JSON wrapper 其他属性必须保留');
-    const { decodeTopicRow } = await import('../dist/account-state.js');
+    const { decodeTopicRow } = await import('../dist/upstream/state-vscdb-schema.js');
     assert.equal(decodeTopicRow(afterVal, 'enterpriseGcpProjectId'), null, 'enterpriseGcpProjectId 必须已被移除');
     assert.deepEqual(decodeTopicRow(afterVal, 'unrelatedEnterprisePref'), unrelatedPayload, '无关偏好字段必须逐字节相等');
 

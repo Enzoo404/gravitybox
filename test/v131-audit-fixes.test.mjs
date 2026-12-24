@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { copyFile, mkdtemp, mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,7 +18,6 @@ import {
   ledgerEventPage,
   stepEventIndexBackfill,
 } from '../dist/usage-aggregate.js';
-import { revalueLedger, MAX_RATE_LOCKS_JSON_MIRROR_ROWS } from '../dist/usage-revalue.js';
 import { scanDatabaseEvents } from '../dist/usage-scanner.js';
 
 const execFileAsync = promisify(execFile);
@@ -1244,8 +1242,9 @@ test('R2-4: 固定快照游标在正常追加后无缝降级不断流，但过�
   assert.equal(collected.includes(999), false, '固定快照内不应出现后追加事件');
 
   // 费率变更后历史快照游标仍须拦截
-  const preview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: { 'gemini-4-neon': { model: 'gemini-4-neon', input: 4, output: 20, cached: 0.4 } }, accountId: 'all', accounts, now });
-  await ledger.revalue({ action: 'apply', previewId: preview.previewId, confirmed: true, prices: { 'gemini-4-neon': { model: 'gemini-4-neon', input: 4, output: 20, cached: 0.4 } }, accountId: 'all', accounts, now });
+  const existingKeys = Object.keys(await ledger.locks());
+  const firstKey = existingKeys[0] || (await ledger.load())[0].event_key;
+  await ledger.saveLocks({ [firstKey]: { usd: 0.04, price: { model: 'gemini-4-neon', input: 4, output: 20, cached: 0.4 } } });
   await assert.rejects(
     () => ledger.events({ snapshot: snap, period: 'all', query: '', offset: 0, limit: 3, cursor: p1.next_cursor }),
     Error
@@ -1404,198 +1403,6 @@ test('R2-7: Windows UsageCacheCoordinator 跨周期乱序拒绝覆盖，且 late
   }
   assert.ok(coord.cache.size <= 24, `cache.size 应封顶 24，实测 ${coord.cache.size}`);
   assert.ok(coord.latestSeqByKey.size <= 72, `latestSeqByKey 应随缓存淘汰保持 <= 72，实测 ${coord.latestSeqByKey.size}`);
-});
-
-test('R2-8: revalueLedger 流式 preview 正常完成且失败时清理 ledger-reviews 全部临时产物', async (t) => {
-  const dir = await createSandbox(t, 'gb-r2-revalue-');
-  const now = Math.floor(Date.now() / 1000);
-  const oldPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
-  const newPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 4, output: 24, cached: 0.4 } };
-  const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
-
-  const ledger = new UsageLedger(dir);
-  await ledger.save([
-    {
-      event_key: 'rev-ev-1',
-      source_id: 's1',
-      model: 'gemini-4-neon',
-      input_tokens: 1000,
-      output_tokens: 500,
-      cached_tokens: 0,
-      total_tokens: 1500,
-      timestamp_seconds: now - 600,
-      account_id: 'acc-1',
-      account_email: 'acc1@example.invalid',
-      account_confidence: 'observed',
-    },
-  ], { billingPrices: oldPrices });
-  await ledger.close(5000);
-
-  // 注入损坏的 usage-rate-locks.json 触发 preview 中途抛错，验证不留任何孤儿临时文件
-  await writeFile(
-    join(dir, 'usage-rate-locks.json'),
-    JSON.stringify({ version: 1, entries: { bad: { usd: -1, price: { input: 1 } } } })
-  );
-  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  {
-    const db = new DatabaseSync(dbPath);
-    try {
-      assert.throws(() => revalueLedger(db, dbPath, {
-        action: 'preview',
-        mode: 'force_all',
-        prices: newPrices,
-        accountId: 'all',
-        accounts,
-        now,
-      }));
-    } finally {
-      db.close();
-    }
-  }
-  const reviewsDir = join(dir, 'ledger-reviews');
-  const leftover = await readdir(reviewsDir);
-  assert.deepEqual(leftover, [], `preview 异常中止后不得残留任何临时产物: ${leftover.join(', ')}`);
-});
-
-test('R3-1: 大账本(>50k) revalue apply/restore 遵守有界镜像上限不触发 OOM，且 SQLite 与撤销正常完成', async (t) => {
-  const dir = await createSandbox(t, 'gb-r3-bounded-');
-  const now = Math.floor(Date.now() / 1000);
-  const oldPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
-  const newPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 4, output: 24, cached: 0.4 } };
-  const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
-
-  const totalRows = MAX_RATE_LOCKS_JSON_MIRROR_ROWS + 50;
-  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  {
-    const seedLedger = new UsageLedger(dir);
-    await seedLedger.save([], {}); // noop init via worker
-    await seedLedger.close(5000);
-    const db = new DatabaseSync(dbPath);
-    db.exec(`
-      PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA user_version=2;
-      CREATE TABLE IF NOT EXISTS events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS rate_locks(event_key TEXT PRIMARY KEY,unit_price TEXT NOT NULL,usd REAL NOT NULL);
-      CREATE TABLE IF NOT EXISTS event_aliases(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL,created_seq INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS ledger_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'local', cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS local_source_receipts(source_id TEXT PRIMARY KEY, mtime_ms REAL NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, wal_mtime_ms REAL NOT NULL DEFAULT 0, wal_size INTEGER NOT NULL DEFAULT 0, projection_version INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);
-    `);
-    const insEv = db.prepare('INSERT INTO events(event_key,timestamp,account_id,model,payload,observed_at) VALUES(?,?,?,?,?,?)');
-    const insRev = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
-    const insLock = db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?)');
-    const unitJson = JSON.stringify(oldPrices['gemini-4-neon']);
-    db.exec('BEGIN');
-    for (let i = 0; i < totalRows; i++) {
-      const k = shaKey(`bounded-${i}`);
-      const ts = now - 3600 - i;
-      const payload = JSON.stringify({
-        event_key: k,
-        source_id: 's1',
-        model: 'gemini-4-neon',
-        input_tokens: 1000,
-        output_tokens: 0,
-        cached_tokens: 0,
-        total_tokens: 1000,
-        timestamp_seconds: ts,
-        account_id: 'acc-1',
-        account_email: 'acc1@example.invalid',
-        account_confidence: 'observed',
-      });
-      insEv.run(k, ts, 'acc-1', 'gemini-4-neon', payload, ts * 1000);
-      insRev.run(k, ts, payload);
-      insLock.run(k, unitJson, 0.002);
-    }
-    db.exec('COMMIT; PRAGMA wal_checkpoint(TRUNCATE);');
-    db.close();
-  }
-
-  const ratesPath = join(dir, 'usage-rate-locks.json');
-  const legacySeedJson = JSON.stringify({ version: 1, entries: {} });
-  await writeFile(ratesPath, legacySeedJson);
-
-  const ledger = new UsageLedger(dir);
-  t.after(async () => { await ledger.close(5000); });
-  const preview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: newPrices, accountId: 'all', accounts, now });
-  assert.equal(preview.changedCount, totalRows);
-  const applied = await ledger.revalue({ action: 'apply', previewId: preview.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now });
-  assert.ok(Math.abs(applied.after - totalRows * 0.004) < 1e-6);
-  // 超出 50k 上限时不得重写膨胀旧 JSON 镜像
-  assert.equal(await readFile(ratesPath, 'utf8'), legacySeedJson, '超上限时 usage-rate-locks.json 不得被全量膨胀改写');
-
-  const restored = await ledger.revalue({ action: 'restore', previewId: preview.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now });
-  assert.ok(Math.abs(restored.after - totalRows * 0.002) < 1e-6);
-});
-
-function denyReceiptWrite(reviewsDir, fn) {
-  const original = fs.writeFileSync;
-  fs.writeFileSync = (target, ...args) => {
-    if (typeof target === 'string' && dirname(target) === reviewsDir && /\.json\..+\.tmp$/.test(basename(target))) {
-      throw Object.assign(new Error('fixture denied receipt write'), { code: 'EACCES' });
-    }
-    return original(target, ...args);
-  };
-  syncBuiltinESMExports();
-  try { return fn(); } finally {
-    fs.writeFileSync = original;
-    syncBuiltinESMExports();
-  }
-}
-
-test('R3-2: revalue apply 在 SQLite 提交后遭遇回执目录 EACCES，恢复权限后可经 ledger_meta.revalue_journal 完成撤销与幂等续写', async (t) => {
-  const dir = await createSandbox(t, 'gb-r3-journal-');
-  const now = Math.floor(Date.now() / 1000);
-  const oldPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
-  const newPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 10, output: 20, cached: 1 } };
-  const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
-
-  const ledger = new UsageLedger(dir);
-  await ledger.save([
-    {
-      event_key: shaKey('journal-1'),
-      source_id: 's1',
-      model: 'gemini-4-neon',
-      input_tokens: 1000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1000,
-      timestamp_seconds: now - 300,
-      account_id: 'acc-1',
-      account_email: 'acc1@example.invalid',
-      account_confidence: 'observed',
-    },
-  ], { billingPrices: oldPrices });
-  await ledger.close(5000);
-
-  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  const reviewsDir = join(dir, 'ledger-reviews');
-  const db = new DatabaseSync(dbPath);
-  t.after(() => db.close());
-
-  const pv1 = revalueLedger(db, dbPath, { action: 'preview', mode: 'force_all', prices: newPrices, accountId: 'all', accounts, now });
-  assert.throws(() => denyReceiptWrite(reviewsDir, () => revalueLedger(db, dbPath, {
-    action: 'apply', previewId: pv1.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now,
-  })), { code: 'EACCES' });
-  // 1) 回执仍无 phase='applied' 时，通过 revalue_journal 必须允许直接 restore 回滚！
-  const receiptBeforeRecovery = JSON.parse(await readFile(join(reviewsDir, `${pv1.previewId}.json`), 'utf8'));
-  assert.equal(receiptBeforeRecovery.phase, undefined);
-  const restored = revalueLedger(db, dbPath, { action: 'restore', previewId: pv1.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now });
-  assert.ok(Math.abs(restored.after - pv1.before) < 1e-9);
-  const aggRestored = aggregateLedger(db, { prices: oldPrices, accountId: 'all', accounts, now, cacheKey: 'j-restored' });
-  assert.ok(Math.abs(aggRestored.all_time.estimated_usd - 0.002) < 1e-9);
-
-  // 2) 幂等 apply 续写回执测试
-  const pv2 = revalueLedger(db, dbPath, { action: 'preview', mode: 'force_all', prices: newPrices, accountId: 'all', accounts, now });
-  assert.throws(() => denyReceiptWrite(reviewsDir, () => revalueLedger(db, dbPath, {
-    action: 'apply', previewId: pv2.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now,
-  })), { code: 'EACCES' });
-  const replayedApply = revalueLedger(db, dbPath, { action: 'apply', previewId: pv2.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now });
-  assert.ok(Math.abs(replayedApply.after - 0.01) < 1e-9);
-  const receiptAfterReplay = JSON.parse(await readFile(join(reviewsDir, `${pv2.previewId}.json`), 'utf8'));
-  assert.equal(receiptAfterReplay.phase, 'applied');
 });
 
 test('R3-3: 同 Worker 下同 inode 恢复旧 SQLite 备份后，仍保留的旧 JSON 事件与费率必须被立即重导对账', async (t) => {
@@ -1795,46 +1602,6 @@ test('R3-5: 分步无锁索引校验在遗留 v2 库上能检测 verify_missing 
   assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_index').get().n), 300);
 });
 
-test('R3-6: preview 启动回收无回执孤立临时文件，同时完整保留已应用备份', async (t) => {
-  const dir = await createSandbox(t, 'gb-r3-gc-');
-  const now = Math.floor(Date.now() / 1000);
-  const oldPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
-  const newPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 4, output: 24, cached: 0.4 } };
-  const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
-
-  const ledger = new UsageLedger(dir);
-  t.after(async () => { await ledger.close(5000); });
-  await ledger.save([
-    {
-      event_key: shaKey('gc-1'),
-      source_id: 's1',
-      model: 'gemini-4-neon',
-      input_tokens: 1000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1000,
-      timestamp_seconds: now - 100,
-    },
-  ], { billingPrices: oldPrices });
-
-  const appliedPreview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: newPrices, accountId: 'all', accounts, now });
-  await ledger.revalue({ action: 'apply', previewId: appliedPreview.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now });
-
-  const reviewsDir = join(dir, 'ledger-reviews');
-  const orphanId = '11111111-2222-4333-8444-555555555555';
-  await writeFile(join(reviewsDir, `${orphanId}-before.sqlite`), 'orphan');
-  await writeFile(join(reviewsDir, `${orphanId}-candidate.sqlite`), 'orphan');
-  await writeFile(join(reviewsDir, `${orphanId}-candidate.sqlite-wal`), 'orphan');
-  await writeFile(join(reviewsDir, `${orphanId}-rates-before.json`), '{}');
-  await writeFile(join(reviewsDir, `${orphanId}.json.999.tmp`), '{}');
-
-  await ledger.revalue({ action: 'preview', mode: 'force_all', prices: oldPrices, accountId: 'all', accounts, now });
-  const filesAfter = await readdir(reviewsDir);
-  assert.equal(filesAfter.some(f => f.startsWith(orphanId)), false, '无回执孤立预览产物必须被回收');
-  assert.ok(filesAfter.includes(`${appliedPreview.previewId}.json`), '已应用回执必须保留');
-  assert.ok(filesAfter.includes(`${appliedPreview.previewId}-before.sqlite`), '已应用备份必须保留以便撤销');
-});
-
 test('R3-7: scanDatabaseEvents 在读取末尾遭遇取消时不得产出 sourceReceipt 或落账', async (t) => {
   const dir = await createSandbox(t, 'gb-r3-scan-abort-');
   const dbPath = join(dir, 'aborted.db');
@@ -1864,73 +1631,6 @@ test('R3-7: scanDatabaseEvents 在读取末尾遭遇取消时不得产出 source
   assert.equal(res.sourceReceipt, undefined, '已取消扫描严禁产出 sourceReceipt');
   assert.equal(upserted, 0);
   assert.equal(cachedSet, 0);
-});
-
-test('R4-1: apply 写回执遭遇 EACCES 后再连续创建 6 次新 preview，revalue_journal 保护原备份不被轮转删除并可撤销', async (t) => {
-  const dir = await createSandbox(t, 'gb-r4-journal-protect-');
-  const now = Math.floor(Date.now() / 1000);
-  const oldPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 1, output: 1, cached: 0 } };
-  const newPrices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 2, cached: 0 } };
-  const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
-
-  const ledger = new UsageLedger(dir);
-  await ledger.save([
-    {
-      event_key: shaKey('r4-j1'),
-      source_id: 's1',
-      model: 'gemini-4-neon',
-      input_tokens: 1000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1000,
-      timestamp_seconds: now - 300,
-    },
-  ], { billingPrices: oldPrices });
-  await ledger.close(5000);
-
-  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  const reviewsDir = join(dir, 'ledger-reviews');
-  const db = new DatabaseSync(dbPath);
-  t.after(() => db.close());
-
-  const mirrorPath = join(dir, 'usage-rate-locks.json');
-  const sourceMirror = JSON.stringify({ version: 1, entries: {} });
-  await writeFile(mirrorPath, sourceMirror);
-  const targetPreview = revalueLedger(db, dbPath, { action: 'preview', mode: 'force_all', prices: newPrices, accountId: 'all', accounts, now });
-  const transition = action => revalueLedger(db, dbPath, {
-    action, previewId: targetPreview.previewId, confirmed: true, prices: newPrices, accountId: 'all', accounts, now,
-  });
-  assert.throws(() => denyReceiptWrite(reviewsDir, () => transition('apply')), { code: 'EACCES' });
-  const appliedMirror = await readFile(mirrorPath, 'utf8');
-  assert.notEqual(appliedMirror, sourceMirror);
-  const journal = JSON.parse(db.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get().value);
-  assert.equal(journal.appliedRateDigest, createHash('sha256').update(appliedMirror).digest('hex'));
-
-  // 连续生成 6 次新预览（超出最多保留 4 个旧预览的轮转上限）
-  for (let i = 0; i < 6; i++) {
-    revalueLedger(db, dbPath, {
-      action: 'preview',
-      mode: 'force_all',
-      prices: { 'gemini-4-neon': { model: 'gemini-4-neon', input: 3 + i, output: 3, cached: 0 } },
-      accountId: 'all',
-      accounts,
-      now,
-    });
-  }
-
-  // 原受保护的 targetPreview 回执与备份绝不得被轮转淘汰
-  const files = await readdir(reviewsDir);
-  assert.ok(files.includes(`${targetPreview.previewId}.json`), '受 revalue_journal 保护的回执不得被预览轮转删除');
-  assert.ok(files.includes(`${targetPreview.previewId}-before.sqlite`), '受 revalue_journal 保护的撤销备份不得被轮转删除');
-
-  // An interrupted restore still preserves the receipt and can be re-run independently.
-  assert.throws(() => denyReceiptWrite(reviewsDir, () => transition('restore')), { code: 'EACCES' });
-  assert.equal(await readFile(mirrorPath, 'utf8'), sourceMirror);
-  for (let i = 0; i < 6; i++) revalueLedger(db, dbPath, { action: 'preview', prices: newPrices, accounts, now });
-  const restored = transition('restore');
-  assert.ok(Math.abs(restored.after - 0.001) < 1e-9);
-  const agg = aggregateLedger(db, { prices: oldPrices, accountId: 'all', accounts, now, cacheKey: 'r4-restored' });
-  assert.ok(Math.abs(agg.all_time.estimated_usd - 0.001) < 1e-9);
 });
 
 test('R4-2: 无间隙连续前景请求超过饥饿阈值时，队列直接预约有界补建步并持续推进至完工', async (t) => {
@@ -1987,55 +1687,6 @@ test('R4-2: 无间隙连续前景请求超过饥饿阈值时，队列直接预�
 
 
 
-test('revalue rejects external mirror drift without writing, validates recovery digests and cleans same-ID receipt temps', async t => {
-  const dir = await createSandbox(t);
-  const ledger = new UsageLedger(dir);
-  t.after(() => ledger.close());
-  const key = shaKey('mirror-observed');
-  const rate = (input) => ({ model: 'audit-model', input, output: 0, cached: 0 });
-  const old = rate(2), prices = { 'audit-model': rate(4) };
-  const now = Math.floor(Date.now() / 1000);
-  await ledger.save([{ event_key: key, source_id: 'source', model: 'audit-model', input_tokens: 1000,
-    output_tokens: 0, cached_tokens: 0, total_tokens: 1000, timestamp_seconds: now - 30 }], { billingPrices: { 'audit-model': old } });
-  const path = join(dir, 'usage-rate-locks.json');
-  const mirror = usd => JSON.stringify({ version: 1, profiles: [old], entries: { [key]: { p: 0, usd } } });
-  const review = join(dir, 'ledger-reviews');
-  const options = { prices, accounts: [], now };
-  await writeFile(path, mirror(.002));
-  const { previewId } = await ledger.revalue({ ...options, action: 'preview' });
-  const run = action => ledger.revalue({ ...options, action, previewId, confirmed: true });
-  await writeFile(path, mirror(.099));
-  await assert.rejects(run('apply'));
-  assert.equal(await readFile(path, 'utf8'), mirror(.099));
-  assert.equal((await ledger.locks())[key].usd, .002);
-  await writeFile(path, mirror(.002));
-  const receiptPath = join(review, previewId + '.json');
-  const orphan = receiptPath + '.stale.tmp';
-  await writeFile(orphan, 'interrupted receipt');
-  await ledger.revalue({ ...options, action: 'preview' });
-  await assert.rejects(stat(orphan), { code: 'ENOENT' });
-  await run('apply');
-  const applied = await readFile(path);
-  const digest = createHash('sha256').update(applied).digest('hex');
-  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
-  const db = new DatabaseSync(ledger.path, { readOnly: true });
-  try {
-    assert.equal(receipt.appliedRateDigest, digest);
-    const journal = JSON.parse(db.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get().value);
-    assert.equal(journal.appliedRateDigest, digest);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
-  } finally { db.close(); }
-  await writeFile(path, mirror(.123));
-  for (const action of ['apply', 'restore']) await assert.rejects(run(action));
-  assert.equal(await readFile(path, 'utf8'), mirror(.123));
-  await writeFile(path, applied);
-  await writeFile(orphan, 'interrupted restore');
-  await run('restore');
-  await assert.rejects(stat(orphan), { code: 'ENOENT' });
-  assert.equal(await readFile(path, 'utf8'), mirror(.002));
-  await run('restore');
-});
-
 test('legacy fee mirror over 64 MiB preserves the original and reports the bound in both locales', async t => {
   const { open } = await import('node:fs/promises');
   const { getActiveLocale, setActiveLocale } = await import('../dist/i18n.js');
@@ -2055,7 +1706,6 @@ test('legacy fee mirror over 64 MiB preserves the original and reports the bound
     const ops = { now, accounts: [], prices: {} };
     const error = e => /64 MiB/.test(e.message) && !/preview|预览/i.test(e.message);
     await assert.rejects(ledger.aggregate(ops), error);
-    await assert.rejects(ledger.revalue({ ...ops, action: 'preview' }), error);
   }
   assert.equal((await stat(path)).size, length);
 });
@@ -2079,8 +1729,8 @@ test('manual refresh observes same-inode restore with only rateRevision rolling 
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'empty') });
   t.after(() => manager.shutdown());
   await manager.savePricingTable(prices(4));
-  const { previewId } = await manager.previewRevalueHistory();
-  await manager.revalueHistory(true, { previewId });
+  await manager.ledger.saveLocks({ [key]: { usd: .004, price: prices(4)[model] } });
+  manager.invalidateCache();
   assert.equal((await manager.getUsageSummary(true)).all_time.estimated_usd, .004);
   const before = await manager.ledger.ledgerState();
   const inode = (await stat(seeded.path)).ino;
@@ -2850,73 +2500,6 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
     db1.close();
   }
 
-  // P1-5: second revalue apply must refuse to overwrite an unfinished revalue_journal,
-  // but MUST allow subsequent revalue B after finished revalue A followed by normal ingestion updating rate mirror.
-  const dir2 = await createSandbox(t, 'gb-v131-final-revalue-');
-  const ledger2 = new UsageLedger(dir2);
-  t.after(() => ledger2.close());
-  const pricesA = { 'gemini-3.8-flash': { input: 0.002, output: 0.004, cached: 0.0005 } };
-  const pricesB = { 'gemini-3.8-flash': { input: 0.003, output: 0.006, cached: 0.0005 } };
-  await ledger2.save([
-    {
-      event_key: 'rev-ev-1',
-      model: 'gemini-3.8-flash',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1_000_000,
-      timestamp_seconds: nowSec - 100,
-    },
-  ], { billingPrices: { 'gemini-3.8-flash': { input: 0.001, output: 0.002, cached: 0.0002 } } });
-  const db2 = new DatabaseSync(ledger2.path);
-  try {
-    const prevA = revalueLedger(db2, ledger2.path, { action: 'preview', mode: 'force_all', prices: pricesA, accountId: 'all', accounts: [], now: nowSec });
-    const reviewsDir2 = join(dir2, 'ledger-reviews');
-    assert.throws(() => denyReceiptWrite(reviewsDir2, () => revalueLedger(db2, ledger2.path, {
-      action: 'apply', previewId: prevA.previewId, confirmed: true, prices: pricesA, accountId: 'all', accounts: [], now: nowSec,
-    })), { code: 'EACCES' });
-    const receiptAPath = join(reviewsDir2, `${prevA.previewId}.json`);
-    const receiptAObj = JSON.parse(await readFile(receiptAPath, 'utf8'));
-    assert.equal(receiptAObj.phase, undefined);
-
-    const prevBBlocked = revalueLedger(db2, ledger2.path, { action: 'preview', mode: 'force_all', prices: pricesB, accountId: 'all', accounts: [], now: nowSec });
-    assert.throws(
-      () => revalueLedger(db2, ledger2.path, { action: 'apply', previewId: prevBBlocked.previewId, confirmed: true, prices: pricesB, accountId: 'all', accounts: [], now: nowSec }),
-      /recovery|收口|恢复/i,
-      'must reject applying a second revaluation while previous revalue_journal is unfinished',
-    );
-    assert.throws(
-      () => revalueLedger(db2, ledger2.path, { action: 'restore', previewId: prevBBlocked.previewId, confirmed: true, prices: pricesB, accountId: 'all', accounts: [], now: nowSec }),
-      /recovery|收口|恢复/i,
-      'must reject restoring another previewId while previous revalue_journal is unfinished',
-    );
-    // Restore A, then cleanly apply A, delete completed receipt A (simulating rotated/missing old receipt), ingest a normal new event (updating external mirror), and verify B applies cleanly
-    const restored = revalueLedger(db2, ledger2.path, { action: 'restore', previewId: prevA.previewId, confirmed: true, prices: pricesA, accountId: 'all', accounts: [], now: nowSec });
-    assert.ok(Math.abs(restored.after - prevA.before) < 1e-9);
-    const prevA2 = revalueLedger(db2, ledger2.path, { action: 'preview', mode: 'force_all', prices: pricesA, accountId: 'all', accounts: [], now: nowSec });
-    revalueLedger(db2, ledger2.path, { action: 'apply', previewId: prevA2.previewId, confirmed: true, prices: pricesA, accountId: 'all', accounts: [], now: nowSec });
-    await unlink(join(reviewsDir2, `${prevA2.previewId}.json`));
-    // Normal ingestion appends a new locked event and updates usage-rate-locks.json
-    await ledger2.save([
-      {
-        event_key: 'rev-ev-2',
-        model: 'gemini-3.8-flash',
-        input_tokens: 500_000,
-        output_tokens: 0,
-        cached_tokens: 0,
-        total_tokens: 500_000,
-        timestamp_seconds: nowSec - 50,
-      },
-    ], { billingPrices: pricesA });
-    const prevBAllowed = revalueLedger(db2, ledger2.path, { action: 'preview', mode: 'force_all', prices: pricesB, accountId: 'all', accounts: [], now: nowSec });
-    const appliedB = revalueLedger(db2, ledger2.path, { action: 'apply', previewId: prevBAllowed.previewId, confirmed: true, prices: pricesB, accountId: 'all', accounts: [], now: nowSec });
-    assert.ok(Math.abs(appliedB.after - prevBAllowed.after) < 1e-9);
-    const receiptBObj = JSON.parse(await readFile(join(dir2, 'ledger-reviews', `${prevBAllowed.previewId}.json`), 'utf8'));
-    assert.equal(receiptBObj.phase, 'applied');
-  } finally {
-    db2.close();
-  }
-
   // P2-2: HUD metrics builder must emit stepCacheRatio=null when latest step only has estimatedTokensUsed (no real usage)
   const { buildConversationHudMetrics } = await import('../dist/hud/metrics-builder.js');
   const estMetrics = buildConversationHudMetrics({
@@ -3236,39 +2819,6 @@ try {
   ]);
   await closeLedger.close(5000);
   await assert.rejects(() => closeLedger.count(), /UsageLedger is closed/);
-
-  // 6) revalue_journal marks settled: true immediately after apply writes receipt
-  const revDir = await createSandbox(t, 'gb-v131-revalue-settled-');
-  const revLedger = new UsageLedger(revDir);
-  t.after(() => revLedger.close());
-  const revNow = Math.floor(Date.now() / 1000);
-  await revLedger.save([
-    {
-      event_key: 'settle-ev-1',
-      model: 'gemini-3.8-flash',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      total_tokens: 1_000_000,
-      timestamp_seconds: revNow - 120,
-    },
-  ], { billingPrices: { 'gemini-3.8-flash': { input: 0.001, output: 0.002, cached: 0.0002 } } });
-  const revDb = new DatabaseSync(revLedger.path);
-  try {
-    const revNewPrices = { 'gemini-3.8-flash': { input: 0.002, output: 0.004, cached: 0.0004 } };
-    const preview = revalueLedger(revDb, revLedger.path, {
-      action: 'preview', mode: 'force_all', prices: revNewPrices, accountId: 'all', accounts: [], now: revNow,
-    });
-    revalueLedger(revDb, revLedger.path, {
-      action: 'apply', previewId: preview.previewId, confirmed: true, prices: revNewPrices, accountId: 'all', accounts: [], now: revNow,
-    });
-    const metaRow = revDb.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get();
-    const journalObj = JSON.parse(String(metaRow?.value || '{}'));
-    assert.equal(journalObj.previewId, preview.previewId);
-    assert.equal(journalObj.settled, true, 'completed revalue apply must record settled: true in ledger_meta');
-  } finally {
-    revDb.close();
-  }
 
   // 7) isStrictSubagentSummary excludes Fork trajectories
   assert.equal(

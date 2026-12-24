@@ -59,9 +59,6 @@ const SYSTEM_WRITE_COMMANDS = new Set<string>([
 ]);
 
 const USAGE_WRITE_COMMANDS = new Set<string>([
-  'api_pricing_revalue_preview',
-  'api_pricing_revalue',
-  'api_pricing_revalue_rollback',
   'pricing_sync_set',
   'pricing_sync_check',
 ]);

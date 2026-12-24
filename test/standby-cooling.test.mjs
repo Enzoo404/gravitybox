@@ -16,7 +16,7 @@ import {
 import { projectAccountForIpcNormalized } from '../dist/ipc-projections.js';
 import { AccountsManager, MockKeychainAdapter, accountErrorCode } from '../dist/accounts.js';
 import { AccountSwitchService } from '../dist/account-switch.js';
-import { replaceTopicRow } from '../dist/account-state.js';
+import { replaceTopicRow } from '../dist/upstream/state-vscdb-schema.js';
 import { bt, getActiveLocale, setActiveLocale } from '../dist/i18n.js';
 import { ProtobufWriter as Writer } from '../dist/protobuf.js';
 import { sendBackendRpc, sqliteExec, stopBackendChild, waitForBackendReady } from './test-ipc.mjs';

@@ -36,7 +36,6 @@ export interface ControllerAndRemoteRuntime {
     options?: Parameters<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>[0]
   ) => ReturnType<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>;
   onStatus: (status: AssistantStatus) => void;
-  cancelRunningDeepScan: () => void;
   awaitWriteChain: () => Promise<void>;
   hydrateStartupSnapshots: () => Promise<void>;
 }
@@ -283,11 +282,6 @@ export async function createControllerAndRemoteRuntime(deps: {
     void controller.refreshHudForPricingChange().catch(() => {});
   });
 
-  const cancelRunningDeepScan = () => {
-    const deepScan = tasks.list().find(t => t.kind === 'deep-scan' && t.state === 'running');
-    if (deepScan) tasks.cancel(deepScan.id);
-  };
-
   const hydrateStartupSnapshots = async (): Promise<void> => {
     await Promise.all([
       remoteSyncCoordinator.observationStore.load().catch(() => {}),
@@ -337,7 +331,6 @@ export async function createControllerAndRemoteRuntime(deps: {
     },
     buildUnifiedEnvironmentSnapshot,
     onStatus,
-    cancelRunningDeepScan,
     awaitWriteChain: async () => {
       await writeChain.catch(() => {});
     },

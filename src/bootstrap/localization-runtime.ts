@@ -51,7 +51,6 @@ export interface LocalizationRuntime {
   bindController: (deps: {
     controller: Controller;
     usageManager: UsageStatsManager;
-    cancelRunningDeepScan: () => void;
   }) => {
     ensureDictionaryReady: () => Promise<void>;
     applyLocalePreference: (
@@ -261,9 +260,8 @@ export async function createLocalizationRuntime(
   const bindController = (deps: {
     controller: Controller;
     usageManager: UsageStatsManager;
-    cancelRunningDeepScan: () => void;
   }) => {
-    const { controller, usageManager, cancelRunningDeepScan } = deps;
+    const { controller, usageManager } = deps;
     const ensureDictionaryReady = async (): Promise<void> => {
       await ensureDictionaryFeedHydrated();
       const wasLoaded = store.isLoaded;
@@ -305,7 +303,6 @@ export async function createLocalizationRuntime(
         translationEnabled: shouldTranslate,
         ...(opts?.persistTranslationPreference ? { persistTranslationPreference: true } : {}),
       });
-      if (!shouldTranslate) cancelRunningDeepScan();
       await controller.setLocale(resolved, requested, {
         ...(store.isLoaded && store.current ? { dictionary: store.current } : {}),
         hasTargetDictionary: nextDictInfo.hasTargetDictionary,

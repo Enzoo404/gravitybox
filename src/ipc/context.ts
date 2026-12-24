@@ -119,7 +119,6 @@ export interface IpcHandlerContext {
   ensureDictionaryReady: () => Promise<void>;
   ensureDictionaryFeedHydrated: () => Promise<void>;
   setExplicitTranslationPreference: (enabled: boolean) => void;
-  cancelRunningDeepScan: () => void;
   maybeScheduleAutoPricingSync: (reason: 'startup' | 'timer' | 'enabled' | 'proxy_updated' | 'unpriced', unpricedKeys?: string[]) => void;
   maybeScheduleAutoDictionarySync: (reason: 'startup' | 'timer' | 'enabled' | 'proxy_updated') => void;
   awaitWriteAndCacheChains: () => Promise<void>;

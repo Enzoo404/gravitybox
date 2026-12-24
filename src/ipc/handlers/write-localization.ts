@@ -55,7 +55,6 @@ export async function handleLocalizationWriteCommand(
     if (!enable) {
       ctx.setExplicitTranslationPreference(false);
       await ctx.saveRuntimePreferences({ translationEnabled: false, persistTranslationPreference: true });
-      ctx.cancelRunningDeepScan();
       await ctx.controller.pause();
       return 'status';
     }
@@ -77,7 +76,6 @@ export async function handleLocalizationWriteCommand(
   if (command === 'pause' || command === 'restore') {
     ctx.setExplicitTranslationPreference(false);
     await ctx.saveRuntimePreferences({ translationEnabled: false, persistTranslationPreference: true });
-    ctx.cancelRunningDeepScan();
     await ctx.controller.pause();
     return 'status';
   }

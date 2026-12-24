@@ -530,24 +530,6 @@ export class UsageLedger {
             ...(options?.removeKeys && options.removeKeys.length > 0 ? { removeKeys: options.removeKeys } : {}),
         });
     }
-    revalue(options: AggregateOptions & {
-        action: 'apply';
-        mode?: 'force_all' | 'unpriced_only';
-        previewId?: string;
-        confirmed?: boolean;
-    }): Promise<{ before: number; after: number; message: string }>;
-    revalue(options: AggregateOptions & {
-        action: 'preview' | 'apply' | 'restore';
-        mode?: 'force_all' | 'unpriced_only';
-        previewId?: string;
-        confirmed?: boolean;
-    }): Promise<Record<string, unknown>>;
-    revalue(options: AggregateOptions & {
-        action: 'preview' | 'apply' | 'restore';
-        mode?: 'force_all' | 'unpriced_only';
-        previewId?: string;
-        confirmed?: boolean;
-    }): Promise<Record<string, unknown>> { return this.request('revalue', undefined, options); }
     version(): Promise<string> { return this.request('version'); }
     renew(snapshot: LedgerSnapshot): Promise<boolean> { return this.request('renew', undefined, snapshot); }
     count(): Promise<number> {

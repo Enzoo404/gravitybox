@@ -1,7 +1,6 @@
 import { basename } from 'node:path';
 import { bt } from '../i18n.js';
 import {
-  PRICING_METADATA,
   resolveContextTierPricing,
   type ApiPricing,
   type ApiPricingEntry,
@@ -44,129 +43,6 @@ export async function isAutoPricingSyncDue(host: UsageManagerHost, now = Date.no
 export async function hydratePricingCatalog(host: UsageManagerHost): Promise<void> {
   await host.ensureSyncStateLoaded();
   await host.getRawPricingCatalog();
-}
-
-export async function previewRevalueHistory(
-  host: UsageManagerHost,
-  mode: 'force_all' | 'unpriced_only' = 'force_all',
-) {
-  if (mode !== 'force_all' && mode !== 'unpriced_only') {
-    throw Error(`Unsupported revalue mode: ${String(mode)}`);
-  }
-  await host.getUsageSummary(true);
-  const liveFiles = (await host.discoverDatabaseFiles()).map(path => basename(path));
-  return host.ledger.revalue({
-    action: 'preview',
-    mode,
-    prices: await host.getBillingPricingTable(),
-    accounts: [],
-    liveFiles,
-    now: Math.floor(Date.now() / 1000),
-  });
-}
-
-async function mutateHistoricalPricing<T>(
-  host: UsageManagerHost,
-  operation: () => Promise<T>,
-): Promise<T> {
-  while (host.pricingMutation) await host.pricingMutation.catch(() => {});
-  const pendingReads = [
-    ...Array.from(host.inFlightByKey.values(), entry => entry.promise),
-    ...(host.scanInFlight ? [host.scanInFlight.promise] : []),
-  ];
-  const pendingLocks = host.rateLocksLoading;
-  const work = (async () => {
-    if (pendingReads.length > 0) await Promise.allSettled(pendingReads);
-    if (pendingLocks) await pendingLocks.catch(() => {});
-    const prevSave = host.ledgerSaveQueue;
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>(resolve => { releaseApply = resolve; });
-    host.ledgerSaveQueue = prevSave.catch(() => {}).then(() => applyGate);
-    await prevSave.catch(() => {});
-    try {
-      host.pricingRevalueApplying = applyGate;
-      return await operation();
-    } finally {
-      host.pricingRevalueApplying = undefined;
-      releaseApply();
-    }
-  })();
-  host.pricingMutation = work;
-  try {
-    return await work;
-  } finally {
-    if (host.pricingMutation === work) host.pricingMutation = undefined;
-  }
-}
-
-export async function revalueHistory(
-  host: UsageManagerHost,
-  confirmed = false,
-  options?: { mode?: 'force_all' | 'unpriced_only'; previewId?: string },
-): Promise<{ before: number; after: number; message: string }> {
-  if (options?.mode !== undefined && options.mode !== 'force_all' && options.mode !== 'unpriced_only') {
-    throw Error(`Unsupported revalue mode: ${String(options.mode)}`);
-  }
-  if (!confirmed) throw Error(bt('usage.err.revalue_confirm'));
-  if (!options?.previewId) throw Error(bt('usage.err.revalue_preview_required'));
-  return mutateHistoricalPricing(host, async () => {
-    const result = await host.ledger.revalue({
-      action: 'apply',
-      confirmed,
-      mode: options.mode,
-      previewId: options.previewId,
-      prices: await host.getBillingPricingTable(),
-      accounts: [],
-      now: Math.floor(Date.now() / 1000),
-    });
-    host.rateLocksLoaded = false;
-    host.rateLocksFileFatal = false;
-    host.rateLocksDirty = false;
-    host.rateLocksFullSyncNeeded = false;
-    host.dirtyRateLockKeys.clear();
-    host.rateLocks = Object.create(null);
-    host.rateLocksRevision++;
-    host.pricingRevisionSeq++;
-    host.pendingRemovedLockKeys.clear();
-    host.clearSummaryCache();
-    host.invalidateScanBaselines();
-    host.snapshots.clear();
-    host.loadedLedgerRateRevision = (await host.ledger.ledgerState().catch(() => null))?.rateRevision ?? host.loadedLedgerRateRevision;
-    host.onPricingUpdatedHook?.({ version: host.lastSyncedVersion || PRICING_METADATA.version });
-    return result;
-  });
-}
-
-export async function restoreRevalueHistory(
-  host: UsageManagerHost,
-  previewId: string,
-  confirmed = false,
-) {
-  return mutateHistoricalPricing(host, async () => {
-    const result = await host.ledger.revalue({
-      action: 'restore',
-      previewId,
-      confirmed,
-      prices: await host.getBillingPricingTable(),
-      accounts: [],
-      now: Math.floor(Date.now() / 1000),
-    });
-    host.rateLocksLoaded = false;
-    host.rateLocksFileFatal = false;
-    host.rateLocksDirty = false;
-    host.rateLocksFullSyncNeeded = false;
-    host.dirtyRateLockKeys.clear();
-    host.rateLocks = Object.create(null);
-    host.rateLocksRevision++;
-    host.pricingRevisionSeq++;
-    host.pendingRemovedLockKeys.clear();
-    host.clearSummaryCache();
-    host.invalidateScanBaselines();
-    host.snapshots.clear();
-    host.loadedLedgerRateRevision = (await host.ledger.ledgerState({ includeReceipts: false }).catch(() => null))?.rateRevision ?? host.loadedLedgerRateRevision;
-    host.onPricingUpdatedHook?.({ version: host.lastSyncedVersion || PRICING_METADATA.version });
-    return result;
-  });
 }
 
 export async function getRawPricingCatalog(

@@ -325,7 +325,7 @@ test('P1-39 & P1-41: 损坏账号文件可正常删除且不写留档；decodeTo
   await assert.rejects(access(join(dir, 'accounts-removed')));
 
   // P1-41: decodeTopicRow 面对前置 wire type 0 / 1 / 5 / 2 (非 field 1) 字段仍能跳过并提取目标 sentinel
-  const { decodeTopicRow } = await import('../dist/account-state.js');
+  const { decodeTopicRow } = await import('../dist/upstream/state-vscdb-schema.js');
   const { ProtobufWriter } = await import('../dist/protobuf.js');
   const targetPayload = Buffer.from('forward-compat-payload', 'utf8');
   const rowMsg = ProtobufWriter.encodeString(1, targetPayload.toString('base64'));
@@ -1203,7 +1203,7 @@ test('删号同步静默清理命中的切号恢复快照，并保护未完成�
   assert.equal((await service.recoveryInfo()).available, false);
 
   // 5) 真实 state.vscdb 双层 Base64 + Protobuf userStatus 行（不依赖 accounts.json id 命中）
-  const { replaceTopicRow } = await import('../dist/account-state.js');
+  const { replaceTopicRow } = await import('../dist/upstream/state-vscdb-schema.js');
   const { encodeKeychainOauthPayload } = await import('../dist/account-keychain.js');
   const { ProtobufWriter } = await import('../dist/protobuf.js');
   const realUserStatus = replaceTopicRow(
@@ -1445,14 +1445,8 @@ test('D6-6: account-session-reader / account-backup / usage-events-query 保持�
 
 test('D6-7: state-vscdb-schema 防腐层编解码闭环、单向依赖边界与业务层零键名硬编码', async () => {
   const schema = await import('../dist/upstream/state-vscdb-schema.js');
-  const legacyState = await import('../dist/account-state.js');
 
-  // 1. 兼容转发：account-state.ts 与 upstream/state-vscdb-schema.ts 导出同一实现
-  assert.equal(legacyState.replaceTopicRow, schema.replaceTopicRow);
-  assert.equal(legacyState.removeTopicRow, schema.removeTopicRow);
-  assert.equal(legacyState.decodeTopicRow, schema.decodeTopicRow);
-
-  // 2. OAuth / UserStatus / EnterpriseProject Topic 编解码往返闭环
+  // 1. OAuth / UserStatus / EnterpriseProject Topic 编解码往返闭环
   const oauthPayload = schema.encodeOauthTokenTopicPayload({
     accessToken: 'acc-tok-d7',
     refreshToken: 'ref-tok-d7',

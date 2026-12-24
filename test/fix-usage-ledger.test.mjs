@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, mkdir, } from 'node:fs/promises';
-import fs, { existsSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,7 +10,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { UsageLedger, setLedgerWorkerIdleTtlForTest } from '../dist/usage-ledger.js';
 import { createSandbox } from './helpers/sandbox.mjs';
 import { UsageStatsManager } from '../dist/usage.js';
-import { revalueLedger } from '../dist/usage-revalue.js';
 import { aggregateLedger, ledgerEventPage } from '../dist/usage-aggregate.js';
 import { buildUsageSummaryReport } from '../dist/usage-report.js';
 import {
@@ -360,77 +358,6 @@ test('1B-06 + CE-13: SSH BTW 父轨迹超时/截断禁止提交克隆事件与�
   assert.equal(r3.receipts.length, 1, '孤儿父轨迹连续 NOT_FOUND 达上限后应安全降级提交');
   assert.equal(orphanCounts.size, 0);
 });
-
-// ==================== 1B-07 + CE-13 ====================
-test('1B-07 + CE-13: revalueLedger 保留 legacy_event_key 锁与缺 cacheWrite 费率时不删旧锁', () => withTmpDir(async dir => {
-  const ledger = new UsageLedger(dir);
-  const legKey = makeHashKey('legacy-key-1b07');
-  const evKey = makeHashKey('event-key-1b07');
-  const cwKey = makeHashKey('cw-event-1b07');
-
-  await ledger.save([
-    makeSimpleEvent({
-      event_key: evKey,
-      legacy_event_key: legKey,
-      source_id: undefined,
-      model: 'gemini-3.8-flash',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      timestamp_seconds: 1_760_000_000,
-    }),
-    makeSimpleEvent({
-      event_key: cwKey,
-      model: 'claude-sonnet-4-5',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      cache_write_tokens: 500_000,
-      timestamp_seconds: 1_760_000_000,
-    }),
-  ]);
-
-  const oldLockPrice = { input: 1.5, output: 3, cached: 0.1 };
-  const oldCwPrice = { input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 };
-  await ledger.saveLocks({
-    [legKey]: { usd: 1.5, price: oldLockPrice },
-    [cwKey]: { usd: 4.875, price: oldCwPrice },
-  });
-
-  // 1) unpriced_only 预览：新价格暴涨但已有 legacy_event_key 锁不得被改写，changedCount === 0 且 before === after
-  const db = new DatabaseSync(ledger.path);
-  try {
-    const previewUnpriced = revalueLedger(db, ledger.path, {
-      action: 'preview',
-      mode: 'unpriced_only',
-      prices: {
-        'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 99, output: 99, cached: 99 },
-        'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
-      },
-      accounts: [],
-      now: 1_760_100_000,
-    });
-    assert.equal(previewUnpriced.changedCount, 0);
-    assert.equal(previewUnpriced.before, previewUnpriced.after);
-    assert.equal(previewUnpriced.before, 6.375);
-
-    // 2) force_all 预览：新价格表移除 cacheWrite 费率时，带 cache_write_tokens 的旧锁绝不被删除归零
-    const previewForceMissingCw = revalueLedger(db, ledger.path, {
-      action: 'preview',
-      mode: 'force_all',
-      prices: {
-        'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 1.5, output: 3, cached: 0.1 },
-        'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 5, output: 20, cached: 0.5 },
-      },
-      accounts: [],
-      now: 1_760_100_000,
-    });
-    assert.ok(previewForceMissingCw.unverifiableCount >= 1);
-    assert.equal(previewForceMissingCw.after, 6.375, '缺失 cacheWrite 费率不得删掉已有合法锁导致金额归零');
-  } finally {
-    db.close();
-  }
-}));
 
 // ==================== 1B-08 ====================
 test('1B-08: hasInlineGenerationTimestamp 拒绝顶层 Field 9 假阳性并触发 steps 表真实时间戳解析', () => withTmpDir(async dir => {
@@ -997,75 +924,6 @@ test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细
   await discoverDatabaseFiles(archGemini, ['antigravity'], discStats);
   assert.equal(discStats.get(archPath)?.walSize, 18);
   assert.ok((discStats.get(archPath)?.walMtimeMs ?? 0) > 0);
-
-  // 1B-22: revalue apply 先写 applied 回执再同步镜像，即使镜像写盘失败也可 restore
-  const revDir = join(dir, 'revalue-order');
-  await mkdir(revDir, { recursive: true });
-  const revLedger = new UsageLedger(revDir);
-  const rk = makeHashKey('rev-order-ev');
-  await revLedger.save([
-    makeSimpleEvent({
-      event_key: rk,
-      model: 'gemini-3.8-flash',
-      input_tokens: 1_000_000,
-      output_tokens: 0,
-      cached_tokens: 0,
-      timestamp_seconds: 1_760_000_000,
-    }),
-  ]);
-  await revLedger.saveLocks({ [rk]: { usd: 1.0, price: { input: 1, output: 2, cached: 0.1 } } });
-  const ratesMirrorPath = join(revDir, 'usage-rate-locks.json');
-  await writeFile(ratesMirrorPath, JSON.stringify({ version: 1, profiles: [{ input: 1, output: 2, cached: 0.1 }], entries: { [rk]: { usd: 1.0, p: 0 } } }));
-
-  const revDb = new DatabaseSync(revLedger.path);
-  try {
-    const newPrices = { 'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 2, output: 4, cached: 0.2 } };
-    const preview = revalueLedger(revDb, revLedger.path, {
-      action: 'preview',
-      mode: 'force_all',
-      prices: newPrices,
-      accounts: [],
-      now: 1_760_010_000,
-    });
-    // 模拟 SQLite 提交后替换 ratesMirrorPath 时原子改名失败（不篡改提交前镜像校验）
-    const originalRenameSync = fs.renameSync;
-    fs.renameSync = (src, dest) => {
-      if (dest === ratesMirrorPath) {
-        throw Object.assign(new Error('fixture denied mirror rename'), { code: 'EACCES' });
-      }
-      return originalRenameSync(src, dest);
-    };
-    syncBuiltinESMExports();
-    try {
-      assert.throws(
-        () =>
-          revalueLedger(revDb, revLedger.path, {
-            action: 'apply',
-            confirmed: true,
-            previewId: preview.previewId,
-            prices: newPrices,
-            accounts: [],
-            now: 1_760_010_000,
-          }),
-        { code: 'EACCES' }
-      );
-    } finally {
-      fs.renameSync = originalRenameSync;
-      syncBuiltinESMExports();
-    }
-    // 恢复文件系统后，通过 SQLite revalue_journal 仍可顺利执行 restore 回滚至 $1.0
-    const restored = revalueLedger(revDb, revLedger.path, {
-      action: 'restore',
-      confirmed: true,
-      previewId: preview.previewId,
-      prices: newPrices,
-      accounts: [],
-      now: 1_760_010_000,
-    });
-    assert.equal(restored.after, 1.0);
-  } finally {
-    revDb.close();
-  }
 }));
 
 // ==================== 1B-11 ====================
@@ -1385,15 +1243,6 @@ test('UsageLedger: save() normalization and public facade methods', async t => {
 
   const reviewRes = await ledger.review();
   assert.equal(typeof reviewRes, 'object');
-
-  const revalueRes = await ledger.revalue({
-    action: 'preview',
-    mode: 'unpriced_only',
-    prices,
-    accounts: [],
-    now: 1_760_010_000,
-  });
-  assert.equal(typeof revalueRes, 'object');
 
   const agg = await ledger.aggregate({
     prices,

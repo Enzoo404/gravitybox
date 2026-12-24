@@ -253,8 +253,6 @@ export interface UsageManagerHost {
   inFlightByKey: Map<string, InFlightSummaryEntry>;
   pendingForcedByKey: Map<string, SharedInFlightHandle<TokenUsageSummary>>;
   scanInFlight?: { promise: Promise<void>; forced: boolean };
-  pricingMutation?: Promise<unknown>;
-  pricingRevalueApplying?: Promise<void>;
   ledgerSaveQueue: Promise<unknown>;
   quotaSnapshotDedupCache: Map<string, QuotaSnapshotDedupEntry>;
   committedQuotaSnapshotCache: Map<string, QuotaSnapshotDedupEntry>;

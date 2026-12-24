@@ -45,7 +45,6 @@ function sendJsonIpc(endpoint, obj) {
 }
 
 function createMockIpcContext(overrides = {}) {
-  let deepScanCancelled = 0;
   let tasksCancelled = 0;
   let writeChainWaits = 0;
   let pauseCalls = 0;
@@ -79,9 +78,6 @@ function createMockIpcContext(overrides = {}) {
       explicitTranslation = value;
     },
     saveRuntimePreferences: async () => {},
-    cancelRunningDeepScan: () => {
-      deepScanCancelled += 1;
-    },
     awaitWriteAndCacheChains: async () => {
       writeChainWaits += 1;
     },
@@ -94,7 +90,7 @@ function createMockIpcContext(overrides = {}) {
 
   return {
     ctx,
-    stats: () => ({ deepScanCancelled, tasksCancelled, writeChainWaits, pauseCalls, explicitTranslation }),
+    stats: () => ({ tasksCancelled, writeChainWaits, pauseCalls, explicitTranslation }),
     setHistoryImpl: (fn) => {
       lastHistoryImpl = fn;
     },
@@ -233,10 +229,9 @@ test('bootstrap/ipc-server: idempotencyKey validation, replay, conflict, and per
   const unknownCmd = await sendJsonIpc(endpoint, { command: 'nonexistent_command_xyz' });
   assert.equal(unknownCmd.ok, false);
 
-  // Queue a pause write command (calls cancelRunningDeepScan immediately) + a second queued write that sees isStopping=true
+  // Queue a pause write command + a second queued write that sees isStopping=true
   const pausePromise = sendJsonIpc(endpoint, { command: 'pause' });
   await pauseEntered.promise;
-  assert.equal(mock.stats().deepScanCancelled >= 1, true);
 
   // Queue restore behind pause, then flip isStopping before pause completes
   const queuedRestore = sendJsonIpc(endpoint, { command: 'restore' });

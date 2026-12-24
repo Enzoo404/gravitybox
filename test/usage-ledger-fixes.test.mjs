@@ -459,7 +459,7 @@ test('P1-08 & P1-13: 未来偏移时间不污染日趋势、buildUsageSummaryRep
   });
 });
 
-test('P1-11 & P1-12: revalueLedger 轻量级快照库、排除项对齐、dryRun/restore、confirmed $0 保留与 saveLocks 删除遗留锁', async t => {
+test('P1-11 & P1-12: saveLocks 默认 upsert 与 removeKeys 精确删除遗留锁', async t => {
   await withFixture(t, async ({ stateDir }) => {
     const ledger = new UsageLedger(join(stateDir, 'revalue-store'));
     const now = Math.floor(Date.now() / 1000);
@@ -556,73 +556,6 @@ test('P1-11 & P1-12: revalueLedger 轻量级快照库、排除项对齐、dryRun
       [kLiveNoSource]: { usd: 40, price: { model: 'test-paid', input: 40, output: 0, cached: 0 } },
     }, { removeKeys: [kStale] });
     assert.equal(Object.hasOwn(await ledger.locks(), kStale), false, '1B-02: 显式传入 removeKeys 时 saveLocks 必须删除指定的淘汰锁');
-
-    const prices = {
-      'test-paid': { model: 'test-paid', input: 2.0, output: 0, cached: 0 },
-      'free-model': { model: 'free-model', input: 5.0, output: 0, cached: 0 },
-    };
-
-    // mode: unpriced_only 仅重估未定价值守卫 (kZeroSentinel -> $2)，保留 kPriced ($9.99) 与 confirmed $0 (kConfirmedFree)
-    const previewUnpriced = await ledger.revalue({
-      action: 'preview',
-      mode: 'unpriced_only',
-      prices,
-      liveFiles: ['live.db'],
-      now,
-    });
-    assert.equal(previewUnpriced.before, 9.99);
-    assert.equal(previewUnpriced.after, 11.99);
-
-    // 轻量快照库：backup 与 candidate 仅含 rate_locks，绝不复制全量 events/event_revisions 表
-    for (const dbFile of [previewUnpriced.backup, previewUnpriced.candidate]) {
-      const snapDb = new DatabaseSync(dbFile, { readOnly: true });
-      try {
-        const tables = snapDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
-        assert.equal(tables.includes('rate_locks'), true);
-        assert.equal(tables.includes('events'), false);
-        assert.equal(tables.includes('event_revisions'), false);
-      } finally {
-        snapDb.close();
-      }
-    }
-
-    // dryRun preview 不得改动主库锁表
-    assert.equal((await ledger.locks())[kZeroSentinel].usd, 0);
-
-    // force_all 预览 + apply + restore 全闭环
-    const previewAll = await ledger.revalue({
-      action: 'preview',
-      mode: 'force_all',
-      prices,
-      liveFiles: ['live.db'],
-      now,
-    });
-    assert.equal(previewAll.before, 9.99);
-    assert.equal(previewAll.after, 9.0); // kPriced (2) + kConfirmedFree (5) + kZeroSentinel (2)
-
-    await ledger.revalue({
-      action: 'apply',
-      previewId: previewAll.previewId,
-      confirmed: true,
-      prices,
-      liveFiles: ['live.db'],
-      now,
-    });
-    assert.equal((await ledger.aggregate({ prices, accountId: 'all', accounts: [], liveFiles: ['live.db'], now })).all_time.estimated_usd, 9.0);
-
-    await ledger.revalue({
-      action: 'restore',
-      previewId: previewAll.previewId,
-      confirmed: true,
-      prices,
-      liveFiles: ['live.db'],
-      now,
-    });
-    const restoredLocks = await ledger.locks();
-    assert.equal(restoredLocks[kPriced].usd, 9.99);
-    assert.equal(restoredLocks[kZeroSentinel].usd, 0);
-    assert.equal((await ledger.aggregate({ prices: {}, accountId: 'all', accounts: [], liveFiles: ['live.db'], now })).all_time.estimated_usd, 9.99);
-    assert.equal((await ledger.aggregate({ prices, accountId: 'all', accounts: [], liveFiles: ['live.db'], now })).all_time.estimated_usd, 11.99);
   });
 });
 
@@ -1429,7 +1362,7 @@ test('v1.1.1 超大重复分块与大1.9/废弃字段3投影修复及策略A缓�
   });
 });
 
-test('P1-12 & P1-13: revalueLedger 保护缺 cacheWrite 合法锁/强制 environmentId=all/统计删锁变更；aggregateIndexCache 跨连接命中且上限 2 项受 epoch 失效控制', async t => {
+test('P1-13: aggregateIndexCache 跨连接命中且上限 2 项受 epoch 失效控制', async t => {
   await withFixture(t, async ({ stateDir }) => {
     const {
       aggregateLedger,
@@ -1438,102 +1371,8 @@ test('P1-12 & P1-13: revalueLedger 保护缺 cacheWrite 合法锁/强制 environ
       invalidateAggregateIndexCache,
     } = await import('../dist/usage-aggregate.js');
 
-    // P1-12: revalueLedger
-    const revDir = join(stateDir, 'p1-12-revalue');
-    const ledger = new UsageLedger(revDir);
-    const now = Math.floor(Date.now() / 1000);
-    const cwEventKey = 'c'.repeat(64);
-    const sshEventKey = 'd'.repeat(64);
-    const legacySshKey = 'e'.repeat(64);
-
-    await ledger.save([
-      {
-        event_key: cwEventKey,
-        source_id: 'src-cw',
-        db_file: 'live-cw.db',
-        model: 'test-cw-model',
-        input_tokens: 1_000_000,
-        output_tokens: 0,
-        cached_tokens: 0,
-        cache_write_tokens: 1_000_000,
-        total_tokens: 2_000_000,
-        timestamp_seconds: now - 120,
-        environment_kind: 'local',
-        environment_id: 'local',
-      },
-      {
-        event_key: sshEventKey,
-        legacy_event_key: legacySshKey,
-        source_id: 'src-ssh',
-        db_file: 'remote-ssh.db',
-        model: 'test-ssh-model',
-        input_tokens: 1_000_000,
-        output_tokens: 0,
-        cached_tokens: 0,
-        total_tokens: 1_000_000,
-        timestamp_seconds: now - 60,
-        environment_kind: 'ssh',
-        environment_id: 'ssh:box-1',
-        environment_label: 'box-1',
-      },
-    ]);
-    await ledger.saveLocks({
-      [cwEventKey]: {
-        usd: 6.0,
-        price: { model: 'test-cw-model', input: 2.0, output: 0, cached: 0, cacheWrite: 4.0 },
-      },
-      [legacySshKey]: {
-        usd: 5.0,
-        price: { model: 'test-ssh-model', input: 5.0, output: 0, cached: 0 },
-      },
-    });
-
-    // 1) unpriced_only 模式（对齐 1B-07）：新价缺 cacheWrite 保留原有 $6 合法锁，且 ignoreLegacyRates=false 保留已有 legacySshKey($5) 锁
-    const previewUnpriced = await ledger.revalue({
-      action: 'preview',
-      mode: 'unpriced_only',
-      environmentId: 'local',
-      prices: {
-        'test-cw-model': { model: 'test-cw-model', input: 3.0, output: 0, cached: 0 },
-        'test-ssh-model': { model: 'test-ssh-model', input: 2.0, output: 0, cached: 0 },
-      },
-      liveFiles: ['live-cw.db', 'remote-ssh.db'],
-      now,
-    });
-    assert.equal(previewUnpriced.unverifiableCount, 1);
-    assert.equal(previewUnpriced.before, 11.0);
-    assert.equal(previewUnpriced.after, 11.0, '1B-07: unpriced_only 保留 cw 合法锁($6) + 保留已有 legacySshKey($5) 锁 = $11');
-    assert.equal(previewUnpriced.changedCount, 0);
-
-    // 2) force_all 模式（对齐 1B-07）：新价缺 cacheWrite 时所有模式均跳过不删原有合法锁($6)，
-    //    即使调用方传入 environmentId: 'local'，预览聚合也必须覆盖全部环境（含 ssh:box-1 重估为 $2）；
-    //    旧 legacySshKey 被删锁并计入 changedCount 与 samples(after: null)。
-    const preview = await ledger.revalue({
-      action: 'preview',
-      mode: 'force_all',
-      environmentId: 'local',
-      prices: {
-        'test-cw-model': { model: 'test-cw-model', input: 3.0, output: 0, cached: 0 },
-        'test-ssh-model': { model: 'test-ssh-model', input: 2.0, output: 0, cached: 0 },
-      },
-      liveFiles: ['live-cw.db', 'remote-ssh.db'],
-      now,
-    });
-    assert.equal(preview.unverifiableCount, 1, '新价缺 cacheWrite 应计入 unverifiableCount');
-    assert.equal(preview.before, 11.0, '重估前总额应为 6.0 + 5.0');
-    assert.equal(preview.after, 8.0, '1B-07: force_all 保留缺 cacheWrite 的原锁($6) + ssh 重估($2) = $8，不受传入 environmentId=local 干扰');
-    assert.ok(
-      preview.samples.some(s => s.key === legacySshKey && s.before === 5.0 && s.after === null),
-      'backupLocks 中被删除的遗留锁键应记录在 samples(after: null)'
-    );
-    assert.equal(
-      preview.samples.some(s => s.key === cwEventKey),
-      false,
-      '1B-07: 新价缺 cacheWrite 时不得删除已有合法 cwEventKey 锁'
-    );
-    assert.equal(preview.changedCount, 2, '新增 sshEventKey($2) + 删除 legacySshKey($5->null) 共 2 处变更');
-
     // P1-13: aggregateIndexCache 跨独立 DatabaseSync 连接命中、上限 2 项淘汰、epoch 与 locale 失效
+    const now = Math.floor(Date.now() / 1000);
     invalidateAggregateIndexCache();
     const makeTempLedgerDb = async (name) => {
       const d = join(stateDir, `p1-13-${name}`);
