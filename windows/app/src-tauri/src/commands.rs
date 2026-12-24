@@ -191,7 +191,7 @@ pub async fn backend_request(
         Ok::<Value, String>(reply)
     })
     .await
-    .map_err(|e| format!("后台任务调度失败: {}", e))??;
+    .map_err(|e| crate::i18n::tr_err("后台任务调度失败", "Background task scheduling failed", e))??;
     if let Some(cmd) = mutating_cmd {
         if res.get("ok").and_then(|v| v.as_bool()) != Some(false) {
             let _ = app.emit("backend-data-changed", serde_json::json!({ "command": cmd }));
@@ -205,7 +205,7 @@ pub async fn restart_backend(backend: State<'_, Arc<BackendManager>>) -> Result<
     let mgr = Arc::clone(backend.inner());
     tokio::task::spawn_blocking(move || mgr.restart())
         .await
-        .map_err(|e| format!("重启后端任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("重启后端任务失败", "Failed to restart backend task", e))?
 }
 
 #[tauri::command]
@@ -226,7 +226,7 @@ pub async fn get_app_info(backend: State<'_, Arc<BackendManager>>) -> Result<App
         }
     })
     .await
-    .map_err(|e| format!("读取环境信息失败: {}", e))
+    .map_err(|e| crate::i18n::tr_err("读取环境信息失败", "Failed to read environment info", e))
 }
 
 #[tauri::command]
@@ -255,20 +255,20 @@ pub async fn install_windows_update(
     let (installer_path, install_dir) = tokio::task::spawn_blocking(move || {
         let env = detect_current_install_environment(is_isolated);
         if env.install_mode != "nsis" {
-            return Err("当前安装方式不支持应用内静默覆盖，请通过 Scoop 或 GitHub 下载页更新。".to_string());
+            return Err(crate::i18n::tr_s("当前安装方式不支持应用内静默覆盖，请通过 Scoop 或 GitHub 下载页更新。", "In-app silent update is not supported for this installation method. Please update via Scoop or GitHub Releases."));
         }
         let Some(install_dir) = env.install_dir else {
-            return Err("未能定位 GravityBox 安装目录。".to_string());
+            return Err(crate::i18n::tr_s("未能定位 GravityBox 安装目录。", "Unable to locate the GravityBox installation directory."));
         };
         // B05-02: Query the running Node backend in-memory download state before stopping it,
         // binding installation strictly to the authenticated expectedSha256 (never trust disk sidecar alone).
         let dl_reply = mgr
             .request(serde_json::json!({ "command": "release_update_download_status" }))
-            .map_err(|e| format!("无法核验下载状态与预期摘要：{}", e))?;
+            .map_err(|e| crate::i18n::tr_err("无法核验下载状态与预期摘要", "Unable to verify download status and expected digest", e))?;
         let state_obj = dl_reply
             .get("state")
             .and_then(|v| v.as_object())
-            .ok_or_else(|| "下载状态缺失，请先重新下载并校验更新包。".to_string())?;
+            .ok_or_else(|| crate::i18n::tr_s("下载状态缺失，请先重新下载并校验更新包。", "Download state is missing. Please re-download and verify the update package."))?;
         let phase = state_obj.get("phase").and_then(|v| v.as_str()).unwrap_or("");
         let dl_ver = state_obj
             .get("version")
@@ -281,11 +281,11 @@ pub async fn install_windows_update(
             .map(|s| s.trim().to_ascii_lowercase())
             .unwrap_or_default();
         if phase != "ready" || dl_ver != clean_version || backend_expected.len() != 64 {
-            return Err("尚未完成更新包下载或版本摘要未就绪，请先重新校验后再安装。".to_string());
+            return Err(crate::i18n::tr_s("尚未完成更新包下载或版本摘要未就绪，请先重新校验后再安装。", "Update download or version digest is not ready. Please re-verify before installing."));
         }
         if let Some(ref c_exp) = caller_expected {
             if c_exp != &backend_expected {
-                return Err("安装请求摘要与后端已验证下载摘要不一致，已停止安装。".to_string());
+                return Err(crate::i18n::tr_s("安装请求摘要与后端已验证下载摘要不一致，已停止安装。", "Install request digest does not match verified download digest; installation halted."));
             }
         }
 
@@ -306,16 +306,16 @@ pub async fn install_windows_update(
                 .share_mode(FILE_SHARE_READ)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(&installer_path)
-                .map_err(|e| format!("无法锁定已校验安装包以防篡改：{}", e))?;
+                .map_err(|e| crate::i18n::tr_err("无法锁定已校验安装包以防篡改", "Unable to lock verified installer against tampering", e))?;
             let meta = lock_file
                 .metadata()
-                .map_err(|e| format!("无法读取已锁定安装包属性：{}", e))?;
+                .map_err(|e| crate::i18n::tr_err("无法读取已锁定安装包属性", "Unable to read locked installer attributes", e))?;
             if !meta.is_file() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err("安装包路径无效或为符号链接，已停止更新。".to_string());
+                return Err(crate::i18n::tr_s("安装包路径无效或为符号链接，已停止更新。", "Installer path is invalid or a symbolic link; update halted."));
             }
             let (locked_sha, _) = compute_reader_sha256(&mut lock_file)?;
             if locked_sha != backend_expected {
-                return Err("安装包持锁复核摘要不一致，已停止安装。".to_string());
+                return Err(crate::i18n::tr_s("安装包持锁复核摘要不一致，已停止安装。", "Locked installer digest re-verification failed; installation halted."));
             }
             lock_file
         };
@@ -337,7 +337,7 @@ pub async fn install_windows_update(
         Ok((installer_path, install_dir))
     })
     .await
-    .map_err(|e| format!("安装任务执行异常：{}", e))??;
+    .map_err(|e| crate::i18n::tr_err("安装任务执行异常", "Installer task error", e))??;
 
     let _ = (installer_path, install_dir);
     cleanup_all_export_streams();
@@ -350,7 +350,7 @@ pub async fn launch_antigravity_cmd(backend: State<'_, Arc<BackendManager>>) -> 
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || launch_antigravity(Some(state_dir.as_path())))
         .await
-        .map_err(|e| format!("启动失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("启动失败", "Launch failed", e))?
 }
 
 #[tauri::command]
@@ -365,7 +365,7 @@ pub async fn safe_relaunch_antigravity_cmd(
         safe_relaunch_antigravity(res_dir.as_deref(), Some(state_dir.as_path()), confirmed)
     })
     .await
-    .map_err(|e| format!("安全重启失败: {}", e))?
+    .map_err(|e| crate::i18n::tr_err("安全重启失败", "Safe relaunch failed", e))?
 }
 
 #[tauri::command]
@@ -383,7 +383,13 @@ pub async fn quit_antigravity_and_wait_cmd(
         quit_antigravity_detailed(res_dir.as_deref(), timeout, confirmed, include_detached)
     })
     .await
-    .map_err(|e| format!("等待 Antigravity 退出失败: {}", e))?
+    .map_err(|e| {
+        crate::i18n::tr_err(
+            "等待 Antigravity 退出失败",
+            "Failed waiting for Antigravity to exit",
+            e,
+        )
+    })?
 }
 
 #[tauri::command]
@@ -391,7 +397,7 @@ pub async fn get_antigravity_running(backend: State<'_, Arc<BackendManager>>) ->
     let res_dir = backend.resource_dir().map(|p| p.to_path_buf());
     tokio::task::spawn_blocking(move || is_antigravity_running(res_dir.as_deref()))
         .await
-        .map_err(|e| format!("检测运行状态失败: {}", e))
+        .map_err(|e| crate::i18n::tr_err("检测运行状态失败", "Failed to detect running state", e))
 }
 
 const ALLOWED_EXTERNAL_HOSTS: &[&str] = &[
@@ -413,22 +419,29 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
             .chars()
             .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
     {
-        return Err("链接格式无效或包含非法字符".to_string());
+        return Err(crate::i18n::tr_s(
+            "链接格式无效或包含非法字符",
+            "Invalid URL format or illegal characters",
+        ));
     }
     let rest = raw
         .strip_prefix("https://")
         .ok_or_else(|| "仅允许打开白名单内的 https:// 链接".to_string())?;
     if rest.is_empty() {
-        return Err("链接格式无效".to_string());
+        return Err(crate::i18n::tr_s("链接格式无效", "Invalid URL format"));
     }
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     if authority.is_empty() || authority.contains('@') || authority.contains(':') {
-        return Err("链接主机格式无效".to_string());
+        return Err(crate::i18n::tr_s("链接主机格式无效", "Invalid URL host format"));
     }
     let host = authority.to_ascii_lowercase();
     if !ALLOWED_EXTERNAL_HOSTS.contains(&host.as_str()) {
-        return Err(format!("目标域名不在安全白名单中: {}", host));
+        return Err(crate::i18n::tr_err(
+            "目标域名不在安全白名单中",
+            "Target host is not in the allowed list",
+            host,
+        ));
     }
     Ok(raw.to_string())
 }
@@ -456,7 +469,10 @@ fn open_external_url_sync(url: &str) -> Result<(), String> {
             )
         };
         if (res as isize) <= 32 {
-            return Err("无法打开默认浏览器".to_string());
+            return Err(crate::i18n::tr_s(
+                "无法打开默认浏览器",
+                "Unable to open default browser",
+            ));
         }
         Ok(())
     }
@@ -471,7 +487,7 @@ fn open_external_url_sync(url: &str) -> Result<(), String> {
 pub async fn open_external_url(url: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || open_external_url_sync(&url))
         .await
-        .map_err(|e| format!("打开外部链接任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("打开外部链接任务失败", "Failed to open external link", e))?
 }
 
 mod annual_window;
@@ -498,21 +514,21 @@ pub use png_batch::cleanup_all_png_batches;
 pub async fn open_folder(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || open_folder_sync(&path))
         .await
-        .map_err(|e| format!("打开目录任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("打开目录任务失败", "Failed to open folder", e))?
 }
 
 #[tauri::command]
 pub async fn reveal_in_explorer(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || reveal_in_explorer_sync(&path))
         .await
-        .map_err(|e| format!("定位文件任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("定位文件任务失败", "Failed to reveal file", e))?
 }
 
 #[tauri::command]
 pub async fn open_recycle_bin() -> Result<(), String> {
     tokio::task::spawn_blocking(open_recycle_bin_sync)
         .await
-        .map_err(|e| format!("打开回收站任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("打开回收站任务失败", "Failed to open Recycle Bin", e))?
 }
 
 #[tauri::command]
@@ -547,7 +563,7 @@ pub async fn save_ui_config(
     let state_dir = backend.state_dir.clone();
     let merged = tokio::task::spawn_blocking(move || save_config_patch(&state_dir, config))
         .await
-        .map_err(|e| format!("保存配置任务失败: {}", e))??;
+        .map_err(|e| crate::i18n::tr_err("保存配置任务失败", "Failed to save config", e))??;
     let _ = app.emit("ui-config-changed", &merged);
     Ok(merged)
 }
@@ -625,7 +641,7 @@ pub async fn save_json_file(
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || save_json_file_checked(&path, content, &state_dir))
         .await
-        .map_err(|e| format!("保存 JSON 文件任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("保存 JSON 文件任务失败", "Failed to save JSON file", e))?
 }
 
 #[tauri::command]
@@ -637,7 +653,7 @@ pub async fn save_csv_file(
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || save_csv_file_checked(&path, &content, &state_dir))
         .await
-        .map_err(|e| format!("保存 CSV 文件任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("保存 CSV 文件任务失败", "Failed to save CSV file", e))?
 }
 
 #[tauri::command]
@@ -650,7 +666,7 @@ pub async fn save_binary_file(
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || save_binary_file_checked(&path, &bytes, &format, &state_dir))
         .await
-        .map_err(|e| format!("保存导出文件任务失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("保存导出文件任务失败", "Failed to save export file", e))?
 }
 
 #[tauri::command]
@@ -662,28 +678,28 @@ pub async fn export_stream_open(
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || open_export_stream_checked(&path, &format, &state_dir))
         .await
-        .map_err(|e| format!("初始化流式导出失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("初始化流式导出失败", "Failed to initialize streaming export", e))?
 }
 
 #[tauri::command]
 pub async fn export_stream_write(session_id: String, chunk: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || write_export_stream_chunk(&session_id, &chunk))
         .await
-        .map_err(|e| format!("写入流式导出失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("写入流式导出失败", "Failed to write streaming export", e))?
 }
 
 #[tauri::command]
 pub async fn export_stream_commit(session_id: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || commit_export_stream_checked(&session_id))
         .await
-        .map_err(|e| format!("提交流式导出失败: {}", e))?
+        .map_err(|e| crate::i18n::tr_err("提交流式导出失败", "Failed to commit streaming export", e))?
 }
 
 #[tauri::command]
 pub async fn export_stream_abort(session_id: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || abort_export_stream_checked(&session_id))
         .await
-        .map_err(|e| format!("取消流式导出失败: {}", e))
+        .map_err(|e| crate::i18n::tr_err("取消流式导出失败", "Failed to cancel streaming export", e))
 }
 
 #[tauri::command]

@@ -109,7 +109,9 @@ pub(super) fn open_annual_report_window_impl(
         .center()
         .visible(false)
         .build()
-        .map_err(|e| format!("无法创建年度回顾窗口: {}", e))?;
+        .map_err(|e| {
+            crate::i18n::tr_err("无法创建年度回顾窗口", "Unable to create Annual Report window", e)
+        })?;
 
     #[cfg(windows)]
     {

@@ -3,6 +3,7 @@ mod autostart;
 mod backend;
 mod commands;
 mod config;
+mod i18n;
 mod ipc_pipe;
 mod tray;
 mod updater;
@@ -354,6 +355,7 @@ pub fn run() {
                 initial_cfg.app_language.as_deref(),
                 detect_windows_ui_locale().as_deref(),
             );
+            i18n::set_english(is_english);
 
             // Start Node 22 backend daemon in background so window appears instantaneously
             let backend_boot = Arc::clone(&backend);
