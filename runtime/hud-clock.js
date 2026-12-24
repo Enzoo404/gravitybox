@@ -529,13 +529,16 @@ export function tickTurnClockStep(inst) {
     const baseToolSnap = finiteNonNeg(s.toolDurationSeconds) + finiteNonNeg(s.inFlightToolDurationSeconds);
     const liveTurnModel = finiteNonNeg(finiteNonNeg(s.currentTurnModelDurationSeconds) + Math.max(0, liveModel - baseModelSnap));
     const liveTurnTool = finiteNonNeg(finiteNonNeg(s.currentTurnToolDurationSeconds) + Math.max(0, liveTool - baseToolSnap));
-    inst.getShadowEl('#val-turn-dur')?.setAttribute(
-      'aria-description',
-      inst.t('turnBreakdownDesc', {
-        model: durationText(liveTurnModel, inst.locale),
-        tool: durationText(liveTurnTool, inst.locale),
-      })
-    );
+    const turnBreakdownTip = inst.t('turnBreakdownDesc', {
+      model: durationText(liveTurnModel, inst.locale),
+      tool: durationText(liveTurnTool, inst.locale),
+    });
+    const turnDurEl = inst.getShadowEl('#val-turn-dur');
+    if (turnDurEl) {
+      turnDurEl.setAttribute('aria-description', turnBreakdownTip);
+      turnDurEl.setAttribute('title', turnBreakdownTip);
+    }
+    inst.getShadowEl('#row-turn-dur')?.setAttribute('title', turnBreakdownTip);
   }
   const anchorTurnSec = inst.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - inst.turnClockAnchor.anchorMs) / 1000);
   const hwMatchesAnchor = inst.isSameOrMigratedFirstTurn(

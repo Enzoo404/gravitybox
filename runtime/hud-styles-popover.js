@@ -310,6 +310,15 @@ export const HUD_STYLES_POPOVER_CSS = `
   overflow-wrap: anywhere;
 }
 
+.hud-popover-row.has-tip {
+  cursor: help;
+}
+
+.hud-popover-row.has-tip .hud-popover-label {
+  text-decoration: underline dotted color-mix(in srgb, var(--hud-text-secondary) 48%, transparent);
+  text-underline-offset: 2.5px;
+}
+
 #val-model-dur,
 #val-tool-dur,
 #val-turn-dur,

@@ -337,7 +337,7 @@ export function hudInstanceBindEvents(inst, targetComposer) {
     win.addEventListener(
       'blur',
       () => {
-        if (!inst.pinnedPopoverId && inst.activePopoverId) {
+        if (inst.activePopoverId || inst.pinnedPopoverId) {
           inst.hideAllPopovers();
         }
       },
@@ -509,13 +509,13 @@ export function hudInstanceHandleCapsuleHover(inst, capsule) {
     clearTimeout(inst.hoverLeaveTimer);
     inst.hoverLeaveTimer = null;
   }
-  if (inst.pinnedPopoverId && inst.pinnedPopoverId !== id) {
-    return;
-  }
   if (inst.activePopoverId === id) return;
   if (inst.hoverEnterTimer) clearTimeout(inst.hoverEnterTimer);
   inst.hoverEnterTimer = setTimeout(() => {
     inst.hoverEnterTimer = null;
+    if (inst.pinnedPopoverId && inst.pinnedPopoverId !== id) {
+      inst.pinnedPopoverId = null;
+    }
     inst.showPopover(id);
   }, 90);
 }
@@ -587,17 +587,28 @@ export function hudInstanceShowPopover(inst, id) {
   inst.activePopoverId = id;
   const capsules = inst.getShadowCapsules();
   capsules.forEach((cap) => {
-    const match = cap.getAttribute('data-capsule-id') === id;
+    const capId = cap.getAttribute('data-capsule-id');
+    const match = capId === id;
+    const isPinned = Boolean(inst.pinnedPopoverId && capId === inst.pinnedPopoverId);
     cap.setAttribute('aria-expanded', match ? 'true' : 'false');
+    cap.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
     if (cap.classList) {
       if (match) cap.classList.add('is-active');
       else cap.classList.remove('is-active');
+      if (isPinned) cap.classList.add('is-pinned');
+      else cap.classList.remove('is-pinned');
     }
   });
 
   const popovers = inst.getShadowPopovers();
   popovers.forEach((pop) => {
-    const match = pop.getAttribute('data-popover-id') === id;
+    const popId = pop.getAttribute('data-popover-id');
+    const match = popId === id;
+    const isPinned = Boolean(inst.pinnedPopoverId && popId === inst.pinnedPopoverId);
+    if (pop.classList) {
+      if (isPinned) pop.classList.add('is-pinned');
+      else pop.classList.remove('is-pinned');
+    }
     if (match) {
       pop.removeAttribute('hidden');
       try {
@@ -703,7 +714,8 @@ export function hudInstanceHideAllPopovers(inst) {
   const capsules = inst.getShadowCapsules();
   capsules.forEach((cap) => {
     cap.setAttribute('aria-expanded', 'false');
-    if (cap.classList) cap.classList.remove('is-active');
+    cap.setAttribute('aria-pressed', 'false');
+    if (cap.classList) cap.classList.remove('is-active', 'is-pinned');
   });
   const popovers = inst.getShadowPopovers();
   popovers.forEach((pop) => {
@@ -715,7 +727,7 @@ export function hudInstanceHideAllPopovers(inst) {
     if (typeof resetGeoFn === 'function') {
       resetGeoFn(pop);
     }
-    if (pop.classList) pop.classList.remove('is-visible', 'is-scrollable');
+    if (pop.classList) pop.classList.remove('is-visible', 'is-scrollable', 'is-pinned');
     pop.setAttribute('hidden', '');
   });
 }
