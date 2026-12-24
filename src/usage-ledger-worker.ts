@@ -9,6 +9,7 @@ import type {
     UsageLedgerWorkerRequestPayload,
 } from './usage-ledger-protocol.js';
 import { ledgerConversationsPage, ledgerEventPage } from './usage-aggregate.js';
+import { clearLedgerConversationsCacheForDb } from './usage/aggregate-conversations-page.js';
 import { InsightsAccumulator, type InsightsQueryOptions } from './usage-insights.js';
 import { AnnualReportAccumulator, type AnnualReportQueryOptions } from './annual-report.js';
 import { bt, setActiveLocale } from './i18n.js';
@@ -200,7 +201,12 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
         if (version === LEDGER_SCHEMA_VERSION_V2 && v2CompatibleNonMigratingOps.has(operation)) {
             db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
             if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
-            if (operation === 'conversations') return ledgerConversationsPage(db, options as Parameters<typeof ledgerConversationsPage>[1]);
+            if (operation === 'conversations') {
+                return ledgerConversationsPage(db, {
+                    ...(options as Parameters<typeof ledgerConversationsPage>[1]),
+                    dbCacheKey: getDbIdentity(path) || path,
+                });
+            }
             if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
             if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
             return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
@@ -213,7 +219,9 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             db.close();
             closePooledReadConn();
             migrateLedgerV2ToV3(path);
-            invalidateAggregateIndexCache(getDbIdentity(path));
+            const migratedDbId = getDbIdentity(path);
+            invalidateAggregateIndexCache(migratedDbId);
+            clearLedgerConversationsCacheForDb(migratedDbId || path);
             initializedDbIdentities.clear();
             db = new DatabaseSync(path);
             db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
@@ -226,7 +234,12 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                 : LEDGER_SCHEMA_VERSION_V2;
         }
         if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
-        if (operation === 'conversations') return ledgerConversationsPage(db, options as Parameters<typeof ledgerConversationsPage>[1]);
+        if (operation === 'conversations') {
+            return ledgerConversationsPage(db, {
+                ...(options as Parameters<typeof ledgerConversationsPage>[1]),
+                dbCacheKey: getDbIdentity(path) || path,
+            });
+        }
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
         if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
         if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
@@ -237,7 +250,9 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                 : undefined;
             const res = compactLedgerFileWithRollback(path, p => new DatabaseSync(p), compactOpts);
             if (res.compacted) {
-                invalidateAggregateIndexCache(getDbIdentity(path));
+                const compactedDbId = getDbIdentity(path);
+                invalidateAggregateIndexCache(compactedDbId);
+                clearLedgerConversationsCacheForDb(compactedDbId || path);
             }
             return res;
         }
@@ -255,7 +270,9 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                     const compactRes = compactLedgerFileWithRollback(path, p => new DatabaseSync(p));
                     compactedOk = true;
                     if (compactRes.compacted) {
-                        invalidateAggregateIndexCache(getDbIdentity(path));
+                        const compactedDbId = getDbIdentity(path);
+                        invalidateAggregateIndexCache(compactedDbId);
+                        clearLedgerConversationsCacheForDb(compactedDbId || path);
                     }
                 } catch (compactErr) {
                     const canSafelyContinue =

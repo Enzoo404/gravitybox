@@ -313,11 +313,12 @@ export class AntigravityHudManager {
       const modelCapacity =
         this.resolveActiveModelCapacity(probeRoot, effectiveViewCount) ??
         (externalComposer ? this.resolveActiveModelCapacity(externalComposer, effectiveViewCount) : undefined);
+      const visCache = isSubpane ? new WeakMap() : null;
       const collectVisibleButtons = (root) => {
         if (!root || typeof root.querySelectorAll !== 'function') return [];
         const raw = root.querySelectorAll(ANTIGRAVITY_DOM_SELECTORS.activity.interactiveButtons);
         const list = raw ? (typeof raw[Symbol.iterator] === 'function' ? [...raw] : Array.from(raw)) : [];
-        return isSubpane ? list.filter((b) => this.isNodeVisibleInDom(b, view)) : list;
+        return isSubpane ? list.filter((b) => this.isNodeVisibleInDom(b, view, visCache)) : list;
       };
       const sharedButtons = collectVisibleButtons(probeRoot);
       const composerButtons = externalComposer ? collectVisibleButtons(externalComposer) : [];
@@ -327,7 +328,7 @@ export class AntigravityHudManager {
               const raw = view.querySelectorAll(ANTIGRAVITY_DOM_SELECTORS.activity.interactiveButtons);
               const list = raw ? (typeof raw[Symbol.iterator] === 'function' ? [...raw] : Array.from(raw)) : [];
               return list.filter(
-                (b) => !b.closest?.(ps.subpaneTabBoundary) && this.isNodeVisibleInDom(b, view)
+                (b) => !b.closest?.(ps.subpaneTabBoundary) && this.isNodeVisibleInDom(b, view, visCache)
               );
             })()
           : [];
@@ -401,8 +402,8 @@ export class AntigravityHudManager {
     }
   }
 
-  isNodeVisibleInDom(el, stopAt = null) {
-    return isNodeVisibleInDom(el, stopAt);
+  isNodeVisibleInDom(el, stopAt = null, visibilityCache = null) {
+    return isNodeVisibleInDom(el, stopAt, visibilityCache);
   }
 
   findVisibleOrFirst(root, selector) {

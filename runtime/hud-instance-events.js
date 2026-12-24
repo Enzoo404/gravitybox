@@ -79,12 +79,13 @@ export function hudInstanceSyncTheme(inst) {
   }
 }
 
-export function hudInstanceSyncHorizontalBounds(inst, targetComposer = inst.targetComposer) {
+export function hudInstanceSyncHorizontalBounds(inst, targetComposer = inst.targetComposer, precomputedRect = null) {
   if (!targetComposer) return 0;
   const composerRect =
-    typeof targetComposer.getBoundingClientRect === 'function'
+    precomputedRect ||
+    (typeof targetComposer.getBoundingClientRect === 'function'
       ? targetComposer.getBoundingClientRect()
-      : null;
+      : null);
   const rawWidth = composerRect?.width ?? targetComposer.clientWidth ?? 0;
   const boundsFn =
     typeof resolveVisibleHorizontalBounds === 'function'
@@ -100,9 +101,12 @@ export function hudInstanceSyncHorizontalBounds(inst, targetComposer = inst.targ
   const obstructedLeft = visibleLeft - composerRect.left > 1;
   if (visibleRight > visibleLeft && (obstructedRight || obstructedLeft)) {
     const clampedWidth = Math.max(110, Math.floor(visibleRight - visibleLeft));
-    inst.host.style.maxWidth = `${clampedWidth}px`;
-    inst.host.style.alignSelf = obstructedRight && !obstructedLeft ? 'flex-start' : 'center';
-    inst.host.style.marginLeft = obstructedLeft ? `${Math.round(visibleLeft - composerRect.left)}px` : '0px';
+    const nextMaxWidth = `${clampedWidth}px`;
+    const nextAlignSelf = obstructedRight && !obstructedLeft ? 'flex-start' : 'center';
+    const nextMarginLeft = obstructedLeft ? `${Math.round(visibleLeft - composerRect.left)}px` : '0px';
+    if (inst.host.style.maxWidth !== nextMaxWidth) inst.host.style.maxWidth = nextMaxWidth;
+    if (inst.host.style.alignSelf !== nextAlignSelf) inst.host.style.alignSelf = nextAlignSelf;
+    if (inst.host.style.marginLeft !== nextMarginLeft) inst.host.style.marginLeft = nextMarginLeft;
     return clampedWidth;
   }
   if (inst.host.style.maxWidth !== '100%') inst.host.style.maxWidth = '100%';
@@ -111,17 +115,17 @@ export function hudInstanceSyncHorizontalBounds(inst, targetComposer = inst.targ
   return rawWidth;
 }
 
-export function hudInstanceSyncVerticalCentering(inst, skipHorizontalBounds = false) {
+export function hudInstanceSyncVerticalCentering(inst, skipHorizontalBounds = false, precomputedComposerRect = null) {
   if (!inst.host || !inst.targetComposer) return;
   // Own only our box. Never rewrite the host application's ancestor padding.
   if (inst.host.style.marginTop !== '4px') inst.host.style.marginTop = '4px';
   if (inst.host.style.marginBottom !== '4px') inst.host.style.marginBottom = '4px';
   if (!skipHorizontalBounds) {
-    inst.syncHorizontalBounds(inst.targetComposer);
+    inst.syncHorizontalBounds(inst.targetComposer, precomputedComposerRect);
   }
   const win = typeof window !== 'undefined' ? window : globalThis.window;
   if (typeof inst.host.getBoundingClientRect !== 'function') return;
-  const composer = inst.targetComposer.getBoundingClientRect?.();
+  const composer = precomputedComposerRect || inst.targetComposer.getBoundingClientRect?.();
   const rect = inst.host.getBoundingClientRect();
   const vh = Number(win?.innerHeight) || 0;
   // Align the normal bottom-docked composer; centred welcome-page composers
@@ -133,14 +137,24 @@ export function hudInstanceSyncVerticalCentering(inst, skipHorizontalBounds = fa
       const previous = parseFloat(inst.host.style.getPropertyValue?.('--hud-offset') || '0') || 0;
       const offset = Math.max(-8, Math.min(8, previous + (bottomGap - topGap) / 2));
       if (Math.abs(offset) >= 0.5) {
-        inst.host.style.setProperty?.('--hud-offset', `${offset}px`);
-        inst.host.style.translate = `0 var(--hud-offset, 0px)`;
+        const nextOffset = `${offset}px`;
+        if (inst.host.style.getPropertyValue?.('--hud-offset') !== nextOffset) {
+          inst.host.style.setProperty?.('--hud-offset', nextOffset);
+        }
+        const nextTranslate = `0 var(--hud-offset, 0px)`;
+        if (inst.host.style.translate !== nextTranslate) {
+          inst.host.style.translate = nextTranslate;
+        }
         return;
       }
     }
   }
-  inst.host.style.setProperty?.('--hud-offset', '0px');
-  inst.host.style.translate = 'none';
+  if (inst.host.style.getPropertyValue?.('--hud-offset') !== '0px') {
+    inst.host.style.setProperty?.('--hud-offset', '0px');
+  }
+  if (inst.host.style.translate !== 'none') {
+    inst.host.style.translate = 'none';
+  }
 }
 
 export function hudInstanceMount(inst, targetComposer) {
@@ -226,8 +240,8 @@ export function hudInstanceMount(inst, targetComposer) {
     typeof targetComposer.getBoundingClientRect === 'function'
       ? targetComposer.getBoundingClientRect()
       : null;
-  const initialWidth = inst.syncHorizontalBounds(targetComposer);
-  inst.syncVerticalCentering(true);
+  const initialWidth = inst.syncHorizontalBounds(targetComposer, initialRect);
+  inst.syncVerticalCentering(true, initialRect);
   const vh =
     Number((typeof window !== 'undefined' ? window : globalThis.window)?.innerHeight) || 0;
   inst.lastCenteringSig = `${Math.round(initialWidth)}:${Math.round(initialRect?.top ?? 0)}:${Math.round(initialRect?.bottom ?? 0)}:${vh}`;
@@ -266,14 +280,14 @@ export function hudInstanceReconcile(inst, targetComposer, options = undefined) 
     typeof targetComposer.getBoundingClientRect === 'function'
       ? targetComposer.getBoundingClientRect()
       : null;
-  const width = inst.syncHorizontalBounds(targetComposer);
+  const width = inst.syncHorizontalBounds(targetComposer, rect);
   const vh =
     Number((typeof window !== 'undefined' ? window : globalThis.window)?.innerHeight) || 0;
   const centerSig = `${Math.round(width)}:${Math.round(rect?.top ?? 0)}:${Math.round(rect?.bottom ?? 0)}:${vh}`;
   const widthChanged = width > 0 && Math.abs(width - inst.lastReconcileWidth) >= 1;
   if (moved || widthChanged || inst.lastCenteringSig !== centerSig) {
     inst.lastCenteringSig = centerSig;
-    inst.syncVerticalCentering(true);
+    inst.syncVerticalCentering(true, rect);
   }
   const skipThemeCheck = Boolean(options?.skipThemeCheck) && !moved && !inst.themeCheckDirty;
   if (!skipThemeCheck) {

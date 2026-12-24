@@ -102,6 +102,19 @@ pub fn query_pid_exe_path(pid: u32) -> Option<String> {
     query_process_exe_path(handle.as_raw())
 }
 
+/// Open process with `PROCESS_QUERY_LIMITED_INFORMATION` only (no `PROCESS_VM_READ`),
+/// returning `Err(last_error)` on failure. Used to pre-filter processes by exe path before
+/// requesting memory-read rights or inspecting process tokens.
+pub fn open_process_query_only_checked(pid: u32) -> Result<OwnedHandle, u32> {
+    if pid == 0 {
+        return Err(0);
+    }
+    if let Some(h) = OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) {
+        return Ok(h);
+    }
+    Err(unsafe { GetLastError() })
+}
+
 /// Open process with `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ`, falling back to query-only,
 /// and returning `Err(last_error)` on failure.
 pub fn open_process_for_inspect_checked(pid: u32) -> Result<(OwnedHandle, bool), u32> {

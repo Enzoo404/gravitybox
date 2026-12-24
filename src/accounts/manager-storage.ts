@@ -2,7 +2,7 @@
  * 账号存储层：目录初始化、崩溃日志恢复、索引对账/重建、单账号读写与乐观并发落盘。
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -45,6 +45,12 @@ export interface ConfigStaleCacheEntry {
   raw: string;
   refreshMinutes: number;
   staleSeconds: number;
+  dev?: bigint;
+  ino?: bigint;
+  size?: bigint;
+  mtimeNs?: bigint;
+  ctimeNs?: bigint;
+  readAtMs?: number;
 }
 
 export interface AccountCacheEntry {
@@ -93,10 +99,36 @@ export function readConfiguredQuotaRefreshSettings(
 ): { refreshMinutes: number; staleSeconds: number } {
   const configPath = join(ctx.stateDir, 'config.json');
   try {
-    const raw = readFileSync(configPath, 'utf8');
     const cached = ctx.getConfigStaleCache();
-    if (cached && cached.raw === raw) {
+    const st = statSync(configPath, { bigint: true });
+    // On Windows NTFS (~15.625ms timer tick), guard against same-tick same-length overwrites by re-reading within 32ms.
+    const canTrustStat =
+      process.platform !== 'win32' ||
+      (typeof cached?.readAtMs === 'number' && Date.now() - cached.readAtMs >= 32);
+    if (
+      cached &&
+      canTrustStat &&
+      cached.dev === st.dev &&
+      cached.ino === st.ino &&
+      cached.size === st.size &&
+      cached.mtimeNs === st.mtimeNs &&
+      cached.ctimeNs === st.ctimeNs
+    ) {
       return cached;
+    }
+    const raw = readFileSync(configPath, 'utf8');
+    if (cached && cached.raw === raw) {
+      const refreshed: ConfigStaleCacheEntry = {
+        ...cached,
+        dev: st.dev,
+        ino: st.ino,
+        size: st.size,
+        mtimeNs: st.mtimeNs,
+        ctimeNs: st.ctimeNs,
+        readAtMs: Date.now(),
+      };
+      ctx.setConfigStaleCache(refreshed);
+      return refreshed;
     }
     const parsed: unknown = JSON.parse(raw);
     const rawQuotaMins = parsed && typeof parsed === 'object'
@@ -106,7 +138,17 @@ export function readConfiguredQuotaRefreshSettings(
       ? Math.floor(rawQuotaMins)
       : 0;
     const staleSeconds = resolveQuotaStaleSeconds(rawMins);
-    const next: ConfigStaleCacheEntry = { raw, refreshMinutes: rawMins, staleSeconds };
+    const next: ConfigStaleCacheEntry = {
+      raw,
+      refreshMinutes: rawMins,
+      staleSeconds,
+      dev: st.dev,
+      ino: st.ino,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      readAtMs: Date.now(),
+    };
     ctx.setConfigStaleCache(next);
     return next;
   } catch {

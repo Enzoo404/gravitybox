@@ -171,35 +171,30 @@ export function resolveSubagentStateFromDom(view, options = {}) {
   if (activeToolNodes && typeof activeToolNodes.forEach === 'function') {
     activeToolNodes.forEach((node) => {
       if (isSubpane && node === view) return;
-      if (!isSubpane && isInsideNestedSubpaneInDom(view, node)) return;
-      if (
-        node.getAttribute?.('data-testid') === 'subagent-permission-source' ||
-        node.closest?.(ss.permissionSource)
-      ) {
+      const testId = (node.getAttribute?.('data-testid') || '').toLowerCase();
+      if (testId === 'subagent-permission-source' || NON_RUNNING_AGENT_STATUS_TESTIDS.has(testId)) {
         return;
       }
-      const testId = (node.getAttribute?.('data-testid') || '').toLowerCase();
+      // Fast-path: completed historical tool cards without a running state or spinner cannot match.
+      const hasSpinner = Boolean(
+        node.getAttribute?.('data-state') === 'running' ||
+        node.querySelector?.(ss.loadingSpinners)
+      );
+      if (!hasSpinner) return;
+      if (!isSubpane && isInsideNestedSubpaneInDom(view, node)) return;
+      if (node.closest?.(ss.permissionSource)) return;
       const headerEl = node.querySelector?.(ss.toolCardHeader) || node;
       const headerText = (headerEl.textContent || '').replace(/\s+/g, ' ').trim();
       const isSubagentTool =
         testId.includes('subagent') ||
         /\b(?:invoke_subagent|browser_subagent|start_subagent|spawn_subagent)\b/i.test(headerText);
       if (!isSubagentTool) return;
-      const finished =
-        NON_RUNNING_AGENT_STATUS_TESTIDS.has(testId) ||
-        Boolean(node.querySelector?.(NON_RUNNING_AGENT_STATUS_SELECTOR));
-      if (finished) return;
+      if (node.querySelector?.(NON_RUNNING_AGENT_STATUS_SELECTOR)) return;
       const dotEl = node.querySelector?.(ss.agentStateDot);
       const dotState = (dotEl?.getAttribute?.('data-agent-state-dot') || '').trim();
       if (dotEl && NON_RUNNING_AGENT_DOT_STATE_RE.test(dotState)) return;
-      const hasSpinner = Boolean(
-        node.getAttribute?.('data-state') === 'running' ||
-        node.querySelector?.(ss.loadingSpinners)
-      );
-      if (hasSpinner) {
-        detected = true;
-        if (runningCount < 1) runningCount = 1;
-      }
+      detected = true;
+      if (runningCount < 1) runningCount = 1;
     });
   }
 

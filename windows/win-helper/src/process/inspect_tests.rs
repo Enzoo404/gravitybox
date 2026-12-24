@@ -90,6 +90,16 @@ fn snapshot_process_sessions_records_current_process() {
 }
 
 #[test]
+fn proxy_inspect_candidate_exe_filters_before_opening_handles() {
+    assert!(is_proxy_inspect_candidate_exe("Antigravity.exe"));
+    assert!(is_proxy_inspect_candidate_exe("antigravity.exe"));
+    assert!(is_proxy_inspect_candidate_exe("language_server_windows_x64.exe"));
+    assert!(!is_proxy_inspect_candidate_exe("chrome.exe"));
+    assert!(!is_proxy_inspect_candidate_exe("explorer.exe"));
+    assert!(!is_proxy_inspect_candidate_exe("svchost.exe"));
+}
+
+#[test]
 fn classify_proxy_inspect_kind_selects_main_and_language_server_only() {
     let mut parents = HashMap::new();
     let mut names = HashMap::new();

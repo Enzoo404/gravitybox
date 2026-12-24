@@ -335,6 +335,11 @@ fn should_include_process_for_current_user(
     Ok(Some((handle, has_vm_read)))
 }
 
+fn is_proxy_inspect_candidate_exe(exe_name: &str) -> bool {
+    let lower = exe_name.to_ascii_lowercase();
+    lower == "antigravity.exe" || lower.starts_with("language_server")
+}
+
 pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, HelperError> {
     let entries = snapshot_processes()?;
     let process_sessions = snapshot_process_sessions();
@@ -359,35 +364,67 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         if other_session {
             continue;
         }
-        let Some((handle, has_vm_read)) = should_include_process_for_current_user(
-            open_process_for_inspect_checked(pid),
-            prefixes,
-            &entry.exe_name,
-            other_session,
-            sid_ptr,
-        )
-        .map_err(|err| {
-            if err.code == "ACCESS_DENIED" {
-                HelperError::new(
-                    "ACCESS_DENIED",
-                    format!(
-                        "access denied opening matching process pid {pid} ({})",
-                        entry.exe_name
-                    ),
-                )
-            } else {
-                err
+        let (handle, has_vm_read, exe_path) = if !prefixes.is_empty() {
+            // Two-phase inspection: open with query-only rights and check install prefix first so
+            // unrelated session processes never incur PROCESS_VM_READ or token SID queries.
+            let query_handle = match super::open_process_query_only_checked(pid) {
+                Ok(h) => h,
+                Err(err) => {
+                    if should_fail_on_access_denied_for_session(prefixes, err, &entry.exe_name, other_session)
+                    {
+                        return Err(HelperError::new(
+                            "ACCESS_DENIED",
+                            format!(
+                                "access denied opening matching process pid {pid} ({})",
+                                entry.exe_name
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+            };
+            let Some(path) = query_process_exe_path(query_handle.as_raw()) else {
+                continue;
+            };
+            if !prefixes.iter().any(|p| path_matches_prefix(&path, p)) {
+                continue;
             }
-        })?
-        else {
-            continue;
+            if !process_has_same_user_sid(query_handle.as_raw(), sid_ptr) {
+                continue;
+            }
+            match open_process_for_inspect_checked(pid) {
+                Ok((upgraded, vm_read)) => (upgraded, vm_read, path),
+                Err(_) => (query_handle, false, path),
+            }
+        } else {
+            let Some((h, vm_read)) = should_include_process_for_current_user(
+                open_process_for_inspect_checked(pid),
+                prefixes,
+                &entry.exe_name,
+                other_session,
+                sid_ptr,
+            )
+            .map_err(|err| {
+                if err.code == "ACCESS_DENIED" {
+                    HelperError::new(
+                        "ACCESS_DENIED",
+                        format!(
+                            "access denied opening matching process pid {pid} ({})",
+                            entry.exe_name
+                        ),
+                    )
+                } else {
+                    err
+                }
+            })?
+            else {
+                continue;
+            };
+            let Some(path) = query_process_exe_path(h.as_raw()) else {
+                continue;
+            };
+            (h, vm_read, path)
         };
-        let Some(exe_path) = query_process_exe_path(handle.as_raw()) else {
-            continue;
-        };
-        if !prefixes.is_empty() && !prefixes.iter().any(|p| path_matches_prefix(&exe_path, p)) {
-            continue;
-        }
         let raw_cmd_line = ZeroizingString::new(if has_vm_read {
             read_peb_process_params(handle.as_raw())
                 .map(|(_, head)| read_peb_command_line(handle.as_raw(), &head))
@@ -478,6 +515,9 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
         }
         let other_session = is_other_session(&process_sessions, current_session_id, pid);
         if other_session {
+            continue;
+        }
+        if !is_proxy_inspect_candidate_exe(&entry.exe_name) {
             continue;
         }
         let Some((handle, has_vm_read)) = should_include_process_for_current_user(

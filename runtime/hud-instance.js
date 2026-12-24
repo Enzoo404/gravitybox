@@ -293,12 +293,12 @@ export class HudInstance {
     hudInstanceSyncTheme(this);
   }
 
-  syncHorizontalBounds(targetComposer = this.targetComposer) {
-    return hudInstanceSyncHorizontalBounds(this, targetComposer);
+  syncHorizontalBounds(targetComposer = this.targetComposer, precomputedRect = null) {
+    return hudInstanceSyncHorizontalBounds(this, targetComposer, precomputedRect);
   }
 
-  syncVerticalCentering(skipHorizontalBounds = false) {
-    hudInstanceSyncVerticalCentering(this, skipHorizontalBounds);
+  syncVerticalCentering(skipHorizontalBounds = false, precomputedComposerRect = null) {
+    hudInstanceSyncVerticalCentering(this, skipHorizontalBounds, precomputedComposerRect);
   }
 
   mount(targetComposer) {
