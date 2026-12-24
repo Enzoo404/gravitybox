@@ -3,6 +3,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
@@ -329,9 +330,10 @@ export class DatabaseTransaction {
   private readonly backend: DatabaseTransactionBackend;
 
   constructor(path: string) {
-    this.backend = isWindows()
-      ? new WindowsNodeSqliteTransaction(path)
-      : new PosixSqliteCliTransaction(path);
+    this.backend =
+      isWindows() || !existsSync('/usr/bin/sqlite3')
+        ? new WindowsNodeSqliteTransaction(path)
+        : new PosixSqliteCliTransaction(path);
   }
 
   async sql(sql: string): Promise<string> {

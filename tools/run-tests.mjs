@@ -212,16 +212,16 @@ async function main() {
     if (selected.length === 0) throw new Error(`未找到匹配的测试文件（mode=${parsed.mode}）`);
   }
 
-  if (process.platform === 'win32') {
+  if (process.platform !== 'darwin') {
     if (parsed.mode === 'native') {
-      process.stdout.write('[run-tests] Windows 环境无 macOS Swift 工具链，跳过 macOS native-*.test.mjs\n');
+      process.stdout.write(`[run-tests] ${process.platform} 环境无 macOS Swift 工具链，跳过 macOS native-*.test.mjs\n`);
       return;
     }
     if (parsed.mode === 'all') {
       const macNative = selected.filter((file) => basename(file).startsWith('native-'));
       if (macNative.length > 0) {
         process.stdout.write(
-          `[run-tests] Windows 环境自动跳过 ${macNative.length} 个 macOS Swift 原生测试（native-*.test.mjs）\n`,
+          `[run-tests] ${process.platform} 环境自动跳过 ${macNative.length} 个 macOS Swift 原生测试（native-*.test.mjs）\n`,
         );
         selected = selected.filter((file) => !basename(file).startsWith('native-'));
       }

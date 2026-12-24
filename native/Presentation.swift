@@ -375,11 +375,11 @@ enum UsageMetricsPresentation {
             .replacingOccurrences(of: " ", with: "_")
         switch key {
         case "minimal": return "Minimal"
-        case "extra_low", "extralow": return "Extra Low"
+        case "x_low", "xlow", "extra_low", "extralow": return "Extra Low"
         case "low": return "Low"
         case "medium": return "Medium"
         case "high": return "High"
-        case "xhigh", "extra_high", "extrahigh", "extra": return "XHigh"
+        case "x_high", "xhigh", "extra_high", "extrahigh", "extra": return "XHigh"
         case "max": return "Max"
         case "thinking": return "Thinking"
         default: return nil
@@ -411,7 +411,7 @@ enum UsageMetricsPresentation {
 
 enum ModelUsageFold {
     private static let thinkingSuffixRegex = try? NSRegularExpression(
-        pattern: "(?:-(?:tiered|extra-high|extra-low|xhigh|extra|high|medium|low|minimal|thinking|max))+$",
+        pattern: "(?:-(?:tiered|extra-high|extrahigh|extra-low|extralow|x-high|xhigh|x-low|xlow|extra|high|medium|low|minimal|thinking|max))+$",
         options: [.caseInsensitive]
     )
 

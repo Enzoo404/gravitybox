@@ -86,9 +86,9 @@ extension QuotaPresentation {
             return "gemini"
         case "claude", "3p", "claude/gpt", "gpt":
             return "claude"
-        case "argon", "gemini 4 argon", "gemini-4-argon":
+        case "argon", "gemini argon", "gemini 4 argon", "gemini-4-argon":
             return "argon"
-        case "carbon", "gemini 4 carbon", "gemini-4-carbon":
+        case "carbon", "gemini carbon", "gemini 4 carbon", "gemini-4-carbon":
             return "carbon"
         default:
             return trimmed

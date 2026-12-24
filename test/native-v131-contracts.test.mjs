@@ -14,7 +14,10 @@ const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 test('[02][03][05] macOS 导出最终字节隐私、受保护目录拒绝与双端 RFC 4180 CSV 对账', { timeout: NATIVE_TEST_TIMEOUT_MS }, async t => {
-  if (process.platform !== 'darwin') return;
+  if (process.platform !== 'darwin') {
+    t.skip('仅在 macOS 平台执行 Swift 原生契约测试');
+    return;
+  }
   const swiftSrc = `
 import Foundation
 @testable import GravityBoxCore

@@ -310,10 +310,17 @@ export function normalizeTier(raw: string | undefined | null, locale: ResolvedLo
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
   const upper = trimmed.toUpperCase();
-  if (['FREE', 'PRO', 'ULTRA', 'MAX', 'ENTERPRISE', 'TEAM', 'PLUS'].includes(upper)) return upper;
   if (trimmed === '待确认' || upper === 'PENDING') {
     return translate(locale, 'overview.tier_pending');
   }
+  const tokenized = trimmed.replace(/[_-]+/g, ' ');
+  if (/\bULTRA\b/i.test(tokenized)) return 'ULTRA';
+  if (/\bMAX\b/i.test(tokenized)) return 'MAX';
+  if (/\bENTERPRISE\b/i.test(tokenized)) return 'ENTERPRISE';
+  if (/\b(?:TEAM|TEAMS|BUSINESS|WORKSPACE)\b/i.test(tokenized)) return 'TEAM';
+  if (/\bPLUS\b/i.test(tokenized)) return 'PLUS';
+  if (/\b(?:PRO|AI\s+PREMIUM)\b/i.test(tokenized)) return 'PRO';
+  if (/\b(?:FREE|STARTER|TRIAL)\b/i.test(tokenized)) return 'FREE';
   return upper;
 }
 
