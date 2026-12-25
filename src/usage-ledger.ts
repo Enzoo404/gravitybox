@@ -30,6 +30,7 @@ import {
     type UsageLedgerWorkerMessage,
     type UsageLedgerWorkerResponse,
 } from './usage-ledger-protocol.js';
+import { hasPendingV3MigrationArtifacts } from './usage/ledger-migrate-paths.js';
 export type { LedgerEvent };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
 export const DEFAULT_LEDGER_IDLE_TTL_MS = 90_000;
@@ -49,12 +50,6 @@ function createAbortError(): Error {
     const err = new Error('Operation cancelled');
     err.name = 'AbortError';
     return err;
-}
-
-function hasPendingV3MigrationArtifacts(dbPath: string): boolean {
-    if (existsSync(`${dbPath}.v3-swap.journal`)) return true;
-    if (!existsSync(dbPath) && existsSync(`${dbPath}.v2-pre-v3.bak`)) return true;
-    return false;
 }
 
 export class UsageLedger {

@@ -275,7 +275,11 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   });
 
   const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  const now = Math.floor(Date.now() / 1000);
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
+  const now = Math.floor(anchorNoon.getTime() / 1000);
+  const baseEventSec = Math.floor(
+    new Date(anchorNoon.getFullYear(), anchorNoon.getMonth(), anchorNoon.getDate() - 5, 6, 0, 0, 0).getTime() / 1000,
+  );
   const priceJsonA = JSON.stringify(makeLongPrice('gemini-4-neon', 3, 15, 0.15));
   const priceJsonB = JSON.stringify(makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075));
 
@@ -332,7 +336,7 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
       const model = isA ? 'gemini-4-neon' : 'gemini-3.8-flash';
       const priceJson = isA ? priceJsonA : priceJsonB;
       const usd = isA ? 0.018 : 0.0045;
-      const ts = now - 86400 * 5 + i * 60;
+      const ts = baseEventSec + i * 60;
       const payloadObj = {
         event_key: k,
         legacy_event_key: legField,
@@ -419,7 +423,7 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   };
   const aggBefore = await ledger.aggregate({ prices, accounts: [], now });
   const insightsBefore = await ledger.queryInsights({ range: 'all', nowMs: now * 1000 });
-  const annualBefore = await ledger.queryAnnualReport({ year: new Date(now * 1000).getFullYear(), nowMs: now * 1000 });
+  const annualBefore = await ledger.queryAnnualReport({ year: anchorNoon.getFullYear(), nowMs: anchorNoon.getTime() });
 
   const compactRes = await ledger.compact({ keepBackup: true });
   assert.equal(compactRes.compacted, true);
@@ -458,7 +462,7 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
 
   const aggAfter = await ledger.aggregate({ prices, accounts: [], now });
   const insightsAfter = await ledger.queryInsights({ range: 'all', nowMs: now * 1000 });
-  const annualAfter = await ledger.queryAnnualReport({ year: new Date(now * 1000).getFullYear(), nowMs: now * 1000 });
+  const annualAfter = await ledger.queryAnnualReport({ year: anchorNoon.getFullYear(), nowMs: anchorNoon.getTime() });
 
   assert.equal(aggAfter.all_time.totals.request_count, aggBefore.all_time.totals.request_count);
   assert.equal(aggAfter.all_time.totals.total_tokens, aggBefore.all_time.totals.total_tokens);

@@ -414,47 +414,6 @@ extension AppUpdateManager {
         return DispatchQueue.main.sync(execute: build)
     }
 
-    static func hasPendingOrUnresolvedUpdateTransactions(stateDir: URL, fileManager: FileManager = .default) -> Bool {
-        let txRoot = stateDir.appendingPathComponent("updates/transactions", isDirectory: true)
-        guard let txEntries = try? fileManager.contentsOfDirectory(
-            at: txRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return false
-        }
-        var confirmedCount = 0
-        for txURL in txEntries {
-            let txValues = try? txURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard txValues?.isSymbolicLink != true,
-                  txValues?.isDirectory == true,
-                  txURL.lastPathComponent.hasPrefix("install-") else {
-                continue
-            }
-            let receiptURL = txURL.appendingPathComponent(UpdateInstaller.receiptName)
-            guard fileManager.fileExists(atPath: receiptURL.path) else {
-                return true
-            }
-            guard let rData = try? Data(contentsOf: receiptURL),
-                  let receipt = try? JSONDecoder().decode(UpdateInstallReceipt.self, from: rData) else {
-                continue
-            }
-            if receipt.phase == "prepared" || receipt.phase == "rolled-back" {
-                return true
-            }
-            if receipt.phase == "confirmed" {
-                confirmedCount += 1
-                if confirmedCount > 1 { return true }
-                for stagedName in ["GravityBox.app", "installer", "mount", "i18n", "package.dmg"] {
-                    if fileManager.fileExists(atPath: txURL.appendingPathComponent(stagedName).path) {
-                        return true
-                    }
-                }
-            }
-        }
-        return false
-    }
-
     /// Invoked only after a successful backend status reply, never merely because the app started.
     func cleanupAfterSuccessfulLaunch() {
         #if !NATIVE_UI_TEST
@@ -467,7 +426,7 @@ extension AppUpdateManager {
         let hasReceipt = arguments.contains("--update-receipt")
         if !hasReceipt
             && app.configuration.value.lastCleanedVersion == version
-            && !Self.hasPendingOrUnresolvedUpdateTransactions(stateDir: stateDir) {
+            && !Self.hasPendingOrUnresolvedUpdateTransactions(stateDir: stateDir, currentAppBundle: bundle) {
             launchCleanupCompleted = true
             return
         }
@@ -518,6 +477,9 @@ extension AppUpdateManager {
         let snapshot = captureCleanupSnapshot(currentVersionOverride: currentVersionOverride)
         let fm = FileManager.default
         let currentVer = snapshot.currentVer
+        let currentBundleURL = currentAppBundleOverride ?? Bundle.main.bundleURL
+        let currentBundlePath = currentBundleURL.resolvingSymlinksInPath().standardizedFileURL.path
+        var protectedBackupPaths: Set<String> = [currentBundlePath]
         var cleanedCount = 0
 
         let updatesDir = snapshot.stateDir.appendingPathComponent("updates", isDirectory: true)
@@ -540,8 +502,6 @@ extension AppUpdateManager {
                 if isDir && name == "transactions" {
                     if snapshot.isInstalling { continue }
                     if let txEntries = try? fm.contentsOfDirectory(at: entryURL, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
-                        let currentBundleURL = currentAppBundleOverride ?? Bundle.main.bundleURL
-                        let currentBundlePath = currentBundleURL.resolvingSymlinksInPath().standardizedFileURL.path
                         var confirmedTransactions: [(txURL: URL, receipt: UpdateInstallReceipt, modifiedAt: Date)] = []
                         for txURL in txEntries {
                             let txValues = try? txURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey])
@@ -575,7 +535,7 @@ extension AppUpdateManager {
                                        backupURL != targetURL,
                                        backupResolved != currentBundlePath,
                                        backupURL.deletingLastPathComponent() == targetURL.deletingLastPathComponent(),
-                                       backupURL.lastPathComponent.hasPrefix(".GravityBox-backup-"),
+                                       backupURL.lastPathComponent.hasPrefix(UpdateInstaller.backupPrefix),
                                        fm.fileExists(atPath: backupURL.path) {
                                         if (try? fm.removeItem(at: backupURL)) != nil {
                                             cleanedCount += 1
@@ -585,6 +545,8 @@ extension AppUpdateManager {
                                     }
                                     if !backupRemovalFailed, (try? fm.removeItem(at: txURL)) != nil {
                                         cleanedCount += 1
+                                    } else {
+                                        protectedBackupPaths.insert(backupResolved)
                                     }
                                 } else if receipt.phase == "prepared" {
                                     // Pre-swap failed / aborted install: only evict when both running app & target still match oldAppHash.
@@ -598,13 +560,16 @@ extension AppUpdateManager {
                                         let targetHash = try? UpdatePackageIntegrity.appHash(targetURL)
                                         return runningHash == oldHash && targetHash == oldHash
                                     }()
-                                    guard matchesOldApp else { continue }
+                                    guard matchesOldApp else {
+                                        protectedBackupPaths.insert(backupResolved)
+                                        continue
+                                    }
                                     var backupRemovalFailed = false
                                     if !backupIsSymlink,
                                        backupURL != targetURL,
                                        backupResolved != currentBundlePath,
                                        backupURL.deletingLastPathComponent() == targetURL.deletingLastPathComponent(),
-                                       backupURL.lastPathComponent.hasPrefix(".GravityBox-backup-"),
+                                       backupURL.lastPathComponent.hasPrefix(UpdateInstaller.backupPrefix),
                                        fm.fileExists(atPath: backupURL.path) {
                                         if (try? fm.removeItem(at: backupURL)) != nil {
                                             cleanedCount += 1
@@ -614,14 +579,33 @@ extension AppUpdateManager {
                                     }
                                     if !backupRemovalFailed, (try? fm.removeItem(at: txURL)) != nil {
                                         cleanedCount += 1
+                                    } else {
+                                        protectedBackupPaths.insert(backupResolved)
                                     }
+                                } else {
+                                    let backupResolved = URL(fileURLWithPath: receipt.backupPath).resolvingSymlinksInPath().standardizedFileURL.path
+                                    protectedBackupPaths.insert(backupResolved)
                                 }
                             }
                         }
-                        if confirmedTransactions.count > 1 {
+                        if !confirmedTransactions.isEmpty {
                             let sortedConfirmed = confirmedTransactions.sorted { lhs, rhs in
                                 if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
                                 return lhs.txURL.lastPathComponent > rhs.txURL.lastPathComponent
+                            }
+                            if let latest = sortedConfirmed.first {
+                                let migration = Self.migrateLegacyConfirmedBackupIfNeeded(
+                                    txURL: latest.txURL,
+                                    receipt: latest.receipt,
+                                    currentBundlePath: currentBundlePath,
+                                    fileManager: fm
+                                )
+                                if migration.migrated {
+                                    cleanedCount += 1
+                                }
+                                protectedBackupPaths.insert(
+                                    URL(fileURLWithPath: migration.backupPath).resolvingSymlinksInPath().standardizedFileURL.path
+                                )
                             }
                             for obsolete in sortedConfirmed.dropFirst(1) {
                                 let backupURL = URL(fileURLWithPath: obsolete.receipt.backupPath)
@@ -632,7 +616,7 @@ extension AppUpdateManager {
                                    backupURL != targetURL,
                                    backupResolved != currentBundlePath,
                                    backupURL.deletingLastPathComponent() == targetURL.deletingLastPathComponent(),
-                                   backupURL.lastPathComponent.hasPrefix(".GravityBox-backup-"),
+                                   backupURL.lastPathComponent.hasPrefix(UpdateInstaller.backupPrefix),
                                    fm.fileExists(atPath: backupURL.path),
                                    (try? fm.removeItem(at: backupURL)) != nil {
                                     cleanedCount += 1
@@ -676,6 +660,14 @@ extension AppUpdateManager {
                     }
                 }
             }
+        }
+
+        if !snapshot.isInstalling {
+            cleanedCount += Self.cleanupOrphanLegacyAppBackups(
+                currentBundleURL: currentBundleURL,
+                protectedPaths: protectedBackupPaths,
+                fileManager: fm
+            )
         }
 
         let lastCleaned = snapshot.lastCleanedVersion

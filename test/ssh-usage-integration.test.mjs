@@ -31,7 +31,7 @@ async function createIsolatedWorkspace(t, prefix) {
   await mkdir(geminiDir, { recursive: true, mode: 0o700 });
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(async () => {
-    await rm(root, { recursive: true, force: true }).catch(() => {});
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   });
   return { root, geminiDir, stateDir };
 }

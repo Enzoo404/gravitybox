@@ -64,6 +64,9 @@ struct UpdateInstallReceipt: Codable {
 /// The same implementation is exercised with synthetic app bundles and injected launch/failure hooks.
 enum UpdateInstaller {
     static let receiptName = "install-receipt.json"
+    static let backupPrefix = ".GravityBox-backup-"
+    /// Use a non-.app suffix so macOS Spotlight / LaunchServices never indexes the rollback backup as a duplicate app.
+    static let backupExtension = "gbbackup"
 
     static func executable(_ app: URL) -> URL { app.appendingPathComponent("Contents/MacOS/GravityBox") }
 
@@ -215,7 +218,7 @@ enum UpdateInstaller {
     /// Copy onto the target volume before quitting; the existing app is untouched on any error.
     static func prepare(stagedApp: URL, target: URL, work: URL, version: String, dmg: URL, validate: (URL, String, String) throws -> Void = validateApp) throws -> URL {
         let fm = FileManager.default
-        let backup = target.deletingLastPathComponent().appendingPathComponent(".GravityBox-backup-\(UUID().uuidString).app")
+        let backup = target.deletingLastPathComponent().appendingPathComponent("\(backupPrefix)\(UUID().uuidString).\(backupExtension)")
         let hash = try UpdatePackageIntegrity.appHash(stagedApp)
         try validate(stagedApp, version, hash)
         if fm.fileExists(atPath: target.path), let currentVer = try? Self.version(target),
@@ -286,7 +289,7 @@ enum UpdateInstaller {
         guard receipt.schema == 1 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.receipt_unsupported", fallback: "更新恢复记录版本不受支持。")) }
         let target = URL(fileURLWithPath: receipt.targetPath), backup = URL(fileURLWithPath: receipt.backupPath)
         guard target != backup, target.deletingLastPathComponent() == backup.deletingLastPathComponent(),
-              backup.lastPathComponent.hasPrefix(".GravityBox-backup-") else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.backup_path_invalid", fallback: "更新恢复路径无效。")) }
+              backup.lastPathComponent.hasPrefix(Self.backupPrefix) else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.backup_path_invalid", fallback: "更新恢复路径无效。")) }
         func currentHash(_ app: URL) -> String? { try? UpdatePackageIntegrity.appHash(app) }
         if receipt.phase == "confirmed" || receipt.phase == "rolled-back" { return }
         if receipt.oldAppHash != nil, currentHash(target) == receipt.oldAppHash,

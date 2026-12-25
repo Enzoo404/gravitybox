@@ -98,7 +98,7 @@ test('S3 凭据安全: 切换历史归档自动脱敏，且最多保留最近 3 
     }
     assert.ok(sawRedactedBeforeToken, '历史归档中应至少包含一条带 before.oauthToken 的脱敏快照');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -131,7 +131,7 @@ test('S3 凭据安全: 撤销切号 (rollback) 完成后自动清除敏感凭据
     assert.equal(jData.keychainBefore, null, '回滚完成后 keychainBefore 必须被置空');
     assert.equal(jData.keychainAfter, '', '回滚完成后 keychainAfter 必须被置空');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -157,7 +157,7 @@ test('S3 切号事务: 从带有企业项目偏好的账号切换至个人账号
     const dbRows = sqliteQueryAll(env.db, "SELECT key,value FROM ItemTable WHERE key='antigravityUnifiedStateSync.enterprisePreferences';");
     assert.equal(dbRows.length, 0, '切换至个人账号后，企业项目行必须被清理删除');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -186,7 +186,7 @@ test('S3 凭据安全: 初始钥匙串为空 (null) 时切号与回滚无障碍�
     const passAfterRollback = await env.keychain.readPassword('gemini', 'antigravity');
     assert.equal(passAfterRollback, null, '回滚后钥匙串必须精确恢复为 null');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -245,7 +245,7 @@ test('S3 智能调度: Round-Robin 算法在多账号轮转时严格按序完整
     const uniqueChosen = new Set(chosenSequence);
     assert.equal(uniqueChosen.size, 4, `4 轮轮换必须包含全部候选账号，实际选择序列: ${chosenSequence.join(' -> ')}`);
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -316,7 +316,7 @@ test('P0-09: switchAccount 提交前失败回滚时日志脱敏，且 reconcileR
     await assert.rejects(rollbackService.rollback(), /simulated rollback crash/);
     assert.equal(factoryCalls, 2, 'reconcileRollback 必须通过 this.database() 调用注入的 databaseFactory');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -505,7 +505,7 @@ test('v1.1.3 Issue #19 & 合规切号: 同源 agy CLI 凭据非侵入同步、�
       assert.equal(restored.token.refresh_token, '1//refresh-cli-a');
     }
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -547,7 +547,7 @@ test('P1-42: 切号归档与回滚日志采用白名单脱敏，agentManagerInit
     assert.equal(journal.after['antigravityUnifiedStateSync.oauthToken'], '[REDACTED_OAUTH_TOKEN]');
     assert.equal(journal.after['antigravityUnifiedStateSync.userStatus'], '[REDACTED_STATE_ROW]');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -608,7 +608,7 @@ test('P0-02: 切入无 project_id 账号仅移除 enterpriseGcpProjectId，逐�
       dbAfterRb.close();
     }
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -678,7 +678,7 @@ test('P0-03 & P1-09: 首次切号/双 CLI 不同账号恢复、外部重登冲�
     await writeFile(idxPath, JSON.stringify(idx, null, 2));
     await assert.rejects(service.rollback(), /变化|阻止|changed/i, '真实 current_account_id 变更仍须拦截回滚');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -708,7 +708,7 @@ test('P1-01: DatabaseTransaction 跨管道块读取超长多字节 UTF-8 不产�
       await tx.close();
     }
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -784,7 +784,7 @@ test('Issue #66: Antigravity 2.40.0 Unified 槽位 -> Legacy 槽位切号清理 
     assert.equal(journalAfterRb.unifiedKeychainBefore, null, '回滚后必须清空 unifiedKeychainBefore');
     assert.equal(journalAfterRb.unifiedKeychainAfter, null, '回滚后必须清空 unifiedKeychainAfter');
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -863,7 +863,7 @@ test('Issue #66: Legacy -> Unified 与 Unified -> Unified 切号、回滚、删�
     }));
     await assert.rejects(service.switchAccount(accUni1.id), /身份|identity|非法|不一致/i);
   } finally {
-    await rm(env.root, { recursive: true, force: true });
+    await rm(env.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

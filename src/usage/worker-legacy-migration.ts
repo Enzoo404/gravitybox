@@ -91,7 +91,7 @@ export function ensureImportedLegacyRates(db: DatabaseSync, dbPath: string): voi
             }
             if (insertedCount > 0) {
                 db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0)').run();
-                db.prepare("DELETE FROM ledger_meta WHERE key='rates_reconciled_rev'").run();
+                db.prepare("DELETE FROM ledger_meta WHERE key IN ('rates_reconciled_rev','rates_clean_rev')").run();
             }
             writeLedgerMeta(db, 'imported_rates_stamp', ratesStamp);
             db.exec('COMMIT');
@@ -147,7 +147,7 @@ export function ensureImportedLegacyBaseline(
                     }
                 }
                 if (insertedLegacy > 0) {
-                    db.prepare("DELETE FROM ledger_meta WHERE key='rates_reconciled_rev'").run();
+                    db.prepare("DELETE FROM ledger_meta WHERE key IN ('rates_reconciled_rev','rates_clean_rev')").run();
                 }
                 writeLedgerMeta(db, 'imported_legacy_stamp', legacyStamp);
                 db.exec('COMMIT');

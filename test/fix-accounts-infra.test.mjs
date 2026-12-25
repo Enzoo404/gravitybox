@@ -70,7 +70,7 @@ const require = createRequire(import.meta.url);
 
 async function makeTempDir(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -565,7 +565,10 @@ test('C1-07 & CE-02: proxy detects hex IPv4-mapped IPv6 & 0.0.0.0/[::] and block
     res.end('ok');
   });
   await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => proxyServer.close(resolve)));
+  t.after(() => {
+    proxyServer.closeAllConnections?.();
+    return new Promise(resolve => proxyServer.close(resolve));
+  });
   const proxyPort = proxyServer.address().port;
 
   let directCalls = 0;
@@ -602,7 +605,10 @@ test('C1-07 & CE-02: proxy detects hex IPv4-mapped IPv6 & 0.0.0.0/[::] and block
     res.end('local-redirect-ok');
   });
   await new Promise(resolve => localServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => localServer.close(resolve)));
+  t.after(() => {
+    localServer.closeAllConnections?.();
+    return new Promise(resolve => localServer.close(resolve));
+  });
   const localPort = localServer.address().port;
 
   const loopbackFetch = createProxyFetch({
@@ -677,7 +683,7 @@ test('C1-09: maintenance-journal recovers cross-volume EXDEV moves via destIdent
   // 模拟 EXDEV：先复制出新 inode 再删除源文件，确保 move.to 拥有与 move.from 完全不同的 dev:ino
   const crossVolumeMove = async (from, to) => {
     await cp(from, to, { recursive: true });
-    await rm(from, { recursive: true, force: true });
+    await rm(from, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
 
   // Case A: 第 1 项跨卷移动持久化 destIdentity 后，第 2 项失败 -> 自动回滚至 rolled-back
@@ -847,7 +853,7 @@ test('C1-11 & C1-12: archive failure preserves previous 7-day journal; rollback 
 
   // 2) C1-11: 把 account-switch-backups 置为普通文件迫使 archivePreviousJournal 失败
   const backupsBlocker = join(stateDir, 'account-switch-backups');
-  await rm(backupsBlocker, { recursive: true, force: true });
+  await rm(backupsBlocker, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   await writeFile(backupsBlocker, 'not-a-directory');
   await assert.rejects(() => service.switchAccount(accA.id));
   assert.equal(await readFile(journalPath, 'utf8'), completeJournalRaw, '归档失败不得毁坏上一次 complete 7 天日志');
@@ -1470,6 +1476,7 @@ test('C1-28: GoogleAccountLogin checks saving phase before cancelling and ignore
   s1.phase = 'succeeded';
   s1.server.emit('error', new Error('late socket error'));
   assert.equal(login.status(first.id).phase, 'succeeded');
+  s1.server.closeAllConnections?.();
   s1.server.close();
   s1.server.closeIdleConnections?.();
   clearTimeout(s1.timer);

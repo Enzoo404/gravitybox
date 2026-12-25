@@ -323,7 +323,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies[2].pages.length, 6);
   } finally {
     await ledger.close(1000);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

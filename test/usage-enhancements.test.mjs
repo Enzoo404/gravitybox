@@ -92,8 +92,16 @@ function makeGenBlob({
 
 async function withTempDir(t, fn) {
   const root = await mkdtemp(join(tmpdir(), 'gb-usage-enh-'));
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return fn(root);
+  const cleanups = [];
+  t.after(async () => {
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      try {
+        await cleanups[i]();
+      } catch {}
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return fn(root, (cleanup) => cleanups.push(cleanup));
 }
 
 test('normalizeThinkingEffort & extractThinkingEffort support all 8 levels and prefer specific effort over thinking', () => {
@@ -213,7 +221,7 @@ test('GENERATION_PROJECTION, parseProtobufDurationSeconds, and scanDatabaseEvent
   assert.equal(parseProtobufDurationSeconds(Buffer.from('ffffffffffffffffff01', 'hex')), undefined);
   assert.equal(parseProtobufDurationSeconds(Buffer.from([0x08, 0x80])), undefined);
 
-  await withTempDir(t, async root => {
+  await withTempDir(t, async (root, defer) => {
     const convDir = join(root, 'antigravity', 'conversations');
     await mkdir(convDir, { recursive: true });
     const dbPath = join(convDir, 'speed-proj.db');
@@ -244,6 +252,7 @@ test('GENERATION_PROJECTION, parseProtobufDurationSeconds, and scanDatabaseEvent
     db.close();
 
     const mgr = new UsageStatsManager({ geminiDir: root, stateDir: join(root, 'state') });
+    defer(() => mgr.shutdown());
     const scan = await mgr.scanDatabaseEvents(dbPath, true);
     assert.equal(scan.hasError, false);
     assert.equal(scan.skippedLargeRecords, 0);
@@ -346,8 +355,9 @@ test('remote-usage-sync extracts durations & thinking_effort and ledger preserve
   assert.equal(remEv.ttft_seconds, 0.55);
   assert.equal(remEv.streaming_duration_seconds, 5);
 
-  await withTempDir(t, async stateDir => {
+  await withTempDir(t, async (stateDir, defer) => {
     const mgr = new UsageStatsManager({ stateDir, geminiDir: join(stateDir, 'empty-gemini') });
+    defer(() => mgr.shutdown());
     const legacyKey = createHash('sha256').update('remote-legacy-1').digest('hex');
     await mgr.ingestRemoteUsageBatch([
       {
@@ -393,7 +403,9 @@ test('remote-usage-sync extracts durations & thinking_effort and ledger preserve
       },
     ]);
 
-    const reloaded = await new UsageLedger(stateDir).load();
+    const checkLedger = new UsageLedger(stateDir);
+    defer(() => checkLedger.close());
+    const reloaded = await checkLedger.load();
     assert.equal(reloaded.length, 1);
     assert.equal(reloaded[0].thinking_effort, 'xhigh');
     assert.equal(reloaded[0].streaming_duration_seconds, 5);
@@ -402,7 +414,7 @@ test('remote-usage-sync extracts durations & thinking_effort and ledger preserve
 });
 
 test('by_model_effort, hasThinkingEffortVariants, speed medians, and custom date range align across report and ledger', async t => {
-  await withTempDir(t, async stateDir => {
+  await withTempDir(t, async (stateDir, defer) => {
     const prices = {
       'gemini-4-neon': { model: 'gemini-4-neon', input: 1, output: 4, cached: 0.1 },
       'gemini-4-hydrogen': { model: 'gemini-4-hydrogen', input: 4, output: 20, cached: 0.2, cacheWrite: 5 },
@@ -504,6 +516,7 @@ test('by_model_effort, hasThinkingEffortVariants, speed medians, and custom date
     });
 
     const ledger = new UsageLedger(stateDir);
+    defer(() => ledger.close());
     await ledger.save(events, { billingPrices: prices });
     const aggReport = await ledger.aggregate({
       prices,
@@ -654,10 +667,11 @@ test('parseLocalDateRange validates calendar dates, ordering, leap years, and ma
 });
 
 test('UsageStatsManager caps custom:* summary cache entries at 8 LRU entries without evicting base period cache', async t => {
-  await withTempDir(t, async dir => {
+  await withTempDir(t, async (dir, defer) => {
     const mockGeminiDir = join(dir, 'gemini');
     await mkdir(join(mockGeminiDir, 'antigravity', 'conversations'), { recursive: true });
     const mgr = new UsageStatsManager({ geminiDir: mockGeminiDir, stateDir: dir });
+    defer(() => mgr.shutdown());
 
     await mgr.getUsageSummary(false);
     for (let day = 1; day <= 10; day += 1) {
@@ -675,7 +689,7 @@ test('UsageStatsManager caps custom:* summary cache entries at 8 LRU entries wit
 });
 
 test('UsageStatsManager.getUsageEvents & main.ts IPC support custom period and emit speed/effort fields', async t => {
-  await withTempDir(t, async dir => {
+  await withTempDir(t, async (dir, defer) => {
     const mockGeminiDir = join(dir, 'gemini');
     const mockHomeDir = join(dir, 'home');
     const mockAppSupportDir = join(dir, 'app-support');
@@ -731,7 +745,7 @@ test('UsageStatsManager.getUsageEvents & main.ts IPC support custom period and e
     child.stderr?.on('data', (chunk) => {
       if (stderr.length < 16_384) stderr += chunk;
     });
-    t.after(() => stopBackendChild(child));
+    defer(() => stopBackendChild(child));
 
     let ready = false;
     const deadline = Date.now() + 25_000;
@@ -789,7 +803,7 @@ test('UsageStatsManager.getUsageEvents & main.ts IPC support custom period and e
 });
 
 test('weighted throughput varies across today, 7d, 30d, and all_time even when today has >= 12 replies', async t => {
-  await withTempDir(t, async stateDir => {
+  await withTempDir(t, async (stateDir, defer) => {
     const prices = {
       'gemini-4-neon': { model: 'gemini-4-neon', input: 1, output: 4, cached: 0.1 },
     };
@@ -885,6 +899,7 @@ test('weighted throughput varies across today, 7d, 30d, and all_time even when t
     });
 
     const ledger = new UsageLedger(stateDir);
+    defer(() => ledger.close());
     await ledger.save(events, { billingPrices: prices });
     const reportFromLedger = await ledger.aggregate({ prices, accounts: [], now });
 
@@ -902,7 +917,7 @@ test('weighted throughput varies across today, 7d, 30d, and all_time even when t
 });
 
 test('大账本 SQL 路径按独立思考档词检索不污染同基座其他档位，且自定义区间明细 force 刷新正确继承快照日期', async t => {
-  await withTempDir(t, async stateDir => {
+  await withTempDir(t, async (stateDir, defer) => {
     const prices = {
       'claude-opus-4-6': { model: 'claude-opus-4-6', input: 5, output: 25, cached: 0.5 },
     };
@@ -943,6 +958,7 @@ test('大账本 SQL 路径按独立思考档词检索不污染同基座其他档
       },
     ];
     const ledger = new UsageLedger(stateDir);
+    defer(() => ledger.close());
     await ledger.save(events, { billingPrices: prices });
     const agg = await ledger.aggregate({ prices, accounts: [], now: ts + 300 });
     const dbRead = new DatabaseSync(ledger.path, { readOnly: false });
@@ -962,6 +978,7 @@ test('大账本 SQL 路径按独立思考档词检索不污染同基座其他档
 
     // 验证 UsageStatsManager.getUsageEvents 在 custom + snapshotId + force: true 时自动继承快照日期范围
     const mgr = new UsageStatsManager({ stateDir, geminiDir: join(stateDir, 'empty-gemini') });
+    defer(() => mgr.shutdown());
     const customRange = parseLocalDateRange('2026-11-15', '2026-11-15');
     const sum = await mgr.getUsageSummary(true, 'all', 'all', customRange);
     const forcedPage = await mgr.getUsageEvents('custom', '', 0, 50, sum.snapshot_id, false, true, 'all', 'all', undefined);

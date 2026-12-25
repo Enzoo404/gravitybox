@@ -47,7 +47,10 @@ import Cocoa
             check(old != new,"app version is part of identity")
             let receipt = try UpdateInstaller.prepare(stagedApp:stage,target:target,work:work,version:"2.0.0",dmg:file,validate:validate)
             let record = try JSONDecoder().decode(UpdateInstallReceipt.self,from:Data(contentsOf:receipt))
-            return (target,URL(fileURLWithPath:record.backupPath),receipt,old,new)
+            let backupURL = URL(fileURLWithPath: record.backupPath)
+            check(backupURL.lastPathComponent.hasPrefix(UpdateInstaller.backupPrefix), "backup must use GravityBox backup prefix")
+            check(backupURL.pathExtension == UpdateInstaller.backupExtension && !backupURL.lastPathComponent.hasSuffix(".app"), "backup must use non-.app extension to stay hidden from macOS Spotlight Apps")
+            return (target,backupURL,receipt,old,new)
         }
         let synthetic = UpdatePackageIntegrity.failure("synthetic failure")
         let success = try fixture("success ' $() 中文")

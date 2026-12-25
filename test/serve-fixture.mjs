@@ -43,5 +43,8 @@ if (invokedDirectly) {
     const port = typeof addr === 'object' && addr ? addr.port : 0;
     console.log(`http://127.0.0.1:${port}/fixture`);
   });
-  process.on('SIGTERM', () => server.close());
+  process.on('SIGTERM', () => {
+    server.closeAllConnections?.();
+    server.close();
+  });
 }

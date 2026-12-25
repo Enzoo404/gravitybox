@@ -113,13 +113,16 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
   let tlsServer = null;
   let httpProxy = null;
   t.after(() => {
-    if (httpProxy) httpProxy.close();
+    if (httpProxy) {
+      httpProxy.closeAllConnections?.();
+      httpProxy.close();
+    }
     if (tlsServer) {
-      tlsServer.closeAllConnections();
+      tlsServer.closeAllConnections?.();
       tlsServer.close();
     }
     setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // Generate self-signed loopback TLS cert
@@ -237,6 +240,7 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
   const closedServer = net.createServer();
   await new Promise((ok) => closedServer.listen(0, '127.0.0.1', ok));
   const deadPort = closedServer.address().port;
+  closedServer.closeAllConnections?.();
   await new Promise((ok) => closedServer.close(ok));
 
   setRuntimeProxyConfig({ mode: 'manual', manualUrl: `http://127.0.0.1:${deadPort}` });

@@ -178,15 +178,18 @@ test('macOS 无 LANG 环境或遵循 AppleLanguages 时 system 语言解析与�
 
     delete process.env.GRAVITYBOX_SYSTEM_LOCALES;
     if (process.platform === 'darwin') {
+      let appleRaw = null;
       try {
-        const appleRaw = execFileSync('/usr/bin/defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8' });
+        appleRaw = execFileSync('/usr/bin/defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8' });
+      } catch {
+        // ignore if defaults AppleLanguages is absent on runner
+      }
+      if (appleRaw !== null) {
         const expected = parseAppleLanguagesOutput(appleRaw);
         if (expected.length > 0) {
           const detected = detectSystemLocales();
           assert.equal(detected[0], expected[0], 'macOS 下即使未设置 LANG/LC_ALL 也必须优先读取 AppleLanguages');
         }
-      } catch {
-        // ignore if defaults AppleLanguages is absent on runner
       }
     }
   } finally {
@@ -225,7 +228,7 @@ test('macOS 无 LANG 环境或遵循 AppleLanguages 时 system 语言解析与�
       '--app-support-dir', directory,
       '--gemini-dir', join(directory, 'gemini'),
     ],
-    { stdio: ['ignore', 'ignore', 'pipe'], env }
+    { stdio: 'ignore', env }
   );
   const closed = new Promise((resolve) => child.once('close', resolve));
   try {

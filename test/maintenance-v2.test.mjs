@@ -130,7 +130,7 @@ test('v2 存储治理: PartitionsCache 与 AgentBrowserCache 精确剥离无状�
     assert.equal(await readFile(join(bp, 'Profile 1', 'Code Cache', 'wasm.bin'), 'utf8'), 'p1-code-cache');
     assert.equal(await readFile(join(profile, 'Partitions', 'webview-a', 'Cache', 'chunk.bin'), 'utf8'), 'part-cache-a');
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -265,7 +265,7 @@ test('v2 存储治理: 严格保护主对话、已归档对话树(archived=1)与
       `full-${rootRunning}`
     );
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -404,7 +404,7 @@ test('v2 存储治理: 独立浏览器沙箱占用时局部跳过 AgentBrowserCa
       /独立浏览器沙箱正在使用中/
     );
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -610,7 +610,7 @@ test('v3 三卡片双开关: scan 双桶聚合、smartClear 免令牌清理、�
     assert.equal(afterHistoryClearUsage.all_time.totals.total_tokens, baselineUsage.all_time.totals.total_tokens);
 
     // 模拟前端 FileManager.trashItem 移走 supersededSnapshotPaths 后，仅最新一次快照保留在本地支持一键撤回
-    await rm(clear1.restorePath, { recursive: true, force: true });
+    await rm(clear1.restorePath, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     const scanAfter = await m.scan({ retentionDays: 7 });
     assert.equal(scanAfter.latestRestorableSnapshot?.id, clear2.snapshotId);
     const undone = await m.restore(scanAfter.latestRestorableSnapshot.id);
@@ -652,7 +652,7 @@ test('P1-43: restore() Schema v2 预检拦截指向 User/state.vscdb 等核心�
     const m = new CacheMaintenance(profile, trash, async () => false, { geminiDir });
     await assert.rejects(() => m.restore(snapId), /受保护的核心数据路径|核心保护路径|protected/i);
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -702,7 +702,7 @@ test('P0-07: 进程探测返回 null(超时/权限错误) 时进入 unknown 态�
       assert.equal(await readFile(join(profile, 'Cache', 'b.bin'), 'utf8'), 'cache-bytes-2');
     }
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

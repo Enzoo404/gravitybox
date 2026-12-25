@@ -32,6 +32,7 @@ function sendRawIpc(endpoint, rawPayload, timeoutMs = 5000) {
       else resolve(val);
     };
     const timer = setTimeout(() => finish(new Error(`IPC response timeout after ${timeoutMs}ms`)), timeoutMs);
+    timer.unref?.();
     client.setEncoding('utf8');
     client.on('data', (chunk) => {
       data += chunk;

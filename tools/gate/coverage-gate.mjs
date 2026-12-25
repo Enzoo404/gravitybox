@@ -97,6 +97,12 @@ export const CORE_COVERAGE_SUITES = [
     tests: ['test/ipc-client.test.mjs', 'test/ssh-remote-rpc.test.mjs'],
   },
   {
+    id: 'ipc-local-transport',
+    label: '本地 IPC 端点传输、会话鉴权与服务端生命周期',
+    include: ['dist/platform/ipc.js', 'dist/bootstrap/ipc-server.js'],
+    tests: ['test/ipc-server.test.mjs', 'test/platform-ipc.test.mjs', 'test/ipc-hardening.test.mjs'],
+  },
+  {
     id: 'ipc-router',
     label: 'IPC 路由分发、权限通道与并发控制',
     include: ['dist/ipc/router.js'],

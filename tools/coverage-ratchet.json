@@ -145,6 +145,24 @@
         }
       }
     },
+    "ipc-local-transport": {
+      "label": "本地 IPC 端点传输、会话鉴权与服务端生命周期",
+      "minLinePct": 88,
+      "minBranchPct": 84,
+      "minFuncPct": 76,
+      "files": {
+        "dist/bootstrap/ipc-server.js": {
+          "minLinePct": 88,
+          "minBranchPct": 87,
+          "minFuncPct": 57
+        },
+        "dist/platform/ipc.js": {
+          "minLinePct": 88,
+          "minBranchPct": 83,
+          "minFuncPct": 90
+        }
+      }
+    },
     "ipc-router": {
       "label": "IPC 路由分发、权限通道与并发控制",
       "minLinePct": 85,
@@ -244,9 +262,9 @@
     },
     "ledger-v3-migration": {
       "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
-      "minLinePct": 91,
-      "minBranchPct": 68,
-      "minFuncPct": 90,
+      "minLinePct": 92,
+      "minBranchPct": 70,
+      "minFuncPct": 91,
       "files": {
         "dist/usage/ledger-migrate-v3.js": {
           "minLinePct": 89,
@@ -255,12 +273,12 @@
         },
         "dist/usage/ledger-migrate-v3-copy.js": {
           "minLinePct": 98,
-          "minBranchPct": 63,
+          "minBranchPct": 66,
           "minFuncPct": 98
         },
         "dist/usage/ledger-migrate-v3-verify.js": {
           "minLinePct": 98,
-          "minBranchPct": 62,
+          "minBranchPct": 65,
           "minFuncPct": 93
         },
         "dist/usage/ledger-schema-v3.js": {
@@ -517,19 +535,19 @@
     },
     "usage-revalue": {
       "label": "账本历史重估收尾日志结算与费率锁镜像校验",
-      "minLinePct": 85,
-      "minBranchPct": 68,
-      "minFuncPct": 90,
+      "minLinePct": 95,
+      "minBranchPct": 77,
+      "minFuncPct": 98,
       "files": {
         "dist/usage/revalue-apply.js": {
-          "minLinePct": 85,
-          "minBranchPct": 70,
-          "minFuncPct": 95
+          "minLinePct": 94,
+          "minBranchPct": 80,
+          "minFuncPct": 98
         },
         "dist/usage/revalue-mirror.js": {
-          "minLinePct": 85,
-          "minBranchPct": 64,
-          "minFuncPct": 90
+          "minLinePct": 95,
+          "minBranchPct": 76,
+          "minFuncPct": 98
         }
       }
     }

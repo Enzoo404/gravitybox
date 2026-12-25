@@ -9,6 +9,7 @@ import { createConnection } from 'node:net';
 import { existsSync, rmSync } from 'node:fs';
 import { TEST_CHROME_PATH } from '../../tools/setup-test-browser.mjs';
 import { CDP } from '../../dist/cdp.js';
+import { resolveClientIpcTarget } from '../../dist/platform/ipc.js';
 
 export const execute = promisify(execFile);
 export const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -98,9 +99,19 @@ export function resolveBrowserChromeBin() {
     TEST_CHROME_PATH,
     ...(process.platform === 'darwin'
       ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-      : process.platform === 'linux'
-        ? ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
-        : []),
+      : process.platform === 'win32'
+        ? [
+            process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+            process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+            process.env['PROGRAMFILES(X86)'] &&
+              join(process.env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+            process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+            process.env['PROGRAMFILES(X86)'] &&
+              join(process.env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          ]
+        : process.platform === 'linux'
+          ? ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+          : []),
   ].filter(Boolean);
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
@@ -165,23 +176,52 @@ export async function runBrowserWorkerSession({
   }
 
   async function command(cmd) {
+    const target = await resolveClientIpcTarget(state);
+    if (!target) throw new Error('IPC 目标未就绪');
+    const basePayload = typeof cmd === 'object' ? cmd : { command: cmd };
+    const payload = target.authToken ? { ...basePayload, authToken: target.authToken } : basePayload;
     return new Promise((resolve, reject) => {
-      const socket = createConnection(join(state, 'control.sock'));
+      const socket = createConnection(target.endpoint);
       let buffer = '';
-      socket.setTimeout(10000, () => {
+      let settled = false;
+      const finish = (err, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         socket.destroy();
-        reject(new Error('命令超时'));
+        if (err) reject(err);
+        else resolve(value);
+      };
+      const timer = setTimeout(() => finish(new Error('命令超时')), 10000);
+      timer.unref?.();
+      socket.on('connect', () => {
+        if (!socket.destroyed && !settled) socket.write(`${JSON.stringify(payload)}\n`);
       });
-      socket.on('connect', () =>
-        socket.write(`${JSON.stringify(typeof cmd === 'object' ? cmd : { command: cmd })}\n`),
-      );
-      socket.on('error', reject);
+      socket.on('error', (err) => finish(err));
       socket.on('data', (chunk) => {
-        buffer += chunk;
+        buffer += chunk.toString('utf8');
         if (buffer.includes('\n')) {
-          socket.end();
-          resolve(JSON.parse(buffer.split('\n')[0]));
+          try {
+            finish(null, JSON.parse(buffer.split('\n')[0]));
+          } catch (err) {
+            finish(err);
+          }
         }
+      });
+      socket.on('end', () => {
+        if (settled) return;
+        if (buffer.includes('\n')) {
+          try {
+            finish(null, JSON.parse(buffer.split('\n')[0]));
+          } catch (err) {
+            finish(err);
+          }
+        } else {
+          finish(new Error('IPC 连接在返回响应前提前关闭'));
+        }
+      });
+      socket.on('close', () => {
+        if (!settled) finish(new Error('IPC 连接在返回响应前提前关闭'));
       });
     });
   }
@@ -396,9 +436,10 @@ export async function runBrowserWorkerSession({
         updateDuration = ms;
       },
       async captureMetrics() {
-        backendResources = (
-          await execute('/bin/ps', ['-p', String(backend.pid), '-o', 'rss=,%cpu=,time='])
-        ).stdout.trim();
+        backendResources =
+          process.platform === 'win32'
+            ? ''
+            : (await execute('/bin/ps', ['-p', String(backend.pid), '-o', 'rss=,%cpu=,time='])).stdout.trim();
         finalStatus = await status();
         finalHeap = await main.send('Runtime.getHeapUsage');
         return { backendResources, finalStatus, finalHeap };
@@ -435,9 +476,10 @@ export async function runBrowserWorkerSession({
     second?.close();
     chrome?.kill('SIGTERM');
     if (chrome && !(await waitForExit(chrome, 3000))) chrome.kill('SIGKILL');
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => setTimeout(resolve, 150));
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     liveTempDirs.delete(temp);
   }
 }

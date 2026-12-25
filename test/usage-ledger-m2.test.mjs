@@ -20,13 +20,25 @@ const shaKey = (label) => createHash('sha256').update(label).digest('hex');
 
 async function withTempDir(t, fn) {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ledger-m2-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return fn(dir);
+  const closables = [];
+  const track = (item) => {
+    closables.push(item);
+    return item;
+  };
+  t.after(async () => {
+    await Promise.allSettled(
+      closables.splice(0).map((item) =>
+        typeof item?.close === 'function' ? item.close(5000) : Promise.resolve(),
+      ),
+    );
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return fn(dir, track);
 }
 
 test('M2-1: 1.1.3 旧库无 sync_receipts 平滑只读/升级，零 event_revisions 抖动与零双计', async t => {
-  await withTempDir(t, async dir => {
-    const emptyLedger = new UsageLedger(join(dir, 'nonexistent'));
+  await withTempDir(t, async (dir, track) => {
+    const emptyLedger = track(new UsageLedger(join(dir, 'nonexistent')));
     assert.deepEqual(await emptyLedger.receipts(), {});
     assert.equal(existsSync(join(dir, 'nonexistent', 'usage-ledger-v2.sqlite')), false);
 
@@ -97,7 +109,7 @@ test('M2-1: 1.1.3 旧库无 sync_receipts 平滑只读/升级，零 event_revisi
     );
     rawDb.close();
 
-    const ledger = new UsageLedger(dir);
+    const ledger = track(new UsageLedger(dir));
     // 只读打开 1.1.3 旧库查 receipts() 不应报错或修改结构
     assert.deepEqual(await ledger.receipts(), {});
 
@@ -136,8 +148,8 @@ test('M2-1: 1.1.3 旧库无 sync_receipts 平滑只读/升级，零 event_revisi
 });
 
 test('M2-2: 单事务 events + rate_locks + sync_receipts 原子提交、空事件仅写 receipts 与失败全回滚', async t => {
-  await withTempDir(t, async dir => {
-    const ledger = new UsageLedger(dir);
+  await withTempDir(t, async (dir, track) => {
+    const ledger = track(new UsageLedger(dir));
     const now = Math.floor(Date.now() / 1000) - 60;
     const validKey = shaKey('m2-tx-priced');
     const unpricedKey = shaKey('m2-tx-unpriced-gap');
@@ -266,8 +278,8 @@ test('M2-2: 单事务 events + rate_locks + sync_receipts 原子提交、空事�
 });
 
 test('M2-3: 流式 10→12 同键修订原样保留锁定单价并重算金额，不随后台改价漂移', async t => {
-  await withTempDir(t, async dir => {
-    const ledger = new UsageLedger(dir);
+  await withTempDir(t, async (dir, track) => {
+    const ledger = track(new UsageLedger(dir));
     const now = Math.floor(Date.now() / 1000) - 30;
     const streamKey = shaKey('m2-streaming-10-12');
 
@@ -372,8 +384,8 @@ test('M2-3: 流式 10→12 同键修订原样保留锁定单价并重算金额�
 });
 
 test('M2-4: observed > inferred > unknown > legacy 归属合并只升不降，同键修订保留已有 environment_* 与 trajectory_id', async t => {
-  await withTempDir(t, async dir => {
-    const ledger = new UsageLedger(dir);
+  await withTempDir(t, async (dir, track) => {
+    const ledger = track(new UsageLedger(dir));
     const now = Math.floor(Date.now() / 1000) - 60;
     const kChain = shaKey('m2-confidence-chain');
     const kInfStay = shaKey('m2-inferred-stay');
@@ -642,8 +654,8 @@ test('M2-6: 正交 environmentId × accountId 聚合（大/小账本对齐）与
   const prevLocale = getActiveLocale();
   t.after(() => setActiveLocale(prevLocale));
 
-  await withTempDir(t, async dir => {
-    const ledger = new UsageLedger(dir);
+  await withTempDir(t, async (dir, track) => {
+    const ledger = track(new UsageLedger(dir));
     const now = Math.floor(Date.now() / 1000) - 30;
     const prices = {
       'm2-ortho-model': { model: 'm2-ortho-model', input: 1, output: 2, cached: 0.1 },
@@ -951,9 +963,9 @@ test('M2-6: 正交 environmentId × accountId 聚合（大/小账本对齐）与
 });
 
 test('M2-8: accountId="unattributed" 正交筛选与 Worker WeakMap 缓存一致性验证', async t => {
-  await withTempDir(t, async dir => {
+  await withTempDir(t, async (dir, track) => {
     const now = Math.floor(Date.now() / 1000) - 60;
-    const ledger = new UsageLedger(dir);
+    const ledger = track(new UsageLedger(dir));
     const prices = {
       'm2-unattr-model': { model: 'M2 Unattr Model', input: 1, output: 2, cached: 0.1 },
     };
@@ -1074,7 +1086,10 @@ test('M2-8: accountId="unattributed" 正交筛选与 Worker WeakMap 缓存一致
       now,
       rawPricing: prices,
       pricing: prices,
-      calKey: new Date(now * 1000).toISOString().slice(0, 10),
+      calKey: (() => {
+        const d = new Date(now * 1000);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })(),
       rateLocks,
       resolvePricing: (table, mName, ts) => resolvePricingFromTable(table, resolveDatabaseModelFullName(mName, null), ts),
       lockedCost: (ev, p) => calculateLockedEventUsd(ev, rateLocks[ev.event_key]?.price ?? p),
