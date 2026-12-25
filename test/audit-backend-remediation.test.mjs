@@ -25,6 +25,7 @@ import { handleSystemReadCommand } from '../dist/ipc/handlers/read-system.js';
 import { handleAccountsWriteCommand } from '../dist/ipc/handlers/write-accounts.js';
 import { CacheMaintenance } from '../dist/maintenance.js';
 import { atomicRenameWithRetry } from '../dist/platform/fs.js';
+import { resolveIpcEndpoint } from '../dist/platform/ipc.js';
 import { sanitizePosterNickname } from '../dist/poster/text-layout.js';
 import { validateRawPrices } from '../dist/pricing/validation.js';
 import { createProxyFetch } from '../dist/proxy/transport.js';
@@ -950,7 +951,7 @@ test('BIH-03: createProxyFetch blocks HTTPS->HTTP downgrade & cross-origin 307 P
 test('BIH-04: lightweight status/account_list bypass full 16-slot heavy read pool & insights_poster_svg forwards ctx.signal', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-bih04-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const sockPath = join(dir, 'ipc.sock');
+  const sockPath = resolveIpcEndpoint(dir);
 
   const releaseHolders = [];
   let posterSignalSeen = false;

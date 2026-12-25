@@ -421,7 +421,7 @@ export function auditRustCredentialStructs(rootDir) {
     ...walkFiles(rootDir, 'windows/app/src-tauri/src', ['.rs']),
   ];
   const SECRET_VALUE_TYPE_RE =
-    /(?:(?:Option|Arc|Box|Vec|Zeroizing|Secret|Cow)\s*<[^>\n]*)*\b(?:String|Zeroizing|ZeroizingString|SecretString|str|u8)\b/;
+    /(?:(?:Option|Arc|Box|Vec|Zeroizing|Secret|Cow)\s*<\s*(?:'[a-z_]+\s*,\s*)?)*\b(?:String|Zeroizing|ZeroizingString|SecretString|str|u8)\b/;
   const STRONG_SECRET_FIELD_RE = new RegExp(
     `\\b(?:secret|password|passwd|credential|access_token|refresh_token|oauth_token|auth_token|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,
   );
