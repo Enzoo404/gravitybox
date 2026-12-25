@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { HudInstance } from '../runtime/hud-instance.js';
 import { AntigravityHudManager } from '../runtime/hud-manager.js';
@@ -678,6 +678,53 @@ describe('HUD raw 数值精度与缺值展示', () => {
 });
 
 describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂直居中平衡与防篡改测试', () => {
+  const savedDomDescriptors = new Map();
+  const DOM_GLOBAL_KEYS = ['document', 'window', 'ResizeObserver', 'MutationObserver'];
+
+  beforeEach(() => {
+    savedDomDescriptors.clear();
+    for (const key of DOM_GLOBAL_KEYS) {
+      savedDomDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+    const defaultDoc = new FakeElement('document');
+    defaultDoc.body = new FakeElement('body', defaultDoc);
+    defaultDoc.documentElement = new FakeElement('html', defaultDoc);
+    defaultDoc.createElement = (tag) => new FakeElement(tag, defaultDoc);
+    defaultDoc.querySelectorAll = (sel) => defaultDoc.body.querySelectorAll(sel);
+    defaultDoc.querySelector = (sel) => defaultDoc.body.querySelector(sel);
+
+    globalThis.document = defaultDoc;
+    globalThis.window = {
+      innerWidth: 1024,
+      innerHeight: 800,
+      location: { pathname: '/c/default-isolated-conv' },
+      matchMedia: () => ({ matches: true }),
+      getComputedStyle: () => ({ visibility: 'visible', display: 'block', paddingBottom: '0px' }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.ResizeObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+  });
+
+  afterEach(() => {
+    for (const key of DOM_GLOBAL_KEYS) {
+      const desc = savedDomDescriptors.get(key);
+      if (desc) {
+        Object.defineProperty(globalThis, key, desc);
+      } else {
+        delete globalThis[key];
+      }
+    }
+    savedDomDescriptors.clear();
+  });
+
   it('验证双分栏独立挂载、pb-4 底部包装器垂直居中平衡与恢复、无原生 title、子智能体工作状态感知、sessionRevision 防篡改及 AbortController 50 次重挂载零泄漏', () => {
     const windowListeners = new Set();
     const doc = new FakeElement('document');
@@ -3700,6 +3747,56 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
     const afterTick = popSession.getAttribute('data-exact-summary') || '';
     assert.match(afterTick, /turns=4; steps=12;/);
     assert.match(afterTick, /compactions=3$/, 'tickTurnClock 更新 data-exact-summary 不得丢失 compactions 字段');
+    inst.dispose();
+  });
+
+  it('U-M4 回归：switchConversation 与 resetToEmptyState 必须关闭已钉住浮层并清除 DOM 钉住属性，避免点击反钉', () => {
+    const inst = new HudInstance('pane-um4', {
+      paneSlotId: 'pane-um4',
+      locale: 'zh-Hans',
+      languageMode: 'zh',
+    });
+    const host = new FakeElement('div', globalThis.document);
+    const shadow = host.attachShadow({ mode: 'open' });
+    host.shadowRoot = shadow;
+    inst.host = host;
+    inst.shadow = shadow;
+    shadow.innerHTML = inst.buildHudHtml();
+
+    inst.switchConversation('conv-um4-a', 'gemini-3.8-flash', false, false, 0, null, 'idle');
+    const capSession = inst.getShadowCapsules().find((c) => c.getAttribute('data-capsule-id') === 'session');
+    const popSession = shadow.querySelector('#hud-popover-session');
+    assert.ok(capSession && popSession);
+
+    // 1) 点击钉住 session 浮层
+    inst.handleCapsuleClick(capSession, {});
+    assert.equal(inst.pinnedPopoverId, 'session');
+    assert.equal(inst.activePopoverId, 'session');
+    assert.equal(capSession.classList.contains('is-pinned'), true);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'true');
+    assert.equal(popSession.classList.contains('is-pinned'), true);
+    assert.equal(popSession.hasAttribute('hidden'), false);
+
+    // 2) 切换到新会话：必须同时关闭浮层、清除 activePopoverId/pinnedPopoverId 及全部 DOM 钉住态
+    inst.switchConversation('conv-um4-b', 'gemini-3.8-flash', false, false, 0, null, 'idle');
+    assert.equal(inst.pinnedPopoverId, null);
+    assert.equal(inst.activePopoverId, null);
+    assert.equal(capSession.classList.contains('is-pinned'), false);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'false');
+    assert.equal(capSession.getAttribute('aria-expanded'), 'false');
+    assert.equal(popSession.classList.contains('is-pinned'), false);
+    assert.equal(popSession.hasAttribute('hidden'), true);
+
+    // 3) 再次钉住后执行 resetToEmptyState（空对话）：同样必须彻底收起浮层并清除 DOM 态
+    inst.handleCapsuleClick(capSession, {});
+    assert.equal(inst.pinnedPopoverId, 'session');
+    inst.resetToEmptyState();
+    assert.equal(inst.pinnedPopoverId, null);
+    assert.equal(inst.activePopoverId, null);
+    assert.equal(capSession.classList.contains('is-pinned'), false);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'false');
+    assert.equal(popSession.classList.contains('is-pinned'), false);
+    assert.equal(popSession.hasAttribute('hidden'), true);
     inst.dispose();
   });
 });

@@ -15,6 +15,7 @@ final class AboutPage: NSObject {
     private(set) var statusLine: NSStackView!
     let autoUpdateSwitch = DesignSwitch()
     let versionSpecLabel = text("", size: 12.5, weight: .medium, color: .labelColor)
+    private var dataPathLabel: NSTextField?
     let revealDataBtn = button(L10n.t("about.reveal_data", fallback: "在访达中显示"), target: nil, action: #selector(revealDataFolder))
     let githubIssuesBtn = button("Issues", target: nil, action: #selector(openIssuesPage))
     let githubStarBtn = DesignButton(title: "Star", target: nil, action: #selector(openRepositoryPage))
@@ -143,7 +144,8 @@ final class AboutPage: NSObject {
         let dataPathLabel = text(displayStatePath, size: 12, weight: .regular, color: Design.secondary)
         dataPathLabel.lineBreakMode = .byTruncatingMiddle
         dataPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        enableTextCopy(dataPathLabel, value: app.state.path, title: L10n.t("about.copy_data_path", fallback: "复制目录路径"))
+        self.dataPathLabel = dataPathLabel
+        refreshDataPathCopyValue()
 
         func specRow(icon: String, tint: NSColor, key: String, right: NSView) -> NSView {
             let iconBox = tintedIconBox(
@@ -480,8 +482,17 @@ final class AboutPage: NSObject {
         githubStarBtn.needsDisplay = true
     }
 
+    private func refreshDataPathCopyValue() {
+        guard let dataPathLabel else { return }
+        let copyValue = AccountIdentity.isPrivacyMaskEnabled
+            ? AccountIdentity.maskUserPathsInText(app.state.path)
+            : app.state.path
+        enableTextCopy(dataPathLabel, value: copyValue, title: L10n.t("about.copy_data_path", fallback: "复制目录路径"))
+    }
+
     func update() {
         refreshSpecs()
+        refreshDataPathCopyValue()
         refreshUpdateState()
         refreshStarButtonAppearance()
     }
