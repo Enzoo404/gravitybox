@@ -183,10 +183,12 @@ export async function handleUsageReadCommand(
 
   if (command === 'api_pricing_get') {
     const catalogPayload = await ctx.buildPricingCatalogPayload();
+    const status = await ctx.usageManager.getPricingSyncStatus();
     reply({
       ok: true,
       ...catalogPayload,
-      status: await ctx.usageManager.getPricingSyncStatus(),
+      ...(typeof status?.lastSyncSuccess === 'boolean' ? { synced: status.lastSyncSuccess } : {}),
+      status,
     });
     return true;
   }

@@ -203,6 +203,10 @@ export interface FoldedModelUsage {
   speedDurationSeconds?: number;
 }
 
+function readPositiveTpsValue(raw: number | null | undefined): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
 function readOptionalPositiveTps(item: {
   avgOutputTps?: number | null;
   avg_output_tps?: number | null;
@@ -211,14 +215,14 @@ function readOptionalPositiveTps(item: {
   outputTps?: number | null;
   output_tps?: number | null;
 }): number | null {
-  const raw =
-    item.avgOutputTps ??
-    item.avg_output_tps ??
-    item.medianOutputTps ??
-    item.median_output_tps ??
-    item.outputTps ??
-    item.output_tps;
-  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+  return (
+    readPositiveTpsValue(item.avgOutputTps) ??
+    readPositiveTpsValue(item.avg_output_tps) ??
+    readPositiveTpsValue(item.medianOutputTps) ??
+    readPositiveTpsValue(item.median_output_tps) ??
+    readPositiveTpsValue(item.outputTps) ??
+    readPositiveTpsValue(item.output_tps)
+  );
 }
 
 export function formatOutputTps(value: number | null | undefined): string | null {
@@ -275,6 +279,11 @@ export function normalizeEffortModelRows(rows: ModelUsageRaw[]): FoldedModelUsag
     const unpriced = Number(item.unpricedTokens ?? item.unpriced_tokens ?? 0) || 0;
     const itemPartial = item.partiallyPriced === true;
     const itemPriced = item.priced ?? (usd > 0 || (unpriced === 0 && total > 0 && item.priced === undefined));
+    const avgOutputTps = readOptionalPositiveTps(item);
+    const medianOutputTps =
+      readPositiveTpsValue(item.medianOutputTps) ??
+      readPositiveTpsValue(item.median_output_tps) ??
+      avgOutputTps;
     return {
       model: raw,
       ...(explicitDisplay ? { displayName: explicitDisplay } : {}),
@@ -291,8 +300,8 @@ export function normalizeEffortModelRows(rows: ModelUsageRaw[]): FoldedModelUsag
       priced: Boolean(itemPriced && !itemPartial && unpriced === 0),
       partiallyPriced: Boolean(itemPartial || ((itemPriced || usd > 0) && unpriced > 0)),
       pricingStatus: String(item.pricingStatus ?? ''),
-      avgOutputTps: readOptionalPositiveTps(item),
-      medianOutputTps: readOptionalPositiveTps(item),
+      avgOutputTps,
+      medianOutputTps,
       speedSampleCount: Number(item.speedSampleCount ?? item.speed_sample_count ?? 0) || 0,
       speedOutputTokens: Number(item.speedOutputTokens ?? item.speed_output_tokens ?? 0) || 0,
       speedDurationSeconds: Number(item.speedDurationSeconds ?? item.speed_duration_seconds ?? 0) || 0,

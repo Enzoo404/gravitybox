@@ -35,7 +35,7 @@ extension DashboardPage {
             enableTextCopy(self.activeEmailLabel, value: email, title: L10n.t("common.copy_full_email"))
         } else {
             applyPrivacyEyeButtonState(privacyEyeButton, masked: masked, symbolSize: 13)
-            privacyEyeButton.isHidden = name.isEmpty
+            privacyEyeButton.isHidden = name.isEmpty && host.isEmpty
             self.activeAccountLabel.stringValue = !name.isEmpty
                 ? (masked ? AccountIdentity.maskDisplayName(name) : name)
                 : host
@@ -48,10 +48,12 @@ extension DashboardPage {
 
         heroLocalScopeBadge.isHidden = true
         heroRemoteHostBadge.update(
-            hostLabel: canonicalHost?.cleanHostLabel ?? host,
+            hostLabel: canonicalHost?.cleanHostLabel(masked: masked) ?? host,
+            environmentId: canonicalHost?.environmentId ?? (currentEnvId.isEmpty ? nil : currentEnvId),
             state: hostState,
             windowCount: canonicalHost?.windowCount ?? 1,
-            showStatusDot: true
+            showStatusDot: true,
+            masked: masked
         )
         heroRemoteHostBadge.isHidden = false
 

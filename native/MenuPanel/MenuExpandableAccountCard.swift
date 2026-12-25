@@ -261,7 +261,8 @@ final class MenuExpandableAccountCardView: NSBox {
                 environmentId: primary.environmentId,
                 state: effectiveState,
                 windowCount: primary.windowCount,
-                extraCount: max(0, activeSshHosts.count - 1)
+                extraCount: max(0, activeSshHosts.count - 1),
+                masked: masked
             )
             sshPresenceBadge.isHidden = false
         } else {
@@ -406,7 +407,8 @@ final class MenuExpandableAccountCardView: NSBox {
             let isStale = freshness.isStaleOrDegraded
             let timeStr = fmt.string(from: date)
             if let displayRemoteHost = displayState.displayRemoteHost {
-                let syncNote = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
+                let hostLabel = displayRemoteHost.cleanHostLabel(masked: masked)
+                let syncNote = L10n.t("accounts.ssh.quota_from_remote", ["host": hostLabel], fallback: "同步自 \(hostLabel)")
                 timestampLabel.stringValue = "\(syncNote) · \(timeStr)"
             } else {
                 timestampLabel.stringValue = L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)")

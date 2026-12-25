@@ -361,14 +361,24 @@ final class SshHostTagBadge: NSView {
 
     convenience init(
         hostLabel: String,
+        environmentId: String? = nil,
         state: SshHostState = .online,
         windowCount: Int = 1,
         extraCount: Int = 0,
         scale: Scale = .regular,
-        showStatusDot: Bool = true
+        showStatusDot: Bool = true,
+        masked: Bool = AccountIdentity.isPrivacyMaskEnabled
     ) {
         self.init(scale: scale, showStatusDot: showStatusDot)
-        update(hostLabel: hostLabel, state: state, windowCount: windowCount, extraCount: extraCount, showStatusDot: showStatusDot)
+        update(
+            hostLabel: hostLabel,
+            environmentId: environmentId,
+            state: state,
+            windowCount: windowCount,
+            extraCount: extraCount,
+            showStatusDot: showStatusDot,
+            masked: masked
+        )
     }
 
     required init?(coder: NSCoder) {
@@ -381,7 +391,8 @@ final class SshHostTagBadge: NSView {
         state: SshHostState = .online,
         windowCount: Int = 1,
         extraCount: Int = 0,
-        showStatusDot: Bool? = nil
+        showStatusDot: Bool? = nil,
+        masked: Bool = AccountIdentity.isPrivacyMaskEnabled
     ) {
         if let showStatusDot, showStatusDot != self.showStatusDot {
             self.showStatusDot = showStatusDot
@@ -389,7 +400,7 @@ final class SshHostTagBadge: NSView {
         let resolvedHost = SshEnvironmentResolver.displayHostLabel(
             hostLabel,
             environmentId: environmentId,
-            masked: AccountIdentity.isPrivacyMaskEnabled
+            masked: masked
         )
         let clampedWindows = max(0, windowCount)
         let clampedExtra = max(0, extraCount)

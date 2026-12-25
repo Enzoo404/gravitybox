@@ -515,11 +515,14 @@ extension DashboardPage {
             contextMetaLabel.isHidden = false
             heroLocalScopeBadge.isHidden = true
             if let host {
+                let masked = app.privacyMaskAccounts
                 heroRemoteHostBadge.update(
-                    hostLabel: host.cleanHostLabel,
+                    hostLabel: host.cleanHostLabel(masked: masked),
+                    environmentId: host.environmentId,
                     state: host.state,
                     windowCount: host.windowCount,
-                    showStatusDot: true
+                    showStatusDot: true,
+                    masked: masked
                 )
                 heroRemoteHostBadge.isHidden = false
             } else {

@@ -233,9 +233,27 @@ test('handleUsageReadCommand 覆盖状态、事件分页、对话排序、自定
   assert.equal(await handleUsageReadCommand('usage_summary', { period: 'today' }, reply, ctx), true);
   assert.ok(calls.some((c) => c[0] === 'setCachedLocalUsageSyncedAtSec' && c[1] === 1_780_000_000));
 
-  // api_pricing_get merges catalog payload and status
+  // api_pricing_get merges catalog payload and status (omits synced when lastSyncSuccess is absent)
   assert.equal(await handleUsageReadCommand('api_pricing_get', {}, reply, ctx), true);
   assert.equal(replies.at(-1).pricingVersion, '2026-06-15');
+  assert.equal('synced' in replies.at(-1), false);
+
+  // api_pricing_get exposes top-level synced boolean when status.lastSyncSuccess is a boolean
+  for (const lastSyncSuccess of [true, false]) {
+    const pricingCtx = createMockCtx();
+    pricingCtx.ctx.usageManager.getPricingSyncStatus = async () => ({
+      enabled: true,
+      version: '2026-06-15',
+      lastSyncSuccess,
+    });
+    const pricingReplies = [];
+    assert.equal(
+      await handleUsageReadCommand('api_pricing_get', {}, (p) => pricingReplies.push(p), pricingCtx.ctx),
+      true,
+    );
+    assert.equal(pricingReplies[0].synced, lastSyncSuccess);
+    assert.equal(pricingReplies[0].status.lastSyncSuccess, lastSyncSuccess);
+  }
 
   // Aborted signal returns ok:false aborted without calling usageManager
   const ac = new AbortController();

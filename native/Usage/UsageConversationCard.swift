@@ -558,7 +558,15 @@ final class UsageConversationCard: NSView {
                 environmentId: rawEnvId.isEmpty ? nil : rawEnvId,
                 masked: masked
             )
-            sshTag.update(hostLabel: resolvedHost, environmentId: rawEnvId.isEmpty ? nil : rawEnvId, state: .online, windowCount: 1, extraCount: 0, showStatusDot: false)
+            sshTag.update(
+                hostLabel: resolvedHost,
+                environmentId: rawEnvId.isEmpty ? nil : rawEnvId,
+                state: .online,
+                windowCount: 1,
+                extraCount: 0,
+                showStatusDot: false,
+                masked: masked
+            )
             sshTag.isHidden = false
         } else {
             sshTag.isHidden = true
