@@ -6,7 +6,7 @@ export async function runHudThemesChecks(ctx) {
   } = ctx;
   await check('HR-02 & HR-10 (CE-13): 真实 Chromium Shadow DOM 分栏防遮挡与 html.dark + body.theme-light 显式浅色 CSS 覆写', async () => {
     const tree = await main.send('Page.getFrameTree');
-    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
     await main.evaluate(`(() => {
       document.querySelector('#hr02-split-fixture')?.remove();
       document.body.insertAdjacentHTML('beforeend',
@@ -58,7 +58,7 @@ export async function runHudThemesChecks(ctx) {
   });
   await check('HR-10-THEME: 真实 Chromium 多主题 CSS 变量联动（Light/Solarized/Tokyo Night）、极性/半透明/对比度守卫与实时回退', async () => {
     const tree = await main.send('Page.getFrameTree');
-    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
     await main.evaluate(`(() => {
       document.querySelector('#hr10-theme-fixture')?.remove();
       document.body.insertAdjacentHTML('beforeend',
@@ -289,7 +289,7 @@ export async function runHudThemesChecks(ctx) {
   });
   await check('HUD 视觉与交互防回归门禁：窄分栏保核心数字、英文 Cache Hit 空格、WCAG 对比度/主题守卫、焦点环与箭头居中', async () => {
     const tree = await main.send('Page.getFrameTree');
-    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
     await main.evaluate(`(() => {
       document.querySelector('#hud-visual-gate-fixture')?.remove();
       document.body.insertAdjacentHTML('beforeend',

@@ -74,7 +74,7 @@ export async function sourceDigest(root) {
       else if (entry.isFile()) files.push(path);
     }
   }
-  for (const directory of ['src','runtime','native','tools','test','dict','ui-strings','assets','licenses']) await walk(directory);
+  for (const directory of ['src','runtime','native','tools','test','assets','licenses']) await walk(directory);
   files.push('package.json','package-lock.json','tsconfig.json','THIRD_PARTY_NOTICES.md');
   if (await exists(join(root, 'tsconfig.runtime.json'))) files.push('tsconfig.runtime.json');
   if (await exists(join(root, 'biome.json'))) files.push('biome.json');

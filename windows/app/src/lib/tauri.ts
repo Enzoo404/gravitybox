@@ -97,7 +97,7 @@ export async function getAppInfo(): Promise<AppInfo> {
         installDir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity',
         exePath: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
         installed: true,
-        version: '2.34.0',
+        version: '2.43.1',
         running: false,
         debugPortReady: false,
       },

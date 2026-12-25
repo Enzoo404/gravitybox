@@ -461,7 +461,7 @@ test('P1-10/11/12: 轮询单飞世代、三端 config.json.lock 跨进程锁与 
   const bootstrapConfigTs =
     (await readFile(join(repoRoot, 'src/bootstrap/cli-config.ts'), 'utf8')) +
     '\n' +
-    (await readFile(join(repoRoot, 'src/bootstrap/localization-runtime.ts'), 'utf8'));
+    (await readFile(join(repoRoot, 'src/bootstrap/runtime-preferences.ts'), 'utf8'));
   const swiftCfg = await readFile(join(repoRoot, 'native/Configuration.swift'), 'utf8');
   const rustCfg = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
   assert.ok((bootstrapConfigTs.match(/config\.json\.lock/g) ?? []).length >= 2, 'bootstrap 两处 config.json 写入均需加锁');

@@ -7,22 +7,7 @@ import { Script, runInNewContext } from 'node:vm';
  * 由 runtime/ 合并生成到 dist/ 的产物（无 src/*.ts 对应）。
  * tools/clean-dist.mjs 必须保留这些文件，不能当作孤儿删除。
  */
-export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js'];
-
-const ENGINE_MODULE_FILES = [
-  'engine-protection-rules.js',
-  'engine-protection-evaluator.js',
-  'engine-template-rules-core.js',
-  'engine-template-rules-legacy.js',
-  'engine-template-rules-recent.js',
-  'engine-template-rules-modern.js',
-  'engine-template-rules.js',
-  'engine-translation-core.js',
-  'engine-inline-groups.js',
-  'engine-ui-helpers.js',
-  'engine-audit-collect.js',
-  'engine-scheduler.js',
-];
+export const GENERATED_DIST_FILES = ['hud-runtime.js'];
 
 const HUD_RUNTIME_FILES = [
   'hud-i18n.js',
@@ -100,14 +85,6 @@ async function loadAndSyncHudI18n(rawHudI18nSource) {
 }
 
 export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)) {
-  const [engineModuleSources, engineMainSource] = await Promise.all([
-    Promise.all(
-      ENGINE_MODULE_FILES.map(async (name) =>
-        stripEsmForClassicRuntime(await readFile(new URL('../runtime/' + name, import.meta.url), 'utf8'))
-      )
-    ),
-    readFile(new URL('../runtime/engine.js', import.meta.url), 'utf8'),
-  ]);
   const hudSources = await Promise.all(
     HUD_RUNTIME_FILES.map(async (name) => {
       const raw = await readFile(new URL('../runtime/' + name, import.meta.url), 'utf8');
@@ -115,18 +92,10 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
       return stripEsmForClassicRuntime(synced);
     })
   );
-  const [regexSafetySource, formatSource] = await Promise.all([
-    readFile(new URL('regex-safety.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
-    readFile(new URL('metric-format.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
-  ]);
-  const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${regexSafetySource}\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();`;
+  const formatSource = await readFile(new URL('metric-format.js', distUrl), 'utf8').then(stripEsmForClassicRuntime);
   const hudBundle = `(function bootstrapGravityBoxHud() {\n'use strict';\n${formatSource}\n${hudSources.join('\n')}\n})();`;
-  new Script(engineBundle, { filename: 'GravityBox-engine.js' });
   new Script(hudBundle, { filename: 'GravityBox-hud-runtime.js' });
-  await Promise.all([
-    writeFile(new URL('engine.js', distUrl), engineBundle),
-    writeFile(new URL('hud-runtime.js', distUrl), hudBundle),
-  ]);
+  await writeFile(new URL('hud-runtime.js', distUrl), hudBundle);
 }
 
 function isDirectEntry() {

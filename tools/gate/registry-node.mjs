@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
-import { runDictGates, runProcessStep } from './runners.mjs';
+import { runProcessStep } from './runners.mjs';
 import { collectTransitiveDependencies, resolveImpactedTestFiles } from './scope.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -130,33 +130,6 @@ export function buildNodeGates({ isMac, isWin }) {
       },
     },
     {
-      id: 'dict-gates',
-      label: '受支持版本词典门禁',
-      profiles: ['pr', 'release'],
-      dependsOn: ['build-ts'],
-      priority: 32,
-      cacheable: true,
-      inputs: async (ctx) => ({
-        dirs: ['dict', 'ui-strings', 'vendor/antigravity'],
-        files: [
-          'src/bundle.ts',
-          'src/dictionary.ts',
-          'src/regex-safety.ts',
-          'src/coverage.ts',
-          'tools/coverage-report.mjs',
-          'tools/extract-ui-ast.mjs',
-          'tools/extract-inline-groups-ast.mjs',
-          'tools/extraction-snapshot.mjs',
-        ],
-        extra: {
-          noVendor: ctx.options.noVendor,
-          fullVendor: ctx.options.fullVendor,
-          scopeArgv: ctx.options.scopeArgv,
-        },
-      }),
-      run: async (ctx) => runDictGates(ctx),
-    },
-    {
       id: 'browser-e2e',
       label: '无头浏览器 CDP 回归',
       profiles: ['pr', 'release'],
@@ -177,18 +150,15 @@ export function buildNodeGates({ isMac, isWin }) {
         return true;
       },
       inputs: async () => ({
-        dirs: ['runtime', 'dict', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
+        dirs: ['runtime', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
         files: [
           'package.json',
           'test/browser.mjs',
           'test/fixture.html',
-          'src/bundle.ts',
           'src/cdp.ts',
           'src/controller.ts',
-          'src/dictionary.ts',
           'src/main.ts',
           'src/metric-format.ts',
-          'src/regex-safety.ts',
           'tools/copy-runtime.mjs',
           'tools/setup-test-browser.mjs',
           'tools/lib/chrome.mjs',

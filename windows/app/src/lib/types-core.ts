@@ -167,9 +167,7 @@ export interface UiConfig {
   navigationVersion?: number;
   quotaRefreshMinutes: number;
   hudEnabled: boolean;
-  translationEnabled?: boolean;
   autoPricingSyncEnabled: boolean;
-  autoDictionarySyncEnabled: boolean;
   launchAntigravityOnStart: boolean;
   syncAntigravityLifecycle: boolean;
   autoUpdateEnabled: boolean;
@@ -208,15 +206,12 @@ export interface AppInfo {
 export interface LiveStatus {
   mode: string;
   connectionState?: 'starting' | 'waiting_app' | 'debug_port_missing' | 'waiting_window' | 'connected' | 'error' | 'stopped' | string;
-  localizationState?: 'active' | 'adaptive' | 'paused' | 'disabled_by_locale' | 'native_upstream' | 'unsupported' | 'legacy_blocked' | string;
   hudState?: 'active' | 'idle' | 'disabled' | string;
-  upstreamLocale?: string | null;
   message?: string;
   detail?: string;
   appVersion?: string;
   locale?: string;
   configuredLanguage?: string;
-  translationEnabled?: boolean;
   hudEnabled?: boolean;
   oauthClientConfigured?: boolean;
   applicationChannel?: string;
@@ -230,9 +225,6 @@ export interface LiveStatus {
   runningTasks?: number;
   windows?: number;
   connectionError?: string;
-  dictionaryVersion?: string;
-  dictionaryBaseVersion?: string;
-  dictionaryError?: string;
   partial?: boolean;
   remoteSessions?: EnvironmentNode[];
   environments?: EnvironmentNode[];
@@ -366,35 +358,4 @@ export interface PricingPayload {
     enabled?: boolean;
     autoSyncEnabled?: boolean;
   };
-}
-
-export interface DictionarySyncStatus {
-  autoSyncEnabled: boolean;
-  active: boolean;
-  lastSyncAt: number;
-  lastCheckAt: number;
-  lastSyncSuccess: boolean | null;
-  lastCheckSuccess: boolean | null;
-  lastSyncError?: string;
-  latestAntigravityVersion?: string;
-  builtinAntigravityVersion: string;
-  entryCount: number;
-  remoteBundleCount: number;
-  sourceUrl: string;
-}
-
-export interface DictionarySyncReply {
-  ok: boolean;
-  synced?: boolean;
-  unchanged?: boolean;
-  upToDateWithBuiltin?: boolean;
-  builtinNewerThanRemote?: boolean;
-  active?: boolean;
-  latestAntigravityVersion?: string;
-  builtinAntigravityVersion?: string;
-  entryCount?: number;
-  remoteBundleCount?: number;
-  sourceUrl?: string;
-  error?: string;
-  status?: DictionarySyncStatus;
 }

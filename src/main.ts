@@ -7,7 +7,7 @@ import type { AccountsManager } from './accounts.js';
 import { detectInstalledChannels } from './application-target.js';
 import { loadBootstrapCliConfig, migrateLegacyInsidersConfig } from './bootstrap/cli-config.js';
 import { createIpcServer, prepareIpcTransport, type PreparedIpcTransport } from './bootstrap/ipc-server.js';
-import { createLocalizationRuntime, type LocalizationRuntime } from './bootstrap/localization-runtime.js';
+import { createRuntimePreferences } from './bootstrap/runtime-preferences.js';
 import {
   createControllerAndRemoteRuntime,
   createCoreDataServices,
@@ -121,7 +121,6 @@ async function run() {
   let stopping = false;
   let ipcListening = false;
   let servicesHandle: CoreDataServices | undefined;
-  let localizationHandle: LocalizationRuntime | undefined;
   let runtimeHandle: ControllerAndRemoteRuntime | undefined;
   let controllerHandle: Controller | undefined;
   let schedulersHandle: BackgroundSchedulersHandle | undefined;
@@ -139,14 +138,12 @@ async function run() {
         await cancelReleaseUpdateDownloadIfLoaded().catch(() => {});
         await servicesHandle?.closeAccountLoginIfLoaded().catch(() => {});
         await runtimeHandle?.tasks.stop().catch(() => {});
-        try { localizationHandle?.store.close(); } catch {}
         await controllerHandle?.stop().catch(() => {});
         await runtimeHandle?.remoteSyncCoordinator.shutdown(2000).catch(() => {});
         await servicesHandle?.usageManager.shutdown(3000).catch(() => {});
         await closeSqliteReadPool().catch(() => {});
         await servicesHandle?.awaitLiveSnapshotWriteChain().catch(() => {});
         await runtimeHandle?.awaitWriteChain().catch(() => {});
-        await localizationHandle?.awaitCacheChain().catch(() => {});
       } finally {
         if (ipcListening && ipcTransportHandle) {
           await ipcTransportHandle.cleanupIpc().catch(() => {});
@@ -166,9 +163,6 @@ async function run() {
       reason: 'startup' | 'timer' | 'unpriced' | 'enabled' | 'proxy_updated',
       unpricedKeys?: string[]
     ) => schedulersHandle?.pricingSyncScheduler.schedule(reason, unpricedKeys);
-    const maybeScheduleAutoDictionarySync = (
-      reason: 'startup' | 'timer' | 'enabled' | 'proxy_updated'
-    ) => schedulersHandle?.dictionarySyncScheduler.schedule(reason);
 
     const services = createCoreDataServices({
       config,
@@ -181,28 +175,19 @@ async function run() {
     const ipcTransport = await prepareIpcTransport(stateDir);
     ipcTransportHandle = ipcTransport;
 
-    const baseDir = fileURLToPath(new URL('../dict/', import.meta.url));
-    const localization = await createLocalizationRuntime({
+    const preferences = await createRuntimePreferences({
       stateDir,
       channelStateDir,
-      baseDir,
       explicitLocaleArg: config.explicitLocaleArg,
       effectiveInitialSystemLocales: config.effectiveInitialSystemLocales,
       configuredAppLanguage: config.configuredAppLanguage,
-      configuredTranslationEnabled: config.configuredTranslationEnabled,
       configuredHudEnabled: config.configuredHudEnabled,
-      configuredAutoDictionarySync: config.configuredAutoDictionarySync,
-      getController: () => controllerHandle,
-      awaitWriteChain: async () => {
-        await runtimeHandle?.awaitWriteChain();
-      },
     });
-    localizationHandle = localization;
 
     const runtime = await createControllerAndRemoteRuntime({
       config,
       services,
-      localization,
+      preferences,
       isStopping: () => stopping,
       onControllerCreated: ctrl => {
         controllerHandle = ctrl;
@@ -210,11 +195,10 @@ async function run() {
     });
     runtimeHandle = runtime;
 
-    const { ensureDictionaryReady, applyLocalePreference } = localization.bindController({
+    const { applyLocalePreference } = preferences.bindController({
       controller: runtime.controller,
       usageManager: services.usageManager,
     });
-    runtime.setEnsureDictionaryReady(ensureDictionaryReady);
 
     const startQuotaRefreshTask = createStartQuotaRefreshTask({
       tasks: runtime.tasks,
@@ -239,8 +223,6 @@ async function run() {
       getAccountLogin: services.getAccountLogin,
       usageManager: services.usageManager,
       getCacheMaintenance: services.getCacheMaintenance,
-      store: localization.store,
-      dictionaryFeed: localization.dictionaryFeed,
       tasks: runtime.tasks,
       environmentRegistry: runtime.environmentRegistry,
       remoteSyncCoordinator: runtime.remoteSyncCoordinator,
@@ -269,17 +251,9 @@ async function run() {
       buildPricingCatalogPayload: () => services.buildPricingCatalogPayload(),
       startQuotaRefreshTask: opts => startQuotaRefreshTask(opts),
       recommendationPreview: (cfg, cached) => services.recommendationPreview(cfg, cached),
-      saveRuntimePreferences: patch => localization.saveRuntimePreferences(patch),
-      applyLocalePreference: (requested, resolved, options) => applyLocalePreference(requested, resolved, options),
-      ensureDictionaryReady: () => ensureDictionaryReady(),
-      ensureDictionaryFeedHydrated: () => localization.ensureDictionaryFeedHydrated(),
-      setExplicitTranslationPreference: enabled => localization.setExplicitTranslationPreference(enabled),
+      saveRuntimePreferences: patch => preferences.saveRuntimePreferences(patch),
+      applyLocalePreference: (requested, resolved) => applyLocalePreference(requested, resolved),
       maybeScheduleAutoPricingSync: (reason, unpricedKeys) => maybeScheduleAutoPricingSync(reason, unpricedKeys),
-      maybeScheduleAutoDictionarySync: reason => maybeScheduleAutoDictionarySync(reason),
-      awaitWriteAndCacheChains: async () => {
-        await runtime.awaitWriteChain();
-        await localization.awaitCacheChain();
-      },
       awaitWriteChain: () => runtime.awaitWriteChain(),
       runShutdownCleanup: opts => runShutdownCleanup(opts),
     };
@@ -295,7 +269,6 @@ async function run() {
     schedulersHandle = startBackgroundSchedulers({
       stateDir,
       usageManager: services.usageManager,
-      dictionaryFeed: localization.dictionaryFeed,
       controller: runtime.controller,
       accountsManager: services.accountsManager,
       tasks: runtime.tasks,

@@ -22,7 +22,6 @@ export const REQUIRED_MAC_BUNDLE_FILES = [
   'Contents/Resources/runtime/LICENSE',
   'Contents/Resources/core/dist/main.js',
   'Contents/Resources/core/package.json',
-  'Contents/Resources/core/dict/base.json',
   'Contents/Resources/model-catalog.json',
   'Contents/Resources/i18n/zh-Hans.json',
   'Contents/Resources/i18n/en.json',

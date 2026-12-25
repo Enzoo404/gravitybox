@@ -419,51 +419,6 @@ test('gate-meta [16]: 零先验加固分支覆盖 — Rust 宿主 IPC/凭据、T
   assert.ok(dep.findings.length >= 0);
 });
 
-test('invariants 门禁校验 assets/ui-extraction-manifest.json 与 dict/base.json 摘要一致性', async (t) => {
-  const { createHash } = await import('node:crypto');
-  const { auditDictionaryManifestDigest } = await import('../tools/gate/invariants.mjs');
-  const dir = await mkdtemp(join(tmpdir(), 'gb-gate-manifest-digest-'));
-  t.after(async () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-
-  await mkdir(join(dir, 'assets'), { recursive: true });
-  await mkdir(join(dir, 'dict'), { recursive: true });
-  const dictBody = JSON.stringify({ Save: '保存' }, null, 2) + '\n';
-  const actualSha = createHash('sha256').update(dictBody, 'utf8').digest('hex');
-  await writeFile(join(dir, 'dict/base.json'), dictBody);
-
-  // 1. 摘要一致 -> 通过
-  await writeFile(
-    join(dir, 'assets/ui-extraction-manifest.json'),
-    JSON.stringify({ schema: 1, dictionaryBaseSha256: actualSha, versions: {} }, null, 2) + '\n',
-  );
-  assert.deepEqual(auditDictionaryManifestDigest(dir), []);
-
-  // 2. 摘要错配 -> 拦截
-  await writeFile(
-    join(dir, 'assets/ui-extraction-manifest.json'),
-    JSON.stringify({ schema: 1, dictionaryBaseSha256: '0'.repeat(64), versions: {} }, null, 2) + '\n',
-  );
-  const mismatch = auditDictionaryManifestDigest(dir);
-  assert.equal(mismatch.length, 1);
-  assert.equal(mismatch[0].ruleId, 'invariants/dictionary-manifest-digest');
-  assert.match(mismatch[0].message, new RegExp(actualSha));
-
-  // 3. 缺少 dictionaryBaseSha256 -> 拦截
-  await writeFile(
-    join(dir, 'assets/ui-extraction-manifest.json'),
-    JSON.stringify({ schema: 1, versions: {} }, null, 2) + '\n',
-  );
-  const missing = auditDictionaryManifestDigest(dir);
-  assert.equal(missing.length, 1);
-  assert.equal(missing[0].ruleId, 'invariants/dictionary-manifest-digest');
-
-  // 4. 清单 JSON 损坏 -> 拦截
-  await writeFile(join(dir, 'assets/ui-extraction-manifest.json'), '{bad json');
-  const corrupt = auditDictionaryManifestDigest(dir);
-  assert.equal(corrupt.length, 1);
-  assert.equal(corrupt[0].ruleId, 'invariants/dictionary-manifest-digest');
-});
-
 test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audit 门禁透传严格模式', async (t) => {
   const { parseGateArgs } = await import('../tools/gate.mjs');
   const { buildGateRegistry } = await import('../tools/gate/registry.mjs');
@@ -538,9 +493,8 @@ test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audi
   }
 });
 
-test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 derive/块注释、windows-react IPC、对象权限、空 innerHTML、非对象清单与缺失工作流目录）', async (t) => {
+test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 derive/块注释、windows-react IPC、对象权限、空 innerHTML 与缺失工作流目录）', async (t) => {
   const {
-    auditDictionaryManifestDigest,
     auditRuntimeCdpSafety,
     auditRustCredentialStructs,
     auditTauriCommandParity,
@@ -647,13 +601,6 @@ test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 
   await writeFile(join(dir, 'runtime/reset-only.js'), "el.innerHTML = '';\nother.outerHTML = \"\";\n");
   await writeFile(join(dir, 'runtime/hud-templates.js'), 'el.innerHTML = renderedHtml;\n');
   assert.deepEqual(auditRuntimeCdpSafety(dir), []);
-
-  // Dictionary manifest digest: non-object JSON manifest ([]) rejected cleanly
-  await writeFile(join(dir, 'dict/base.json'), '{"Save":"保存"}\n');
-  await writeFile(join(dir, 'assets/ui-extraction-manifest.json'), '[]\n');
-  const nonObjManifest = auditDictionaryManifestDigest(dir);
-  assert.equal(nonObjManifest.length, 1);
-  assert.equal(nonObjManifest[0].ruleId, 'invariants/dictionary-manifest-digest');
 
   // Full evaluateSecurityInvariants picks up windows-react IPC drift
   const fullInv = evaluateSecurityInvariants(dir);

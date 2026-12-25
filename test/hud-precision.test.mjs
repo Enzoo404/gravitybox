@@ -3670,6 +3670,106 @@ test('buildCompactModelLabel / buildOrchestratorSlotKey / formatConciseStageMode
   assert.equal(formatConciseStageModelName('Claude Mythos 5 (High)'), 'Mythos 5 (High)');
 });
 
+test('原生中文模型选择器无括号思考档位（如 "Gemini Neon 高"）不得将当前同名模型误判为待切换模型', (t) => {
+  t.after(() => clearObservedIdeModelsForTest());
+
+  const neonStep = step({
+    idx: 1,
+    rawInputTokens: 3_110,
+    cachedReadTokens: 145_000,
+    cacheWriteTokens: 0,
+    outputTokens: 77,
+    generation: {
+      modelEnum: 1532,
+      responseModel: 'gemini-4-neon',
+      modelDisplayName: 'Gemini Neon (High)',
+      maxContextTokens: 512_000,
+    },
+  });
+
+  const sameModelDomVariants = [
+    'Gemini Neon 高',
+    'Gemini Neon 中',
+    'Gemini Neon 低',
+    'Gemini Neon 极高',
+    'Gemini Neon高',
+    '+ Gemini Neon 高 ⌄',
+    'Gemini Neon (High)',
+    'Gemini Neon',
+  ];
+
+  // 1. 离线/冷启动（未加载 live-ide-models.json）：目录展示名反向映射仍归一为 gemini-4-neon (512K)
+  clearObservedIdeModelsForTest();
+  assert.equal(resolveModelCapacity('Gemini Neon 高').modelId, 'gemini-4-neon');
+  assert.equal(resolveModelCapacity('Gemini Neon 高').capacityTokens, 512_000);
+  assert.equal(resolveModelCapacity('Gemini Carbon 高').modelId, 'gemini-4-carbon');
+  assert.equal(resolveModelCapacity('Gemini Hydrogen 低').modelId, 'gemini-4-hydrogen');
+  assert.equal(resolveModelCapacity('Gemini Argon 中').modelId, 'gemini-4-argon');
+
+  for (const domModel of sameModelDomVariants) {
+    const metrics = buildConversationHudMetrics({
+      conversationId: 'conv-neon-zh-offline',
+      steps: [neonStep],
+      modelId: domModel,
+    });
+    assert.equal(metrics.context.modelId, 'gemini-4-neon', `[offline] ${domModel} 应归一为 gemini-4-neon`);
+    assert.equal(metrics.context.isMultiModel, undefined, `[offline] ${domModel} 不应触发多模型态`);
+    assert.equal(metrics.context.modelStages, undefined, `[offline] ${domModel} 不应生成同名待切换模型`);
+  }
+
+  // 2. 在线观察目录已注册（复现真实 live-ide-models.json 场景）
+  registerObservedIdeModels([
+    { modelId: 'gemini-4-neon-high', displayName: 'Gemini Neon (High)', modelOrAlias: 'MODEL_PLACEHOLDER_M532', inModelSelector: true },
+    { modelId: 'gemini-4-carbon-high', displayName: 'Gemini Carbon (High)', modelOrAlias: 'MODEL_PLACEHOLDER_M427', inModelSelector: true },
+  ]);
+
+  for (const domModel of sameModelDomVariants) {
+    const metrics = buildConversationHudMetrics({
+      conversationId: 'conv-neon-zh-observed',
+      steps: [neonStep],
+      modelId: domModel,
+    });
+    assert.equal(metrics.context.modelId, 'gemini-4-neon', `[observed] ${domModel} 应归一为 gemini-4-neon`);
+    assert.equal(metrics.context.isMultiModel, undefined, `[observed] ${domModel} 不应触发多模型态`);
+    assert.equal(metrics.context.modelStages, undefined, `[observed] ${domModel} 不应生成同名待切换模型`);
+  }
+
+  // 3. 真正切换到不同模型（中文档位）仍正常显示待切换模型，且模型 ID 规范归一
+  const switchedToCarbon = buildConversationHudMetrics({
+    conversationId: 'conv-neon-to-carbon-zh',
+    steps: [neonStep],
+    modelId: 'Gemini Carbon 高',
+  });
+  assert.equal(switchedToCarbon.context.isMultiModel, true);
+  assert.equal(switchedToCarbon.context.modelStages?.length, 2);
+  const pendingCarbon = switchedToCarbon.context.modelStages?.find((s) => !s.isActive);
+  assert.equal(pendingCarbon?.modelId, 'gemini-4-carbon');
+  assert.equal(pendingCarbon?.shortLabel, 'Carbon');
+  assert.equal(pendingCarbon?.hasUsageData, false);
+
+  // 4. 未来未入目录的新模型（后端带版本号、UI 省略版本号 + 中文无括号档位）同样折叠为同一模型
+  const futureStep = step({
+    idx: 1,
+    rawInputTokens: 2_000,
+    cachedReadTokens: 80_000,
+    cacheWriteTokens: 0,
+    outputTokens: 120,
+    generation: {
+      responseModel: 'gemini-5-quasar',
+      modelDisplayName: 'Gemini Quasar (High)',
+      maxContextTokens: 512_000,
+    },
+  });
+  const futureSame = buildConversationHudMetrics({
+    conversationId: 'conv-future-quasar-zh',
+    steps: [futureStep],
+    modelId: 'Gemini Quasar 高',
+  });
+  assert.equal(futureSame.context.modelId, 'gemini-5-quasar');
+  assert.equal(futureSame.context.isMultiModel, undefined);
+  assert.equal(futureSame.context.modelStages, undefined);
+});
+
 
 
 

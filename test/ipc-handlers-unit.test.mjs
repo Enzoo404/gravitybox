@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { getActiveLocale, setActiveLocale } from '../dist/i18n.js';
 import { handleUsageReadCommand } from '../dist/ipc/handlers/read-usage.js';
-import { handleLocalizationWriteCommand } from '../dist/ipc/handlers/write-localization.js';
 import { handleSystemWriteCommand } from '../dist/ipc/handlers/write-system.js';
 import { handleUsageWriteCommand } from '../dist/ipc/handlers/write-usage.js';
 import { setRuntimeProxyConfig } from '../dist/proxy.js';
@@ -197,7 +196,6 @@ test('handleUsageReadCommand 覆盖状态、事件分页、对话排序、自定
 
   assert.equal(await handleUsageReadCommand('pricing_sync_status', {}, reply, ctx), true);
   assert.equal(replies.at(-1).ok, true);
-  assert.equal(await handleUsageReadCommand('dictionary_sync_status', {}, reply, ctx), true);
   assert.equal(await handleUsageReadCommand('usage_ledger_review', {}, reply, ctx), true);
   assert.equal(await handleUsageReadCommand('usage_snapshot_release', { snapshotId: 'snap-9' }, reply, ctx), true);
   assert.ok(calls.some((c) => c[0] === 'releaseSnapshot' && c[1] === 'snap-9'));
@@ -484,7 +482,6 @@ test('handleSystemWriteCommand 覆盖代理脱敏与同步触发、HUD/隐私开
   assert.equal(proxyReply.mode, 'manual');
   assert.equal(proxyReply.hasCredentials, true);
   assert.equal(proxyReply.manualUrl.includes('super-secret'), false);
-  assert.ok(calls.some((c) => c[0] === 'maybeScheduleAutoDictionarySync' && c[1] === 'proxy_updated'));
   assert.ok(calls.some((c) => c[0] === 'maybeScheduleAutoPricingSync' && c[1] === 'proxy_updated'));
 
   assert.equal(await handleSystemWriteCommand('hud_set', { enabled: false }, reply, ctx), 'replied');
@@ -510,7 +507,7 @@ test('handleSystemWriteCommand 覆盖代理脱敏与同步触发、HUD/隐私开
   await assert.rejects(() => handleSystemWriteCommand('maintenance_preflight', {}, reply, busyConv.ctx));
 });
 
-test('handleLocalizationWriteCommand 覆盖英文模式阻断汉化、语言偏好、词典同步与 fixture 快捷键保护', async (t) => {
+test('handleSystemWriteCommand 处理 language_set 语言偏好切换', async (t) => {
   const prevLocale = getActiveLocale();
   t.after(() => setActiveLocale(prevLocale));
 
@@ -518,37 +515,12 @@ test('handleLocalizationWriteCommand 覆盖英文模式阻断汉化、语言偏�
   const replies = [];
   const reply = (p) => replies.push(p);
 
-  assert.equal(await handleLocalizationWriteCommand('unknown_l10n', {}, reply, ctx), 'unhandled');
-  await assert.rejects(() => handleLocalizationWriteCommand('shortcut_set', { enabled: true }, reply, ctx));
-  await assert.rejects(() => handleLocalizationWriteCommand('toggle', {}, reply, ctx));
-
-  assert.equal(await handleLocalizationWriteCommand('dictionary_sync_set', { enabled: true }, reply, ctx), 'replied');
-  assert.equal(await handleLocalizationWriteCommand('dictionary_sync_check', {}, reply, ctx), 'replied');
-  assert.equal(await handleLocalizationWriteCommand('dictionary_sync_clear', {}, reply, ctx), 'replied');
-  assert.equal(await handleLocalizationWriteCommand('language_set', { language: 'en' }, reply, ctx), 'status');
+  assert.equal(await handleSystemWriteCommand('unknown_sys', {}, reply, ctx), 'unhandled');
+  assert.equal(await handleSystemWriteCommand('language_set', { language: 'en' }, reply, ctx), 'status');
   assert.ok(calls.some((c) => c[0] === 'applyLocalePreference' && c[1] === 'en' && c[2] === 'en'));
-
-  // English UI locale refuses enabling translation
-  setActiveLocale('en');
-  assert.equal(await handleLocalizationWriteCommand('translation_set', { enabled: true }, reply, ctx), 'replied');
-  assert.equal(replies.at(-1).ok, false);
-  assert.equal(replies.at(-1).errorCode, 'translation_unavailable_in_english');
-
-  assert.equal(await handleLocalizationWriteCommand('resume', {}, reply, ctx), 'replied');
-  assert.equal(replies.at(-1).errorCode, 'translation_unavailable_in_english');
-
-  // Disabling translation is always allowed even in English
-  assert.equal(await handleLocalizationWriteCommand('translation_set', { enabled: false }, reply, ctx), 'status');
-  assert.equal(await handleLocalizationWriteCommand('pause', {}, reply, ctx), 'status');
-
-  // zh-Hans allows enabling translation and reload
-  setActiveLocale('zh-Hans');
-  assert.equal(await handleLocalizationWriteCommand('translation_set', { enabled: true }, reply, ctx), 'status');
-  assert.equal(await handleLocalizationWriteCommand('reapply', {}, reply, ctx), 'status');
-  assert.equal(await handleLocalizationWriteCommand('reload', {}, reply, ctx), 'status');
-
-  // Fixture mode permits shortcut_set and toggle
-  const fix = createMockCtx({ fixture: true });
-  assert.equal(await handleLocalizationWriteCommand('shortcut_set', { enabled: true }, reply, fix.ctx), 'replied');
-  assert.equal(await handleLocalizationWriteCommand('toggle', {}, reply, fix.ctx), 'status');
+  assert.equal(
+    await handleSystemWriteCommand('language_set', { language: 'system', systemLocales: ['zh-CN'] }, reply, ctx),
+    'status',
+  );
+  assert.ok(calls.some((c) => c[0] === 'applyLocalePreference' && c[1] === 'system' && c[2] === 'zh-Hans'));
 });

@@ -31,7 +31,7 @@ Include vulnerability class, reproduction/PoC/environment, impact assessment, an
 ## 4. Security Architecture
 
 - **Zero Telemetry & Opt-In Outbound**: No analytics or unsolicited requests. Both **remote model pricing sync** and **update checks** are **Off by default**:
-  - **Pure-data sync**: Pricing sync (and optional dictionary sync on Chinese builds) reads public feeds (`raw.githubusercontent.com`, `cdn.jsdelivr.net`) only and **never fetches or executes code**.
+  - **Pure-data sync**: Optional pricing sync reads public feeds (`raw.githubusercontent.com`, `cdn.jsdelivr.net`) only and **never fetches or executes code**.
   - **Release updates**: Queries GitHub Releases (`api.github.com`/`github.com`) read-only. Downloading a macOS `.dmg` or Windows `-setup.exe` occurs only on explicit action (or opt-in auto-download), verifies SHA-256 digests, and uploads no user/device identifiers.
   - **Quota reads**: Cloud quota polling (`cloudcode-pa`) is retired; quotas read solely from running local/SSH `language_server` processes. **Manual Only** performs zero background polling.
 - **Credential Boundaries & Platform Isolation**:

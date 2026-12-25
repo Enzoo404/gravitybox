@@ -4,8 +4,6 @@ import type { AccountSwitchService } from '../account-switch.js';
 import type { AccountsManager, Account, AccountSummary, LiveLanguageServerStatus, QuotaData } from '../accounts.js';
 import type { UsageStatsManager } from '../usage.js';
 import type { CacheMaintenance } from '../maintenance.js';
-import type { DictionaryStore } from '../dictionary.js';
-import type { DictionaryFeedManager } from '../dictionary-feed.js';
 import type { Controller, AssistantStatus, RemoteSessionState } from '../controller.js';
 import type { RemoteUsageSyncCoordinator } from '../remote-usage-sync.js';
 import type { Tasks } from '../tasks.js';
@@ -58,8 +56,6 @@ export interface IpcHandlerContext {
   getAccountLogin: () => Promise<GoogleAccountLogin>;
   readonly usageManager: UsageStatsManager;
   getCacheMaintenance: () => Promise<CacheMaintenance>;
-  readonly store: DictionaryStore;
-  readonly dictionaryFeed: DictionaryFeedManager;
   readonly tasks: Tasks;
   readonly environmentRegistry: EnvironmentRegistry;
   readonly remoteSyncCoordinator: RemoteUsageSyncCoordinator;
@@ -114,14 +110,9 @@ export interface IpcHandlerContext {
   buildPricingCatalogPayload: () => ReturnType<typeof buildPricingCatalogPayloadSnapshot>;
   startQuotaRefreshTask: (taskOptions?: { shouldContinue?: () => boolean }) => string;
   recommendationPreview: (config: unknown, cached: boolean) => Promise<RecommendationPreviewResult | null>;
-  saveRuntimePreferences: (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean; persistTranslationPreference?: boolean }) => Promise<void>;
-  applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>, options?: { persistTranslationPreference?: boolean }) => Promise<unknown>;
-  ensureDictionaryReady: () => Promise<void>;
-  ensureDictionaryFeedHydrated: () => Promise<void>;
-  setExplicitTranslationPreference: (enabled: boolean) => void;
+  saveRuntimePreferences: (patch: { language?: string; hudEnabled?: boolean }) => Promise<void>;
+  applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>) => Promise<unknown>;
   maybeScheduleAutoPricingSync: (reason: 'startup' | 'timer' | 'enabled' | 'proxy_updated' | 'unpriced', unpricedKeys?: string[]) => void;
-  maybeScheduleAutoDictionarySync: (reason: 'startup' | 'timer' | 'enabled' | 'proxy_updated') => void;
-  awaitWriteAndCacheChains: () => Promise<void>;
   awaitWriteChain: () => Promise<void>;
   runShutdownCleanup: (options?: { releaseLease?: boolean }) => Promise<void>;
 }

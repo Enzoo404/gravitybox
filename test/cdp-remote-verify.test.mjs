@@ -264,9 +264,6 @@ test('invalidateRemoteSessionIdentity: skips non-remote and clears all identity 
   assert.equal(remoteSession.contextId, undefined);
   assert.equal(remoteSession.rpcClient, undefined);
   assert.equal(remoteSession.bundleSha256, undefined);
-  assert.equal(remoteSession.verifiedBundle, undefined);
-  assert.equal(remoteSession.domContractPassed, undefined);
-  assert.equal(remoteSession.bootedConservative, undefined);
   assert.equal(remoteSession.remoteKey, undefined);
   assert.equal(remoteSession.hostLabel, undefined);
   assert.equal(remoteSession.environmentId, undefined);

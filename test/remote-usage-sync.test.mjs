@@ -6,7 +6,6 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../dist/controller.js';
-import { dictionaryFromEntries } from '../dist/dictionary.js';
 import { buildRemoteWindowKey } from '../dist/ssh-context.js';
 import {
   RemoteAccountObservationStore,
@@ -823,9 +822,7 @@ test('Controller.getConnectedRemoteRpcTargets 只读导出目标并驱动 Coordi
   await writeFile(join(fakeAppPath, 'Contents/Resources/app.asar'), 'mock-asar');
   t.after(() => rm(fakeAppRoot, { recursive: true, force: true }));
 
-  const dict = dictionaryFromEntries({});
   const cdpServer = await startRemoteMockCdpServer({
-    dictVersion: dict.version,
     onEvaluate(targetId, expr) {
       if (targetId !== 'remote-usage-1') return undefined;
       if (expr.includes('GetUserStatus')) {
@@ -888,14 +885,12 @@ test('Controller.getConnectedRemoteRpcTargets 只读导出目标并驱动 Coordi
   const controller = new Controller({
     appPath: fakeAppPath,
     profile: join(fakeAppRoot, 'profile'),
-    dictionary: dict,
     hudEnabled: false,
     discoverEndpoint: async () => ({
       port: cdpServer.port,
       browserURL: `ws://127.0.0.1:${cdpServer.port}/devtools/browser/b1`,
       pid: process.pid,
       appVersion: '2.33.0',
-      legacyPatch: false,
     }),
     inspectPage: async () => 'unlisted',
     verifyRemoteWindow: async ({ browserContextId }) => ({

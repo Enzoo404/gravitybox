@@ -4,7 +4,6 @@ import {
   Eye,
   EyeOff,
   HardDrive,
-  Languages,
   LayoutDashboard,
   RotateCw,
   Server,
@@ -57,7 +56,6 @@ export function OverviewPage() {
     fetchDashboard,
     refreshAllQuotas,
     refreshRemoteEnvironments,
-    toggleLocalization,
     toggleHud,
     triggerSafeRelaunch,
     reconnectBackend,
@@ -257,51 +255,21 @@ export function OverviewPage() {
   const todayReqs = dashUsage?.requestCount ?? todayReport?.summary?.requestCount ?? 0;
   const totalReqs = dashUsage?.totalRequestCount ?? 0;
 
-  const isNativeUpstream = status.localizationState === 'native_upstream';
-  const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
   const hudOn = status.hudEnabled !== false;
-  const showQuickLocalizationToggle = !isNativeUpstream && locale !== 'en' && status.locale !== 'en';
 
   const reclaimableBytes =
     (maintenanceScan?.buckets?.runtimeCache?.clearableBytes ?? maintenanceScan?.safeBytes ?? 0);
 
-  const isConnectedByState =
-    status.connectionState === 'connected' ||
-    (!status.connectionState && (status.windows ?? 0) > 0);
-  const isConnectedNativeZh = isNativeUpstream && isConnectedByState;
-  const isConnectedHudOnly =
-    status.mode === 'paused' &&
-    isConnectedByState &&
-    (status.hudState === 'active' || (!status.hudState && hudOn));
-
   const statusPill = (() => {
     if (!reachable) return { label: t('status.disconnected'), cls: 'gb-pill-danger' };
-    if (isConnectedNativeZh) {
-      return { label: t('status.connected_native_zh'), cls: 'gb-pill-success' };
-    }
     switch (status.mode) {
       case 'connected':
-      case 'adaptive':
         return {
           label: t('status.connected'),
           cls: 'gb-pill-success',
         };
       case 'debug-port-missing':
         return { label: t('status.debug_port_missing'), cls: 'gb-pill-warning' };
-      case 'unsupported':
-        return { label: t('status.unsupported'), cls: 'gb-pill-warning' };
-      case 'legacy-blocked':
-        return { label: t('status.legacy_blocked'), cls: 'gb-pill-danger' };
-      case 'paused':
-        if (status.localizationState === 'disabled_by_locale') {
-          return isConnectedByState
-            ? { label: t('status.connected_english'), cls: 'gb-pill-blue' }
-            : { label: t('status.english_mode'), cls: 'gb-pill-neutral' };
-        }
-        if (isConnectedHudOnly) {
-          return { label: t('status.connected_hud_only'), cls: 'gb-pill-blue' };
-        }
-        return { label: t('status.paused'), cls: 'gb-pill-neutral' };
       case 'waiting':
       case 'waiting-window':
       case 'waiting-app':
@@ -326,26 +294,8 @@ export function OverviewPage() {
           )}
         </div>
 
-        {/* Compact Quick Toggles: Bilingual Hot-Injection / HUD / Quick Cache Maintenance */}
+        {/* Compact Quick Toggles: HUD / Quick Cache Maintenance */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          {showQuickLocalizationToggle && (
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={!reachable}
-              style={
-                translationOn
-                  ? { background: 'var(--blue-soft)', color: 'var(--blue-text)', borderColor: 'var(--blue-border)' }
-                  : undefined
-              }
-              onClick={() => void toggleLocalization(!translationOn)}
-              title={t('settings.translation.subtitle')}
-            >
-              <Languages size={12} />
-              <span>{t(translationOn ? 'overview.quick.localization_on' : 'overview.quick.localization_off')}</span>
-            </button>
-          )}
-
           <button
             type="button"
             className="gb-btn gb-btn-sm"

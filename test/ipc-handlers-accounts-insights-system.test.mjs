@@ -700,7 +700,7 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
 
 test('read-system handler covers sync commands, status branches/304 ETag, dashboard_summary, downloader, proxy_get, and maintenance', async (t) => {
   t.after(() => setRuntimeProxyConfig({ mode: 'off', manualUrl: '' }));
-  const { ctx, calls, acc1 } = createFullMockCtx();
+  const { ctx, acc1 } = createFullMockCtx();
 
   // Sync commands
   const syncChannelOk = await runHandler(
@@ -795,19 +795,18 @@ test('read-system handler covers sync commands, status branches/304 ETag, dashbo
   const stNoAcc = await runHandler(handleSystemReadCommand, 'status', { includeAccounts: false }, ctx);
   assert.equal(stNoAcc.replyPayload.status.activeAccountEmail, undefined);
 
-  // dashboard_summary (with translationEnabled && !isLoaded to hit ensureDictionaryReady)
+  // dashboard_summary
   const dash = await runHandler(
     handleSystemReadCommand,
     'dashboard_summary',
     {},
     {
       ...ctx,
-      store: { isLoaded: false, layerCounts: { builtin: 5, incremental: 0, personal: 0 } },
-      controller: { ...ctx.controller, snapshot: () => ({ translationEnabled: true, focusedContextKey: 'local' }) },
+      controller: { ...ctx.controller, snapshot: () => ({ hudEnabled: true, focusedContextKey: 'local' }) },
     },
   );
   assert.equal(dash.replyPayload.ok, true);
-  assert.ok(calls.some((c) => c[0] === 'ensureDictionaryReady'));
+  assert.equal(dash.replyPayload.dictionary, undefined);
 
   // downloader status/cancel + cancelReleaseUpdateDownloadIfLoaded
   assert.equal(

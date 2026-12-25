@@ -338,33 +338,23 @@ test('P1-11(F06核实): gemini-2.5-flash 维持 F06 既有本地核价边界契�
   assert.equal(after.input, 0.3);
 });
 
-test('P1-17: UpstreamI18nOverlayStore 瞬时超时失败后冷却过期可重试恢复', async () => {
-  const { UpstreamI18nOverlayStore } = await import('../dist/controller/upstream-i18n-overlay.js');
-  const store = new UpstreamI18nOverlayStore();
-  let calls = 0;
-  const ok1 = await store.ensureForOrigin('http://127.0.0.1:9999', 'sha-test-1', {
-    appVersion: '2.41.1',
-    fetcher: async () => {
-      calls += 1;
-      throw new Error('timeout');
-    },
+test('P1-17: RemoteBundleVerifier 严格比对本机 /main.js SHA-256 并拒绝未命中远端哈希', async () => {
+  const { RemoteBundleVerifier } = await import('../dist/controller/remote-bundle-verify.js');
+  const localHash = 'a'.repeat(64);
+  const foreignHash = 'b'.repeat(64);
+  let cachedSha;
+  const verifier = new RemoteBundleVerifier({
+    getLocalOrigins: () => ['http://127.0.0.1:19999'],
+    getCachedLocalBundleSha: () => cachedSha,
+    setCachedLocalBundleSha: (sha) => { cachedSha = sha; },
+    fetchLocalSha: async () => localHash,
+    fetchRemoteHash: async (_cdp, ctxId) => ({ hash: ctxId === 1 ? localHash : foreignHash, bytes: 1024 }),
   });
-  assert.equal(ok1, false);
-  assert.equal(calls, 1);
-
-  // 模拟冷却时间已过（修改内部 failedAtMs）后再次调用应重试并成功
-  const cached = store.overlayBySha.get('sha-test-1');
-  assert.ok(cached && typeof cached.failedAtMs === 'number');
-  cached.failedAtMs = Date.now() - 60_000;
-  const ok2 = await store.ensureForOrigin('http://127.0.0.1:9999', 'sha-test-1', {
-    appVersion: '2.41.1',
-    fetcher: async () => {
-      calls += 1;
-      return { Settings: '设置' };
-    },
-  });
-  assert.equal(ok2, true);
-  assert.equal(calls, 2);
+  const fakeCdp = { evaluate: async () => ({}) };
+  assert.equal(await verifier.verifyRemoteBundleHash(fakeCdp, 1), true);
+  assert.equal(cachedSha, localHash);
+  assert.equal(await verifier.verifyRemoteBundleHash(fakeCdp, 2), false);
+  verifier.clear();
 });
 
 test('P1-23: scope.mjs 识别动态 URL 导入，改动 src/poster/orbit.ts 命中 test/poster-layout.test.mjs', async () => {

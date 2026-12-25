@@ -5,7 +5,8 @@ import type { QuotaData, QuotaOverview } from '../accounts.js';
 
 export type RemoteQuotaOverview = QuotaOverview | Record<string, unknown> | null;
 
-export const WORLD = 'GRAVITYBOX-localization-v1';
+export const WORLD = 'GRAVITYBOX-hud-v1';
+export const LEGACY_WORLD = 'GRAVITYBOX-localization-v1';
 
 export type RemoteSessionConnectionState = 'connected' | 'disconnected' | 'auth_expired' | 'unverified';
 
@@ -63,24 +64,13 @@ export type ConnectionState =
   | 'error'
   | 'stopped';
 
-export type LocalizationState =
-  | 'active'
-  | 'adaptive'
-  | 'paused'
-  | 'disabled_by_locale'
-  | 'native_upstream'
-  | 'unsupported'
-  | 'legacy_blocked';
-
 export type HudState = 'active' | 'idle' | 'disabled';
 
 export type AssistantStatus = {
   schema: 1;
   mode: string;
   connectionState?: ConnectionState;
-  localizationState?: LocalizationState;
   hudState?: HudState;
-  upstreamLocale?: string | null;
   message: string;
   appVersion?: string;
   windows: number;
@@ -89,28 +79,15 @@ export type AssistantStatus = {
   activeSshHosts?: string[];
   focusedContextKey?: string;
   remoteObservedVersion?: number;
-  dictionaryVersion: string;
-  entries: number;
-  dictionaryError?: string;
   errors: string[];
   rssMB: number;
   updatedAt: string;
   pid: number;
-  translationEnabled?: boolean;
   hudEnabled?: boolean;
-  unverifiedVersion?: boolean;
-  newStringsCount?: number;
-  pendingListPath?: string;
   bundleSha256?: string;
-  menuHooked?: boolean;
-  dictionaryBaseVersion?: string;
-  languageMode?: string;
   locale?: string;
   configuredLanguage?: string;
-  bundleCacheHit?: boolean;
   taskRevision?: number;
-  bundleReads?: number;
-  bundleBytes?: number;
 };
 
 export type PageSession = {
@@ -121,9 +98,6 @@ export type PageSession = {
   registration?: string;
   updateChain: Promise<void>;
   url: string;
-  languageMode?: string;
-  upstreamLocale?: string | null;
-  upstreamNativeLocalized?: boolean;
   detaching?: boolean;
   sourceKind?: WindowSourceKind;
   verifiedOrigin?: string;
@@ -133,11 +107,6 @@ export type PageSession = {
   hostLabel?: string;
   browserContextId?: string;
   bundleSha256?: string;
-  verifiedBundle?: boolean;
-  registeredVerifiedBundle?: boolean;
-  registeredFullTranslation?: boolean;
-  domContractPassed?: boolean;
-  bootedConservative?: boolean;
   lastFocusedAt?: number;
   rpcClient?: SshRemoteRpcClient;
 };

@@ -38,7 +38,6 @@ const USAGE_READ_COMMANDS = new Set<string>([
   'usage_ledger_review',
   'api_pricing_get',
   'pricing_sync_status',
-  'dictionary_sync_status',
 ]);
 
 const INSIGHTS_READ_COMMANDS = new Set<string>([
@@ -49,6 +48,7 @@ const INSIGHTS_READ_COMMANDS = new Set<string>([
 
 const SYSTEM_WRITE_COMMANDS = new Set<string>([
   'proxy_set',
+  'language_set',
   'hud_set',
   'privacy_mask_set',
   'maintenance_smart_clear',
@@ -61,21 +61,6 @@ const SYSTEM_WRITE_COMMANDS = new Set<string>([
 const USAGE_WRITE_COMMANDS = new Set<string>([
   'pricing_sync_set',
   'pricing_sync_check',
-]);
-
-const LOCALIZATION_WRITE_COMMANDS = new Set<string>([
-  'shortcut_set',
-  'dictionary_sync_set',
-  'dictionary_sync_check',
-  'dictionary_sync_clear',
-  'language_set',
-  'translation_set',
-  'pause',
-  'restore',
-  'resume',
-  'reapply',
-  'toggle',
-  'reload',
 ]);
 
 const ACCOUNTS_WRITE_COMMANDS = new Set<string>([
@@ -105,7 +90,6 @@ let readUsageMod: Promise<typeof import('./handlers/read-usage.js')> | null = nu
 let readInsightsMod: Promise<typeof import('./handlers/read-insights.js')> | null = null;
 let writeSystemMod: Promise<typeof import('./handlers/write-system.js')> | null = null;
 let writeUsageMod: Promise<typeof import('./handlers/write-usage.js')> | null = null;
-let writeLocalizationMod: Promise<typeof import('./handlers/write-localization.js')> | null = null;
 let writeAccountsMod: Promise<typeof import('./handlers/write-accounts.js')> | null = null;
 
 function loadCached<T extends ReadHandlerModule | Record<string, unknown>>(
@@ -143,7 +127,6 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'usage_ledger_review',
   'api_pricing_get',
   'pricing_sync_status',
-  'dictionary_sync_status',
   'quota_refresh',
   'quota_refresh_start',
   'remote_quota_refresh',
@@ -196,10 +179,6 @@ export async function dispatchSerializedWriteCommand(
   if (USAGE_WRITE_COMMANDS.has(command)) {
     const mod = await loadCached(writeUsageMod, v => { writeUsageMod = v; }, () => import('./handlers/write-usage.js'));
     return mod.handleUsageWriteCommand(command, parsed, reply, ctx);
-  }
-  if (LOCALIZATION_WRITE_COMMANDS.has(command)) {
-    const mod = await loadCached(writeLocalizationMod, v => { writeLocalizationMod = v; }, () => import('./handlers/write-localization.js'));
-    return mod.handleLocalizationWriteCommand(command, parsed, reply, ctx);
   }
   if (ACCOUNTS_WRITE_COMMANDS.has(command)) {
     const mod = await loadCached(writeAccountsMod, v => { writeAccountsMod = v; }, () => import('./handlers/write-accounts.js'));

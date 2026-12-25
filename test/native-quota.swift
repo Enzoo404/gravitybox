@@ -456,8 +456,6 @@ import Cocoa
 
         let connectedStatus = LiveStatus([
             "mode": "connected",
-            "languageMode": "zh",
-            "translationEnabled": true,
             "pricingRevision": "feed-20261119-sha",
             "oauthClientConfigured": true,
             "accountsRevision": 7,
@@ -466,23 +464,22 @@ import Cocoa
         ])
         check(connectedStatus.pricingRevision == "feed-20261119-sha", "LiveStatus parses pricingRevision")
         check(connectedStatus.oauthClientConfigured == true, "LiveStatus parses oauthClientConfigured=true")
-        check(connectedStatus.accountsRevision == "7" && connectedStatus.enabled == true && connectedStatus.color == .systemGreen, "Connected LiveStatus parses accountsRevision, enabled state, and green indicator")
+        check(connectedStatus.accountsRevision == "7" && connectedStatus.isConnected == true && connectedStatus.color == .systemGreen, "Connected LiveStatus parses accountsRevision, connected state, and green indicator")
 
         L10n.shared.setLanguage("zh-Hans", notify: false)
         let debugPortMissingZh = LiveStatus([
             "mode": "debug-port-missing",
-            "translationEnabled": true,
             "pricingRevision": "rev-debug",
             "oauthClientConfigured": false
         ])
-        check(debugPortMissingZh.enabled == false, "debug-port-missing must force enabled=false even when translationEnabled=true")
+        check(debugPortMissingZh.isConnected == false, "debug-port-missing must report isConnected=false")
         check(debugPortMissingZh.title == "未开启调试端口", "Chinese debug-port-missing title matches L10n asset")
         check(debugPortMissingZh.color == .systemOrange, "debug-port-missing indicator color must be systemOrange")
         check(debugPortMissingZh.pricingRevision == "rev-debug" && debugPortMissingZh.oauthClientConfigured == false, "debug-port-missing retains pricingRevision and oauthClientConfigured=false")
 
         L10n.shared.setLanguage("en", notify: false)
-        let debugPortMissingEn = LiveStatus(["mode": "debug-port-missing", "locale": "en", "translationEnabled": true])
-        check(debugPortMissingEn.enabled == false && debugPortMissingEn.title == "Debug Port Not Enabled" && debugPortMissingEn.color == .systemOrange, "English debug-port-missing status maps cleanly")
+        let debugPortMissingEn = LiveStatus(["mode": "debug-port-missing", "locale": "en"])
+        check(debugPortMissingEn.isConnected == false && debugPortMissingEn.title == "Debug Port Not Enabled" && debugPortMissingEn.color == .systemOrange, "English debug-port-missing status maps cleanly")
         L10n.shared.setLanguage("zh-Hans", notify: false)
 
         // Reset time parsing, live local countdown, and overdue reset detection

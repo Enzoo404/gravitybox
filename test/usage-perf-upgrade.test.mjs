@@ -522,7 +522,7 @@ test('1.3.1 效率优化: 裁剪 supported_mime_types、IPC 投影瘦身与 CdpH
   try {
     assert.equal(bridge.isPollTimerScheduled(), false, '无活跃分栏时不应挂起后台定时器');
     const mockCdp = { send: async () => ({}) };
-    await bridge.attachToTarget('t1', mockCdp, () => 1, 'GRAVITYBOX-localization-v1', { sourceKind: 'local' });
+    await bridge.attachToTarget('t1', mockCdp, () => 1, 'GRAVITYBOX-hud-v1', { sourceKind: 'local' });
     assert.equal(bridge.isPollTimerScheduled(), false, '仅附着窗口尚无会话分栏时仍不应挂起轮询');
 
     bridge.handleRawBindingPayload('t1', JSON.stringify({

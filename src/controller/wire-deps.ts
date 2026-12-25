@@ -1,33 +1,29 @@
 import type { CDP } from '../cdp.js';
 import type { Endpoint, PageServiceKind } from '../discovery.js';
-import type { Dictionary } from '../dictionary.js';
 import type { RemoteWindowVerification } from '../ssh-context.js';
 import type { AssistantStatus, PageSession, TranslateFn } from './types.js';
 import { PreflightProbe } from './preflight-probe.js';
-import { LocalizationCoordinator } from './localization-coordinator.js';
 import { HudCoordinator } from './hud-coordinator.js';
 import { CdpSessionManager } from './cdp-session-manager.js';
+import { RemoteBundleVerifier } from './remote-bundle-verify.js';
 
 export interface ControllerOptions {
   appPath: string;
   profile: string;
   fixture?: { port: number; origin: string };
-  dictionary: Dictionary;
   stateDir?: string;
   geminiDir?: string;
   inspectPort?: number; // Deprecated: never opens a main-process inspector.
-  shortcutEnabled?: boolean;
   hudEnabled?: boolean;
   privacyMaskAccounts?: boolean;
-  initiallyPaused?: boolean;
   locale?: string;
   configuredLanguage?: string;
-  hasTargetDictionary?: boolean;
-  reloadDictionary?: () => Promise<void>;
-  selectDictionary?: (version: string) => Promise<Dictionary>;
+  knownBundleHashes?: ReadonlySet<string>;
+  fetchLocalBundleSha?: (origin: string) => Promise<string>;
+  fetchRemoteBundleHash?: (cdp: Pick<CDP, 'evaluate'>, contextId: number) => Promise<{ hash: string; bytes: number }>;
   isAppRunning?: () => Promise<boolean>;
   discoverEndpoint?: (appPath: string, profile: string) => Promise<Endpoint | undefined>;
-  inspectAppBundle?: (appPath: string) => Promise<{ version: string; legacyPatch: boolean }>;
+  inspectAppBundle?: (appPath: string) => Promise<{ version: string }>;
   verifyPage?: (url: string, appPath: string) => Promise<boolean>;
   inspectPage?: (url: string, appPath: string) => Promise<PageServiceKind>;
   verifyRemoteWindow?: (params: {
@@ -46,7 +42,6 @@ export interface ControllerWireHost {
   getStatus: () => AssistantStatus;
   getLocale: () => string;
   getEffectiveHudLocale: () => string;
-  isPaused: () => boolean;
   isHudEnabled: () => boolean;
   isObserveOnly: () => boolean;
   isDormant: () => boolean;
@@ -62,14 +57,37 @@ export interface ControllerWireHost {
 export function wireControllerCoordinators(host: ControllerWireHost): {
   sessions: CdpSessionManager;
   hud: HudCoordinator;
-  localization: LocalizationCoordinator;
+  remoteBundleVerifier: RemoteBundleVerifier;
   preflightProbe: PreflightProbe;
 } {
   const { options } = host;
   let hud!: HudCoordinator;
-  let localization!: LocalizationCoordinator;
+  let sessions!: CdpSessionManager;
 
-  const sessions = new CdpSessionManager({
+  const remoteBundleVerifier = new RemoteBundleVerifier({
+    getLocalOrigins: () => {
+      const origins: string[] = [];
+      for (const page of sessions.pages.values()) {
+        if (page.sourceKind === 'remote' || page.detaching) continue;
+        try {
+          const origin = new URL(page.url).origin;
+          if (origin && origin !== 'null' && !origins.includes(origin)) {
+            origins.push(origin);
+          }
+        } catch {}
+      }
+      return origins;
+    },
+    getCachedLocalBundleSha: () => host.getStatus().bundleSha256,
+    setCachedLocalBundleSha: sha => {
+      host.getStatus().bundleSha256 = sha;
+    },
+    knownBundleHashes: options.knownBundleHashes,
+    fetchLocalSha: options.fetchLocalBundleSha,
+    fetchRemoteHash: options.fetchRemoteBundleHash,
+  });
+
+  sessions = new CdpSessionManager({
     appPath: options.appPath,
     profile: options.profile,
     fixture: options.fixture,
@@ -79,28 +97,14 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
     verifyPage: options.verifyPage,
     inspectPage: options.inspectPage,
     verifyRemoteWindow: options.verifyRemoteWindow,
-    verifyRemoteBundle: (cdp, contextId, appVersion) => localization.verifyRemoteBundleHash(cdp, contextId, appVersion),
+    verifyRemoteBundle: (cdp, contextId) => remoteBundleVerifier.verifyRemoteBundleHash(cdp, contextId),
     getStatus: () => host.getStatus(),
     isObserveOnly: () => host.isObserveOnly(),
     isDormant: () => host.isDormant(),
     isHudEnabled: () => host.isHudEnabled(),
     getBootScript: (url, session) => host.boot(url, session),
-    getRegistrationMeta: session => ({
-      verifiedBundle: localization.verifiedBundle(session),
-      fullTranslation: localization.shouldUseFullTranslation(session),
-    }),
-    onEndpointConnected: async endpoint => {
-      if (options.selectDictionary) {
-        const dictionary = await options.selectDictionary(endpoint.appVersion);
-        options.dictionary = dictionary;
-        const status = host.getStatus();
-        status.dictionaryVersion = dictionary.version;
-        status.entries = Object.keys(dictionary.entries).length;
-        host.clearBootCaches();
-      }
-      const status = host.getStatus();
-      status.dictionaryBaseVersion = localization.getDictionaryBaseVersion(endpoint.appVersion);
-      status.unverifiedVersion = !localization.effectiveVerifiedStatus();
+    onEndpointConnected: async () => {
+      remoteBundleVerifier.clear();
     },
     onTargetAttached: async session => {
       if (host.isHudEnabled()) {
@@ -110,13 +114,6 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
     onTargetDetached: targetId => hud.detachTarget(targetId),
     onTargetContextCleared: targetId => hud.detachTargetPanes(targetId),
     onTargetOriginChanged: (targetId, origin) => hud.updateTargetOrigin(targetId, origin),
-    onLanguageChanged: (session, mode) => {
-      session.languageMode = mode;
-      host.publish();
-      if (host.isHudEnabled()) {
-        void hud.refreshAllForLocaleChange();
-      }
-    },
     onHudBridgeBinding: (targetId, payload) => hud.handleRawBindingPayload(targetId, payload),
     onQueueBootstrap: (session, reportUnhandledError) => host.queueBootstrap(session, reportUnhandledError),
     onSyncCompleted: () => host.handleSyncCompleted(),
@@ -142,37 +139,6 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
     t: (key, params) => host.t(key, params),
   });
 
-  localization = new LocalizationCoordinator({
-    getPages: () => sessions.pages,
-    getEndpoint: () => sessions.endpoint,
-    getStatus: () => host.getStatus(),
-    getDictionary: () => options.dictionary,
-    setDictionary: dictionary => { options.dictionary = dictionary; },
-    getLocale: () => host.getLocale(),
-    getEffectiveHudLocale: () => host.getEffectiveHudLocale(),
-    isPaused: () => host.isPaused(),
-    isHudEnabled: () => host.isHudEnabled(),
-    isDormant: () => host.isDormant(),
-    isStopped: () => sessions.stopped,
-    isShortcutEnabled: () => options.shortcutEnabled !== false,
-    setShortcutEnabled: enabled => { options.shortcutEnabled = enabled; },
-    getFixture: () => options.fixture,
-    getAppPath: () => options.appPath,
-    getProfile: () => options.profile,
-    getStateDir: () => options.stateDir,
-    activeAppPath: () => sessions.activeAppPath(),
-    checkPageService: (url, appPath) => sessions.checkPageService(url, appPath),
-    ensureIsolatedContext: (session, frameId) => sessions.ensureIsolatedContext(session, frameId),
-    evaluateInIsolatedWorld: (session, contextId, navGeneration, expression) =>
-      sessions.evaluateInIsolatedWorld(session, contextId, navGeneration, expression),
-    applyDocumentRegistration: session => sessions.applyDocumentRegistration(session),
-    refreshRegistration: session => sessions.refreshRegistration(session),
-    queueBootstrap: (session, reportUnhandledError) => host.queueBootstrap(session, reportUnhandledError),
-    clearSharedBootCache: () => hud.clearBootCache(),
-    publish: (mode, message) => host.publish(mode, message),
-    t: (key, params) => host.t(key, params),
-  });
-
   const preflightProbe = new PreflightProbe({
     getPages: () => sessions.pages.values(),
     getEndpoint: () => sessions.endpoint,
@@ -182,5 +148,5 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
     t: (key, params) => host.t(key, params),
   });
 
-  return { sessions, hud, localization, preflightProbe };
+  return { sessions, hud, remoteBundleVerifier, preflightProbe };
 }

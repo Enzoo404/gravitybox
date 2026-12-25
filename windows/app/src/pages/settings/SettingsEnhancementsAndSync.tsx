@@ -1,8 +1,6 @@
 import {
   BarChart3,
-  BookOpen,
   DollarSign,
-  Languages,
   Network,
   RotateCw,
   Server,
@@ -16,8 +14,6 @@ import {
   type NormalizedSshEnv,
 } from '../../lib/ssh';
 import type {
-  DictionarySyncStatus,
-  LiveStatus,
   ProxyMode,
   UiConfig,
 } from '../../lib/types';
@@ -26,15 +22,10 @@ export interface SettingsEnhancementsAndSyncProps {
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
   locale: ResolvedLocale;
   config: UiConfig;
-  status: LiveStatus;
   reachable: boolean;
   relaunching: boolean;
   remoteSyncing: boolean;
-  isNativeUpstream: boolean;
-  isEnglishUI: boolean;
-  translationOn: boolean;
   hudOn: boolean;
-  hideDictionarySyncRow: boolean;
   proxyStatus: { text: string; tone: 'muted' | 'warning' | 'active'; showRelaunch: boolean };
   proxyBusy: boolean;
   proxyModeDraft: ProxyMode;
@@ -51,18 +42,8 @@ export interface SettingsEnhancementsAndSyncProps {
   pricingBusy: boolean;
   handleCheckPricingNow: () => Promise<void>;
   handleTogglePricingSync: (enabled: boolean) => Promise<void>;
-  dictSyncStatus: DictionarySyncStatus | null;
-  dictSyncStatusSummary: { text: string; tone: 'muted' | 'warning' | 'active' };
-  dictAutoSyncOn: boolean;
-  dictSyncBusy: boolean;
-  dictChecking: boolean;
-  dictRestoring: boolean;
-  handleRestoreBuiltinDictionary: () => Promise<void>;
-  handleCheckDictionaryNow: () => Promise<void>;
-  handleToggleDictionarySync: (enabled: boolean) => Promise<void>;
   normalizedSshHosts: NormalizedSshEnv[];
   onlineSshCount: number;
-  toggleLocalization: (enabled: boolean) => Promise<void>;
   toggleHud: (enabled: boolean) => Promise<void>;
   triggerSafeRelaunch: () => Promise<boolean | void>;
   updateConfig: (patch: Partial<UiConfig>) => Promise<void>;
@@ -74,15 +55,10 @@ export function SettingsEnhancementsAndSync({
   t,
   locale,
   config,
-  status,
   reachable,
   relaunching,
   remoteSyncing,
-  isNativeUpstream,
-  isEnglishUI,
-  translationOn,
   hudOn,
-  hideDictionarySyncRow,
   proxyStatus,
   proxyBusy,
   proxyModeDraft,
@@ -99,18 +75,8 @@ export function SettingsEnhancementsAndSync({
   pricingBusy,
   handleCheckPricingNow,
   handleTogglePricingSync,
-  dictSyncStatus,
-  dictSyncStatusSummary,
-  dictAutoSyncOn,
-  dictSyncBusy,
-  dictChecking,
-  dictRestoring,
-  handleRestoreBuiltinDictionary,
-  handleCheckDictionaryNow,
-  handleToggleDictionarySync,
   normalizedSshHosts,
   onlineSshCount,
-  toggleLocalization,
   toggleHud,
   triggerSafeRelaunch,
   updateConfig,
@@ -125,31 +91,6 @@ export function SettingsEnhancementsAndSync({
           {t('settings.section.enhance')}
         </div>
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
-          {/* Interface Localization Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
-              <Languages size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.translation.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {isNativeUpstream
-                  ? t('settings.translation.native_upstream', { locale: status.upstreamLocale || 'zh' })
-                  : isEnglishUI
-                  ? t('settings.translation.english_locale')
-                  : t('settings.translation.subtitle')}
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={translationOn}
-              disabled={!reachable || isNativeUpstream || isEnglishUI || status.mode === 'unsupported'}
-              onChange={(next) => void toggleLocalization(next)}
-              ariaLabel={t('settings.translation.title')}
-            />
-          </div>
-
-          <div className="gb-divider" />
-
           {/* Session HUD */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
@@ -328,67 +269,6 @@ export function SettingsEnhancementsAndSync({
               />
             </div>
           </div>
-
-          {!hideDictionarySyncRow && (
-            <>
-              <div className="gb-divider" />
-
-              {/* Auto-Sync Localization Dictionary */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">
-                  <BookOpen size={14} />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.dictionary_sync.title')}</div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: isNativeUpstream
-                        ? 'var(--text-secondary)'
-                        : dictSyncStatusSummary.tone === 'warning'
-                        ? 'var(--warning)'
-                        : dictSyncStatusSummary.tone === 'active'
-                        ? 'var(--blue)'
-                        : 'var(--text-secondary)',
-                      marginTop: 2,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    {isNativeUpstream ? t('settings.dictionary_sync.paused_native') : dictSyncStatusSummary.text}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                  {dictSyncStatus?.active && (
-                    <button
-                      type="button"
-                      className="gb-btn gb-btn-sm"
-                      aria-label={t('settings.dictionary_sync.restore_a11y')}
-                      disabled={!reachable || isNativeUpstream || dictRestoring || dictChecking}
-                      onClick={() => void handleRestoreBuiltinDictionary()}
-                    >
-                      <span>{t('settings.dictionary_sync.restore_builtin')}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-sm"
-                    aria-label={t('settings.dictionary_sync.check_a11y')}
-                    disabled={!reachable || isNativeUpstream || dictChecking || dictRestoring}
-                    onClick={() => void handleCheckDictionaryNow()}
-                  >
-                    <RotateCw size={12} className={dictChecking ? 'gb-spin' : undefined} />
-                    <span>{t('settings.dictionary_sync.check_now')}</span>
-                  </button>
-                  <ToggleSwitch
-                    checked={dictAutoSyncOn}
-                    disabled={!reachable || isNativeUpstream || dictSyncBusy}
-                    onChange={(next) => void handleToggleDictionarySync(next)}
-                    ariaLabel={t('settings.dictionary_sync.title')}
-                  />
-                </div>
-              </div>
-            </>
-          )}
 
           <div className="gb-divider" />
 

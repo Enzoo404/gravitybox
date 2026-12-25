@@ -1,538 +1,2352 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <meta name="referrer" content="no-referrer" />
-  <title>支持 GravityBox · Support GravityBox</title>
-  <meta name="description" content="GravityBox is a free, local-first, MIT open-source companion for Google Antigravity." />
-  <link rel="icon" type="image/png" href="/icon.png" />
-  <style>
-    :root {
-      --bg: #f5f5f7;
-      --surface: #ffffff;
-      --surface-subtle: #f5f5f7;
-      --border: rgba(0, 0, 0, 0.08);
-      --border-strong: rgba(0, 0, 0, 0.14);
-      --text: #1d1d1f;
-      --text-secondary: #6e6e73;
-      --text-tertiary: #86868b;
-      --accent: #0071e3;
-      --accent-hover: #0077ed;
-      --accent-fg: #ffffff;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px rgba(0, 0, 0, 0.06);
-      --radius-card: 20px;
-      --radius-inner: 14px;
-      --radius-btn: 980px;
-    }
-
-    @media (prefers-color-scheme: dark) {
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta
+      name="description"
+      content="GravityBox · Free, open-source desktop companion for Google Antigravity. Track quotas, context and estimated API costs locally on macOS and Windows."
+    />
+    <link rel="icon" href="brand-mark.png" />
+    <link rel="canonical" href="https://gravitybox.zanenx.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="GravityBox" />
+    <meta property="og:title" content="GravityBox · Google Antigravity" />
+    <meta
+      property="og:description"
+      content="Free, open-source desktop companion for Google Antigravity. Track quotas, context and estimated API costs locally on macOS and Windows."
+    />
+    <meta property="og:url" content="https://gravitybox.zanenx.com/" />
+    <meta property="og:image" content="https://gravitybox.zanenx.com/brand-mark.png" />
+    <meta name="twitter:card" content="summary" />
+    <title>GravityBox · Google Antigravity</title>
+    <script>
+      const root = document.documentElement,
+        url = new URL(location.href);
+      const zh = /^zh/i.test(url.searchParams.get("lang") || navigator.language);
+      root.lang = zh ? "zh-CN" : "en";
+      const scheme = matchMedia("(prefers-color-scheme: dark)");
+      function applyTheme(dark) {
+        root.dataset.theme = dark ? "dark" : "light";
+      }
+      let savedTheme = null;
+      try {
+        savedTheme = localStorage.getItem("gb_theme");
+      } catch {}
+      const preference = url.searchParams.get("theme") || savedTheme;
+      applyTheme(preference === "dark" || (preference !== "light" && scheme.matches));
+    </script>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
       :root {
-        --bg: #0b0c0e;
-        --surface: #16181d;
-        --surface-subtle: #1e2128;
-        --border: rgba(255, 255, 255, 0.09);
-        --border-strong: rgba(255, 255, 255, 0.16);
-        --text: #f5f5f7;
-        --text-secondary: #a1a1a6;
-        --text-tertiary: #787880;
-        --accent: #0a84ff;
-        --accent-hover: #2492ff;
-        --accent-fg: #ffffff;
-        --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 16px 40px rgba(0, 0, 0, 0.42);
+        --bg: #fff;
+        --ink: #141519;
+        --soft: #585d65;
+        --line: #1b20311c;
+        --paper: #f5f6f8;
+        --blue: #145fd5;
+        --nav: color-mix(in srgb, var(--bg) 88%, transparent);
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
+        --stage-radius: clamp(24px, 3vw, 44px);
+        color-scheme: light;
+        scroll-padding-top: 74px;
       }
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-        "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      text-rendering: optimizeLegibility;
-      line-height: 1.6;
-    }
-
-    body {
-      min-height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 28px 18px 36px;
-    }
-
-    .shell {
-      width: 100%;
-      max-width: 540px;
-    }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
-      padding: 0 4px;
-    }
-
-    .back-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--text-secondary);
-      text-decoration: none;
-      font-size: 13px;
-      font-weight: 500;
-      transition: color 0.15s ease;
-    }
-
-    .back-link:hover {
-      color: var(--text);
-    }
-
-    .lang-switch {
-      display: inline-flex;
-      padding: 3px;
-      border-radius: 980px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-    }
-
-    .lang-btn {
-      appearance: none;
-      border: 0;
-      background: transparent;
-      color: var(--text-secondary);
-      font: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      padding: 4px 11px;
-      border-radius: 980px;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease;
-    }
-
-    .lang-btn[aria-pressed="true"] {
-      background: var(--surface-subtle);
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-card);
-      box-shadow: var(--shadow);
-      padding: 32px 28px 28px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      margin-bottom: 22px;
-    }
-
-    .brand-icon {
-      width: 52px;
-      height: 52px;
-      border-radius: 13px;
-      display: block;
-      flex-shrink: 0;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-    }
-
-    .brand-text h1 {
-      margin: 0;
-      font-size: 21px;
-      font-weight: 650;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
-    }
-
-    .brand-text p {
-      margin: 3px 0 0;
-      font-size: 13.5px;
-      color: var(--text-secondary);
-    }
-
-    .section {
-      padding: 18px;
-      border-radius: var(--radius-inner);
-      background: var(--surface-subtle);
-      border: 1px solid var(--border);
-    }
-
-    .section + .section {
-      margin-top: 14px;
-    }
-
-    .section-title {
-      margin: 0 0 6px;
-      font-size: 14.5px;
-      font-weight: 600;
-      display: flex;
-      align-items: center;
-      gap: 7px;
-    }
-
-    .section-desc {
-      margin: 0;
-      font-size: 13.5px;
-      color: var(--text-secondary);
-      line-height: 1.65;
-    }
-
-    .section-desc code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 12px;
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text);
-    }
-
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-top: 14px;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      padding: 8px 16px;
-      border-radius: var(--radius-btn);
-      font-size: 13.5px;
-      font-weight: 560;
-      text-decoration: none;
-      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
-    }
-
-    .btn:active {
-      transform: scale(0.98);
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      color: var(--accent-fg);
-    }
-
-    .btn-primary:hover {
-      background: var(--accent-hover);
-    }
-
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border-strong);
-    }
-
-    .btn-secondary:hover {
-      border-color: var(--text-tertiary);
-    }
-
-    .qr-wrap {
-      margin-top: 20px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-    }
-
-    .qr-card {
-      width: 264px;
-      background: #ffffff;
-      border-radius: 22px;
-      border: 1px solid rgba(0, 0, 0, 0.08);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04), 0 12px 28px rgba(0, 0, 0, 0.07);
-      overflow: hidden;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      .qr-card {
-        border-color: rgba(255, 255, 255, 0.14);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      [data-theme="dark"] {
+        --bg: #101114;
+        --ink: #f4f5f7;
+        --soft: #b7bbc4;
+        --line: #ffffff21;
+        --paper: #1b1d23;
+        --blue: #8eb9ff;
+        color-scheme: dark;
       }
-    }
-
-    .qr-stage {
-      padding: 24px 24px 20px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #ffffff;
-    }
-
-    .qr-img {
-      width: 212px;
-      height: 212px;
-      object-fit: contain;
-      display: block;
-    }
-
-    .qr-footer {
-      background: #fafafa;
-      border-top: 1px solid rgba(0, 0, 0, 0.06);
-      padding: 12px 16px 13px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
-    }
-
-    .qr-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: #1d1d1f;
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-
-    .qr-wechat-icon {
-      color: #07c160;
-      flex-shrink: 0;
-    }
-
-    .qr-hint {
-      margin: 0;
-      font-size: 11.5px;
-      color: #86868b;
-    }
-
-    .footnote {
-      margin-top: 18px;
-      padding-top: 16px;
-      border-top: 1px solid var(--border);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--text-tertiary);
-    }
-
-    .footnote a {
-      color: var(--text-secondary);
-      text-decoration: none;
-    }
-
-    .footnote a:hover {
-      color: var(--text);
-      text-decoration: underline;
-    }
-
-    [hidden] {
-      display: none !important;
-    }
-
-    @media (max-width: 480px) {
+      [hidden],
+      html[lang="en"] [data-zh],
+      html[lang="zh-CN"] [data-en],
+      [data-theme="light"] .sun,
+      [data-theme="dark"] .moon,
+      #menu {
+        display: none !important;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p,
+      figure {
+        margin: 0;
+      }
       body {
-        padding: 18px 14px 28px;
-        justify-content: flex-start;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          16px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "Helvetica Neue",
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        letter-spacing: -0.012em;
+        -webkit-font-smoothing: antialiased;
+      }
+      a,
+      button,
+      summary {
+        color: inherit;
+        cursor: pointer;
+        text-decoration: none;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button {
+        border: none;
+        padding: 0;
+        font: inherit;
+        letter-spacing: inherit;
+        background: none;
+      }
+      button,
+      a,
+      summary {
+        transition:
+          color 0.22s,
+          background-color 0.22s,
+          border-color 0.22s,
+          transform 0.32s var(--ease),
+          box-shadow 0.25s;
+      }
+      :focus-visible {
+        outline: 3px solid #528eff;
+        outline-offset: 4px;
+      }
+      img {
+        display: block;
+        max-width: 100%;
+      }
+      svg {
+        width: 19px;
+        height: 19px;
+        flex: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+      .defs {
+        position: absolute;
+        width: 0;
+        height: 0;
+      }
+      main {
+        overflow-x: clip;
+      }
+      .wrap {
+        width: min(1180px, 88%);
+        margin-inline: auto;
       }
 
-      .card {
-        padding: 24px 20px 22px;
+      /* ===== Header ===== */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        backdrop-filter: blur(22px) saturate(145%);
+        background: var(--nav);
+        border-bottom: 1px solid transparent;
+        transition: border-color 0.24s ease;
+      }
+      header.scrolled {
+        border-bottom-color: var(--line);
+      }
+      nav.wrap,
+      .brand,
+      .nav-left,
+      .links,
+      .tools,
+      .tools > *,
+      .actions,
+      .btn,
+      .reward figcaption,
+      .foot-bar,
+      .foot-bar div,
+      .toolbar,
+      #thumbnails {
+        display: flex;
+        align-items: center;
+      }
+      nav.wrap {
+        width: min(1440px, 92%);
+        height: 64px;
+        justify-content: space-between;
+        font-size: 14px;
+        font-weight: 510;
+      }
+      .brand {
+        font-size: 20px;
+        letter-spacing: -0.055em;
+        font-weight: 620;
+        gap: 8px;
+      }
+      .brand img {
+        width: 25px;
+      }
+      .links {
+        gap: clamp(24px, 2.4vw, 40px);
+        margin-left: clamp(32px, 4vw, 72px);
+        color: var(--soft);
+      }
+      .links a {
+        padding: 12px 0;
+      }
+      .links a:hover,
+      .links [aria-current="true"],
+      .textlink:hover,
+      footer a:hover {
+        color: var(--blue);
+      }
+      .tools {
+        gap: 5px;
+      }
+      .tools > * {
+        height: 38px;
+        min-width: 38px;
+        border-radius: 25px;
+        justify-content: center;
+        gap: 6px;
+        padding-inline: 8px;
+      }
+      .tools > *:hover,
+      .btn:hover {
+        background: color-mix(in srgb, var(--ink) 9%, var(--bg));
+      }
+      h2 {
+        font-size: clamp(34px, 3.6vw, 54px);
+        line-height: 1.14;
+        letter-spacing: -0.036em;
+        font-weight: 580;
+        text-wrap: balance;
+      }
+      h3 {
+        font-size: clamp(28px, 2.75vw, 40px);
+        line-height: 1.16;
+        letter-spacing: -0.032em;
+        font-weight: 570;
+        text-wrap: balance;
+      }
+      p {
+        font-size: 17px;
+        line-height: 1.72;
+        color: var(--soft);
+        text-wrap: pretty;
+      }
+      h2 + p,
+      h3 + p {
+        margin-top: 18px;
+      }
+      .actions {
+        gap: 12px;
+        margin: 26px 0 0;
+        flex-wrap: wrap;
+      }
+      .btn {
+        justify-content: center;
+        font-size: 16px;
+        line-height: 1.25;
+        font-weight: 540;
+        min-height: 50px;
+        gap: 9px;
+        border-radius: 32px;
+        padding: 0 23px;
+        background: var(--paper);
+        white-space: nowrap;
+      }
+      .primary {
+        background: var(--ink);
+        color: var(--bg);
+      }
+      .primary:hover {
+        background: color-mix(in srgb, var(--ink) 84%, var(--bg));
+        box-shadow: 0 5px 16px #13192715;
+      }
+      .btn:active,
+      .tools > *:active {
+        transform: scale(0.96);
+      }
+      .textlink {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 15px;
+        font-weight: 510;
       }
 
-      .brand-text p {
-        font-size: 13px;
+      /* ===== Hero with Live 60fps Anti-Gravity Particle Field ===== */
+      #hero {
+        position: relative;
+        isolation: isolate;
+        text-align: center;
+        padding: clamp(64px, 9svh, 124px) 0 clamp(54px, 7.6svh, 108px);
+        overflow: hidden;
+        scroll-margin-top: 0;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -1;
+        pointer-events: none;
+      }
+      .hero-copy {
+        position: relative;
+        z-index: 1;
+        width: min(880px, 92%);
+        margin-inline: auto;
+      }
+      .signature {
+        font-size: clamp(22px, 1.9vw, 29px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.3em;
+        letter-spacing: -0.055em;
+        font-weight: 580;
+        margin-bottom: 24px;
+      }
+      .signature img {
+        width: 1.24em;
+      }
+      .hero-copy h1 {
+        font-size: clamp(36px, 4.1vw, 62px);
+        line-height: 1.16;
+        font-weight: 520;
+        letter-spacing: -0.036em;
+        white-space: nowrap;
+      }
+      html[lang="en"] .hero-copy h1 {
+        letter-spacing: -0.044em;
+        font-size: min(5.4vw, clamp(36px, 4.1vw, 60px));
+      }
+      .pitch {
+        font-size: clamp(16px, 1.38vw, 21px);
+        line-height: 1.55;
+        margin: clamp(16px, 1.5vw, 22px) auto 0;
+        max-width: 92%;
+        text-wrap: balance;
+        color: var(--soft);
+      }
+      .hero-copy .actions {
+        justify-content: center;
+        margin-top: 28px;
+      }
+      #explore svg {
+        width: 17px;
+      }
+      .minor {
+        display: inline-block;
+        font-size: 14px;
+        color: var(--soft);
+        margin-top: 18px;
+      }
+      .minor:hover {
+        color: var(--blue);
       }
 
-      .qr-card {
-        width: 248px;
+      /* ===== Interactive 6-Page Main App Stage (#stage, Frameless Floating) ===== */
+      #stage {
+        position: relative;
+        isolation: isolate;
+        width: min(1060px, 90%);
+        margin-inline: auto;
+        padding: 0 0 clamp(24px, 3vw, 44px);
+      }
+      #stage::before {
+        content: "";
+        position: absolute;
+        inset: -8% -10% 4%;
+        z-index: -1;
+        pointer-events: none;
+        background:
+          radial-gradient(48% 46% at 24% 36%, rgba(92, 160, 255, 0.13) 0%, transparent 70%),
+          radial-gradient(46% 44% at 78% 42%, rgba(96, 212, 232, 0.1) 0%, transparent 70%);
+      }
+      [data-theme="dark"] #stage::before {
+        background:
+          radial-gradient(50% 48% at 24% 36%, rgba(68, 132, 255, 0.16) 0%, transparent 72%),
+          radial-gradient(48% 46% at 78% 42%, rgba(56, 189, 248, 0.11) 0%, transparent 72%);
+      }
+      .app-shell {
+        position: relative;
+        width: 100%;
+        margin-inline: auto;
+        aspect-ratio: 2200 / 1520;
+        border-radius: clamp(12px, 1.4vw, 18px);
+        box-shadow:
+          0 0 0 1px rgba(15, 23, 42, 0.08),
+          0 32px 84px rgba(15, 32, 68, 0.12),
+          0 10px 26px rgba(15, 32, 68, 0.06);
+        overflow: hidden;
+      }
+      [data-theme="dark"] .app-shell {
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.13),
+          0 34px 86px rgba(0, 0, 0, 0.65),
+          0 10px 28px rgba(0, 0, 0, 0.44);
+      }
+      .app-shell img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        user-select: none;
+        pointer-events: none;
+      }
+      /* Interactive transparent hotspots precisely calibrated to the 6 native macOS sidebar pills */
+      .side-spot {
+        position: absolute;
+        left: 1.091%;
+        width: 16.5%;
+        height: 5.066%;
+        z-index: 3;
+        border-radius: 9px;
+        background: transparent;
+        transition: background-color 0.16s ease;
+      }
+      .side-spot:hover:not([aria-pressed="true"]) {
+        background: rgba(15, 23, 42, 0.055);
+      }
+      [data-theme="dark"] .side-spot:hover:not([aria-pressed="true"]) {
+        background: rgba(255, 255, 255, 0.085);
+      }
+      .side-spot:focus-visible {
+        outline-offset: 2px;
+      }
+      .content-zoom {
+        position: absolute;
+        left: 18.2%;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 2;
+        cursor: zoom-in;
+        background: transparent;
+      }
+      .app-shell:hover .stage-hint,
+      .content-zoom:focus-visible + .stage-hint {
+        opacity: 1;
+        transform: scale(1);
+      }
+      .stage-dock {
+        width: min(1040px, 100%);
+        margin: clamp(18px, 2.2vw, 28px) auto 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+      .app-tabs {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 4px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--bg) 74%, transparent);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(14px);
+      }
+      .app-tabs button {
+        padding: 7px 16px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 530;
+        color: var(--soft);
+      }
+      .app-tabs button:hover {
+        color: var(--ink);
+      }
+      .app-tabs button[aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--bg);
+        font-weight: 560;
+      }
+      .stage-caption {
+        text-align: center;
+        font-size: 14.5px;
+        line-height: 1.55;
+        color: var(--soft);
+        max-width: 84ch;
+        min-height: 1.6em;
+        transition: opacity 0.18s ease;
       }
 
-      .qr-img {
-        width: 196px;
-        height: 196px;
+      /* ===== Companion Walkthrough (#showcase: 01 IDE HUD + 02 Menu Bar) ===== */
+      #showcase {
+        padding-block: clamp(64px, 6.8vw, 104px) clamp(38px, 4.2vw, 64px);
       }
-    }
-  </style>
-</head>
-<body>
-  <main class="shell">
-    <nav class="topbar" aria-label="Navigation">
-      <a class="back-link" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-        </svg>
-        <span>Enzoo404/gravitybox</span>
-      </a>
-      <div class="lang-switch" role="group" aria-label="Language">
-        <button type="button" class="lang-btn" data-lang-btn="zh" aria-pressed="true">中文</button>
-        <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="false">EN</button>
-      </div>
-    </nav>
+      .showcase-list {
+        display: grid;
+        gap: clamp(56px, 6.2vw, 90px);
+      }
+      .case-row {
+        display: grid;
+        grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+        align-items: center;
+        gap: clamp(32px, 5vw, 72px);
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        font-weight: 580;
+        color: var(--blue);
+        margin-bottom: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .case-desc {
+        max-width: 39ch;
+        min-height: 5.2em;
+        transition: opacity 0.2s ease;
+      }
+      .tab-bar {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        margin-top: 24px;
+        border-bottom: 1px solid var(--line);
+        width: fit-content;
+      }
+      .tab-bar button {
+        position: relative;
+        padding: 0 2px 11px;
+        font-size: 15px;
+        font-weight: 530;
+        color: var(--soft);
+      }
+      .tab-bar button::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        height: 2px;
+        border-radius: 2px;
+        background: var(--ink);
+        transform: scaleX(0);
+        transform-origin: left;
+        transition: transform 0.28s var(--ease);
+      }
+      .tab-bar button:hover {
+        color: var(--ink);
+      }
+      .tab-bar button[aria-pressed="true"] {
+        color: var(--ink);
+        font-weight: 580;
+      }
+      .tab-bar button[aria-pressed="true"]::after {
+        transform: scaleX(1);
+      }
+      .stage-btn {
+        position: relative;
+        isolation: isolate;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: clamp(320px, 29vw, 430px);
+        padding: clamp(10px, 1.4vw, 20px);
+        overflow: visible;
+        cursor: zoom-in;
+        text-align: left;
+      }
+      .stage-btn::before {
+        content: "";
+        position: absolute;
+        inset: -8% -6%;
+        z-index: -1;
+        pointer-events: none;
+        background: radial-gradient(56% 52% at 50% 50%, rgba(100, 162, 255, 0.11) 0%, transparent 72%);
+      }
+      [data-theme="dark"] .stage-btn::before {
+        background: radial-gradient(56% 52% at 50% 50%, rgba(68, 132, 255, 0.15) 0%, transparent 72%);
+      }
+      .stage-btn img {
+        position: relative;
+        z-index: 1;
+        max-width: 100%;
+        max-height: 100%;
+        min-height: 0;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        border-radius: 14px;
+        box-shadow:
+          0 0 0 1px rgba(15, 23, 42, 0.085),
+          0 26px 64px rgba(15, 32, 68, 0.13),
+          0 8px 20px rgba(15, 32, 68, 0.06);
+        transition:
+          opacity 0.22s ease,
+          transform 0.42s var(--ease);
+      }
+      [data-theme="dark"] .stage-btn img {
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.13),
+          0 28px 68px rgba(0, 0, 0, 0.6),
+          0 8px 22px rgba(0, 0, 0, 0.38);
+      }
+      .stage-btn:hover img {
+        transform: translateY(-3px) scale(1.014);
+      }
+      .stage-hint {
+        position: absolute;
+        top: 16px;
+        right: 16px;
+        z-index: 4;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        opacity: 0;
+        transform: scale(0.92);
+        transition:
+          opacity 0.22s,
+          transform 0.28s var(--ease);
+        background: color-mix(in srgb, var(--bg) 88%, transparent);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+        pointer-events: none;
+      }
+      .stage-hint svg {
+        width: 15px;
+        height: 15px;
+      }
+      .stage-btn:hover .stage-hint,
+      .stage-btn:focus-visible .stage-hint {
+        opacity: 1;
+        transform: scale(1);
+      }
 
-    <article class="card">
-      <header class="brand">
-        <img class="brand-icon" src="/icon.png" alt="GravityBox" width="52" height="52" />
-        <div class="brand-text">
-          <h1>GravityBox</h1>
-          <p data-view="zh">Google Antigravity 免费开源伴侣工具箱</p>
-          <p data-view="en" hidden>Free, open-source companion for Google Antigravity</p>
+      /* ===== Fullscreen Gallery Modal ===== */
+      dialog {
+        border: none;
+        padding: 0;
+        border-radius: 24px;
+        width: min(1160px, 94vw);
+        max-width: none;
+        max-height: 94svh;
+        overflow: auto;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      dialog::backdrop {
+        background: #04070caa;
+        backdrop-filter: blur(10px);
+      }
+      body:has(dialog[open]) {
+        overflow: hidden;
+      }
+      .toolbar {
+        justify-content: space-between;
+        padding: 12px 20px;
+      }
+      #close {
+        flex: none;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--bg);
+        color: var(--ink);
+        width: 38px;
+        height: 38px;
+      }
+      .paper {
+        height: min(65svh, 710px);
+        display: grid;
+        overflow: auto;
+        overscroll-behavior: contain;
+        place-items: center;
+      }
+      #zoom {
+        display: grid;
+        place-items: center;
+        cursor: zoom-in;
+      }
+      #photo {
+        max-width: min(90vw, 1100px);
+        max-height: min(64svh, 700px);
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        box-shadow: 0 12px 34px #13254e15;
+        transition: opacity 0.2s;
+      }
+      #zoom[aria-pressed="true"] {
+        cursor: zoom-out;
+        max-width: none;
+      }
+      #zoom[aria-pressed="true"] img {
+        max-width: none;
+        max-height: none;
+        width: max(var(--fit-zoom, 0px), var(--zoom-width, 1100px));
+      }
+      #viewer[data-shot^="menubar-"] {
+        --zoom-width: 480px;
+      }
+      #viewer[data-shot^="hud-"] {
+        --zoom-width: 860px;
+      }
+      #thumbnails {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 4px;
+        padding: 14px 12px;
+      }
+      #thumbnails button,
+      .switch button {
+        padding: 8px 14px;
+        border-radius: 28px;
+        font-size: 14px;
+      }
+      #thumbnails [aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--bg);
+      }
+
+      /* ===== FAQ (#features) ===== */
+      .split,
+      .block {
+        display: grid;
+        align-items: start;
+        grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+        gap: 8%;
+        padding-block: clamp(64px, 6.8vw, 102px);
+      }
+      .questions details:first-child {
+        border-top: 1px solid var(--line);
+      }
+      details {
+        border-bottom: 1px solid var(--line);
+      }
+      summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        padding: 20px 0;
+        font-size: 17.5px;
+        font-weight: 540;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary svg {
+        transition: transform 0.32s var(--ease);
+      }
+      details[open] summary svg {
+        transform: rotate(45deg);
+      }
+      details p {
+        font-size: 15.5px;
+        line-height: 1.72;
+        margin-bottom: 20px;
+      }
+
+      /* ===== Integrated Download Section (#install) ===== */
+      #install {
+        background: var(--bg);
+      }
+      #install .lead .textlink {
+        margin-top: 22px;
+        color: var(--blue);
+      }
+      .switch {
+        display: inline-flex;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        padding: 4px;
+        border-radius: 32px;
+        width: fit-content;
+      }
+      .switch button {
+        color: var(--soft);
+        font-weight: 530;
+        padding: 9px 17px;
+        font-size: 15px;
+      }
+      .switch button:hover {
+        color: var(--ink);
+      }
+      .switch [aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--bg);
+      }
+      #requirements {
+        margin-top: 20px;
+        font-size: 16px;
+      }
+      #version {
+        font-size: 15px;
+      }
+      .sub-links {
+        display: flex;
+        gap: 18px;
+        margin-left: 8px;
+        color: var(--soft);
+      }
+      .sub-links a:hover {
+        color: var(--blue);
+      }
+      #commands {
+        margin-top: 28px;
+        border-top: 1px solid var(--line);
+      }
+      #commands summary {
+        font-size: 16px;
+        padding: 18px 0;
+      }
+      .terminal {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        display: flex;
+        flex-direction: row-reverse;
+        align-items: start;
+        gap: 18px;
+        border-radius: 16px;
+        padding: 18px 20px;
+        margin-bottom: 20px;
+      }
+      #copy {
+        font-size: 14px;
+        color: var(--blue);
+        flex: none;
+      }
+      pre {
+        font:
+          13px/1.7 ui-monospace,
+          Menlo,
+          monospace;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        min-width: 0;
+        margin: 0;
+        flex: 1;
+      }
+
+      /* ===== Support (#support) ===== */
+      #support {
+        scroll-margin-top: 72px;
+      }
+      .split {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+      }
+      #support p {
+        max-width: 590px;
+      }
+      #support p[style] {
+        font-size: 14px;
+        max-width: 510px;
+      }
+      .reward {
+        background: #fff;
+        box-shadow: 0 12px 46px #0c275711;
+        border: 1px solid #20263010;
+        border-radius: 24px;
+        padding: 18px;
+        width: 242px;
+        max-width: 100%;
+        margin-right: clamp(12px, 4vw, 68px);
+      }
+      .reward figcaption {
+        justify-content: center;
+        color: #28292e;
+        font-size: 14px;
+        gap: 7px;
+        margin-top: 8px;
+      }
+      html[lang="en"] .split {
+        display: block;
+        text-align: center;
+      }
+      html[lang="en"] #support p {
+        margin-inline: auto;
+      }
+      html[lang="en"] #support .actions {
+        justify-content: center;
+      }
+
+      /* ===== Compact Weightless Wordmark Footer ===== */
+      footer {
+        color: var(--soft);
+        font-size: 14px;
+      }
+      .wordmark-wrap {
+        padding: clamp(32px, 4vw, 52px) 0 clamp(22px, 2.8vw, 34px);
+        display: flex;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .grav-wordmark {
+        display: inline-flex;
+        align-items: baseline;
+        font-size: clamp(46px, 7.2vw, 102px);
+        line-height: 1.04;
+        letter-spacing: -0.048em;
+        font-weight: 600;
+        color: var(--ink);
+        user-select: none;
+        cursor: default;
+        padding: 12px 18px;
+      }
+      .grav-ch {
+        display: inline-block;
+        will-change: transform;
+        transform-origin: center 70%;
+      }
+      .foot-bar {
+        justify-content: space-between;
+        border-top: 1px solid var(--line);
+        padding: 20px 0 32px;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+      .foot-bar div {
+        gap: 20px;
+      }
+
+      /* ===== Responsive ===== */
+      @media (max-width: 960px) {
+        .sub-links {
+          margin-left: 0;
+        }
+      }
+      @media (max-width: 880px) {
+        #links {
+          display: none;
+        }
+        #menu {
+          display: flex !important;
+          font-size: 13px;
+        }
+        #links.open {
+          position: absolute;
+          display: grid;
+          inset: 100% 0 auto;
+          gap: 0;
+          background: var(--bg);
+          margin: 0;
+          padding: 10px 6% 22px;
+          box-shadow: 0 14px 30px #12161f15;
+        }
+        #links.open a {
+          border-bottom: 1px solid var(--line);
+          font-size: 16px;
+        }
+        .case-row,
+        .split,
+        .block {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 30px;
+        }
+        .case-desc {
+          min-height: 0;
+        }
+        .split,
+        .block {
+          padding-block: 52px;
+        }
+        .stage-btn {
+          height: clamp(240px, 58vw, 360px);
+        }
+        .reward {
+          margin: auto !important;
+        }
+      }
+      @media (max-width: 800px) {
+        #stage {
+          width: 94%;
+        }
+      }
+      @media (max-width: 610px) {
+        nav.wrap {
+          height: 58px;
+        }
+        .brand {
+          font-size: 18px;
+          gap: 6px;
+        }
+        .brand img {
+          width: 22px;
+        }
+        .tools {
+          gap: 0;
+        }
+        .tools > * {
+          min-width: 34px;
+          padding-inline: 6px;
+        }
+        .tools a:first-child span {
+          display: none;
+        }
+        .btn {
+          font-size: 14px;
+          min-height: 46px;
+          gap: 6px;
+          padding: 0 16px;
+        }
+        p {
+          font-size: 16px;
+        }
+        .actions {
+          gap: 9px;
+        }
+      }
+      @media (max-width: 550px) {
+        #hero {
+          padding: 58px 0 46px;
+        }
+        .hero-copy h1 {
+          font-size: min(7vw, 36px);
+        }
+        .signature {
+          font-size: 20px;
+          margin-bottom: 16px;
+        }
+        #hero .btn {
+          padding-inline: 14px;
+          font-size: 13.5px;
+        }
+        #hero .actions {
+          gap: 8px;
+          margin-top: 24px;
+        }
+        #hero .btn svg {
+          width: 16px;
+        }
+        .minor {
+          font-size: 13px;
+          margin-top: 14px;
+        }
+        #stage {
+          padding: 16px 12px 18px;
+        }
+        .app-tabs {
+          gap: 2px;
+          padding: 3px;
+        }
+        .app-tabs button {
+          padding: 6px 10px;
+          font-size: 12.5px;
+        }
+        .stage-caption {
+          font-size: 13px;
+        }
+        .stage-btn {
+          height: clamp(210px, 56vw, 270px);
+          padding: 16px;
+        }
+        .stage-hint {
+          opacity: 0.9;
+          width: 30px;
+          height: 30px;
+          top: 10px;
+          right: 10px;
+        }
+        #thumbnails button {
+          padding: 7px 10px;
+          font-size: 12.5px;
+        }
+        .paper {
+          height: 54svh;
+        }
+        #photo {
+          max-height: 52svh;
+        }
+        #viewer[data-shot^="hud-"] .paper {
+          height: min(51svh, 92vw);
+        }
+        #viewer[data-shot^="menubar-"] {
+          --zoom-width: 430px;
+        }
+        #viewer:not([data-shot^="menubar-"]):not([data-shot^="hud-"]) {
+          --zoom-width: 910px;
+        }
+      }
+      @media (max-width: 375px) {
+        #hero .btn {
+          padding-inline: 10px;
+        }
+        #quick svg {
+          display: none;
+        }
+      }
+
+      /* ===== Motion ===== */
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *:before,
+        *:after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        html {
+          scroll-behavior: smooth;
+        }
+        .hero-copy > * {
+          animation: rise 0.68s var(--ease) both;
+        }
+        .hero-copy h1 {
+          animation-delay: 0.06s;
+        }
+        .hero-copy .pitch {
+          animation-delay: 0.1s;
+        }
+        .hero-copy .actions {
+          animation-delay: 0.14s;
+        }
+        .minor {
+          animation-delay: 0.18s;
+        }
+        #stage {
+          animation: rise 0.8s 0.16s var(--ease) both;
+        }
+        details[open] p,
+        dialog[open] {
+          animation: rise 0.34s var(--ease) both;
+        }
+        @keyframes rise {
+          from {
+            opacity: 0;
+            transform: translateY(14px);
+          }
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg class="defs" aria-hidden="true">
+      <defs>
+        <path id="down" d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+        <path id="arrow-down" d="M12 5v14m-6-6 6 6 6-6" />
+        <path id="star" d="m12 2 3 6.4 7 1-5 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-5 7-1z" />
+        <path id="plus" d="M12 5v14M5 12h14" />
+        <path id="expand-icon" d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" />
+        <path
+          id="git"
+          stroke="none"
+          fill="currentColor"
+          d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.2.8-.6v-2.2c-3.2.7-3.9-1.3-3.9-1.3-.5-1.3-1.3-1.6-1.3-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.7 0-1.2.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 5 18 5.4 18 5.4c.7 1.6.3 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v2.9c0 .4.2.7.8.6A11.4 11.4 0 0 0 12 .8"
+        />
+      </defs>
+    </svg>
+
+    <header id="header">
+      <nav class="wrap">
+        <div class="nav-left">
+          <a class="brand" id="home" href="#hero"><img src="brand-mark.png" alt="" />GravityBox</a>
+          <div class="links" id="links">
+            <a href="#stage" data-t="界面|Interface"></a>
+            <a href="#features" data-t="常见问题|FAQ"></a>
+            <a href="#install" data-t="下载|Download"></a>
+            <a href="#support" data-t="支持|Support"></a>
+          </div>
         </div>
-      </header>
-
-      <!-- 中文视图 -->
-      <div data-view="zh">
-        <section class="section">
-          <h2 class="section-title">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/>
+        <div class="tools">
+          <a
+            class="tool-gh"
+            href="https://github.com/Enzoo404/gravitybox"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub"
+            ><svg viewBox="0 0 24 24"><use href="#git" /></svg><span>GitHub</span></a
+          >
+          <button id="theme">
+            <svg viewBox="0 0 24 24" class="moon"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /></svg>
+            <svg class="sun" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
             </svg>
-            <span>最好的支持，是点一颗 GitHub Star</span>
-          </h2>
-          <p class="section-desc">
-            GravityBox 基于 MIT 协议完全免费开源，无付费功能、无广告、无遥测。如果它对你有所帮助，欢迎点一颗 Star，或分享给同用 Antigravity 的朋友。
-          </p>
+          </button>
+          <a id="lang" data-t="EN|中文"></a>
+          <button id="menu" aria-expanded="false" aria-controls="links" data-t="菜单|Menu"></button>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <noscript
+        ><div class="wrap" style="padding: 64px 0; text-align: center">
+          <h1>GravityBox</h1>
+          <p style="margin-top: 16px">Google Antigravity · macOS / Windows</p>
+          <a
+            class="textlink"
+            style="margin-top: 16px"
+            href="https://github.com/Enzoo404/gravitybox/releases/latest"
+            >下载 / Download ↗</a
+          >
+        </div>
+        <style>
+          main section,
+          header .tools,
+          header .links {
+            display: none;
+          }
+        </style></noscript
+      >
+
+      <!-- Hero -->
+      <section id="hero">
+        <canvas id="field" aria-hidden="true"></canvas>
+        <div class="hero-copy">
+          <div class="signature"><img src="brand-mark.png" alt="" />GravityBox</div>
+          <h1 data-t="你的 Antigravity 专属工作台|Your Antigravity command center"></h1>
+          <p class="pitch" data-t="一眼看额度，一键切账号，随时查用量。|Check quotas, switch accounts and track usage in one place."></p>
           <div class="actions">
-            <a class="btn btn-primary" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
-              前往 GitHub 点 Star
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer">
-              提交建议与反馈
+            <a class="primary btn" id="quick" href="#install"
+              ><span data-t="选择平台|Choose platform"></span><svg viewBox="0 0 24 24"><use href="#down" /></svg
+            ></a>
+            <a class="btn" id="explore" href="#stage">
+              <span data-t="体验主界面|Explore the app"></span
+              ><svg viewBox="0 0 24 24"><use href="#arrow-down" /></svg>
             </a>
           </div>
-        </section>
+          <a
+            class="minor"
+            href="#install"
+            data-t="macOS 与 Windows  ·  免费开源|macOS and Windows  ·  Free and open source"
+          ></a>
+        </div>
+      </section>
 
-        <section class="section">
-          <h2 class="section-title">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M7.655 14.916v-.001h-.002l-.006-.003-.018-.01a22.066 22.066 0 0 1-3.744-2.584C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002a.739.739 0 0 1-.69 0Z"/>
-            </svg>
-            <span>请作者喝杯咖啡（完全自愿）</span>
-          </h2>
-          <p class="section-desc">
-            赞赏纯属自愿，不与任何功能或售后绑定。赞赏将用于持续跟进上游版本适配所需的 Token 消耗与日常维护成本。
-          </p>
-          <div class="qr-wrap">
-            <div class="qr-card">
-              <div class="qr-stage">
-                <img class="qr-img" src="/wechat-reward.png" alt="微信赞赏码" width="212" height="212" />
-              </div>
-              <div class="qr-footer">
-                <span class="qr-label">
-                  <svg class="qr-wechat-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z"/>
-                  </svg>
-                  <span>微信扫一扫赞赏</span>
-                </span>
-                <p class="qr-hint">感谢你的每一份支持与鼓励</p>
+      <!-- Interactive 6-Page GravityBox Main App Stage -->
+      <section id="stage" aria-label="GravityBox main console">
+        <div class="app-shell" id="appShell">
+          <img id="appScreen" alt="" loading="eager" />
+          <!-- Pixel-calibrated hotspots over the 6 native sidebar navigation rows -->
+          <button class="side-spot" style="top: 11.118%" data-app-page="overview" aria-pressed="true"></button>
+          <button class="side-spot" style="top: 16.382%" data-app-page="accounts" aria-pressed="false"></button>
+          <button class="side-spot" style="top: 21.645%" data-app-page="usage" aria-pressed="false"></button>
+          <button class="side-spot" style="top: 26.908%" data-app-page="insights" aria-pressed="false"></button>
+          <button class="side-spot" style="top: 32.171%" data-app-page="settings" aria-pressed="false"></button>
+          <button class="side-spot" style="top: 37.434%" data-app-page="about" aria-pressed="false"></button>
+          <button class="content-zoom" id="appZoom"></button>
+          <span class="stage-hint" aria-hidden="true"
+            ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
+          ></span>
+        </div>
+        <div class="stage-dock">
+          <div class="app-tabs" id="appTabs" role="group" aria-label="GravityBox pages">
+            <button
+              data-app-page="overview"
+              aria-pressed="true"
+              data-t="总览|Overview"
+              data-cap="总览 · 一屏掌握双周期配额、今日 Token、等效费用与活跃模型（可直接点左侧栏切页）|Overview · Quotas, today's tokens, estimated API cost and active models at a glance (click sidebar items to explore)"
+            ></button>
+            <button
+              data-app-page="accounts"
+              aria-pressed="false"
+              data-t="账号|Accounts"
+              data-cap="多账号管理 · 退出 Antigravity 并确认后执行四阶段原子切号，自动同步同源 agy CLI，失败完整回滚|Accounts · Switch accounts after quitting and confirming, with four-stage atomic rollback and same-origin agy CLI sync"
+            ></button>
+            <button
+              data-app-page="usage"
+              aria-pressed="false"
+              data-t="用量|Usage"
+              data-cap="本地统一账本 · 桌面端、Remote-SSH 与 agy CLI 同源合账，按时段、模型与单次对话估算等效 API 费用|Usage · One local SQLite ledger merges desktop, Remote-SSH and agy CLI requests with per-model API cost estimates"
+            ></button>
+            <button
+              data-app-page="insights"
+              aria-pressed="false"
+              data-t="洞察|Insights"
+              data-cap="洞察与年度回顾 · 八张本地洞察卡透视模型偏好、缓存复用与编码节律，内置 Orbit 零隐私 PNG 海报导出|Insights · Eight local cards for model habits, cache hit rate and peak hours, plus offline Orbit year-in-review PNGs"
+            ></button>
+            <button
+              data-app-page="settings"
+              aria-pressed="false"
+              data-t="设置|Settings"
+              data-cap="轻量定制 · 独立控制显示语言与状态栏开关、免 TUN 应用代理、白名单存储清理及手动刷新策略|Settings · Configure display language, Session HUD, app-scoped no-TUN proxy, Trash-only cache cleanup and manual refresh"
+            ></button>
+            <button
+              data-app-page="about"
+              aria-pressed="false"
+              data-t="关于|About"
+              data-cap="透明可控 · 查看当前适配的 Antigravity 版本、本地数据目录与校验更新，全站零遥测开源可审计|About · Inspect target Antigravity version, local data folder and verified releases—MIT open source with zero telemetry"
+            ></button>
+          </div>
+          <p class="stage-caption" id="appCaption" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <!-- Companion Surfaces Outside Main App: 01 IDE Session HUD + 02 Menu Bar Popover -->
+      <section id="showcase" aria-label="Companion surfaces outside main app">
+        <div class="wrap showcase-list">
+          <article class="case-row" data-case="0">
+            <div class="case-copy">
+              <span class="eyebrow" data-t="01 对话中 · IDE 内嵌状态栏|01 In the IDE · Session HUD"></span>
+              <h3 data-t="不离开输入框，随时直读上下文与缓存|Context and cache right below your prompt"></h3>
+              <p class="case-desc" data-case-desc></p>
+              <div class="tab-bar" role="group" aria-label="Session HUD cards">
+                <button
+                  data-shot="hud-context"
+                  aria-pressed="true"
+                  data-t="上下文|Context"
+                  data-desc="直接嵌在 Antigravity 对话输入框下方，实时查看当前上下文占用、缓存复用率与多模型执行/规划阶段，点开明细不抢光标焦点。|Sits right below your Antigravity prompt with live context fill, cache reuse and multi-model stage details—without stealing focus."
+                ></button>
+                <button
+                  data-shot="hud-tokens"
+                  aria-pressed="false"
+                  data-t="Token 与缓存|Tokens & cache"
+                  data-desc="按未缓存输入、缓存读取、缓存写入与输出完整拆解本轮消耗，同步估算等效 API 费用及缓存节省金额。|Breaks down uncached input, cache reads, cache writes and output tokens alongside estimated API cost and cache savings."
+                ></button>
+                <button
+                  data-shot="hud-session"
+                  aria-pressed="false"
+                  data-t="本轮速率|Speed & turns"
+                  data-desc="一目了然掌握当前会话轮次、本轮耗时与实时输出速率（tok/s），全程经隔离世界挂载，零修改官方安装包。|Tracks turns, elapsed step time and live tok/s output velocity via an isolated world—leaving official binaries untouched."
+                ></button>
               </div>
             </div>
+            <button class="stage-btn" data-stage="0" data-current-shot="hud-context">
+              <img alt="" loading="lazy" />
+            </button>
+          </article>
+
+          <article class="case-row" data-case="1">
+            <div class="case-copy">
+              <span class="eyebrow" data-t="02 菜单栏 · 顶栏与托盘浮窗|02 Menu bar · Always a click away"></span>
+              <h3 data-t="不开主窗口，随手看额度、用量与账号|Check quotas, usage and accounts in one click"></h3>
+              <p class="case-desc" data-case-desc></p>
+              <div class="tab-bar" role="group" aria-label="Menu bar views">
+                <button
+                  data-shot="menubar-quota"
+                  aria-pressed="true"
+                  data-t="配额|Quotas"
+                  data-desc="常驻 Mac 菜单栏或 Windows 系统托盘，随时一瞥 Gemini 与 Claude/GPT 的 5 小时和每周双周期余量及重置倒计时，用完即隐。|Always available in your Mac menu bar or Windows tray to check five-hour and weekly quota windows without switching apps."
+                ></button>
+                <button
+                  data-shot="menubar-usage"
+                  aria-pressed="false"
+                  data-t="用量|Usage"
+                  data-desc="在紧凑浮窗里直接查看今日 / 近 7 天 / 近 30 天 Token、请求数、缓存命中率与活跃主力模型分布。|Review today, 7-day or 30-day tokens, requests, cache hit rate and top models right from the lightweight popover."
+                ></button>
+                <button
+                  data-shot="menubar-accounts"
+                  aria-pressed="false"
+                  data-t="账号|Accounts"
+                  data-desc="快速浏览已保存账号、订阅等级与剩余额度；支持 ⌘1 / ⌘2 / ⌘3 快捷键在用量、配额与账号视图间瞬间切换。|Browse saved accounts and balances cleanly, or press ⌘1 / ⌘2 / ⌘3 to jump between Usage, Quotas and Accounts."
+                ></button>
+              </div>
+            </div>
+            <button class="stage-btn" data-stage="1" data-current-shot="menubar-quota">
+              <img alt="" loading="lazy" />
+            </button>
+          </article>
+        </div>
+      </section>
+
+      <!-- Fullscreen Gallery Dialog (All 12 Views) -->
+      <dialog id="viewer" aria-labelledby="shotName">
+        <div class="toolbar">
+          <strong id="shotName"></strong>
+          <button id="close" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+        <div class="paper">
+          <button id="zoom" aria-pressed="false"><img id="photo" alt="" /></button>
+          <span
+            id="error"
+            hidden
+            data-t="图片加载失败，请重新选择界面|Could not load image. Select another view."
+          ></span>
+        </div>
+        <div id="thumbnails" role="group" aria-label="macOS">
+          <button data-key="overview" data-t="总览|Overview"></button
+          ><button data-key="accounts" data-t="账号|Accounts"></button
+          ><button data-key="usage" data-t="用量|Usage"></button
+          ><button data-key="insights" data-t="洞察|Insights"></button
+          ><button data-key="settings" data-t="设置|Settings"></button
+          ><button data-key="about" data-t="关于|About"></button
+          ><button data-key="hud-context" data-t="HUD · 上下文|HUD · Context"></button
+          ><button data-key="hud-tokens" data-t="HUD · Token|HUD · Tokens"></button
+          ><button data-key="hud-session" data-t="HUD · 速率|HUD · Speed"></button
+          ><button data-key="menubar-quota" data-t="菜单栏 · 配额|Menu · Quotas"></button
+          ><button data-key="menubar-usage" data-t="菜单栏 · 用量|Menu · Usage"></button
+          ><button data-key="menubar-accounts" data-t="菜单栏 · 账号|Menu · Accounts"></button>
+        </div>
+      </dialog>
+
+      <!-- GitHub High-Frequency FAQ -->
+      <section id="features">
+        <div class="wrap block">
+          <div class="lead">
+            <h2 data-t="常见问题|Frequently asked"></h2>
+            <p
+              data-t="汇总自 GitHub Issues 与社区置顶排障指南。GravityBox 全程本地运行，不修改官方安装包，也不代理你的 API 请求。|Distilled from GitHub issues and community troubleshooting. GravityBox runs locally without patching official binaries or proxying API requests."
+            ></p>
           </div>
-        </section>
-      </div>
-
-      <!-- English View -->
-      <div data-view="en" hidden>
-        <section class="section">
-          <h2 class="section-title">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/>
-            </svg>
-            <span>Support GravityBox</span>
-          </h2>
-          <p class="section-desc">
-            GravityBox is 100% free, local-first, and open source under the MIT License—with zero telemetry and no paywalled features. The best way to support ongoing maintenance is to star the repository or share it with fellow Antigravity users.
-          </p>
-          <div class="actions">
-            <a class="btn btn-primary" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
-              Star on GitHub
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/releases/latest" target="_blank" rel="noopener noreferrer">
-              Latest Release
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer">
-              Feedback &amp; Issues
-            </a>
+          <div class="questions">
+            <details>
+              <summary>
+                <span data-t="首次打开提示「已损坏 / 无法打开 / 未验证开发者」怎么办？|Why do Gatekeeper or SmartScreen warn on first launch?"></span
+                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <p
+                data-t="开源预构建包未绑商业公证证书。macOS 将应用拖入「应用程序」后在终端执行一次 xattr -cr /Applications/GravityBox.app 即可；Windows 若弹出 SmartScreen，点击「更多信息 → 仍要运行」。所有正式包均附 .sha256 校验与 SLSA 构建溯源证明。|Open-source releases are not commercially notarized. On macOS, drag GravityBox to Applications and run xattr -cr /Applications/GravityBox.app once; on Windows SmartScreen, click More info → Run anyway. Every release includes .sha256 checksums and SLSA Build Provenance."
+              ></p>
+            </details>
+            <details>
+              <summary>
+                <span data-t="为什么一直提示「等待 Antigravity 连接」？|Stuck on “Waiting for Antigravity connection”?"></span
+                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <p
+                data-t="自 Antigravity 2.33.0 起，官方客户端从外部启动时不再默认开启本地调试端口。建议直接从 GravityBox 左下角点「打开 Antigravity」（或开启启动时自动打开），或点击总览页「安全重启以连接」优雅重连，无需修改官方安装包。|Starting with Antigravity 2.33.0, launching externally no longer enables the loopback debugging port by default. Launch Antigravity from GravityBox (or enable Auto-Open on Launch), or click Safe Relaunch to Connect on Overview—no app patching required."
+              ></p>
+            </details>
+            <details>
+              <summary>
+                <span data-t="监控配额或切换账号会有封号、云端风控隐患吗？|Does quota tracking or account switching risk a ban?"></span
+                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <p
+                data-t="不会。已彻底退役所有云端配额直连与保活请求，配额 100% 仅从正在运行的本机或 SSH 官方语言服务只读读取；刷新频率可设为「仅手动」实现零后台刷新，截图前可按 ⇧⌘M（Windows 为 Ctrl+Shift+M）一键隐藏敏感信息。|No. All cloud quota polling and keep-alive requests are retired. Quotas are read solely from running local or SSH language servers, with a Manual-Only mode for zero background refresh and ⇧⌘M (Ctrl+Shift+M on Windows) instant privacy masking."
+              ></p>
+            </details>
+            <details>
+              <summary>
+                <span data-t="为什么切号前要先退出 Antigravity？会同步 agy CLI 吗？|Why quit before switching, and does it sync agy CLI?"></span
+                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <p
+                data-t="运行中的 Antigravity 会锁定本地数据库与凭据。确认优雅退出后，GravityBox 会安全检测孤儿后台进程、以四阶段快照事务写入并自动同步同源 agy CLI 凭据（与 @google/gemini-cli 隔离），失败完整回滚。|Running Antigravity locks its database and credentials. After graceful exit and confirmation, GravityBox safely checks leftover sidecars, applies a four-stage snapshot transaction, syncs same-origin agy CLI credentials (isolated from @google/gemini-cli), and rolls back on failure."
+              ></p>
+            </details>
+            <details>
+              <summary>
+                <span data-t="支持免 TUN 代理、SSH 远程开发与哪些平台版本？|How about no-TUN proxy, Remote-SSH and supported platforms?"></span
+                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <p
+                data-t="支持在设置中免 TUN 单独为 Antigravity 注入 HTTP/HTTPS 代理；Remote-SSH 窗口无需额外 SSH 密钥或拉起外部 ssh 进程，即可自动隔离展示远端配额并合账 Token。已验证 Antigravity 正式版 2.23.0–2.43.1，支持 macOS 14+（Apple Silicon 预构建 / Intel 源码构建）与 Windows 10/11 x64 社区版。|Configure app-scoped HTTP/HTTPS proxy forwarding without TUN in Settings. Remote-SSH windows track isolated remote quotas and merge tokens without extra SSH keys or external ssh processes. Tested with stable Antigravity 2.23.0–2.43.1 on macOS 14+ (Apple Silicon prebuilt, Intel from source) and Windows 10/11 x64."
+              ></p>
+            </details>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <section class="section">
-          <h2 class="section-title">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M7.655 14.916v-.001h-.002l-.006-.003-.018-.01a22.066 22.066 0 0 1-3.744-2.584C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002a.739.739 0 0 1-.69 0Z"/>
-            </svg>
-            <span>International Sponsorship</span>
-          </h2>
-          <p class="section-desc">
-            Direct international sponsorship channels (such as GitHub Sponsors or Ko-fi) are not enabled yet. Starring the repo, reporting bugs, or contributing PRs helps the project just as much—thank you!
-          </p>
-        </section>
+      <!-- Integrated Download Section -->
+      <section id="install" aria-labelledby="install-heading">
+        <div class="wrap block">
+          <div class="lead">
+            <h2 id="install-heading" data-t="获取 GravityBox|Get GravityBox"></h2>
+            <p id="version"></p>
+            <a
+              class="textlink"
+              href="https://github.com/Enzoo404/gravitybox/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-t="查看全部版本 ↗|All releases ↗"
+            ></a>
+          </div>
+          <div class="options">
+            <div class="switch" id="os"><button>macOS</button><button>Windows</button></div>
+            <p aria-live="polite" id="requirements"></p>
+            <div class="actions">
+              <a id="binary" class="btn primary" rel="noopener noreferrer"
+                ><svg viewBox="0 0 24 24"><use href="#down" /></svg><span></span
+              ></a>
+              <div class="sub-links">
+                <a class="textlink" id="alternate" target="_blank" rel="noopener noreferrer"></a>
+                <a class="textlink" id="checksum" target="_blank" rel="noopener noreferrer">SHA-256 ↗</a>
+              </div>
+            </div>
+            <details id="commands">
+              <summary>
+                <span id="shell"></span><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
+              </summary>
+              <div class="terminal">
+                <button id="copy"><span aria-live="polite" data-t="复制|Copy"></span></button>
+                <pre id="cmd"></pre>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- Support -->
+      <section id="support">
+        <div class="wrap split">
+          <div>
+            <h2 data-t="喜欢它，就点颗星吧|Enjoying GravityBox?"></h2>
+            <p
+              data-t="GravityBox 免费开源，一颗 GitHub Star 就能让更多人发现它。|A GitHub star helps others discover this free, open-source project. You can also report an issue or suggest an improvement."
+            ></p>
+            <div class="actions">
+              <a
+                class="btn primary"
+                href="https://github.com/Enzoo404/gravitybox"
+                target="_blank"
+                rel="noopener noreferrer"
+                ><svg viewBox="0 0 24 24"><use href="#star" /></svg>GitHub Star</a
+              >
+              <a
+                class="btn"
+                href="https://github.com/Enzoo404/gravitybox/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-t="反馈问题 ↗|Feedback & Issues ↗"
+              ></a>
+              <a
+                class="btn"
+                data-en
+                href="https://github.com/Enzoo404/gravitybox/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Latest release ↗</a
+              >
+            </div>
+            <p data-zh style="margin-top: 24px">
+              微信赞赏完全自愿，用于适配 Antigravity 新版本的 Token
+              消耗和日常维护。所有功能和支持都对大家同等开放。
+            </p>
+            <p data-en style="margin-top: 24px">International sponsorship is currently unavailable.</p>
+          </div>
+          <figure class="reward" data-zh>
+            <img id="qr" alt="微信赞赏码" loading="eager" width="512" height="512" style="height: auto" />
+            <figcaption>
+              <svg
+                viewBox="0 0 24 24"
+                style="fill: #07c160; stroke: none; width: 16px; height: 16px"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z"
+                /></svg
+              >微信扫一扫赞赏
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+    </main>
+
+    <!-- Compact Weightless Wordmark Footer -->
+    <footer id="footer">
+      <div class="wrap">
+        <div class="wordmark-wrap">
+          <div class="grav-wordmark" id="gravWordmark" aria-label="GravityBox"></div>
+        </div>
+        <div class="foot-bar">
+          <span>GravityBox · MIT</span>
+          <div>
+            <a
+              href="https://github.com/Enzoo404/gravitybox/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-t="发布记录|Releases"
+            ></a>
+            <a
+              href="https://github.com/Enzoo404/gravitybox/blob/main/SECURITY.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-t="安全说明|Security"
+            ></a>
+            <a
+              href="https://github.com/Enzoo404/gravitybox/blob/main/LICENSE"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-t="开源协议|License"
+            ></a>
+            <a href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer"
+              >Issues ↗</a
+            >
+          </div>
+        </div>
       </div>
+    </footer>
 
-      <footer class="footnote">
-        <span data-view="zh">100% 本地 · 完全免费开源 · 零遥测零追踪</span>
-        <span data-view="en" hidden>Open Source · 100% Local · Zero Telemetry</span>
-        <a href="https://github.com/Enzoo404/gravitybox/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
-      </footer>
-    </article>
-  </main>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        $$ = (s) => [...document.querySelectorAll(s)],
+        t = (s) => s.split("|")[zh ? 0 : 1];
+      $$("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
+      $$(zh ? "[data-en]" : "[data-zh]").forEach((el) => el.remove());
+      if (zh) $("#qr").src = "wechat-reward.png";
 
-  <script>
-    (function () {
-      function resolveLang(raw) {
-        if (!raw) return null;
-        var lower = String(raw).toLowerCase();
-        if (lower.indexOf('zh') === 0) return 'zh';
-        if (lower.indexOf('en') === 0) return 'en';
-        return null;
+      let manual = ["light", "dark"].includes(preference);
+      function links() {
+        const next = new URL(location.href);
+        next.searchParams.set("lang", zh ? "en" : "zh-CN");
+        if (manual) next.searchParams.set("theme", root.dataset.theme);
+        $("#lang").href = next.href;
+      }
+      window.addEventListener("hashchange", links);
+
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+
+      // ===== 1. Live 60fps Anti-Gravity Orbital Particle Field (#field) =====
+      const heroEl = $("#hero"),
+        fieldCanvas = $("#field"),
+        fCtx = fieldCanvas.getContext("2d");
+      let fW = 0,
+        fH = 0,
+        fScale = 1,
+        particles = [],
+        heroInView = true,
+        heroRaf = 0,
+        lastNow = 0;
+      const pointer = { active: false, x: 0, y: 0, vx: 0, vy: 0 };
+
+      function heroPalette() {
+        return root.dataset.theme === "dark"
+          ? ["#60a5fa", "#38bdf8", "#818cf8", "#34d399", "#fbbf24", "#fb7185"]
+          : ["#2563eb", "#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ef4444"];
       }
 
-      var params = new URLSearchParams(window.location.search);
-      var initial = resolveLang(params.get('lang'))
-        || resolveLang(navigator.language)
-        || 'zh';
-
-      function applyLang(lang, syncUrl) {
-        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
-        document.title = lang === 'en' ? 'Support GravityBox' : '支持 GravityBox';
-
-        var views = document.querySelectorAll('[data-view]');
-        for (var i = 0; i < views.length; i++) {
-          views[i].hidden = views[i].getAttribute('data-view') !== lang;
+      function rebuildHeroParticles() {
+        const w = heroEl.clientWidth,
+          h = heroEl.clientHeight;
+        if (!w || !h || !fCtx) return;
+        fScale = Math.min(2, devicePixelRatio || 1, 3000 / w);
+        fW = w;
+        fH = h;
+        fieldCanvas.width = Math.round(w * fScale);
+        fieldCanvas.height = Math.round(h * fScale);
+        const small = w < 700;
+        const count = small ? 120 : 240;
+        let seed = 20269;
+        const rand = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
+        const cx = w * 0.5,
+          cy = h * 0.51;
+        const rx = w * (small ? 0.44 : 0.345),
+          ry = h * (small ? 0.44 : 0.47);
+        particles = [];
+        for (let i = 0; i < count; i++) {
+          const theta = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.24;
+          const band = 0.64 + Math.pow(rand(), 0.78) * 0.8;
+          const x0 = cx + Math.cos(theta) * rx * band;
+          const y0 = cy + Math.sin(theta) * ry * band;
+          const nx = (x0 - cx) / (w * (small ? 0.39 : 0.265));
+          const ny = (y0 - cy) / (h * (small ? 0.36 : 0.385));
+          const dist = Math.hypot(nx, ny);
+          if (dist < 1) continue;
+          const edgeFade = Math.max(0, 1 - Math.max(0, band - 1.06) * 1.45);
+          const innerFade = Math.min(1, (dist - 1) * 1.85);
+          const baseAlpha = edgeFade * innerFade * (0.48 + 0.52 * rand());
+          if (baseAlpha < 0.08) continue;
+          const colorIdx =
+            rand() < 0.76
+              ? Math.floor((((Math.sin(theta + 0.7) + 1) * 0.5) * 6) % 6)
+              : Math.floor(rand() * 6);
+          particles.push({
+            theta,
+            band,
+            rx,
+            ry,
+            orbit: (rand() > 0.2 ? 1 : -1) * (0.032 + rand() * 0.048),
+            bAmp: (small ? 3.5 : 5.5) + rand() * (small ? 4 : 7),
+            bFreq: 0.7 + rand() * 0.9,
+            bPhase: rand() * Math.PI * 2,
+            len: (small ? 3.8 : 5.2) + rand() * (small ? 3.2 : 4.8),
+            lw: (small ? 1.6 : 2.0) + rand() * 0.85,
+            baseAlpha,
+            colorIdx,
+            jitter: (rand() - 0.5) * 0.32,
+            x: x0,
+            y: y0,
+            vx: 0,
+            vy: 0,
+            angle: theta + Math.PI * 0.45,
+          });
         }
+        drawHeroFrame(performance.now(), 0.016);
+      }
 
-        var buttons = document.querySelectorAll('[data-lang-btn]');
-        for (var j = 0; j < buttons.length; j++) {
-          var active = buttons[j].getAttribute('data-lang-btn') === lang;
-          buttons[j].setAttribute('aria-pressed', active ? 'true' : 'false');
+      function drawHeroFrame(now, dt) {
+        if (!fCtx || !fW || !fH) return;
+        const pal = heroPalette();
+        const dark = root.dataset.theme === "dark";
+        const cx = fW * 0.5,
+          cy = fH * 0.51;
+        const tSec = now * 0.001;
+        const radius = fW < 700 ? 120 : 195;
+        const r2 = radius * radius;
+        const step = Math.min(dt, 0.04) * 60;
+
+        fCtx.setTransform(fScale, 0, 0, fScale, 0, 0);
+        fCtx.clearRect(0, 0, fW, fH);
+        fCtx.lineCap = "round";
+
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const curTheta = reduced.matches ? p.theta : p.theta + tSec * p.orbit;
+          const breath = reduced.matches ? 0 : Math.sin(tSec * p.bFreq + p.bPhase) * p.bAmp;
+          const tx = cx + Math.cos(curTheta) * (p.rx * p.band + breath);
+          const ty = cy + Math.sin(curTheta) * (p.ry * p.band + breath);
+
+          if (reduced.matches) {
+            p.x = tx;
+            p.y = ty;
+          } else {
+            p.vx += (tx - p.x) * 0.072 * step;
+            p.vy += (ty - p.y) * 0.072 * step;
+            if (pointer.active) {
+              const dx = p.x - pointer.x,
+                dy = p.y - pointer.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 > 1 && d2 < r2) {
+                const d = Math.sqrt(d2);
+                const f = 1 - d / radius;
+                const push = f * f * 5.2 * step;
+                p.vx += (dx / d) * push + pointer.vx * f * 0.09;
+                p.vy += (dy / d) * push + pointer.vy * f * 0.09;
+              }
+            }
+            const damp = Math.pow(0.83, step);
+            p.vx *= damp;
+            p.vy *= damp;
+            p.x += p.vx * step;
+            p.y += p.vy * step;
+          }
+
+          const speed = Math.hypot(p.vx, p.vy);
+          const targetAngle =
+            speed > 0.65 ? Math.atan2(p.vy, p.vx) : curTheta + Math.PI * 0.44 + p.jitter;
+          let diff = targetAngle - p.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          p.angle += diff * (speed > 0.65 ? 0.28 : 0.12);
+
+          const boost = Math.min(0.32, speed * 0.045);
+          const stretch = 1 + Math.min(0.45, speed * 0.06);
+          const half = p.len * stretch * 0.5;
+          const ca = Math.cos(p.angle),
+            sa = Math.sin(p.angle);
+
+          fCtx.globalAlpha = Math.min(1, p.baseAlpha * (dark ? 0.78 : 0.88) + boost);
+          fCtx.lineWidth = p.lw;
+          fCtx.strokeStyle = pal[p.colorIdx];
+          fCtx.beginPath();
+          fCtx.moveTo(p.x - half * ca, p.y - half * sa);
+          fCtx.lineTo(p.x + half * ca, p.y + half * sa);
+          fCtx.stroke();
         }
+        pointer.vx *= 0.72;
+        pointer.vy *= 0.72;
+      }
 
-        if (syncUrl && window.history && window.history.replaceState) {
-          var next = new URL(window.location.href);
-          next.searchParams.set('lang', lang === 'en' ? 'en' : 'zh-CN');
-          window.history.replaceState(null, '', next.toString());
+      function tickHero(now) {
+        if (!heroInView || document.hidden || reduced.matches) {
+          heroRaf = 0;
+          return;
+        }
+        const dt = lastNow ? (now - lastNow) * 0.001 : 0.016;
+        lastNow = now;
+        drawHeroFrame(now, dt);
+        heroRaf = requestAnimationFrame(tickHero);
+      }
+      function ensureHeroLoop() {
+        if (reduced.matches || !heroInView || document.hidden) {
+          cancelAnimationFrame(heroRaf);
+          heroRaf = 0;
+          drawHeroFrame(performance.now(), 0.016);
+          return;
+        }
+        if (!heroRaf) {
+          lastNow = performance.now();
+          heroRaf = requestAnimationFrame(tickHero);
         }
       }
 
-      var buttons = document.querySelectorAll('[data-lang-btn]');
-      for (var k = 0; k < buttons.length; k++) {
-        buttons[k].addEventListener('click', function () {
-          applyLang(this.getAttribute('data-lang-btn'), true);
+      heroEl.addEventListener("pointermove", (e) => {
+        if (e.pointerType !== "mouse" || reduced.matches) return;
+        const r = heroEl.getBoundingClientRect();
+        const nx = e.clientX - r.left,
+          ny = e.clientY - r.top;
+        pointer.vx = pointer.active ? Math.max(-24, Math.min(24, nx - pointer.x)) : 0;
+        pointer.vy = pointer.active ? Math.max(-24, Math.min(24, ny - pointer.y)) : 0;
+        pointer.x = nx;
+        pointer.y = ny;
+        pointer.active = true;
+      });
+      heroEl.addEventListener("pointerleave", () => {
+        pointer.active = false;
+      });
+
+      function paintAll() {
+        rebuildHeroParticles();
+        ensureHeroLoop();
+      }
+
+      if (window.ResizeObserver) {
+        const ro = new ResizeObserver(paintAll);
+        ro.observe(heroEl);
+      } else window.addEventListener("resize", paintAll);
+
+      // Subtle header hairline only after scrolling past the top
+      const headerEl = $("#header");
+      const syncHeaderLine = () => headerEl.classList.toggle("scrolled", scrollY > 12);
+      window.addEventListener("scroll", syncHeaderLine, { passive: true });
+      syncHeaderLine();
+
+      // ===== 3. Interactive 6-Page Main App Stage + 2 Companion Rows + Lightbox =====
+      const viewer = $("#viewer"),
+        photo = $("#photo"),
+        zoom = $("#zoom"),
+        thumbs = [...$("#thumbnails").children];
+      const shotLabels = Object.fromEntries(thumbs.map((b) => [b.dataset.key, b.textContent]));
+      function shotSrc(key) {
+        return "shots/" + (zh ? "zh" : "en") + "-" + root.dataset.theme + "/" + key + ".avif";
+      }
+
+      const appPages = ["overview", "accounts", "usage", "insights", "settings", "about"];
+      const appScreen = $("#appScreen"),
+        appCaption = $("#appCaption"),
+        appZoom = $("#appZoom"),
+        appTabs = [...$("#appTabs").children],
+        sideSpots = $$(".side-spot");
+      let activeAppPage = "overview";
+      const preloadedThemes = new Set();
+
+      // Label hotspots for screen readers
+      sideSpots.forEach((spot) => {
+        const k = spot.dataset.appPage;
+        spot.setAttribute("aria-label", shotLabels[k] || k);
+      });
+
+      function preloadMainAppPages() {
+        const themeKey = (zh ? "zh" : "en") + "-" + root.dataset.theme;
+        if (preloadedThemes.has(themeKey)) return;
+        preloadedThemes.add(themeKey);
+        const start = () => {
+          appPages.forEach((p) => {
+            if (p === activeAppPage) return;
+            const img = new Image();
+            img.decoding = "async";
+            img.src = shotSrc(p);
+          });
+        };
+        if ("requestIdleCallback" in window) requestIdleCallback(start, { timeout: 1200 });
+        else setTimeout(start, 300);
+      }
+
+      function selectAppPage(pageKey, animate) {
+        activeAppPage = pageKey;
+        const tabBtn = appTabs.find((b) => b.dataset.appPage === pageKey) || appTabs[0];
+        appTabs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.appPage === pageKey));
+        sideSpots.forEach((b) => b.setAttribute("aria-pressed", b.dataset.appPage === pageKey));
+        const label = "macOS · " + (shotLabels[pageKey] || pageKey);
+        appScreen.alt = label;
+        appZoom.setAttribute("aria-label", label + " — " + t("点击放大查看|Click to inspect"));
+        const nextSrc = shotSrc(pageKey);
+        if (appScreen.getAttribute("src") !== nextSrc) appScreen.src = nextSrc;
+        const nextCap = t(tabBtn.dataset.cap);
+        if (animate && !reduced.matches && appCaption.textContent !== nextCap) {
+          appCaption.style.opacity = "0.25";
+          requestAnimationFrame(() => {
+            appCaption.textContent = nextCap;
+            appCaption.style.opacity = "1";
+          });
+        } else {
+          appCaption.textContent = nextCap;
+        }
+      }
+
+      appTabs.forEach((b) => (b.onclick = () => selectAppPage(b.dataset.appPage, true)));
+      sideSpots.forEach((b) => (b.onclick = () => selectAppPage(b.dataset.appPage, true)));
+      appZoom.onclick = () => openViewerByKey(activeAppPage);
+      $("#appTabs").addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        const cur = appPages.indexOf(activeAppPage);
+        const nextIdx = (cur + (e.key === "ArrowRight" ? 1 : appPages.length - 1)) % appPages.length;
+        selectAppPage(appPages[nextIdx], true);
+        appTabs[nextIdx].focus();
+      });
+
+      // Companion 2-step rows (01 IDE HUD + 02 Menu Bar)
+      const stages = $$(".stage-btn");
+      function updateStage(stageEl, key, fade) {
+        stageEl.dataset.currentShot = key;
+        const img = stageEl.querySelector("img");
+        const nextSrc = shotSrc(key);
+        const label = "macOS · " + (shotLabels[key] || key);
+        img.alt = label;
+        stageEl.setAttribute("aria-label", label + " — " + t("点击放大查看|Click to inspect"));
+        if (img.getAttribute("src") === nextSrc) return;
+        if (fade && !reduced.matches) {
+          img.style.opacity = "0";
+          img.style.transform = "scale(0.985)";
+          img.onload = () => {
+            img.style.opacity = "1";
+            img.style.transform = "";
+          };
+        }
+        img.src = nextSrc;
+      }
+
+      $$(".case-row").forEach((row) => {
+        const stageEl = row.querySelector(".stage-btn");
+        const descEl = row.querySelector("[data-case-desc]");
+        const tabBtns = [...row.querySelectorAll(".tab-bar button")];
+        function activateTab(btn, animate) {
+          tabBtns.forEach((el) => el.setAttribute("aria-pressed", el === btn));
+          if (descEl && btn.dataset.desc) {
+            const nextText = t(btn.dataset.desc);
+            if (animate && !reduced.matches && descEl.textContent !== nextText) {
+              descEl.style.opacity = "0.25";
+              requestAnimationFrame(() => {
+                descEl.textContent = nextText;
+                descEl.style.opacity = "1";
+              });
+            } else {
+              descEl.textContent = nextText;
+            }
+          }
+          updateStage(stageEl, btn.dataset.shot, animate);
+        }
+        if (tabBtns.length) {
+          activateTab(tabBtns[0], false);
+          tabBtns.forEach((btn) => (btn.onclick = () => activateTab(btn, true)));
+        }
+        stageEl.onclick = () => openViewerByKey(stageEl.dataset.currentShot);
+      });
+
+      function syncAllShots() {
+        selectAppPage(activeAppPage, false);
+        preloadMainAppPages();
+        stages.forEach((el) => updateStage(el, el.dataset.currentShot, false));
+      }
+
+      // Lightbox Dialog
+      let selected = 0;
+      function zoomState(on) {
+        zoom.setAttribute("aria-pressed", on);
+        zoom.title = on ? t("适应窗口|Fit to window") : t("放大查看|Zoom in");
+        zoom.setAttribute("aria-label", zoom.title);
+      }
+      function selectShot(i) {
+        selected = (i + thumbs.length) % thumbs.length;
+        zoomState(false);
+        const b = thumbs[selected];
+        viewer.dataset.shot = b.dataset.key;
+        thumbs.forEach((el, k) => el.setAttribute("aria-pressed", k === selected));
+        photo.alt = $("#shotName").textContent = "macOS  ·  " + b.textContent;
+        photo.style.opacity = "0";
+        $("#error").hidden = true;
+        zoom.hidden = false;
+        photo.src = shotSrc(b.dataset.key);
+      }
+      function openViewerByKey(key) {
+        const idx = thumbs.findIndex((b) => b.dataset.key === key);
+        viewer.showModal();
+        selectShot(idx >= 0 ? idx : 0);
+      }
+      photo.onload = () => {
+        photo.style.opacity = "1";
+        $(".paper").scrollTo(0, 0);
+      };
+      photo.onerror = () => {
+        zoom.hidden = true;
+        $("#error").hidden = false;
+      };
+      thumbs.forEach((b, i) => (b.onclick = () => selectShot(i)));
+      $("#close").ariaLabel = t("关闭|Close");
+      $("#close").onclick = () => viewer.close();
+      viewer.addEventListener("click", (e) => {
+        if (e.target !== viewer) return;
+        const r = viewer.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+          viewer.close();
+      });
+      viewer.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          selectShot(selected + (e.key === "ArrowRight" ? 1 : -1));
+          if ($("#thumbnails").contains(document.activeElement)) thumbs[selected].focus();
+        }
+      });
+      zoom.onclick = () => {
+        const on = zoom.getAttribute("aria-pressed") !== "true";
+        if (on) zoom.style.setProperty("--fit-zoom", Math.ceil(photo.clientWidth * 1.5) + "px");
+        zoomState(on);
+        const paper = $(".paper");
+        const hud = (viewer.dataset.shot || "").startsWith("hud-");
+        paper.scrollTo(
+          paper.scrollWidth * (hud ? 0.68 : 0.5) - paper.clientWidth / 2,
+          paper.scrollHeight * (hud ? 0.58 : 0.39) - paper.clientHeight / 2,
+        );
+      };
+      let origin;
+      $(".paper").addEventListener(
+        "touchstart",
+        (e) => {
+          origin = e.touches.length === 1 ? e.touches[0] : null;
+        },
+        { passive: true },
+      );
+      $(".paper").addEventListener(
+        "touchend",
+        (e) => {
+          if (!origin || zoom.getAttribute("aria-pressed") === "true") return;
+          const dx = e.changedTouches[0].clientX - origin.clientX,
+            dy = e.changedTouches[0].clientY - origin.clientY;
+          if (Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.6) selectShot(selected + (dx < 0 ? 1 : -1));
+          origin = null;
+        },
+        { passive: true },
+      );
+
+      // ===== 4. Weightless Footer Wordmark =====
+      const wordmarkEl = $("#gravWordmark");
+      const letters = [..."GravityBox"].map((ch, idx) => {
+        const span = document.createElement("span");
+        span.className = "grav-ch";
+        span.textContent = ch;
+        span.setAttribute("aria-hidden", "true");
+        wordmarkEl.append(span);
+        return {
+          el: span,
+          idx,
+          y: 0,
+          vy: 0,
+          rot: 0,
+          vrot: 0,
+          phase: idx * 0.68,
+          freq: 1.15 + (idx % 4) * 0.17,
+          amp: 1.8 + (idx % 3) * 0.65,
+        };
+      });
+      let footInView = false,
+        footRaf = 0,
+        footEntered = false,
+        footEnterTime = 0;
+      const footPtr = { active: false, x: 0, y: 0 };
+
+      wordmarkEl.addEventListener("pointermove", (e) => {
+        if (e.pointerType !== "mouse" || reduced.matches) return;
+        footPtr.active = true;
+        footPtr.x = e.clientX;
+        footPtr.y = e.clientY;
+      });
+      wordmarkEl.addEventListener("pointerleave", () => {
+        footPtr.active = false;
+      });
+
+      function tickWordmark(now) {
+        if (!footInView || document.hidden || reduced.matches) {
+          footRaf = 0;
+          return;
+        }
+        const tSec = now * 0.001;
+        const sinceEnter = footEntered ? (now - footEnterTime) * 0.001 : 10;
+        for (let i = 0; i < letters.length; i++) {
+          const item = letters[i];
+          const enterDelay = i * 0.022;
+          const enterP = Math.max(0, Math.min(1, (sinceEnter - enterDelay) / 0.38));
+          const easeOut = 1 - Math.pow(1 - enterP, 3);
+          const entryOffset = (1 - easeOut) * 14;
+          const idleY = Math.sin(tSec * item.freq + item.phase) * item.amp;
+          const idleRot = Math.cos(tSec * item.freq * 0.8 + item.phase) * 0.85;
+
+          let targetLift = 0,
+            targetRot = 0;
+          if (footPtr.active) {
+            const rect = item.el.getBoundingClientRect();
+            const lcx = rect.left + rect.width * 0.5;
+            const lcy = rect.top + rect.height * 0.5;
+            const dx = lcx - footPtr.x;
+            const dy = lcy - footPtr.y;
+            const dist = Math.hypot(dx, dy);
+            const influence = 145;
+            if (dist < influence) {
+              const f = 1 - dist / influence;
+              const quad = f * f;
+              targetLift = -18 * quad;
+              targetRot = (dx / influence) * 10 * f;
+            }
+          }
+          item.vy += (targetLift - item.y) * 0.16;
+          item.vy *= 0.76;
+          item.y += item.vy;
+
+          item.vrot += (targetRot - item.rot) * 0.16;
+          item.vrot *= 0.76;
+          item.rot += item.vrot;
+
+          item.el.style.opacity = enterP >= 1 ? "1" : String(0.55 + 0.45 * easeOut);
+          item.el.style.transform =
+            "translate3d(0," +
+            (idleY + item.y + entryOffset).toFixed(2) +
+            "px,0) rotate(" +
+            (idleRot + item.rot).toFixed(2) +
+            "deg)";
+        }
+        footRaf = requestAnimationFrame(tickWordmark);
+      }
+
+      function ensureFooterLoop() {
+        if (reduced.matches) {
+          cancelAnimationFrame(footRaf);
+          footRaf = 0;
+          letters.forEach((l) => {
+            l.el.style.opacity = "1";
+            l.el.style.transform = "";
+          });
+          return;
+        }
+        if (footInView && !document.hidden && !footRaf) {
+          footRaf = requestAnimationFrame(tickWordmark);
+        } else if ((!footInView || document.hidden) && footRaf) {
+          cancelAnimationFrame(footRaf);
+          footRaf = 0;
+        }
+      }
+
+      // ===== 5. Theme, Nav, Download & Observers =====
+      function render() {
+        links();
+        const dark = root.dataset.theme === "dark";
+        $("#theme").title = dark ? t("切换浅色|Light mode") : t("切换深色|Dark mode");
+        $("#theme").ariaLabel = $("#theme").title;
+        syncAllShots();
+        if (viewer.open) selectShot(selected);
+        paintAll();
+      }
+      $("#theme").onclick = () => {
+        manual = true;
+        applyTheme(root.dataset.theme !== "dark");
+        try {
+          localStorage.setItem("gb_theme", root.dataset.theme);
+        } catch {}
+        if (location.protocol !== "file:" && history.replaceState) {
+          const cur = new URL(location.href);
+          cur.searchParams.set("theme", root.dataset.theme);
+          history.replaceState(null, "", cur.pathname + cur.search + cur.hash);
+        }
+        render();
+      };
+      scheme.onchange = () => {
+        if (manual) return;
+        applyTheme(scheme.matches);
+        render();
+      };
+      reduced.onchange = () => {
+        ensureHeroLoop();
+        ensureFooterLoop();
+      };
+      document.addEventListener("visibilitychange", () => {
+        ensureHeroLoop();
+        ensureFooterLoop();
+      });
+
+      {
+        const menu = $("#menu");
+        function showMenu(open) {
+          $("#links").classList.toggle("open", open);
+          menu.setAttribute("aria-expanded", open);
+        }
+        menu.onclick = () => showMenu(menu.getAttribute("aria-expanded") !== "true");
+        document.addEventListener("click", (e) => {
+          if (!menu.contains(e.target)) showMenu(false);
         });
-      }
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+            showMenu(false);
+            menu.focus();
+          }
+        });
 
-      applyLang(initial, false);
-    })();
-  </script>
-</body>
+        const RELEASES_LATEST = "https://github.com/Enzoo404/gravitybox/releases/latest";
+        const isHttp = location.protocol === "http:" || location.protocol === "https:";
+        const winPC = /Windows NT/.test(navigator.userAgent);
+        const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
+        let currentWin = winPC ? 1 : 0;
+        let releaseInfo = { tag: null, releaseUrl: RELEASES_LATEST, assets: {} };
+
+        function platformInstallerUrl(win) {
+          const direct = win ? releaseInfo.assets.winExe : releaseInfo.assets.macDmg;
+          if (direct) return direct;
+          return isHttp ? (win ? "/download/win" : "/download/mac") : RELEASES_LATEST;
+        }
+        function platformPortableUrl() {
+          if (releaseInfo.assets.winZip) return releaseInfo.assets.winZip;
+          return isHttp ? "/download/win-zip" : RELEASES_LATEST;
+        }
+        function platformChecksumUrl(win) {
+          return (win ? releaseInfo.assets.winExeSha256 : releaseInfo.assets.macDmgSha256) || RELEASES_LATEST;
+        }
+        function applyReleaseUI() {
+          if (winPC || mac) {
+            $("#quick").href = platformInstallerUrl(winPC);
+            $("#quick span").textContent = winPC
+              ? t("下载 Windows x64|Get Windows x64")
+              : t("下载 Mac 版 · M 系列|Mac · Apple Silicon");
+          }
+          $("#version").textContent =
+            (releaseInfo.tag || t("最新正式版|Latest release")) +
+            t(" · MIT 开源 · 免费使用| · MIT license · Free to use");
+          const win = currentWin === 1;
+          const ref = releaseInfo.tag || "main";
+          $("#binary").href = platformInstallerUrl(win);
+          $("#binary span").textContent = win
+            ? t("下载 EXE · x64|Download EXE · x64")
+            : t("下载 DMG · M 系列|Download DMG · ARM64");
+          $("#alternate").href = win
+            ? platformPortableUrl()
+            : "https://github.com/Enzoo404/gravitybox/blob/" +
+              ref +
+              t("/README_ZH.md#架构与源码构建|/README.md#architecture--build");
+          $("#alternate").textContent = win
+            ? t("便携版 ZIP|Portable ZIP")
+            : t("Intel 编译说明 ↗|Intel build guide ↗");
+          $("#checksum").href = platformChecksumUrl(win);
+          $("#requirements").textContent = win
+            ? t("Windows 10 / 11 x64 · 社区共建版|Windows 10 / 11 x64 · Community edition")
+            : t(
+                "macOS 14+ · 预构建版适用 Apple Silicon。Intel Mac 可从源码编译。|macOS 14+ · Prebuilt for Apple Silicon. Build from source on Intel Macs.",
+              );
+          $("#shell").textContent = win ? "Scoop · PowerShell" : "Homebrew · Terminal";
+          $("#cmd").textContent = win
+            ? "scoop bucket add enzoo404 https://github.com/Enzoo404/scoop-bucket\nscoop install gravitybox"
+            : "brew install --cask enzoo404/tap/gravitybox\nxattr -cr /Applications/GravityBox.app";
+        }
+
+        if (window.IntersectionObserver) {
+          new IntersectionObserver(
+            ([entry]) => {
+              heroInView = entry.isIntersecting;
+              ensureHeroLoop();
+            },
+            { threshold: 0.01 },
+          ).observe(heroEl);
+
+          new IntersectionObserver(
+            ([entry]) => {
+              footInView = entry.isIntersecting;
+              if (footInView && !footEntered) {
+                footEntered = true;
+                footEnterTime = performance.now();
+              }
+              ensureFooterLoop();
+            },
+            { threshold: 0.05 },
+          ).observe($("#footer"));
+
+          if (!reduced.matches) {
+            const reveal = new IntersectionObserver(
+              (entries) => {
+                for (const e of entries)
+                  if (e.isIntersecting) {
+                    reveal.unobserve(e.target);
+                    if (e.boundingClientRect.top > 80)
+                      e.target.animate(
+                        [
+                          { opacity: 0.28, transform: "translateY(16px)" },
+                          { opacity: 1, transform: "none" },
+                        ],
+                        { duration: 520, easing: "cubic-bezier(.22,1,.36,1)" },
+                      );
+                  }
+              },
+              { threshold: 0.08 },
+            );
+            $$(".case-row,.block,.split,#install").forEach((el) => reveal.observe(el));
+          }
+
+          const navItems = $$("#links a");
+          const visibleIds = new Set();
+          const sectionMap = [
+            ["stage", "#stage"],
+            ["showcase", "#stage"],
+            ["features", "#features"],
+            ["install", "#install"],
+            ["support", "#support"],
+          ];
+          const syncNavHighlight = () => {
+            let activeHash = null;
+            for (const [id, hash] of sectionMap) {
+              if (visibleIds.has(id)) activeHash = hash;
+            }
+            navItems.forEach((a) => {
+              if (a.hash === activeHash) a.setAttribute("aria-current", "true");
+              else a.removeAttribute("aria-current");
+            });
+          };
+          const highlight = new IntersectionObserver(
+            (entries) => {
+              for (const e of entries) {
+                if (e.isIntersecting) visibleIds.add(e.target.id);
+                else visibleIds.delete(e.target.id);
+              }
+              syncNavHighlight();
+            },
+            { rootMargin: "-20% 0px -35% 0px" },
+          );
+          sectionMap.forEach(([id]) => {
+            const target = $("#" + id);
+            if (target) highlight.observe(target);
+          });
+        }
+
+        function toggle(selector, initial, change) {
+          const buttons = [...$(selector).children];
+          buttons.forEach(
+            (b, i) =>
+              (b.onclick = () => {
+                buttons.forEach((el) => el.setAttribute("aria-pressed", el === b));
+                change(i, b);
+              }),
+          );
+          buttons[initial].click();
+        }
+        let timer;
+        const label = $("#copy span");
+        toggle("#os", winPC ? 1 : 0, (win) => {
+          currentWin = win;
+          label.textContent = t(label.dataset.t);
+          applyReleaseUI();
+        });
+        if (isHttp) {
+          fetch("/api/latest", { headers: { Accept: "application/json" } })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data || !data.ok || !data.tag) return;
+              releaseInfo = data;
+              applyReleaseUI();
+            })
+            .catch(() => {});
+        }
+        $("#copy").onclick = async () => {
+          clearTimeout(timer);
+          const value = $("#cmd").textContent;
+          try {
+            await navigator.clipboard.writeText(value);
+            if ($("#cmd").textContent !== value) return;
+            label.textContent = t("已复制|Copied");
+          } catch {
+            const range = document.createRange();
+            range.selectNodeContents($("#cmd"));
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            label.textContent = t("请手动复制|Copy manually");
+          }
+          timer = setTimeout(() => (label.textContent = t(label.dataset.t)), 2400);
+        };
+      }
+      render();
+    </script>
+  </body>
 </html>

@@ -18,8 +18,6 @@ import {
 } from '../lib/ssh';
 import { backendRequest, getAutostart, setAutostart } from '../lib/tauri';
 import type {
-  DictionarySyncReply,
-  DictionarySyncStatus,
   LanguageSetting,
   PricingPayload,
   ProxyMode,
@@ -60,7 +58,6 @@ export function SettingsPage() {
     updateConfig,
     setLanguage,
     setThemeMode,
-    toggleLocalization,
     toggleHud,
     fetchMaintenanceScan,
     fetchProxy,
@@ -77,13 +74,6 @@ export function SettingsPage() {
   const [pricingChecking, setPricingChecking] = useState(false);
   const [pricingPayload, setPricingPayload] = useState<PricingPayload | null>(null);
   const [pricingOpen, setPricingOpen] = useState(false);
-  const [dictSyncBusy, setDictSyncBusy] = useState(false);
-  const [dictChecking, setDictChecking] = useState(false);
-  const [dictRestoring, setDictRestoring] = useState(false);
-  const [dictSyncStatus, setDictSyncStatus] = useState<DictionarySyncStatus | null>(null);
-  const [dictFeedback, setDictFeedback] = useState<
-    { kind: 'error'; message: string } | { kind: 'restored'; version?: string; count: number } | null
-  >(null);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
 
   const [proxyModeDraft, setProxyModeDraft] = useState<ProxyMode>(
@@ -107,11 +97,6 @@ export function SettingsPage() {
     if (reachable) {
       void fetchMaintenanceScan(7, false);
       void fetchProxy(false);
-      void backendRequest<DictionarySyncReply>({ command: 'dictionary_sync_status' })
-        .then((res) => {
-          if (res.status) setDictSyncStatus(res.status);
-        })
-        .catch(() => {});
     }
   }, [fetchMaintenanceScan, fetchProxy, reachable]);
 
@@ -169,10 +154,8 @@ export function SettingsPage() {
   const antigravityRunning =
     appInfo?.antigravity?.running === true ||
     status.mode === 'connected' ||
-    status.mode === 'adaptive' ||
     status.mode === 'waiting-window' ||
-    status.mode === 'debug-port-missing' ||
-    status.mode === 'paused';
+    status.mode === 'debug-port-missing';
 
   const prevRunningRef = useRef(antigravityRunning);
   useEffect(() => {
@@ -396,139 +379,6 @@ export function SettingsPage() {
     }
   };
 
-  const dictSyncStatusSummary = useMemo<{ text: string; tone: 'muted' | 'warning' | 'active' }>(() => {
-    if (dictFeedback?.kind === 'error') {
-      return {
-        text: t('settings.dictionary_sync.check_failed', { error: maskText(dictFeedback.message) }),
-        tone: 'warning',
-      };
-    }
-    if (dictSyncStatus?.active && dictSyncStatus.entryCount > 0 && dictSyncStatus.latestAntigravityVersion) {
-      return {
-        text: t('settings.dictionary_sync.active_subtitle', {
-          version: dictSyncStatus.latestAntigravityVersion,
-          count: dictSyncStatus.entryCount,
-        }),
-        tone: 'active',
-      };
-    }
-    if (dictFeedback?.kind === 'restored') {
-      if (dictFeedback.count > 0 && dictFeedback.version) {
-        return {
-          text: t('settings.dictionary_sync.restored_detail', {
-            version: dictFeedback.version,
-            count: dictFeedback.count,
-          }),
-          tone: 'muted',
-        };
-      }
-      return { text: t('settings.dictionary_sync.restored'), tone: 'muted' };
-    }
-    if (
-      dictSyncStatus &&
-      !dictSyncStatus.active &&
-      dictSyncStatus.lastCheckAt > 0 &&
-      dictSyncStatus.lastCheckSuccess === true &&
-      dictSyncStatus.builtinAntigravityVersion
-    ) {
-      if (dictSyncStatus.entryCount > 0) {
-        return {
-          text: t('settings.dictionary_sync.up_to_date_detail', {
-            version: dictSyncStatus.builtinAntigravityVersion,
-            count: dictSyncStatus.entryCount,
-          }),
-          tone: 'muted',
-        };
-      }
-      return {
-        text: t('settings.dictionary_sync.up_to_date', {
-          version: dictSyncStatus.builtinAntigravityVersion,
-        }),
-        tone: 'muted',
-      };
-    }
-    return { text: t('settings.dictionary_sync.subtitle'), tone: 'muted' };
-  }, [dictFeedback, dictSyncStatus, maskText, t]);
-
-  const handleToggleDictionarySync = async (enabled: boolean) => {
-    setDictSyncBusy(true);
-    try {
-      const res = await backendRequest<DictionarySyncReply>({ command: 'dictionary_sync_set', enabled });
-      if (res.status) setDictSyncStatus(res.status);
-      if (enabled) setDictFeedback(null);
-      await updateConfig({ autoDictionarySyncEnabled: enabled });
-    } catch {
-      showToast(t('settings.dictionary_sync.update_failed'), true);
-    } finally {
-      setDictSyncBusy(false);
-    }
-  };
-
-  const handleCheckDictionaryNow = async () => {
-    if (dictChecking || dictRestoring) return;
-    setDictChecking(true);
-    try {
-      const res = await backendRequest<DictionarySyncReply>({ command: 'dictionary_sync_check' });
-      const nextStatus = res.status;
-      if (nextStatus) setDictSyncStatus(nextStatus);
-      if (res.synced) {
-        setDictFeedback(null);
-        const builtinVer =
-          nextStatus?.builtinAntigravityVersion || res.builtinAntigravityVersion || '...';
-        const latestVer =
-          nextStatus?.latestAntigravityVersion || res.latestAntigravityVersion || builtinVer;
-        const count = nextStatus?.entryCount ?? res.entryCount ?? 0;
-        const isActiveRemote =
-          Boolean(nextStatus?.active ?? res.active) && !res.upToDateWithBuiltin && !res.builtinNewerThanRemote;
-        showToast(
-          isActiveRemote
-            ? t('settings.dictionary_sync.synced', { count, version: latestVer })
-            : t('settings.dictionary_sync.up_to_date', { version: builtinVer }),
-        );
-        void refreshAll(true);
-      } else {
-        const errMsg = res.error || nextStatus?.lastSyncError || t('settings.dictionary_sync.default_error');
-        setDictFeedback({ kind: 'error', message: errMsg });
-        showToast(t('settings.dictionary_sync.check_failed', { error: errMsg }), true);
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setDictFeedback({ kind: 'error', message: errMsg });
-      showToast(t('settings.dictionary_sync.sync_failed', { error: errMsg }), true);
-    } finally {
-      setDictChecking(false);
-    }
-  };
-
-  const handleRestoreBuiltinDictionary = async () => {
-    if (dictRestoring || dictChecking) return;
-    setDictRestoring(true);
-    try {
-      const res = await backendRequest<DictionarySyncReply>({ command: 'dictionary_sync_clear' });
-      if (res.status) setDictSyncStatus(res.status);
-      setDictFeedback({
-        kind: 'restored',
-        version: res.status?.builtinAntigravityVersion || undefined,
-        count: res.status?.entryCount ?? 0,
-      });
-      showToast(t('settings.dictionary_sync.restored'));
-      void refreshAll(true);
-    } catch (err) {
-      showToast(
-        t('settings.dictionary_sync.restore_failed', { error: err instanceof Error ? err.message : String(err) }),
-        true,
-      );
-    } finally {
-      setDictRestoring(false);
-    }
-  };
-
-  const dictAutoSyncOn = dictSyncStatus?.autoSyncEnabled ?? config.autoDictionarySyncEnabled;
-
-  const isNativeUpstream = status.localizationState === 'native_upstream';
-  const isEnglishUI = locale === 'en' || status.locale === 'en';
-  const translationOn = !isNativeUpstream && !isEnglishUI && status.translationEnabled !== false && status.mode !== 'paused';
-  const hideDictionarySyncRow = (!translationOn && !isNativeUpstream) || isEnglishUI;
   const hudOn = status.hudEnabled ?? config.hudEnabled;
 
   return (
@@ -668,15 +518,10 @@ export function SettingsPage() {
         t={t}
         locale={locale}
         config={config}
-        status={status}
         reachable={reachable}
         relaunching={relaunching}
         remoteSyncing={remoteSyncing}
-        isNativeUpstream={isNativeUpstream}
-        isEnglishUI={isEnglishUI}
-        translationOn={translationOn}
         hudOn={hudOn}
-        hideDictionarySyncRow={hideDictionarySyncRow}
         proxyStatus={proxyStatus}
         proxyBusy={proxyBusy}
         proxyModeDraft={proxyModeDraft}
@@ -693,18 +538,8 @@ export function SettingsPage() {
         pricingBusy={pricingBusy}
         handleCheckPricingNow={handleCheckPricingNow}
         handleTogglePricingSync={handleTogglePricingSync}
-        dictSyncStatus={dictSyncStatus}
-        dictSyncStatusSummary={dictSyncStatusSummary}
-        dictAutoSyncOn={dictAutoSyncOn}
-        dictSyncBusy={dictSyncBusy}
-        dictChecking={dictChecking}
-        dictRestoring={dictRestoring}
-        handleRestoreBuiltinDictionary={handleRestoreBuiltinDictionary}
-        handleCheckDictionaryNow={handleCheckDictionaryNow}
-        handleToggleDictionarySync={handleToggleDictionarySync}
         normalizedSshHosts={normalizedSshHosts}
         onlineSshCount={onlineSshCount}
-        toggleLocalization={toggleLocalization}
         toggleHud={toggleHud}
         triggerSafeRelaunch={triggerSafeRelaunch}
         updateConfig={updateConfig}

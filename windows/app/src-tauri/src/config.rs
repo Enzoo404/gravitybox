@@ -267,11 +267,7 @@ pub struct UiConfig {
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
     #[serde(default)]
-    pub translation_enabled: Option<bool>,
-    #[serde(default)]
     pub auto_pricing_sync_enabled: bool,
-    #[serde(default)]
-    pub auto_dictionary_sync_enabled: bool,
     #[serde(default)]
     pub launch_antigravity_on_start: bool,
     #[serde(default)]
@@ -311,9 +307,7 @@ impl std::fmt::Debug for UiConfig {
             .field("navigation_version", &self.navigation_version)
             .field("quota_refresh_minutes", &self.quota_refresh_minutes)
             .field("hud_enabled", &self.hud_enabled)
-            .field("translation_enabled", &self.translation_enabled)
             .field("auto_pricing_sync_enabled", &self.auto_pricing_sync_enabled)
-            .field("auto_dictionary_sync_enabled", &self.auto_dictionary_sync_enabled)
             .field("launch_antigravity_on_start", &self.launch_antigravity_on_start)
             .field("sync_antigravity_lifecycle", &self.sync_antigravity_lifecycle)
             .field("auto_update_enabled", &self.auto_update_enabled)
@@ -364,9 +358,7 @@ impl Default for UiConfig {
             navigation_version: Some(CURRENT_NAVIGATION_VERSION),
             quota_refresh_minutes: 0,
             hud_enabled: true,
-            translation_enabled: None,
             auto_pricing_sync_enabled: false,
-            auto_dictionary_sync_enabled: false,
             launch_antigravity_on_start: false,
             sync_antigravity_lifecycle: false,
             auto_update_enabled: false,

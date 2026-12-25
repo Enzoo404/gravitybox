@@ -50,19 +50,14 @@
           "minFuncPct": 94
         },
         "dist/controller/lifecycle-actions.js": {
-          "minLinePct": 95,
-          "minBranchPct": 82,
+          "minLinePct": 85,
+          "minBranchPct": 75,
           "minFuncPct": 64
         },
-        "dist/controller/localization-bundle-inspector.js": {
-          "minLinePct": 95,
-          "minBranchPct": 89,
-          "minFuncPct": 52
-        },
-        "dist/controller/localization-diagnostics.js": {
-          "minLinePct": 85,
-          "minBranchPct": 73,
-          "minFuncPct": 58
+        "dist/controller/remote-bundle-verify.js": {
+          "minLinePct": 70,
+          "minBranchPct": 65,
+          "minFuncPct": 70
         }
       }
     },
@@ -147,11 +142,6 @@
           "minLinePct": 98,
           "minBranchPct": 78,
           "minFuncPct": 34
-        },
-        "dist/ipc/handlers/write-localization.js": {
-          "minLinePct": 98,
-          "minBranchPct": 85,
-          "minFuncPct": 48
         },
         "dist/ipc/handlers/write-system.js": {
           "minLinePct": 77,

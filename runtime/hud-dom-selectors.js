@@ -83,6 +83,7 @@ export const ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
   }),
   model: Object.freeze({
     triggerTestId: '[data-testid="model-selector-trigger"]',
+    triggerLabel: '[data-testid="model-selector-trigger-label"]',
     triggerClass: '.model-selector',
     triggerFallbackButton:
       'button[data-context-window], button[data-model-id], button[aria-label*="Select model"], button[aria-label*="选择模型"]',
@@ -101,7 +102,7 @@ export const ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
     runningStepsNodes:
       '[data-testid="running-subagent-steps-toggle"], [data-testid="running-subagent-browser-steps"]',
     openSubagentRefs:
-      '[aria-label^="Open Subagent:"], [aria-label^="打开子智能体："], [aria-label^="打开子智能体:"], [aria-label^="打开子代理："], [aria-label^="打开子代理:"]',
+      '[aria-label^="Open Subagent:"], [aria-label^="打开子智能体："], [aria-label^="打开子智能体:"], [aria-label^="打开子代理："], [aria-label^="打开子代理:"], [aria-label^="打开代理："], [aria-label^="打开代理:"]',
     permissionSource: '[data-testid="subagent-permission-source"]',
     refOwner: '[data-testid="browser-subagent-row"], [id^="subagentView-"]',
     toolCallCards:
@@ -120,7 +121,7 @@ export const ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
     nestedNonForegroundCards:
       '[data-testid*="subagent-card"], [data-testid="browser-subagent-row"], [data-testid="tool-call"], [data-testid="tool-invocation"], [data-testid="running-items-card"], [data-testid="idle-status-text"]',
     embeddedNonForegroundCards:
-      '[aria-label^="Open Subagent:"], [aria-label^="打开子智能体："], [aria-label^="打开子智能体:"], [aria-label^="打开子代理："], [aria-label^="打开子代理:"], [data-testid*="subagent-card"], [data-testid="browser-subagent-row"], [data-testid="running-items-card"], [data-testid="idle-status-text"]',
+      '[aria-label^="Open Subagent:"], [aria-label^="打开子智能体："], [aria-label^="打开子智能体:"], [aria-label^="打开子代理："], [aria-label^="打开子代理:"], [aria-label^="打开代理："], [aria-label^="打开代理:"], [data-testid*="subagent-card"], [data-testid="browser-subagent-row"], [data-testid="running-items-card"], [data-testid="idle-status-text"]',
     ephemeralToolStatus: '[data-testid="ephemeral-tool-status"]',
     statusLoadingSpinner: '[data-testid="status-loading-spinner"]',
     shimmerText: '.animate-shimmer-text',

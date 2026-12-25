@@ -455,8 +455,8 @@ struct NativeCoreFixesDriver {
 
             // VC-P1-08 (2): mergeStatusSnapshot protects pendingLanguageTarget
             assistant.pendingLanguageTarget = "en"
-            let mergedStatus = assistant.mergeStatusSnapshot(["locale": "zh-Hans", "configuredLanguage": "zh-Hans", "translationEnabled": true], previous: assistant.statusValue)
-            check(mergedStatus.configuredLanguage == "en" && mergedStatus.locale == "en" && mergedStatus.translationEnabled == false, "VC-P1-08: mergeStatusSnapshot must protect pendingLanguageTarget")
+            let mergedStatus = assistant.mergeStatusSnapshot(["locale": "zh-Hans", "configuredLanguage": "zh-Hans"], previous: assistant.statusValue)
+            check(mergedStatus.configuredLanguage == "en" && mergedStatus.locale == "en", "VC-P1-08: mergeStatusSnapshot must protect pendingLanguageTarget")
             assistant.pendingLanguageTarget = nil
 
             // VC-P1-08 (3): syncUsageEnvironmentsFromReport ignores stale environmentsRevision

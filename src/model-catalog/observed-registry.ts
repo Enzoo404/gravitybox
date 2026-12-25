@@ -292,7 +292,7 @@ export function registerObservedIdeModels(entries: readonly ObservedIdeModelEntr
         }
       }
       if (!isOrchestratorDisplayName(displayName)) {
-        const strippedDisp = stripDisplayEffortSuffix(displayName);
+        const strippedDisp = stripDisplayEffortSuffix(displayName, { includeCjkEffort: true });
         const lowerStripped = strippedDisp.toLowerCase();
         if (isSafeCatalogKey(lowerStripped) && lowerStripped !== lowerDisp) {
           const prevStripped = observedByDisplayName.get(lowerStripped);
@@ -358,7 +358,7 @@ export function registerObservedIdeModels(entries: readonly ObservedIdeModelEntr
         setObservedDisplay(aliasKey.toLowerCase(), displayName, false);
       }
       if (!isWrapperOrPlaceholder && !isOrchestratorDisplayName(displayName) && isSafeCatalogKey(baseModelId)) {
-        const cleanBaseDisp = stripDisplayEffortSuffix(displayName);
+        const cleanBaseDisp = stripDisplayEffortSuffix(displayName, { includeCjkEffort: true });
         if (cleanBaseDisp && cleanBaseDisp.toLowerCase() !== baseModelId.toLowerCase()) {
           setObservedDisplay(baseModelId, cleanBaseDisp, preferIncomingBase);
         }
@@ -413,7 +413,7 @@ export function resolveObservedModelByIdOrAlias(raw: string): ObservedIdeModelEn
   const byDisplay = observedByDisplayName.get(lower);
   if (byDisplay) return byDisplay;
 
-  const strippedDisp = stripDisplayEffortSuffix(trimmed).toLowerCase();
+  const strippedDisp = stripDisplayEffortSuffix(trimmed, { includeCjkEffort: true }).toLowerCase();
   if (strippedDisp && strippedDisp !== lower && isSafeCatalogKey(strippedDisp)) {
     const byStrippedDisp = observedByDisplayName.get(strippedDisp);
     if (byStrippedDisp) return byStrippedDisp;

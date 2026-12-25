@@ -16,7 +16,7 @@ import {
   syncRemoteSessionUsage,
 } from '../dist/remote-usage-sync.js';
 import { matchMainLogRemotePort } from '../dist/ssh-context.js';
-import { isAnySupportedBundleHash, listAllSupportedBundleVersions, SUPPORTED_BUNDLES } from '../dist/bundle.js';
+import { RemoteBundleVerifier } from '../dist/controller/remote-bundle-verify.js';
 import { linkGenerationsToConversationSteps } from '../dist/upstream/generation-step-linker.js';
 import { createSandbox } from './helpers/sandbox.mjs';
 
@@ -936,7 +936,7 @@ test('A1-02: 冲突状态下支持同一记录 Token 修订、同机多 SSH 别�
   assert.equal(reopenedAnnual.totals.total_tokens, 470);
 });
 
-test('R-05: matchMainLogRemotePort 支持 SSH Host 回退按端口匹配且 isAnySupportedBundleHash 支持跨版本哈希', async (t) => {
+test('R-05: matchMainLogRemotePort 支持 SSH Host 回退按端口匹配且 RemoteBundleVerifier 支持白名单哈希核验', async (t) => {
   const { dir } = await createSandbox(t, 'gb-r05-');
   const logPath = join(dir, 'main.log');
   const now = new Date();
@@ -946,11 +946,14 @@ test('R-05: matchMainLogRemotePort 支持 SSH Host 回退按端口匹配且 isAn
   assert.equal(await matchMainLogRemotePort('43210', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), true);
   assert.equal(await matchMainLogRemotePort('43211', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), false);
 
-  const versions = listAllSupportedBundleVersions();
-  assert.ok(versions.length > 0);
-  const firstHash = SUPPORTED_BUNDLES.get(versions[0]);
-  assert.equal(isAnySupportedBundleHash(firstHash), true);
-  assert.equal(isAnySupportedBundleHash('0'.repeat(64)), false);
+  const sampleHash = 'a'.repeat(64);
+  const verifier = new RemoteBundleVerifier({
+    getLocalOrigins: () => [],
+    knownBundleHashes: new Set([sampleHash]),
+    fetchRemoteHash: async (cdp) => cdp.evaluate('hash', 1),
+  });
+  assert.equal(await verifier.verifyRemoteBundleHash({ evaluate: async () => ({ hash: sampleHash, bytes: 1 }) }, 1), true);
+  assert.equal(await verifier.verifyRemoteBundleHash({ evaluate: async () => ({ hash: '0'.repeat(64), bytes: 1 }) }, 1), false);
 });
 
 test('R-06: SSH duplicate_page 在 offset>0 时触发 offset=0 重扫以保留新增尾部记录且不标 incomplete', async () => {

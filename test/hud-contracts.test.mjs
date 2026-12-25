@@ -12,7 +12,7 @@ import { clearObservedIdeModelsForTest, registerObservedIdeModels } from "../dis
 import { AntigravityHudManager } from "../runtime/hud-manager.js";
 import { applyPopoverGeometry } from "../runtime/hud-popover.js";
 import { HudInstance } from "../runtime/hud-instance.js";
-import { pickComposerCandidateFromDom, resolveComposerElementFromDom } from "../runtime/hud-dom-probe.js";
+import { pickComposerCandidateFromDom, resolveActiveModelFromDom, resolveComposerElementFromDom } from "../runtime/hud-dom-probe.js";
 import { renderUnavailableOrRemoteFallback } from "../runtime/hud-templates.js";
 import { hudText } from "../runtime/hud-i18n.js";
 const { computeTps, parseProtobufTimestamp, parseStepMetadataBlob, parseLatestGenMetadataBlob, ConversationMetricsEngine, buildConversationHudMetrics, resolveModelCapacity } = hudExports;
@@ -2322,6 +2322,50 @@ describeContractGroup("HUD 契约 · popover-geometry & privacy-mask & composer-
     };
     assert.equal(pickComposerCandidateFromDom(mainViewOnlyHidden, '[data-testid="composer"]'), null);
     assert.equal(resolveComposerElementFromDom(mainViewOnlyHidden), null);
+  });
+
+  test('2.43.1 原生中文 DOM 模型选择器：优先读取 model-selector-trigger-label 并剥离流式期 aria-label 尾句', () => {
+    const makeTrigger = ({ ariaLabel, labelText, textContent }) => ({
+      getAttribute: (name) => (name === 'aria-label' ? ariaLabel : null),
+      querySelector: (sel) =>
+        sel === '[data-testid="model-selector-trigger-label"]' && labelText
+          ? { textContent: labelText }
+          : null,
+      textContent,
+      closest: () => null,
+    });
+    const wrapView = (trigger) => ({
+      getAttribute: (name) => (name === 'data-testid' ? 'conversation-view' : null),
+      querySelector: (sel) => (sel === '[data-testid="model-selector-trigger"]' ? trigger : null),
+      querySelectorAll: (sel) => (sel === '[data-testid="model-selector-trigger"]' ? [trigger] : []),
+    });
+
+    // 1. 存在专用 label 子节点时直接返回干净模型名
+    const withLabel = makeTrigger({
+      ariaLabel: '选择模型，当前：Gemini Neon 高. 适用于 /btw 和此轮次之后发送的消息',
+      labelText: 'Gemini Neon 高',
+      textContent: 'Gemini Neon 高',
+    });
+    assert.equal(resolveActiveModelFromDom(wrapView(withLabel), 1), 'Gemini Neon 高');
+
+    // 2. 退回 aria-label 时必须截断流式期尾句（中文 & 英文），同时保留版本号小数点（如 5.5）
+    const zhAriaOnly = makeTrigger({
+      ariaLabel: '选择模型，当前：Gemini Neon 高. 适用于 /btw 和此轮次之后发送的消息',
+      labelText: '',
+      textContent: '',
+    });
+    assert.equal(resolveActiveModelFromDom(wrapView(zhAriaOnly), 1), 'Gemini Neon 高');
+
+    const enAriaOnly = makeTrigger({
+      ariaLabel: 'Select model, current: Claude Opus 5.5 (High). Applies to /btw and messages sent after this turn',
+      labelText: '',
+      textContent: '',
+    });
+    assert.equal(resolveActiveModelFromDom(wrapView(enAriaOnly), 1), 'Claude Opus 5.5 (High)');
+
+    // 3. 串联 resolveModelCapacity 确认最终归一为规范模型 ID
+    assert.equal(resolveModelCapacity(resolveActiveModelFromDom(wrapView(zhAriaOnly), 1)).modelId, 'gemini-4-neon');
+    assert.equal(resolveModelCapacity(resolveActiveModelFromDom(wrapView(enAriaOnly), 1)).modelId, 'claude-opus-5-5');
   });
 });
 

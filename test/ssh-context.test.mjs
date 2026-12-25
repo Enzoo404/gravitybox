@@ -8,10 +8,8 @@ import { promisify } from 'node:util';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BundleCache } from '../dist/bundle-cache.js';
-import { SUPPORTED_BUNDLES, isSupportedBundleHash } from '../dist/bundle.js';
 import { Controller } from '../dist/controller.js';
-import { dictionaryFromEntries } from '../dist/dictionary.js';
+import { RemoteBundleVerifier } from '../dist/controller/remote-bundle-verify.js';
 import { resolveOpensslBin } from './test-ipc.mjs';
 import {
   supportsSshRemoteBridge,
@@ -133,18 +131,16 @@ function createMultiWindowMockCdpServer(options) {
                 const probeVal = targetCfg?.mainWorldSshRemote ? targetCfg.mainWorldSshRemote() : { ready: false };
                 result = { result: { type: 'object', value: probeVal } };
               } else if (expr.includes("fetch('/main.js'")) {
-                const hash = targetCfg?.remoteBundleHash ?? SUPPORTED_BUNDLES.get('2.33.0');
+                const hash = targetCfg?.remoteBundleHash ?? 'a'.repeat(64);
                 result = { result: { type: 'object', value: { hash, bytes: 1024 } } };
-              } else if (expr.includes('globalThis.__GRAVITYBOX_BOOT__=')) {
-                const line = expr.split('\n')[0] || '';
-                const jsonStr = line.slice(line.indexOf('globalThis.__GRAVITYBOX_BOOT__=') + 'globalThis.__GRAVITYBOX_BOOT__='.length, -1);
-                bootedByTarget.set(targetId, JSON.parse(jsonStr));
+              } else if (expr.includes('__GRAVITYBOX_HUD_BOOT__')) {
+                bootedByTarget.set(targetId, { hud: true });
                 result = { result: { type: 'undefined' } };
               } else if (expr.includes('document.querySelector')) {
                 result = { result: { type: 'boolean', value: true } };
-              } else if (expr === 'globalThis.__GRAVITYBOX_ENGINE_V1__?.state()') {
+              } else if (expr.includes('__GRAVITYBOX_HUD_V1__')) {
                 result = bootedByTarget.has(targetId)
-                  ? { result: { type: 'object', value: { active: true, version: options.dictVersion, languageMode: 'zh', runtimeId: 'mock' } } }
+                  ? { result: { type: 'object', value: { active: true, runtimeId: 'mock' } } }
                   : { result: { type: 'undefined' } };
               } else {
                 result = { result: { type: 'undefined' } };
@@ -346,39 +342,24 @@ test('verifyRemotePageWindow 完整覆盖版本、上下文隔离、pending、�
   }
 });
 
-test('BundleCache 按 scopeKey 隔离且容量扩容至 16，多远端不抖动', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-bundle-scope-'));
-  const appDir = join(dir, 'Test.app');
-  try {
-    await mkdir(join(appDir, 'Contents/Resources'), { recursive: true });
-    await writeFile(join(appDir, 'Contents/Resources/app.asar'), 'asar-bytes');
-    let reads = 0;
-    const cache = new BundleCache();
-    const fetcher = async () => ({ hash: `h-${++reads}`, source: undefined, bytes: 10 });
-
-    await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40001', fetcher, 'local');
-    await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40001', fetcher, 'remote-a');
-    await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40002', fetcher, 'remote-b');
-    await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40003', fetcher, 'remote-c');
-    assert.equal(reads, 4);
-
-    // 二次命中全部 4 个源，不应发生淘汰抖动
-    const hitLocal = await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40001', fetcher, 'local');
-    const hitA = await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40001', fetcher, 'remote-a');
-    const hitB = await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40002', fetcher, 'remote-b');
-    const hitC = await cache.read(appDir, 100, '2.33.0', 'https://127.0.0.1:40003', fetcher, 'remote-c');
-    assert.equal(reads, 4);
-    assert.equal(hitLocal.cacheHit && hitA.cacheHit && hitB.cacheHit && hitC.cacheHit, true);
-    assert.notEqual(hitLocal.hash, hitA.hash);
-
-    assert.equal(isSupportedBundleHash('2.33.0', SUPPORTED_BUNDLES.get('2.33.0')), true);
-    assert.equal(isSupportedBundleHash('2.33.0', '0'.repeat(64)), false);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+test('RemoteBundleVerifier 缓存本机 /main.js SHA-256 并严格比对远端哈希', async () => {
+  const localHash = createHash('sha256').update('local-main-js').digest('hex');
+  let localFetches = 0;
+  const verifier = new RemoteBundleVerifier({
+    getLocalOrigins: () => ['https://127.0.0.1:40001'],
+    fetchLocalSha: async () => {
+      localFetches += 1;
+      return localHash;
+    },
+    fetchRemoteHash: async (cdp) => cdp.evaluate('hash', 1),
+  });
+  assert.equal(await verifier.verifyRemoteBundleHash({ evaluate: async () => ({ hash: localHash, bytes: 10 }) }, 1), true);
+  assert.equal(await verifier.verifyRemoteBundleHash({ evaluate: async () => ({ hash: localHash, bytes: 10 }) }, 1), true);
+  assert.equal(localFetches, 1, '同源本机 SHA-256 应命中缓存不重复拉取');
+  assert.equal(await verifier.verifyRemoteBundleHash({ evaluate: async () => ({ hash: '0'.repeat(64), bytes: 10 }) }, 1), false);
 });
 
-test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥就绪重试、拒绝本机异源与独立校验隔离', async () => {
+test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥就绪重试与拒绝本机异源', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ctrl-ssh-'));
   const fakeAppDir = join(dir, 'Antigravity.app');
   await mkdir(join(fakeAppDir, 'Contents/Resources'), { recursive: true });
@@ -405,16 +386,11 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
 
   let sshBridgeReady = false;
   let currentTargets = [];
-  const dictionary = dictionaryFromEntries({ Settings: '设置' });
   const mockServer = createMultiWindowMockCdpServer({
-    dictVersion: dictionary.version,
     targets: () => currentTargets,
   });
   await new Promise((r) => mockServer.server.listen(0, '127.0.0.1', r));
   const cdpPort = mockServer.server.address().port;
-
-  const localBundleHash = createHash('sha256').update('console.log("Settings");').digest('hex');
-  SUPPORTED_BUNDLES.set('2.99.1-test', localBundleHash);
 
   let ctrl;
   try {
@@ -424,7 +400,6 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
         id: 'ssh-page-0',
         url: 'https://127.0.0.1:44139/',
         browserContextId: 'ctx-ssh-1',
-        remoteBundleHash: 'f'.repeat(64), // 远端未收录指纹，不得污染本地窗！
         mainWorldSshRemote: () => (sshBridgeReady ? { ready: true, kind: 'ssh', currentHost: 'ssh-demo', connectedCount: 1 } : { ready: false }),
       },
       {
@@ -442,14 +417,12 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
     ctrl = new Controller({
       appPath: fakeAppDir,
       profile: dir,
-      dictionary,
-      hudEnabled: false,
+      hudEnabled: true,
       discoverEndpoint: async () => ({
         port: cdpPort,
         pid: 100,
         browserURL: `ws://127.0.0.1:${cdpPort}/devtools/browser/mock`,
         appVersion: '2.99.1-test',
-        legacyPatch: false,
       }),
       inspectPage: async (url) => {
         if (url.includes(`:${localOriginPort}`)) return 'local';
@@ -481,7 +454,7 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
     // 本地窗立即接管，不被排在前面的 SSH 窗口卡死；foreign-page-2 已被拦截
     assert.equal(ctrl.status.windows, 1);
     assert.equal(ctrl.status.sshWindows, 0);
-    assert.equal(mockServer.bootedByTarget.get('local-page-1')?.conservative, false);
+    assert.equal(mockServer.bootedByTarget.has('local-page-1'), true);
     assert.equal(mockServer.bootedByTarget.has('foreign-page-2'), false);
 
     // 2) 模拟 SSH 窗口稍后完成 preload 挂载，下一次同步接管
@@ -493,13 +466,9 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
 
     assert.equal(ctrl.status.windows, 2);
     assert.equal(ctrl.status.sshWindows, 1);
-    // 远端未命中指纹仅让 SSH 窗降级 conservative: true，本地窗保持 conservative: false，且本地 status.bundleSha256 不被远端覆写
-    assert.equal(mockServer.bootedByTarget.get('ssh-page-0')?.conservative, true);
-    assert.equal(mockServer.bootedByTarget.get('local-page-1')?.conservative, false);
-    assert.equal(ctrl.status.bundleSha256, localBundleHash);
+    assert.equal(mockServer.bootedByTarget.has('ssh-page-0'), true);
     assert.equal(mockServer.bootedByTarget.has('foreign-page-2'), false);
   } finally {
-    SUPPORTED_BUNDLES.delete('2.99.1-test');
     await ctrl?.stop();
     await mockServer.close();
     await new Promise((r) => httpsServer.close(() => r()));
@@ -529,9 +498,7 @@ test('B-04: Controller 持续 pending 的远端 SSH 窗口 30 次封顶停止空
 
   let remoteUrl = 'https://127.0.0.1:41111/';
   let includeSecondLocal = false;
-  const dictionary = dictionaryFromEntries({ Settings: '设置' });
   const mockServer = createMultiWindowMockCdpServer({
-    dictVersion: dictionary.version,
     targets: () => [
       {
         id: 'ssh-stuck',
@@ -556,22 +523,17 @@ test('B-04: Controller 持续 pending 的远端 SSH 窗口 30 次封顶停止空
   await new Promise((r) => mockServer.server.listen(0, '127.0.0.1', r));
   const cdpPort = mockServer.server.address().port;
 
-  const localBundleHash = createHash('sha256').update('console.log("Settings");').digest('hex');
-  SUPPORTED_BUNDLES.set('2.99.2-test', localBundleHash);
-
   let ctrl;
   try {
     ctrl = new Controller({
       appPath: fakeAppDir,
       profile: dir,
-      dictionary,
       hudEnabled: false,
       discoverEndpoint: async () => ({
         port: cdpPort,
         pid: 101,
         browserURL: `ws://127.0.0.1:${cdpPort}/devtools/browser/mock`,
         appVersion: '2.99.2-test',
-        legacyPatch: false,
       }),
       inspectPage: async (url) => (url.includes(`:${localOriginPort}`) ? 'local' : 'unlisted'),
       verifyRemoteWindow: async ({ cdp }) => {
@@ -603,7 +565,6 @@ test('B-04: Controller 持续 pending 的远端 SSH 窗口 30 次封顶停止空
     await ctrl.sync();
     assert.equal(probeCount(), 31, '远端 URL 变化后必须重置探测上限并重新发起探测');
   } finally {
-    SUPPORTED_BUNDLES.delete('2.99.2-test');
     await ctrl?.stop();
     await mockServer.close();
     await new Promise((r) => httpsServer.close(() => r()));

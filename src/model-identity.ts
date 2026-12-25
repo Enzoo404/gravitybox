@@ -79,7 +79,7 @@ export interface OrchestratorWrapperParseResult {
  */
 export function unwrapBalancedOrchestratorParens(text: string): string | null {
   const trimmed = text.trim();
-  const m = trimmed.match(/^orchestrator\s*[（(]/i);
+  const m = trimmed.match(/^(?:orchestrator|编排器)\s*[（(]/i);
   if (!m) return null;
   const openIdx = m[0].length - 1;
   let depth = 0;
@@ -118,7 +118,7 @@ export function parseOrchestratorWrapper(raw: string): OrchestratorWrapperParseR
       isTrailingSuffix: false,
     };
   }
-  const trailingMatch = cleaned.match(/^(.+?)\s*[（(]\s*orchestrator\s*[）)]\s*$/i);
+  const trailingMatch = cleaned.match(/^(.+?)\s*[（(]\s*(?:orchestrator|编排器)\s*[）)]\s*$/i);
   if (trailingMatch?.[1]) {
     return {
       isOrchestrator: true,
@@ -127,7 +127,7 @@ export function parseOrchestratorWrapper(raw: string): OrchestratorWrapperParseR
       isTrailingSuffix: true,
     };
   }
-  const prefixMatch = cleaned.match(/^orchestrator(?:\s*[:·•/-]\s*|\s+)(.+)$/i);
+  const prefixMatch = cleaned.match(/^(?:orchestrator|编排器)(?:\s*[:：·•/-]\s*|\s+)(.+)$/i);
   if (prefixMatch?.[1]) {
     return {
       isOrchestrator: true,
@@ -136,7 +136,7 @@ export function parseOrchestratorWrapper(raw: string): OrchestratorWrapperParseR
       isTrailingSuffix: false,
     };
   }
-  if (/^orchestrator$/i.test(cleaned)) {
+  if (/^(?:orchestrator|编排器)$/i.test(cleaned)) {
     return { isOrchestrator: true, inner: '', isParenForm: false, isTrailingSuffix: false };
   }
   return { isOrchestrator: false, inner: cleaned, isParenForm: false, isTrailingSuffix: false };
@@ -184,12 +184,15 @@ export function isOrchestratorModelIdentity(id?: unknown, displayName?: unknown)
   return isOrchestratorModelId(id) || isOrchestratorDisplayName(id) || isOrchestratorDisplayName(displayName);
 }
 
+const CJK_EFFORT_DISPLAY_TOKENS =
+  '极高|極高|超高|特高|极低|極低|超低|最低|最小|极简|極簡|最高|最大|中等|高|中|低|思考|推理';
+
 const DISPLAY_EFFORT_PAREN_EN_RE = new RegExp(
   `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
   'i',
 );
 const DISPLAY_EFFORT_PAREN_CJK_RE = new RegExp(
-  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|高|中|低|思考)\\s*[）)]\\s*$`,
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|${CJK_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
   'i',
 );
 const DISPLAY_EFFORT_PAREN_EN_PREVIEW_RE = new RegExp(
@@ -197,15 +200,23 @@ const DISPLAY_EFFORT_PAREN_EN_PREVIEW_RE = new RegExp(
   'i',
 );
 const DISPLAY_EFFORT_PAREN_CJK_PREVIEW_RE = new RegExp(
-  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental|高|中|低|思考)\\s*[）)]\\s*$`,
+  `\\s*[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental|${CJK_EFFORT_DISPLAY_TOKENS})\\s*[）)]\\s*$`,
   'i',
 );
 const DISPLAY_EFFORT_SPACE_EN_RE = new RegExp(
   `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\s*$`,
   'i',
 );
+const DISPLAY_EFFORT_SPACE_CJK_RE = new RegExp(
+  `(?:\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})|(?:\\s+|(?<=[A-Za-z0-9]))(?:${CJK_EFFORT_DISPLAY_TOKENS}))\\s*$`,
+  'i',
+);
 const DISPLAY_EFFORT_SPACE_PREVIEW_RE = new RegExp(
   `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental)\\s*$`,
+  'i',
+);
+const DISPLAY_EFFORT_SPACE_CJK_PREVIEW_RE = new RegExp(
+  `(?:\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS}|preview|trial|experimental)|(?:\\s+|(?<=[A-Za-z0-9]))(?:${CJK_EFFORT_DISPLAY_TOKENS}))\\s*$`,
   'i',
 );
 const DISPLAY_EFFORT_PAREN_INLINE_EN_RE = new RegExp(
@@ -213,16 +224,19 @@ const DISPLAY_EFFORT_PAREN_INLINE_EN_RE = new RegExp(
   'gi',
 );
 const DISPLAY_EFFORT_PAREN_INLINE_CJK_RE = new RegExp(
-  `[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|高|中|低|思考)\\s*[）)]`,
+  `[（(]\\s*(?:${THINKING_EFFORT_DISPLAY_TOKENS}|${CJK_EFFORT_DISPLAY_TOKENS})\\s*[）)]`,
   'gi',
 );
 const DISPLAY_EFFORT_TRAIL_EN_RE = new RegExp(
   `\\s+(?:${THINKING_EFFORT_DISPLAY_TOKENS})\\b.*$`,
   'i',
 );
+const DISPLAY_EFFORT_TRAIL_CJK_RE = new RegExp(
+  `(?:\\s+|(?<=[A-Za-z0-9]))(?:${CJK_EFFORT_DISPLAY_TOKENS})(?:\\s+.*|[.。]\\s*.*|[\\s⌃⌄^]*)$`,
+);
 
 export interface StripDisplayEffortSuffixOptions {
-  /** 是否同时剥离中文思考档位括号词（高|中|低|思考），默认 false。 */
+  /** 是否同时剥离中文思考档位词（括号与无括号形式，如 高|中|低|极高|思考），默认 false。 */
   includeCjkEffort?: boolean;
   /** 是否同时剥离预览/实验尾缀（preview|trial|experimental），默认 false。 */
   includePreviewTokens?: boolean;
@@ -231,7 +245,7 @@ export interface StripDisplayEffortSuffixOptions {
 }
 
 /**
- * 剥离模型展示名末尾的思考档位/推理强度标签（支持半角/全角括号与多层嵌套尾缀，剥空时回退原文）。
+ * 剥离模型展示名末尾的思考档位/推理强度标签（支持半角/全角括号、空格/紧贴尾缀与多层嵌套，剥空时回退原文）。
  */
 export function stripDisplayEffortSuffix(
   displayName: string,
@@ -243,18 +257,22 @@ export function stripDisplayEffortSuffix(
     const parenRe = options.includeCjkEffort
       ? DISPLAY_EFFORT_PAREN_INLINE_CJK_RE
       : DISPLAY_EFFORT_PAREN_INLINE_EN_RE;
-    const cleaned = trimmed
+    let cleaned = trimmed
       .replace(parenRe, '')
+      .trim()
       .replace(DISPLAY_EFFORT_TRAIL_EN_RE, '')
       .trim();
+    if (options.includeCjkEffort) {
+      cleaned = cleaned.replace(DISPLAY_EFFORT_TRAIL_CJK_RE, '').trim();
+    }
     return cleaned || trimmed;
   }
   const parenRe = options?.includePreviewTokens
     ? (options.includeCjkEffort ? DISPLAY_EFFORT_PAREN_CJK_PREVIEW_RE : DISPLAY_EFFORT_PAREN_EN_PREVIEW_RE)
     : (options?.includeCjkEffort ? DISPLAY_EFFORT_PAREN_CJK_RE : DISPLAY_EFFORT_PAREN_EN_RE);
   const spaceRe = options?.includePreviewTokens
-    ? DISPLAY_EFFORT_SPACE_PREVIEW_RE
-    : DISPLAY_EFFORT_SPACE_EN_RE;
+    ? (options.includeCjkEffort ? DISPLAY_EFFORT_SPACE_CJK_PREVIEW_RE : DISPLAY_EFFORT_SPACE_PREVIEW_RE)
+    : (options?.includeCjkEffort ? DISPLAY_EFFORT_SPACE_CJK_RE : DISPLAY_EFFORT_SPACE_EN_RE);
   let out = trimmed;
   for (let i = 0; i < 4; i += 1) {
     const next = out.replace(parenRe, '').replace(spaceRe, '').trim();

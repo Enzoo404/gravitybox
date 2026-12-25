@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -194,16 +194,6 @@ export async function runBrowserWorkerSession({
     return JSON.parse(await readFile(join(state, 'status.json'), 'utf8'));
   }
 
-  async function override(entries, atomic = false) {
-    const file = join(state, '词典', '个人覆盖.json');
-    if (atomic) {
-      await writeFile(`${file}.tmp`, JSON.stringify(entries));
-      await rename(`${file}.tmp`, file);
-    } else {
-      await writeFile(file, JSON.stringify(entries));
-    }
-  }
-
   async function check(name, fn) {
     if (filter && !name.toLowerCase().includes(filter)) {
       return;
@@ -283,18 +273,6 @@ export async function runBrowserWorkerSession({
     return { target, cdp };
   }
 
-  async function collectUntranslatedFull(cdp, executionContextId) {
-    const evalExpr = (expr) =>
-      executionContextId !== undefined ? cdp.evaluate(expr, executionContextId) : cdp.evaluate(expr);
-    await until(
-      async () =>
-        (await evalExpr('globalThis.__GRAVITYBOX_ENGINE_V1__?.state?.()?.pending ?? 0').catch(() => 0)) === 0,
-      8000,
-      'engine pending === 0',
-    );
-    return evalExpr('globalThis.__GRAVITYBOX_ENGINE_V1__.collectUntranslated({ fullScan: true })');
-  }
-
   function spawnBackend() {
     const child = spawn(
       process.execPath,
@@ -368,7 +346,6 @@ export async function runBrowserWorkerSession({
     const initialHeap = await main.send('Runtime.getHeapUsage');
     backend = spawnBackend();
     await until(async () => (await status()).mode === 'connected');
-    const initialDictionaryVersion = (await status()).dictionaryVersion;
 
     const ctx = {
       root,
@@ -385,18 +362,15 @@ export async function runBrowserWorkerSession({
         main = val;
       },
       initialHeap,
-      initialDictionaryVersion,
       checks,
       check,
       until,
       command,
       text,
       status,
-      override,
       documentReady,
       normalizePage,
       openIsolatedPage,
-      collectUntranslatedFull,
       browserCommand,
       execute,
       spawnBackend,

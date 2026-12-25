@@ -21,7 +21,7 @@ import type { LedgerEvent } from '../usage-ledger.js';
 import type { SyncReceipt } from '../usage-types.js';
 import type { BootstrapCliConfig } from './cli-config.js';
 import type { CoreDataServices } from './data-services.js';
-import type { LocalizationRuntime } from './localization-runtime.js';
+import type { RuntimePreferencesHandle } from './runtime-preferences.js';
 
 export { createCoreDataServices, type CoreDataServices } from './data-services.js';
 
@@ -31,7 +31,6 @@ export interface ControllerAndRemoteRuntime {
   remoteSyncCoordinator: RemoteUsageSyncCoordinator;
   remoteEnv: RemoteEnvCoordinator;
   tasks: Tasks;
-  setEnsureDictionaryReady: (fn: () => Promise<void>) => void;
   buildUnifiedEnvironmentSnapshot: (
     options?: Parameters<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>[0]
   ) => ReturnType<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>;
@@ -43,11 +42,11 @@ export interface ControllerAndRemoteRuntime {
 export async function createControllerAndRemoteRuntime(deps: {
   config: BootstrapCliConfig;
   services: CoreDataServices;
-  localization: LocalizationRuntime;
+  preferences: RuntimePreferencesHandle;
   isStopping: () => boolean;
   onControllerCreated?: (controller: Controller) => void;
 }): Promise<ControllerAndRemoteRuntime> {
-  const { config, services, localization, isStopping, onControllerCreated } = deps;
+  const { config, services, preferences, isStopping, onControllerCreated } = deps;
   const {
     stateDir,
     channelStateDir,
@@ -58,15 +57,13 @@ export async function createControllerAndRemoteRuntime(deps: {
     target,
     explicitInstallState,
     fixture,
-    shortcutEnabled,
     configuredPrivacyMaskAccounts,
   } = config;
   const { accountsManager, usageManager, isAutoQuotaRefreshEnabled, matchCachedAccountId, refreshCachedAccountIds, applyAccountSnapshotToUsageManager, probeLiveCached } = services;
-  const { store, initialLang, initialDictInfo, initiallyPaused, hudEnabled, getApplyChain } = localization;
+  const { initialLang, hudEnabled } = preferences;
 
   let statusTasks: Tasks | undefined;
   let remoteEnvCoordinator: RemoteEnvCoordinator | undefined;
-  let ensureDictionaryReadyRef: (() => Promise<void>) | undefined;
   const environmentRegistry = new EnvironmentRegistry();
 
   const buildUnifiedEnvironmentSnapshot = (
@@ -152,37 +149,15 @@ export async function createControllerAndRemoteRuntime(deps: {
   });
 
   const controller = new Controller({
-    initiallyPaused,
     locale: initialLang.resolvedLocale,
     configuredLanguage: initialLang.configuredLanguage,
-    hasTargetDictionary: initialDictInfo.hasTargetDictionary,
-    shortcutEnabled,
     hudEnabled,
     privacyMaskAccounts: configuredPrivacyMaskAccounts === true,
     appPath,
     profile,
     fixture,
     geminiDir,
-    dictionary: store.current!,
     stateDir: channelStateDir,
-    selectDictionary: async version => {
-      let dictionary = await store.selectVersion(version);
-      if (controller.snapshot().translationEnabled === true && !store.isLoaded && ensureDictionaryReadyRef) {
-        await ensureDictionaryReadyRef();
-        dictionary = store.current ?? dictionary;
-      }
-      await getApplyChain();
-      return dictionary;
-    },
-    reloadDictionary: async () => {
-      if (!store.isLoaded && ensureDictionaryReadyRef) {
-        await ensureDictionaryReadyRef();
-      } else {
-        await store.reload();
-      }
-      await getApplyChain();
-      if (store.lastError) throw new Error(store.lastError);
-    },
     onStatus,
   });
   onControllerCreated?.(controller);
@@ -326,9 +301,6 @@ export async function createControllerAndRemoteRuntime(deps: {
     remoteSyncCoordinator,
     remoteEnv,
     tasks,
-    setEnsureDictionaryReady: fn => {
-      ensureDictionaryReadyRef = fn;
-    },
     buildUnifiedEnvironmentSnapshot,
     onStatus,
     awaitWriteChain: async () => {

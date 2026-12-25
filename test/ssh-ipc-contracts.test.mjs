@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Controller } from '../dist/controller.js';
-import { dictionaryFromEntries } from '../dist/dictionary.js';
 import { buildRemoteWindowKey } from '../dist/ssh-context.js';
 import { buildRemoteEnvironmentId, resolveSessionRemoteEnvironmentId } from '../dist/remote-usage-sync.js';
 import { deduplicateRoundTargets } from '../dist/remote-usage-sync-helpers.js';
@@ -228,11 +227,9 @@ async function createMockAppPath(t) {
 
 test('Controller remoteSessions：30s 缓存、并发去重、10m 断连保留、焦点追踪与 auth_expired 保留旧快照', async (t) => {
   const appPath = await createMockAppPath(t);
-  const dict = dictionaryFromEntries({});
   let probeCalls = 0;
   let remoteMode = 'ok';
   const cdpServer = await startMockCdpServer({
-    dictVersion: dict.version,
     onEvaluate(targetId, expr) {
       if (targetId === 'remote-1' && expr.includes('GetUserStatus')) {
         probeCalls++;
@@ -278,14 +275,12 @@ test('Controller remoteSessions：30s 缓存、并发去重、10m 断连保留�
   const controller = new Controller({
     appPath,
     profile: '/tmp/nonexistent-profile',
-    dictionary: dict,
     hudEnabled: false,
     discoverEndpoint: async () => ({
       port: cdpServer.port,
       browserURL: `ws://127.0.0.1:${cdpServer.port}/devtools/browser/b1`,
       pid: process.pid,
       appVersion: '2.33.0',
-      legacyPatch: false,
     }),
     inspectPage: async () => 'unlisted',
     verifyRemoteWindow: async ({ url, browserContextId }) => ({
@@ -511,12 +506,10 @@ test('dist/main.js IPC 契约：status / dashboard_summary / remote_quota_refres
   }
 });
 
-test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同主机多窗口按environmentId去重优选健康窗口', async (t) => {
+test('关HUD（observeOnly）不断开页面发现与SSH观测，且同主机多窗口按environmentId去重优选健康窗口', async (t) => {
   const appPath = await createMockAppPath(t);
-  const dict = dictionaryFromEntries({ Settings: '设置' });
   const evalExprs = [];
   const cdpServer = await startMockCdpServer({
-    dictVersion: dict.version,
     onEvaluate(targetId, expr) {
       evalExprs.push({ targetId, expr });
       if ((targetId === 'ssh-win-1' || targetId === 'ssh-win-2') && expr.includes('GetUserStatus')) {
@@ -558,18 +551,14 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
   const controller = new Controller({
     appPath,
     profile: '/tmp/nonexistent-profile',
-    dictionary: dict,
-    initiallyPaused: true,
     locale: 'en',
     configuredLanguage: 'en',
-    hasTargetDictionary: false,
     hudEnabled: false,
     discoverEndpoint: async () => ({
       port: cdpServer.port,
       browserURL: `ws://127.0.0.1:${cdpServer.port}/devtools/browser/b1`,
       pid: process.pid,
       appVersion: '2.33.0',
-      legacyPatch: false,
     }),
     inspectPage: async (url) => (url.includes(':44138') ? 'local' : 'unlisted'),
     verifyRemoteWindow: async ({ url, browserContextId }) => ({
@@ -589,11 +578,12 @@ test('英文+关HUD（observeOnly）不断开页面发现与SSH观测，且同�
 
   await controller.start();
   try {
-    assert.equal(controller.status.mode, 'paused');
-    assert.equal(controller.status.windows, 3, '英文+关HUD下必须继续发现本地与SSH页面');
+    assert.equal(controller.status.mode, 'connected');
+    assert.equal(controller.status.hudState, 'disabled');
+    assert.equal(controller.status.windows, 3, '关HUD下必须继续发现本地与SSH页面');
     assert.equal(controller.status.sshWindowsCount, 2);
     assert.deepEqual(controller.status.activeSshHosts, ['shared-gpu-host']);
-    assert.equal(evalExprs.some(item => item.expr.includes('__GRAVITYBOX_BOOT__')), false, 'observeOnly 不得注入翻译或HUD引擎');
+    assert.equal(evalExprs.some(item => item.expr.includes('__GRAVITYBOX_HUD_BOOT__')), false, 'observeOnly 不得注入 HUD 引擎');
 
     const expectedEnvId = buildRemoteEnvironmentId('shared-gpu-host', 'machine-shared-gpu-host');
     assert.equal(controller.getEnvironmentWindowCounts().get(expectedEnvId), 2);
@@ -840,10 +830,9 @@ test('EnvironmentRegistry 与同账号跨机配额新鲜度融合：统一四态
 
 test('重连换端口保留 environmentId 并触发 reconnected，buildDashboardAggregate 跨机融合配额', async (t) => {
   const appPath = await createMockAppPath(t);
-  const dict = dictionaryFromEntries({});
   let portUrl = 'https://127.0.0.1:44150/';
   let targetId = 'ssh-reconn-1';
-  const cdpServer = await startMockCdpServer({ dictVersion: dict.version }).start();
+  const cdpServer = await startMockCdpServer().start();
 
   let currentTargets = [{ id: targetId, type: 'page', url: portUrl, browserContextId: 'ctx-reconn-1' }];
   cdpServer.setTargets(currentTargets);
@@ -851,14 +840,12 @@ test('重连换端口保留 environmentId 并触发 reconnected，buildDashboard
   const controller = new Controller({
     appPath,
     profile: '/tmp/nonexistent-profile',
-    dictionary: dict,
     hudEnabled: false,
     discoverEndpoint: async () => ({
       port: cdpServer.port,
       browserURL: `ws://127.0.0.1:${cdpServer.port}/devtools/browser/b1`,
       pid: process.pid,
       appVersion: '2.33.0',
-      legacyPatch: false,
     }),
     inspectPage: async () => 'unlisted',
     verifyRemoteWindow: async ({ url, browserContextId }) => ({

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from './lib/common.mjs';
 import { executeGateDag, readLastFailed, resolveDagSelection } from './gate/engine.mjs';
 import { runGateAutoFix } from './gate/fix.mjs';
@@ -178,10 +178,6 @@ export function parseGateArgs(argv = []) {
       checkDiffFormat = true;
       continue;
     }
-    if (arg === '--dict-only') {
-      only.push('dict-gates');
-      continue;
-    }
     if (arg === '--help' || arg === '-h') {
       return { help: true };
     }
@@ -342,11 +338,7 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
 
   let releaseMeta = null;
   if (dagResult.ok && options.profile === 'release' && options.only.length === 0) {
-    let scope = context.validationScope;
-    if (!scope) {
-      const { SUPPORTED_BUNDLES } = await import(pathToFileURL(join(root, 'dist', 'bundle.js')).href);
-      scope = resolveValidationScope(options.scopeArgv, [...SUPPORTED_BUNDLES.keys()]);
-    }
+    const scope = context.validationScope ?? resolveValidationScope(options.scopeArgv, []);
     releaseMeta = await finalizeReleaseStamp({
       root,
       version,

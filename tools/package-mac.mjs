@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
-import { sourceDigest, includeDictionaryPath, assertReleaseArtifacts, listCompiledScripts, writeSha256Sidecar, verifySha256Sidecar } from './release-integrity.mjs';
+import { sourceDigest, assertReleaseArtifacts, listCompiledScripts, writeSha256Sidecar, verifySha256Sidecar } from './release-integrity.mjs';
 import { buildInfoPayload, describeValidationScope, resolvePackagingScope } from './release-scope.mjs';
 import { scanDirectoryForPrivacy } from './check-privacy.mjs';
 import { isSupportedMacArch, releaseArchSuffix, releaseDmgName } from './native-target.mjs';
@@ -134,7 +134,7 @@ async function main() {
   }
   const validatedLocalizations = validateLocalizations(bundleLocalizations);
   const localizationsXml = validatedLocalizations.map(code => `<string>${escapeXml(code)}</string>`).join('');
-  await cp(join(root, 'dict'), join(resources, 'core/dict'), { recursive: true, filter: source => includeDictionaryPath(join('dict', relative(join(root, 'dict'), source))) }); await writeFile(join(resources, 'core/package.json'), JSON.stringify({ type: 'module', version }) + '\n');
+  await writeFile(join(resources, 'core/package.json'), JSON.stringify({ type: 'module', version }) + '\n');
   for (const [from, to] of [['THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'], ['LICENSE', 'LICENSE'], ['assets/AppIcon.icns', 'AppIcon.icns']]) await copyFile(join(root, from), join(resources, to));
   const build = computeMacBuildNumber(version);
   await writeFile(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>

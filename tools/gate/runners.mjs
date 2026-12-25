@@ -1,16 +1,13 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { cpus } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { resolveValidationScope, VALIDATION_SCOPE_TARGETED } from '../release-scope.mjs';
 
 const runExec = promisify(execFile);
 
 const JSON_CHECK_RE =
-  /^(?:dict\/.*\.json|assets\/i18n\/.*\.json|package\.json|biome\.json|tsconfig(?:\.runtime)?\.json|tools\/(?:arch-ratchet|coverage-ratchet)\.json|tools\/gate\/tool-versions\.json|\.github\/security-allowlist\.json)$/;
+  /^(?:assets\/i18n\/.*\.json|package\.json|biome\.json|tsconfig(?:\.runtime)?\.json|tools\/(?:arch-ratchet|coverage-ratchet)\.json|tools\/gate\/tool-versions\.json|\.github\/security-allowlist\.json)$/;
 
 export function npmCommand(args) {
   const npmExecPath = process.env.npm_execpath;
@@ -109,125 +106,6 @@ export async function verifyChangedJsonFiles(root, files) {
     err.detail = errors.join('\n');
     throw err;
   }
-}
-
-export async function runDictGates(ctx) {
-  const { root, reportDir, options } = ctx;
-  const { SUPPORTED_BUNDLES } = await import(pathToFileURL(join(root, 'dist', 'bundle.js')).href);
-  const supportedVersions = [...SUPPORTED_BUNDLES.keys()];
-  const scope = resolveValidationScope(options.scopeArgv, supportedVersions);
-  ctx.validationScope = scope;
-
-  const extracted = new Set(
-    (await readdir(join(root, 'ui-strings'))).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5)),
-  );
-  const uncovered = scope.targetAppVersions.filter((v) => !extracted.has(v));
-  if (uncovered.length) {
-    throw new Error(
-      `词典门禁缺少界面串提取：${uncovered.join('、')}；请先运行 node tools/extract-ui-strings.mjs --version <版本>`,
-    );
-  }
-
-  const latestVersion = scope.targetAppVersions[scope.targetAppVersions.length - 1];
-  const latestSupportedVersion = supportedVersions[supportedVersions.length - 1];
-  const gateTasks = [];
-  for (const targetVersion of scope.targetAppVersions) {
-    const cachedBundle = join(root, 'vendor', 'antigravity', targetVersion, 'main.js');
-    const shouldVerifyVendor =
-      !options.noVendor &&
-      existsSync(cachedBundle) &&
-      (options.fullVendor || scope.mode === VALIDATION_SCOPE_TARGETED || targetVersion === latestVersion);
-    const file = `${targetVersion}.json`;
-    const expected = SUPPORTED_BUNDLES.get(targetVersion);
-    const stringsPath = join(root, 'ui-strings', file);
-    const reportOut = join(reportDir, `coverage-${file}`);
-    const gateArgs = [
-      join(root, 'tools/coverage-report.mjs'),
-      '--strings',
-      stringsPath,
-      '--gate',
-      '--skip-advisory-scan',
-      '--out',
-      reportOut,
-    ];
-    if (expected) gateArgs.push('--expect-bundle-sha256', expected);
-    if (shouldVerifyVendor) {
-      gateArgs.push('--bundle', cachedBundle);
-    } else {
-      gateArgs.push('--no-vendor');
-    }
-    gateTasks.push({ targetVersion, shouldVerifyVendor, stringsPath, reportOut, expected, gateArgs });
-  }
-
-  const latestTask = gateTasks.find((t) => t.targetVersion === latestSupportedVersion);
-  ctx.shouldVerifyLatestVendor = Boolean(!options.noVendor && latestTask?.shouldVerifyVendor);
-
-  const vendorTasks = gateTasks.filter((t) => t.shouldVerifyVendor);
-  const noVendorTasks = gateTasks.filter((t) => !t.shouldVerifyVendor);
-
-  const runNoVendor = async () => {
-    if (!noVendorTasks.length) return;
-    const { loadDictLayers, properNounViolations, runCoverageReport } = await import(
-      pathToFileURL(join(root, 'tools/coverage-report.mjs')).href
-    );
-    const { inlineSlotViolations } = await import(
-      pathToFileURL(join(root, 'tools/extract-inline-groups-ast.mjs')).href
-    );
-    const dictDir = join(root, 'dict');
-    const dictLoaded = await loadDictLayers(dictDir);
-    const preloadedDict = {
-      ...dictLoaded,
-      violations: properNounViolations(dictLoaded.entries),
-      slotViolations: inlineSlotViolations(dictLoaded.entries),
-    };
-    await mkdir(reportDir, { recursive: true });
-    for (const task of noVendorTasks) {
-      const result = await runCoverageReport({
-        stringsPath: task.stringsPath,
-        dictDir,
-        expectSha256: task.expected,
-        noVendor: true,
-        skipAdvisoryScan: true,
-        out: task.reportOut,
-        gate: true,
-        preloadedDict,
-      });
-      const detail = `${result.stdout}${result.stderr}`;
-      await writeFile(join(reportDir, `词典门禁-${task.targetVersion}.log`), detail, 'utf8');
-      if (result.exitCode !== 0) {
-        const err = new Error(`词典门禁-${task.targetVersion} 未通过（exit ${result.exitCode}）`);
-        err.detail = detail;
-        throw err;
-      }
-    }
-  };
-
-  const runVendor = async () => {
-    if (!vendorTasks.length) return;
-    const concurrency = Math.max(1, Math.min(4, cpus().length || 2));
-    let cursor = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, vendorTasks.length) }, async () => {
-        while (cursor < vendorTasks.length) {
-          const task = vendorTasks[cursor++];
-          await runProcessStep(root, reportDir, `词典门禁-${task.targetVersion}`, process.execPath, task.gateArgs);
-        }
-      }),
-    );
-  };
-
-  await Promise.all([runNoVendor(), runVendor()]);
-  const vendorVersions = vendorTasks.map((t) => t.targetVersion);
-  const snapshotOnlyVersions = noVendorTasks.map((t) => t.targetVersion);
-  const summaryLines = [
-    `[dict-gate] 支持范围=${scope.targetAppVersions.length} 个版本`,
-    `官方字节核验(${vendorVersions.length}): ${vendorVersions.join(', ') || '无'}`,
-    `快照核验/缺源(${snapshotOnlyVersions.length}): ${snapshotOnlyVersions.join(', ') || '无'}`,
-  ];
-  process.stdout.write(`${summaryLines.join(' | ')}\n`);
-  return {
-    note: `${scope.targetAppVersions.length} 个版本（字节核验=${vendorVersions.length}, 快照核验=${snapshotOnlyVersions.length}）`,
-  };
 }
 
 export function probeCliVersionTag(cmd, args = ['--version']) {

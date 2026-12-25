@@ -20,7 +20,7 @@ import {
 } from './platform/index.js';
 const execFileRaw = promisify(execFile);
 const execute = (file: string, args: string[], timeout = 3000) => execFileRaw(file, args, { timeout });
-export type Endpoint = { port: number; pid: number; browserURL: string; appVersion: string; legacyPatch: boolean; appPath?: string; profile?: string };
+export type Endpoint = { port: number; pid: number; browserURL: string; appVersion: string; appPath?: string; profile?: string };
 
 function isLoopbackAddress(addr: string): boolean {
   const cleaned = addr.trim().toLowerCase();
@@ -49,7 +49,7 @@ export function parseListeners(stdout: string, port: number): { pid: number; nam
 }
 
 type PersistedBundleEntry = {
-  value: { version: string; legacyPatch: boolean };
+  value: { version: string };
   verifiedAt: number;
   plistMtimeMs: number;
   plistSize: number;
@@ -62,7 +62,7 @@ type PersistedBundleEntry = {
 };
 
 const bundleCache = new Map<string, PersistedBundleEntry & { expiresAt: number; hardExpiresAt: number }>();
-const inFlightBundleInspect = new Map<string, Promise<{ version: string; legacyPatch: boolean }>>();
+const inFlightBundleInspect = new Map<string, Promise<{ version: string }>>();
 const BUNDLE_DISK_CACHE_PATH = join(defaultGravityBoxCacheDir(), 'bundle-verify-cache-v1.json');
 let diskBundleCacheLoaded = false;
 
@@ -78,12 +78,12 @@ async function ensureDiskBundleCacheLoaded(): Promise<void> {
       if (
         raw?.value &&
         typeof raw.value.version === 'string' &&
-        typeof raw.value.legacyPatch === 'boolean' &&
         typeof raw.verifiedAt === 'number' &&
         now - raw.verifiedAt < 24 * 3600_000
       ) {
         bundleCache.set(k, {
           ...(raw as PersistedBundleEntry),
+          value: { version: raw.value.version },
           expiresAt: 0,
           hardExpiresAt: raw.verifiedAt + 24 * 3600_000,
         });
@@ -116,7 +116,7 @@ async function readVersionFromAsarArchive(archive: Awaited<ReturnType<typeof ope
   }
 }
 
-export async function inspectBundle(appPath: string): Promise<{ version: string; legacyPatch: boolean }> {
+export async function inspectBundle(appPath: string): Promise<{ version: string }> {
   const now = Date.now();
   const memCached = bundleCache.get(appPath);
   if (memCached && memCached.expiresAt > now) return memCached.value;
@@ -169,41 +169,32 @@ export async function inspectBundle(appPath: string): Promise<{ version: string;
         // Fall back to app.asar package.json when win32-helper is unavailable
       }
 
-      const archive = await openAsarArchive(layout.asarPath, 16_000_000);
-      try {
-        if (!version) {
+      if (!version) {
+        const archive = await openAsarArchive(layout.asarPath, 16_000_000);
+        try {
           version = await readVersionFromAsarArchive(archive);
+        } finally {
+          await archive.close();
         }
-        let legacyPatch = false;
-        for (const name of ['preload.js', 'main.js', 'utils.js']) {
-          const entry = archive.header.files?.dist?.files?.[name];
-          if (!entry || entry.unpacked) continue;
-          const bytes = await archive.readEntryBuffer(entry, 3_000_000, 1);
-          if (!bytes) continue;
-          const text = bytes.toString();
-          legacyPatch ||= /ANTIGRAVITY CHINESE LOCALIZATION START|injectAntigravityI18n|__ANTIGRAVITY_I18N_DATA__|createI18nEngine|__ag_hanhua_engine__/.test(text);
-        }
-        const val = { version, legacyPatch };
-        const completedAt = Date.now();
-        bundleCache.set(appPath, {
-          value: val,
-          verifiedAt: completedAt,
-          expiresAt: completedAt + 120_000,
-          hardExpiresAt: completedAt + 24 * 3600_000,
-          plistMtimeMs: 0,
-          plistSize: 0,
-          asarMtimeMs: asarStat.mtimeMs,
-          asarSize: archive.fileSize,
-          execMtimeMs: execStat.mtimeMs,
-          execSize: execStat.size,
-          codeResMtimeMs: 0,
-          codeResSize: 0,
-        });
-        void saveDiskBundleCache();
-        return val;
-      } finally {
-        await archive.close();
       }
+      const val = { version };
+      const completedAt = Date.now();
+      bundleCache.set(appPath, {
+        value: val,
+        verifiedAt: completedAt,
+        expiresAt: completedAt + 120_000,
+        hardExpiresAt: completedAt + 24 * 3600_000,
+        plistMtimeMs: 0,
+        plistSize: 0,
+        asarMtimeMs: asarStat.mtimeMs,
+        asarSize: asarStat.size,
+        execMtimeMs: execStat.mtimeMs,
+        execSize: execStat.size,
+        codeResMtimeMs: 0,
+        codeResSize: 0,
+      });
+      void saveDiskBundleCache();
+      return val;
     }
 
     const plist = layout.infoPlistPath ?? join(appPath, 'Contents', 'Info.plist');
@@ -243,44 +234,30 @@ export async function inspectBundle(appPath: string): Promise<{ version: string;
     const signature = await execute('/usr/bin/codesign', ['-dv', appPath]);
     if (!signature.stderr.includes('TeamIdentifier=EQHXZ8M8AV')) throw new Error(bt('discovery.signature_failed'));
     await execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], 8000);
-    const [plistStat, execStat, codeResStat] = await Promise.all([
+    const [plistStat, asarStat, execStat, codeResStat] = await Promise.all([
       fsStat(plist),
+      fsStat(asarPath),
       fsStat(execPath),
       fsStat(codeResPath),
     ]);
-    const archive = await openAsarArchive(asarPath, 16_000_000);
-    try {
-      let legacyPatch = false;
-      for (const name of ['preload.js', 'main.js', 'utils.js']) {
-        const entry = archive.header.files?.dist?.files?.[name];
-        if (!entry || entry.unpacked) continue;
-        const bytes = await archive.readEntryBuffer(entry, 3_000_000, 1);
-        if (!bytes) continue;
-        const text = bytes.toString();
-        legacyPatch ||= /ANTIGRAVITY CHINESE LOCALIZATION START|injectAntigravityI18n|__ANTIGRAVITY_I18N_DATA__|createI18nEngine|__ag_hanhua_engine__/.test(text);
-      }
-      const asarStat = await fsStat(asarPath);
-      const val = { version, legacyPatch };
-      const completedAt = Date.now();
-      bundleCache.set(appPath, {
-        value: val,
-        verifiedAt: completedAt,
-        expiresAt: completedAt + 120_000,
-        hardExpiresAt: completedAt + 24 * 3600_000,
-        plistMtimeMs: plistStat.mtimeMs,
-        plistSize: plistStat.size,
-        asarMtimeMs: asarStat.mtimeMs,
-        asarSize: archive.fileSize,
-        execMtimeMs: execStat.mtimeMs,
-        execSize: execStat.size,
-        codeResMtimeMs: codeResStat.mtimeMs,
-        codeResSize: codeResStat.size,
-      });
-      void saveDiskBundleCache();
-      return val;
-    } finally {
-      await archive.close();
-    }
+    const val = { version };
+    const completedAt = Date.now();
+    bundleCache.set(appPath, {
+      value: val,
+      verifiedAt: completedAt,
+      expiresAt: completedAt + 120_000,
+      hardExpiresAt: completedAt + 24 * 3600_000,
+      plistMtimeMs: plistStat.mtimeMs,
+      plistSize: plistStat.size,
+      asarMtimeMs: asarStat.mtimeMs,
+      asarSize: asarStat.size,
+      execMtimeMs: execStat.mtimeMs,
+      execSize: execStat.size,
+      codeResMtimeMs: codeResStat.mtimeMs,
+      codeResSize: codeResStat.size,
+    });
+    void saveDiskBundleCache();
+    return val;
   })().finally(() => {
     inFlightBundleInspect.delete(appPath);
   });
@@ -334,7 +311,7 @@ async function discoverSingle(appPath: string, profile: string): Promise<Endpoin
   if (!version.webSocketDebuggerUrl) return undefined;
   const ws = assertLoopback(version.webSocketDebuggerUrl);
   if (Number(ws.port) !== port) throw new Error(bt('discovery.port_mismatch'));
-  return { port, pid: ownerPid, browserURL: ws.href, appVersion: bundle.version, legacyPatch: bundle.legacyPatch, appPath, profile };
+  return { port, pid: ownerPid, browserURL: ws.href, appVersion: bundle.version, appPath, profile };
 }
 
 export async function discover(appPath: string, profile: string): Promise<Endpoint | undefined> {

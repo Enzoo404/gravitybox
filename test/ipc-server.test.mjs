@@ -92,7 +92,7 @@ function createMockIpcContext(overrides = {}) {
       explicitTranslation = value;
     },
     saveRuntimePreferences: async () => {},
-    awaitWriteAndCacheChains: async () => {
+    awaitWriteChain: async () => {
       writeChainWaits += 1;
     },
     getCacheMaintenance: async () => ({
@@ -192,19 +192,14 @@ test('bootstrap/ipc-server: windowsIpcSession enforces authToken and persists ip
 
 test('bootstrap/ipc-server: idempotencyKey validation, replay, conflict, and persistence; write commands and stopping guards', async (t) => {
   const isStoppingRef = { value: false };
-  const pauseGate = createDeferred();
-  let pauseEntered = createDeferred();
+  const langGate = createDeferred();
+  let langEntered = createDeferred();
 
   const { stateDir, endpoint, mock } = await startTestIpcServer(t, {
     isStoppingRef,
     ctxOverrides: {
       controller: {
-        snapshot: () => ({ running: true, translationEnabled: false }),
-        pause: async () => {
-          pauseEntered.resolve();
-          await pauseGate.promise;
-        },
-        restore: async () => {},
+        snapshot: () => ({ running: true, hudEnabled: true }),
       },
     },
   });
@@ -243,13 +238,17 @@ test('bootstrap/ipc-server: idempotencyKey validation, replay, conflict, and per
   const unknownCmd = await sendJsonIpc(endpoint, { command: 'nonexistent_command_xyz' });
   assert.equal(unknownCmd.ok, false);
 
-  // Queue a pause write command + a second queued write that sees isStopping=true
-  const pausePromise = sendJsonIpc(endpoint, { command: 'pause' });
-  await pauseEntered.promise;
+  // Queue a slow write command + a second queued write that sees isStopping=true
+  mock.ctx.applyLocalePreference = async () => {
+    langEntered.resolve();
+    await langGate.promise;
+  };
+  const slowWritePromise = sendJsonIpc(endpoint, { command: 'language_set', language: 'zh-Hans' });
+  await langEntered.promise;
 
-  // Queue restore behind pause, then flip isStopping before pause completes
-  const queuedRestore = sendJsonIpc(endpoint, { command: 'restore' });
-  // Small tick so restore enters commandChain while isStopping is still false
+  // Queue another write behind it, then flip isStopping before first completes
+  const queuedSecond = sendJsonIpc(endpoint, { command: 'language_set', language: 'en' });
+  // Small tick so queuedSecond enters commandChain while isStopping is still false
   await new Promise((r) => setTimeout(r, 30));
   isStoppingRef.value = true;
 
@@ -257,15 +256,15 @@ test('bootstrap/ipc-server: idempotencyKey validation, replay, conflict, and per
   const immediateRejected = await sendJsonIpc(endpoint, { command: 'ping' });
   assert.equal(immediateRejected.ok, false);
 
-  // Release first pause; queued restore should see isStopping() inside commandChain and fail gracefully
-  pauseGate.resolve();
-  const pauseRes = await pausePromise;
-  assert.equal(pauseRes.ok, true);
-  assert.equal(pauseRes.status?.running, true);
+  // Release first write; queuedSecond should see isStopping() inside commandChain and fail gracefully
+  langGate.resolve();
+  const slowRes = await slowWritePromise;
+  assert.equal(slowRes.ok, true);
+  assert.equal(slowRes.status?.running, true);
   assert.equal(mock.stats().writeChainWaits, 2);
 
-  const restoreRes = await queuedRestore;
-  assert.equal(restoreRes.ok, false);
+  const secondRes = await queuedSecond;
+  assert.equal(secondRes.ok, false);
 
   // stop command bypasses both isStopping guards, cancels tasks, and enters shutdown cleanup
   let shutdownCleanupCalled = false;

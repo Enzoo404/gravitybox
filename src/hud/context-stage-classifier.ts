@@ -1,5 +1,6 @@
 import { compactPercent } from '../metric-format.js';
 import {
+  isOrchestratorModelId,
   parseOrchestratorWrapper,
   stripDisplayEffortSuffix,
 } from '../model-identity.js';
@@ -444,11 +445,20 @@ export function classifyContextModelSlot(params: {
     }
 
     const candidates: Array<string | undefined> = [];
+    const isConcreteResponseModel = Boolean(
+      responseModel &&
+        !isOrchestratorModelId(responseModel) &&
+        !/^MODEL_PLACEHOLDER_M\d+$/i.test(responseModel) &&
+        !/^gemini-flash-worker(?:-agy)?$/i.test(responseModel)
+    );
+    if (isConcreteResponseModel) {
+      candidates.push(responseModel);
+    }
     if (modelDisplayName && (!displayOrch.isOrchestrator || Boolean(displayOrch.inner))) {
       candidates.push(modelDisplayName);
     }
     const isOpaqueOrchestratorId = /^gemini-pro-orchestrator$/i.test(responseModel);
-    if (responseModel && !isOpaqueOrchestratorId) {
+    if (responseModel && !isConcreteResponseModel && !isOpaqueOrchestratorId) {
       candidates.push(responseModel);
     }
     for (const c of candidates) {

@@ -110,15 +110,12 @@ test('loadBootstrapCliConfig: 合法参数解析、config.json 读取、fixture 
     effectiveChannel: 'stable',
   });
   assert.deepEqual(res.config.fixture, { port: 45678, origin: 'http://127.0.0.1:45678' });
-  assert.equal(res.config.shortcutEnabled, true);
   assert.equal(res.config.explicitLocaleArg, 'zh-CN');
   assert.deepEqual(res.config.effectiveInitialSystemLocales, ['zh-Hans-CN', 'en-US']);
   assert.equal(res.config.configuredChannel, 'stable');
   assert.equal(res.config.configuredHudEnabled, true);
-  assert.equal(res.config.configuredTranslationEnabled, false);
   assert.equal(res.config.configuredAppLanguage, 'en');
   assert.equal(res.config.configuredAutoPricingSync, true);
-  assert.equal(res.config.configuredAutoDictionarySync, false);
   assert.equal(res.config.configuredPrivacyMaskAccounts, true);
 
   // 未传 --app/--profile 且 --system-locales 全空时，explicitInstallState 与 effectiveInitialSystemLocales 为空，走 env 回退
@@ -137,7 +134,6 @@ test('loadBootstrapCliConfig: 合法参数解析、config.json 读取、fixture 
     assert.equal(fallbackRes.config.explicitInstallState, null);
     assert.equal(fallbackRes.config.effectiveInitialSystemLocales, undefined);
     assert.equal(fallbackRes.config.fixture, undefined);
-    assert.equal(fallbackRes.config.shortcutEnabled, false);
     assert.equal(fallbackRes.config.geminiDir, '/Users/demo/env-gemini');
     assert.equal(fallbackRes.config.homeDir, '/Users/demo/env-home');
     assert.equal(fallbackRes.config.appSupportDir, '/Users/demo/env-support');

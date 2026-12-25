@@ -4,7 +4,6 @@ struct AppLocaleMeta {
     let code: String
     let nativeName: String
     let fallback: String
-    let hasTargetDictionary: Bool
 }
 
 struct AppLocalePack {
@@ -62,13 +61,12 @@ final class L10n {
                       !code.isEmpty else { continue }
                 let nativeName = (metaObj["nativeName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? code
                 let fallback = (metaObj["fallback"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultFallbackCode
-                let hasDict = (metaObj["hasTargetDictionary"] as? Bool) ?? false
                 let backendStrings = (root["backend"] as? [String: String]) ?? [:]
                 let appStrings = (root["app"] as? [String: String]) ?? [:]
                 // 命名空间合并优先级：以 `backend` 为基底，`app` 中的同名 key 覆盖 `backend`，确保原生前端文案优先。
                 let mergedStrings = backendStrings.merging(appStrings) { _, appVal in appVal }
                 loaded[code] = AppLocalePack(
-                    meta: AppLocaleMeta(code: code, nativeName: nativeName, fallback: fallback, hasTargetDictionary: hasDict),
+                    meta: AppLocaleMeta(code: code, nativeName: nativeName, fallback: fallback),
                     strings: mergedStrings
                 )
             }

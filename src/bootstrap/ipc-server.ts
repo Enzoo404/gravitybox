@@ -38,7 +38,6 @@ export const PERSISTABLE_IDEMPOTENCY_COMMANDS = new Set<string>([
   'account_import_local_scan',
   'auto_switch_set',
   'language_set',
-  'translation_set',
   'proxy_set',
   'privacy_mask_set',
   'maintenance_clear',
@@ -249,7 +248,7 @@ export function createIpcServer(deps: {
           const outcome = await dispatchSerializedWriteCommand(command, payload, reply, ipcCtx);
           if (outcome === 'replied') return;
           if (outcome === 'unhandled') throw new Error(bt('main.unknown_command'));
-          await ipcCtx.awaitWriteAndCacheChains();
+          await ipcCtx.awaitWriteChain();
           reply({ ok: true, status: ipcCtx.controller.snapshot() });
         } catch (error) {
           reply({ ok: false, error: sanitizeErrorMessage(error) });

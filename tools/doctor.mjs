@@ -87,7 +87,6 @@ const requiredFiles = [
   '.nvmrc',
   'package-lock.json',
   'node_modules/typescript/bin/tsc',
-  'runtime/engine.js',
   'runtime/hud-bootstrap.js',
   'tools/gate.mjs',
   'tools/gate/tool-versions.json',
@@ -98,16 +97,6 @@ for (const file of requiredFiles) {
   if (!existsSync(join(root, file))) {
     ready = false;
     process.stderr.write('缺少：' + file + '\n');
-  }
-}
-
-const bundleSource = await readFile(join(root, 'src/bundle.ts'), 'utf8');
-const bundleBlock = bundleSource.match(/export const SUPPORTED_BUNDLES\s*=\s*new Map\(\[([\s\S]*?)\]\);/)?.[1] ?? '';
-for (const [, supportedVersion] of bundleBlock.matchAll(/\['(\d+\.\d+\.\d+)'\s*,/g)) {
-  const dictFile = `ui-strings/${supportedVersion}.json`;
-  if (!existsSync(join(root, dictFile))) {
-    ready = false;
-    process.stderr.write(`缺少已收录版本词典：${dictFile}\n`);
   }
 }
 

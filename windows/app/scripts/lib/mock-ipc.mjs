@@ -32,7 +32,6 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
         quotaRefreshMinutes: 0,
         hudEnabled: true,
         autoPricingSyncEnabled: false,
-        autoDictionarySyncEnabled: false,
         launchAntigravityOnStart: false,
         syncAntigravityLifecycle: false,
         autoUpdateEnabled: false,
@@ -61,16 +60,6 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
         monitored_model: 'gemini-3-pro-high',
         reserve_percentage: 20,
         candidate_min_percentage: 50,
-      },
-      dictionarySync: {
-        autoSyncEnabled: false,
-        active: false,
-        builtinAntigravityVersion: '2.43.0',
-        latestAntigravityVersion: '2.43.0',
-        entryCount: 1420,
-        lastCheckAt: nowSec - 1800,
-        lastCheckSuccess: true,
-        lastSyncError: null,
       },
       pricingAutoSync: false,
     };
@@ -604,10 +593,9 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
             ok: true,
             status: {
               mode: 'connected',
-              appVersion: '2.43.0',
+              appVersion: '2.43.1',
               locale: state.uiConfig.appLanguage === 'en' ? 'en' : 'zh-Hans',
               configuredLanguage: state.uiConfig.appLanguage || 'system',
-              translationEnabled: true,
               hudEnabled: Boolean(state.uiConfig.hudEnabled),
               applicationChannel: 'stable',
               activeAccountEmail: 'alice@example.test',
@@ -1249,34 +1237,6 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
           };
           return { ok: true, proxy: { ...state.proxy }, ...state.proxy };
         }
-        case 'dictionary_sync_status':
-          return { ok: true, status: { ...state.dictionarySync } };
-        case 'dictionary_sync_set':
-          state.dictionarySync.autoSyncEnabled = Boolean(payload.enabled);
-          return { ok: true, status: { ...state.dictionarySync } };
-        case 'dictionary_sync_check':
-          state.dictionarySync.lastCheckAt = Math.floor(Date.now() / 1000);
-          state.dictionarySync.lastCheckSuccess = true;
-          state.dictionarySync.lastSyncError = null;
-          return {
-            ok: true,
-            synced: true,
-            upToDateWithBuiltin: true,
-            active: Boolean(state.dictionarySync.active),
-            entryCount: state.dictionarySync.entryCount,
-            builtinAntigravityVersion: state.dictionarySync.builtinAntigravityVersion,
-            latestAntigravityVersion: state.dictionarySync.latestAntigravityVersion,
-            status: { ...state.dictionarySync },
-          };
-        case 'dictionary_sync_clear':
-          state.dictionarySync.active = false;
-          return {
-            ok: true,
-            restored: true,
-            entryCount: state.dictionarySync.entryCount,
-            builtinAntigravityVersion: state.dictionarySync.builtinAntigravityVersion,
-            status: { ...state.dictionarySync },
-          };
         case 'api_pricing_get':
         case 'pricing_sync_check':
           return buildPricingPayload();
@@ -1349,9 +1309,6 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
         case 'account_delete':
         case 'account_reorder':
         case 'auto_switch_set':
-        case 'pause':
-        case 'resume':
-        case 'translation_set':
           if (state.backendOverrides && Object.prototype.hasOwnProperty.call(state.backendOverrides, command)) {
             const override = state.backendOverrides[command];
             delete state.backendOverrides[command];
@@ -1457,7 +1414,7 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
                 installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
                 exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
                 installed: true,
-                version: '2.43.0',
+                version: '2.43.1',
                 running: true,
                 debugPortReady: true,
               },

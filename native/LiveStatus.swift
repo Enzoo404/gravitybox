@@ -1,30 +1,20 @@
 import Cocoa
 
 struct LiveStatus {
-    var bundleCacheHit = false
     var connectionError = ""
     var working = false
     var taskRevision = 0
-    var languageMode = "zh"
     var locale = "zh-Hans"
     var configuredLanguage = "zh-Hans"
     var mode = "starting"
     var connectionState = ""
-    var localizationState = ""
     var hudState = ""
-    var upstreamLocale: String? = nil
-    var translationEnabled: Bool? = nil
     var hudEnabled: Bool? = nil
     var appVersion = ""
-    var entries = 0
     var windows = 0
     var message = L10n.t("assistant.starting_service", fallback: "正在连接本机服务…")
-    var dictionaryVersion = ""
-    var dictionaryError = ""
-    var baseVersion = ""
     var rss: Double = 0
     var updatedAt = ""
-    var pending = 0
     var activeAccountEmail = ""
     var activeFiveHourQuota: Int? = nil
     var activeSubscriptionTier = ""
@@ -42,31 +32,17 @@ struct LiveStatus {
     init(_ raw: [String: Any] = [:]) {
         working = (raw["healing"] as? Bool == true) || (raw["runningTasks"] as? Int ?? 0) > 0
         taskRevision = raw["taskRevision"] as? Int ?? 0
-        bundleCacheHit = raw["bundleCacheHit"] as? Bool ?? false
-        languageMode = raw["languageMode"] as? String ?? "zh"
-        locale = raw["locale"] as? String ?? (languageMode == "en" ? "en" : "zh-Hans")
+        locale = raw["locale"] as? String ?? "zh-Hans"
         configuredLanguage = raw["configuredLanguage"] as? String ?? locale
         mode = raw["mode"] as? String ?? "starting"
         connectionState = raw["connectionState"] as? String ?? ""
-        localizationState = raw["localizationState"] as? String ?? ""
         hudState = raw["hudState"] as? String ?? ""
-        if let rawUpstream = raw["upstreamLocale"] as? String, !rawUpstream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            upstreamLocale = rawUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            upstreamLocale = nil
-        }
-        translationEnabled = raw["translationEnabled"] as? Bool
         hudEnabled = raw["hudEnabled"] as? Bool
         appVersion = raw["appVersion"] as? String ?? ""
-        entries = raw["entries"] as? Int ?? 0
         windows = raw["windows"] as? Int ?? 0
         message = raw["message"] as? String ?? L10n.t("assistant.starting_service", fallback: "正在连接本机服务…")
-        dictionaryVersion = raw["dictionaryVersion"] as? String ?? ""
-        dictionaryError = raw["dictionaryError"] as? String ?? ""
-        baseVersion = raw["dictionaryBaseVersion"] as? String ?? ""
         rss = (raw["rssMB"] as? NSNumber)?.doubleValue ?? 0
         updatedAt = raw["updatedAt"] as? String ?? ""
-        pending = raw["newStringsCount"] as? Int ?? 0
         activeAccountEmail = raw["activeAccountEmail"] as? String ?? ""
         activeFiveHourQuota = raw["activeFiveHourQuota"] as? Int
         activeSubscriptionTier = raw["activeSubscriptionTier"] as? String ?? ""
@@ -85,53 +61,18 @@ struct LiveStatus {
         }
     }
 
-    var enabled: Bool {
-        // error / debug-port-missing 表示汉化实际未生效：开关显示为“关”。
-        if mode == "paused" || mode == "unsupported" || mode == "legacy-blocked" || mode == "stopped" || mode == "error" || mode == "debug-port-missing" {
-            return false
-        }
-        if let translationEnabled {
-            return translationEnabled
-        }
-        return mode == "connected" || mode == "adaptive" || mode == "waiting" || mode == "waiting-window" || mode == "starting"
-    }
-
     var isConnected: Bool {
         if !connectionState.isEmpty {
             return connectionState == "connected"
         }
-        return mode == "connected" || mode == "adaptive" || (mode == "paused" && windows > 0)
-    }
-
-    var isNativeUpstreamLocalized: Bool {
-        localizationState == "native_upstream"
-    }
-
-    var isConnectedHudOnly: Bool {
-        let pausedLike = localizationState == "paused" || (localizationState.isEmpty && mode == "paused")
-        let hudActive = hudState == "active" || (hudState.isEmpty && hudEnabled == true)
-        return pausedLike && isConnected && hudActive
+        return mode == "connected" || windows > 0
     }
 
     var title: String {
-        if !dictionaryError.isEmpty { return L10n.t("status.check_dictionary", fallback: "需要检查词典") }
         if !connectionError.isEmpty { return L10n.t("status.check_partial", fallback: "部分界面需要检查") }
-        if working && enabled { return L10n.t("status.running_tasks", fallback: "正在处理任务") }
-        if isNativeUpstreamLocalized && isConnected {
-            return L10n.t("status.connected_native_zh", fallback: "已连接 · 官方中文")
-        }
+        if working { return L10n.t("status.running_tasks", fallback: "正在处理任务") }
         switch mode {
-        case "connected", "adaptive": return L10n.t("status.connected", fallback: "已连接")
-        case "paused":
-            if isConnectedHudOnly {
-                return L10n.t("status.connected_hud_only", fallback: "已连接 · 仅 HUD")
-            }
-            if localizationState == "disabled_by_locale" {
-                return isConnected ? L10n.t("status.connected_english", fallback: "已连接 · 英文") : L10n.t("status.english_mode", fallback: "英文模式")
-            }
-            return L10n.t("status.paused", fallback: "汉化已暂停")
-        case "unsupported": return L10n.t("status.unsupported", fallback: "等待版本适配")
-        case "legacy-blocked": return L10n.t("status.legacy_blocked", fallback: "检测到旧版汉化")
+        case "connected": return L10n.t("status.connected", fallback: "已连接")
         case "debug-port-missing": return L10n.t("status.debug_port_missing", fallback: "未开启调试端口")
         case "error": return L10n.t("status.error", fallback: "连接需要处理")
         case "stopped": return L10n.t("status.stopped", fallback: "服务已停止")
@@ -143,17 +84,10 @@ struct LiveStatus {
 
     var color: NSColor {
         if !connectionError.isEmpty { return .systemOrange }
-        if working && enabled { return .systemBlue }
-        if !dictionaryError.isEmpty { return .systemOrange }
-        if isNativeUpstreamLocalized && isConnected { return .systemGreen }
+        if working { return .systemBlue }
         switch mode {
-        case "connected": return languageMode == "zh" ? .systemGreen : .systemBlue
-        case "paused":
-            if (localizationState == "disabled_by_locale" && isConnected) || isConnectedHudOnly {
-                return .systemBlue
-            }
-            return .secondaryLabelColor
-        case "adaptive", "unsupported", "legacy-blocked", "debug-port-missing": return .systemOrange
+        case "connected": return .systemGreen
+        case "debug-port-missing": return .systemOrange
         case "error": return .systemRed
         default: return .secondaryLabelColor
         }

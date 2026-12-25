@@ -1,5 +1,5 @@
 import { HUD_BRIDGE_BINDING_NAME } from '../hud.js';
-import { CDP, assertLoopback } from '../cdp.js';
+import { CDP, assertLoopback, isValidExecutionContextId } from '../cdp.js';
 import { allowedTarget, type Endpoint } from '../discovery.js';
 import {
   cleanHostLabel,
@@ -9,6 +9,7 @@ import {
 import { SshRemoteRpcClient } from '../ssh-remote-rpc.js';
 import { resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
 import {
+  LEGACY_WORLD,
   WORLD,
   type AssistantStatus,
   type PageSession,
@@ -33,7 +34,6 @@ export interface CdpTargetSyncHost extends CdpRemoteVerifyHost {
   refreshRegistration(session: PageSession): Promise<void>;
   onTargetAttached(session: PageSession): Promise<void>;
   onTargetDetached(targetId: string): void;
-  onLanguageChanged(session: PageSession, mode: string): void;
   onHudBridgeBinding(targetId: string, payload: string): void;
   onQueueBootstrap(session: PageSession, reportUnhandledError?: boolean): Promise<void>;
   onSyncCompleted(): void;
@@ -111,7 +111,7 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
             }
           } else if (target.url !== session.url) {
             session.url = target.url;
-            // 生产环境 SPA 同 origin 切换对话路径无需经 CDP WS 重传整本词典与引擎脚本
+            // 生产环境 SPA 同 origin 切换对话路径无需经 CDP WS 重传 HUD 启动脚本
             if (!host.isObserveOnly() && (prevOrigin !== nextOrigin || prevIsFixture !== nextIsFixture)) {
               await host.refreshRegistration(session);
             }
@@ -320,15 +320,23 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
           session.contextId = undefined;
           if (!session.detaching && !host.stopped) host.scheduleSync(300);
         });
+        cdp.on('Runtime.executionContextCreated', event => {
+          const ctx = event?.context as { id?: unknown; name?: unknown } | undefined;
+          if (ctx?.name === LEGACY_WORLD && isValidExecutionContextId(ctx.id)) {
+            void cdp
+              .evaluateIsolated(
+                '(globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.(), globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.())',
+                ctx.id
+              )
+              .catch(() => {});
+          }
+        });
         await cdp.send('Page.enable');
         await cdp.send('Runtime.enable');
-        await cdp.send('Runtime.addBinding', { name: '__gravityboxLanguageChanged', executionContextName: WORLD });
         await cdp.send('Runtime.addBinding', { name: '__gravityboxWindowFocus', executionContextName: WORLD });
         await host.onTargetAttached(session);
         cdp.on('Runtime.bindingCalled', event => {
-          if (event.name === '__gravityboxLanguageChanged' && event.executionContextId === session.contextId && ['zh', 'en'].includes(event.payload)) {
-            host.onLanguageChanged(session, event.payload);
-          } else if (event.name === '__gravityboxWindowFocus' && event.executionContextId === session.contextId) {
+          if (event.name === '__gravityboxWindowFocus' && event.executionContextId === session.contextId) {
             const focusChanged = host.remoteRegistry.recordWindowFocus(session, Date.now());
             host.scheduleFocusPublish(focusChanged);
           } else if (event.name === HUD_BRIDGE_BINDING_NAME && host.isHudEnabled() && event.executionContextId === session.contextId) {

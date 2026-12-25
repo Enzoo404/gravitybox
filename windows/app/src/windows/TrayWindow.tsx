@@ -7,7 +7,6 @@ import {
   ArrowUpRight,
   ExternalLink,
   Globe,
-  Languages,
   Moon,
   MoreHorizontal,
   Power,
@@ -70,7 +69,6 @@ export function TrayWindow() {
     refreshAllQuotas,
     refreshSingleAccountQuota,
     refreshRemoteEnvironments,
-    toggleLocalization,
     openAntigravity,
     triggerSafeRelaunch,
     interactiveSwitchAccount,
@@ -360,9 +358,6 @@ export function TrayWindow() {
       ? (autoSwitchPreview.account?.id ?? autoSwitchPreview.bestCandidate?.id ?? null)
       : null;
 
-  const isNativeUpstream = status.localizationState === 'native_upstream';
-  const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
-  const showTrayLocalizationAction = !isNativeUpstream && locale !== 'en' && status.locale !== 'en';
   const masked = Boolean(config.privacyMaskAccounts);
   const privacyActionTitle = masked
     ? t('accounts.privacy.show')
@@ -476,20 +471,6 @@ export function TrayWindow() {
 
             {moreOpen && (
               <div className="gb-dropdown" style={{ minWidth: 186 }}>
-                {showTrayLocalizationAction && (
-                  <button
-                    type="button"
-                    className="gb-dropdown-item"
-                    disabled={!reachable}
-                    onClick={() => {
-                      setMoreOpen(false);
-                      void toggleLocalization(!translationOn);
-                    }}
-                  >
-                    <Languages size={13} />
-                    <span>{t(translationOn ? 'menu.pause_localization' : 'menu.resume_localization')}</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   className="gb-dropdown-item"

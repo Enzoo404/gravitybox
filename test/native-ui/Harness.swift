@@ -183,9 +183,13 @@ import Cocoa
         ["remaining": percent / 100, "known": true, "stale": false, "source": "live", "observedAt": Date().timeIntervalSince1970, "resetCountdown": reset]
     }
 
-    static func account(_ id: String, _ name: String, _ email: String, _ current: Bool) -> [String: Any] {
-        let windows: [String: Any] = ["gemini": ["fiveHour": bucket(91), "weekly": bucket(33)], "claude": ["fiveHour": bucket(current ? 0 : 100), "weekly": bucket(48)]]
-        return ["id": id, "name": name, "email": email, "subscription_tier": "PRO", "revision": id, "familyWindows": windows, "argonStatus": ["availability": "available", "quotaState": "known", "period": "weekly", "remaining": 0.008], "quota": ["last_updated": Date().timeIntervalSince1970, "source": "live"], "models": []]
+    static func account(_ id: String, _ name: String, _ email: String, _ current: Bool, includeArgon: Bool = false) -> [String: Any] {
+        let windows: [String: Any] = ["gemini": ["fiveHour": bucket(91), "weekly": bucket(64)], "claude": ["fiveHour": bucket(current ? 78 : 96), "weekly": bucket(54)]]
+        var payload: [String: Any] = ["id": id, "name": name, "email": email, "subscription_tier": "PRO", "revision": id, "familyWindows": windows, "quota": ["last_updated": Date().timeIntervalSince1970, "source": "live"], "models": []]
+        if includeArgon {
+            payload["argonStatus"] = ["availability": "available", "quotaState": "known", "period": "weekly", "remaining": 0.008]
+        }
+        return payload
     }
 
     static func verifyOverviewHeaderGeometry(_ ov: DashboardPage, context: String) {

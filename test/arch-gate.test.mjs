@@ -116,7 +116,6 @@ test('batch1 架构与可靠性静态契约：切断层间倒挂、死代码清�
   assert.match(readSrc('src/controller/cdp-session-manager.ts'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
   assert.match(readSrc('runtime/hud-bootstrap.js'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
   assert.match(readSrc('runtime/hud-bootstrap.js'), /document\.hidden/);
-  assert.match(readSrc('runtime/engine.js'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
 });
 
 test('batch2 架构契约：强类型 Worker 协议集合一致性与模块收敛接线', () => {

@@ -93,9 +93,9 @@ async function main() {
       try {
         lastSharedDistSig = readSharedDistSig();
         await copyRuntime();
-        process.stdout.write('[dev:win] 已同步重建 dist/engine.js\n');
+        process.stdout.write('[dev:win] 已同步重建 dist/hud-runtime.js\n');
       } catch (error) {
-        process.stderr.write(`[dev:win] 重建 dist/engine.js 失败: ${error?.message ?? error}\n`);
+        process.stderr.write(`[dev:win] 重建 dist/hud-runtime.js 失败: ${error?.message ?? error}\n`);
       }
     }, delayMs);
   };

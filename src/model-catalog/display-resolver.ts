@@ -248,6 +248,40 @@ export function getCanonicalTrustedPublicDisplayValue(displayName: string): stri
   return getTrustedPublicDisplayIndex().get(trimmed.toLowerCase()) ?? null;
 }
 
+let cachedCatalogDisplayToIdStamp = '';
+let cachedCatalogDisplayToIdMap: Map<string, string> | null = null;
+
+function getCatalogDisplayToIdIndex(): Map<string, string> {
+  const stamp = `${getModelMappingEpoch()}:${getRemoteRegistryRevision()}`;
+  if (cachedCatalogDisplayToIdMap && cachedCatalogDisplayToIdStamp === stamp) {
+    return cachedCatalogDisplayToIdMap;
+  }
+  const index = new Map<string, string>();
+  for (const [key, val] of Object.entries(MODEL_NAMES)) {
+    if (typeof val !== 'string') continue;
+    const cleanVal = val.trim().toLowerCase();
+    if (!cleanVal || cleanVal === key.toLowerCase()) continue;
+    if (!index.has(cleanVal)) index.set(cleanVal, key);
+  }
+  for (const [key, spec] of Object.entries(remoteModelSpecs)) {
+    if (typeof spec?.displayName !== 'string') continue;
+    const cleanVal = spec.displayName.trim().toLowerCase();
+    if (!cleanVal || cleanVal === key.toLowerCase()) continue;
+    index.set(cleanVal, key);
+  }
+  cachedCatalogDisplayToIdMap = index;
+  cachedCatalogDisplayToIdStamp = stamp;
+  return index;
+}
+
+/** 根据内置 `MODEL_NAMES` 或受控远端 `remoteModelSpecs` 的展示名反向解析规范模型 ID（如 `Gemini Neon` -> `gemini-4-neon`）。 */
+export function resolveCatalogModelIdByDisplayName(displayName: string): string | null {
+  if (typeof displayName !== 'string') return null;
+  const trimmed = displayName.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F/\\]/.test(trimmed)) return null;
+  return getCatalogDisplayToIdIndex().get(trimmed.toLowerCase()) ?? null;
+}
+
 export function getEffectiveModelPriceAlias(key: string): string | undefined {
   if (!key || FORBIDDEN_KEYS.has(key)) return undefined;
   if (Object.hasOwn(remoteAliases, key)) return remoteAliases[key];

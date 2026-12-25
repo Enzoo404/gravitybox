@@ -546,78 +546,33 @@ extension FixtureContext {
             lifeWin.orderOut(nil)
         }
 
-        // D9: 正交状态字段（connectionState / localizationState / hudState / upstreamLocale）与「已连接 · 仅 HUD」双语契约
+        // D9: 正交状态字段（connectionState / hudState）双语契约
         do {
             _ = L10n.shared.setLanguage("zh-Hans", notify: false)
-            let hudOnlyLive = LiveStatus([
-                "mode": "paused",
-                "connectionState": "connected",
-                "localizationState": "paused",
-                "hudState": "active",
-                "upstreamLocale": "zh-CN",
-                "hudEnabled": true,
-                "translationEnabled": false,
-                "locale": "zh-Hans",
-                "windows": 1,
-            ])
-            check(hudOnlyLive.isConnected == true, "D9: hudOnlyLive.isConnected must be true")
-            check(hudOnlyLive.isConnectedHudOnly == true, "D9: hudOnlyLive.isConnectedHudOnly must be true")
-            check(hudOnlyLive.enabled == false, "D9: hudOnlyLive.enabled must remain false when localization is paused")
-            check(hudOnlyLive.upstreamLocale == "zh-CN", "D9: upstreamLocale must parse")
-            check(hudOnlyLive.title == L10n.t("status.connected_hud_only", fallback: "已连接 · 仅 HUD"), "D9: Chinese HUD-only connected status must show 已连接 · 仅 HUD instead of 汉化已暂停")
-            check(hudOnlyLive.color == .systemBlue, "D9: Chinese HUD-only connected status color must be systemBlue")
-
-            let observeOnlyLive = LiveStatus([
-                "mode": "paused",
-                "connectionState": "connected",
-                "localizationState": "paused",
-                "hudState": "disabled",
-                "hudEnabled": false,
-                "translationEnabled": false,
-                "locale": "zh-Hans",
-                "windows": 1,
-            ])
-            check(observeOnlyLive.isConnectedHudOnly == false, "D9: HUD disabled must not be treated as connectedHudOnly")
-            check(observeOnlyLive.title == L10n.t("status.paused", fallback: "汉化已暂停"), "D9: paused without HUD must remain 汉化已暂停")
-            check(observeOnlyLive.color == .secondaryLabelColor, "D9: paused without HUD color must remain secondaryLabelColor")
-
-            // v1.3.2-S1: 官方原生中文自动避让态（native_upstream）正向绿态与 HUD/语言解耦契约
-            let nativeZhLive = LiveStatus([
+            let connectedLive = LiveStatus([
                 "mode": "connected",
                 "connectionState": "connected",
-                "localizationState": "native_upstream",
                 "hudState": "active",
-                "upstreamLocale": "zh-CN",
                 "hudEnabled": true,
-                "translationEnabled": true,
                 "locale": "zh-Hans",
                 "windows": 1,
             ])
-            check(nativeZhLive.isNativeUpstreamLocalized == true, "S1: native_upstream must set isNativeUpstreamLocalized")
-            check(nativeZhLive.title == L10n.t("status.connected_native_zh", fallback: "已连接 · 官方中文"), "S1: native_upstream connected title must be 已连接 · 官方中文")
-            check(nativeZhLive.color == .systemGreen, "S1: native_upstream connected color must be systemGreen")
+            check(connectedLive.isConnected == true, "D9: connectedLive.isConnected must be true")
+            check(connectedLive.title == L10n.t("status.connected", fallback: "已连接"), "D9: Chinese connected status must show 已连接")
+            check(connectedLive.color == .systemGreen, "D9: connected status color must be systemGreen")
 
-            let prevStatusForS1 = assistant.statusValue
-            let prevReachableForS1 = assistant.reachable
-            assistant.reachable = true
-            assistant.statusValue = LiveStatus([
-                "mode": "unsupported",
+            let hudDisabledLive = LiveStatus([
+                "mode": "connected",
                 "connectionState": "connected",
-                "localizationState": "unsupported",
-                "hudState": "active",
-                "hudEnabled": true,
-                "translationEnabled": true,
+                "hudState": "disabled",
+                "hudEnabled": false,
                 "locale": "zh-Hans",
                 "windows": 1,
             ])
-            let s1Prefs = PreferencesController(app: assistant)
-            s1Prefs.update()
-            check(s1Prefs.hudSwitch.isEnabled == true, "S1: HUD switch must stay enabled even when localization is unsupported")
-            check(s1Prefs.languagePopup.isEnabled == true, "S1: language popup must stay enabled even when localization is unsupported")
-            check(s1Prefs.translationSwitch.isEnabled == false, "S1: translation switch should disable when localization is unsupported")
-            assistant.statusValue = prevStatusForS1
-            assistant.reachable = prevReachableForS1
-            s1Prefs.update()
+            check(hudDisabledLive.isConnected == true, "D9: connected with HUD disabled must remain connected")
+            check(hudDisabledLive.hudState == "disabled", "D9: hudState must parse disabled")
+            check(hudDisabledLive.title == L10n.t("status.connected", fallback: "已连接"), "D9: connected with HUD disabled must show 已连接")
+            check(hudDisabledLive.color == .systemGreen, "D9: connected with HUD disabled color must remain systemGreen")
         }
 
         // D10: 第三方配额池自适应（仅 Claude 账号隐藏 GPT 文案与 OpenAI 图标，含 GPT 账号自动恢复 Claude/GPT 与双图标）

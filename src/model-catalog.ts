@@ -37,5 +37,6 @@ export {
   prettifyModelSlug,
   getTrustedPublicModelDisplayName,
   getCanonicalTrustedPublicDisplayValue,
+  resolveCatalogModelIdByDisplayName,
   getEffectiveModelPriceAlias,
 } from './model-catalog/display-resolver.js';

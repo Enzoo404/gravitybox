@@ -46,7 +46,7 @@ final class FixtureContext {
         assistant.reachable = true
         self.assistant = assistant
 
-        let initialStatus: [String: Any] = ["mode": "adaptive", "windows": 1, "entries": 4300, "appVersion": "2.43.0", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true]
+        let initialStatus: [String: Any] = ["mode": "connected", "connectionState": "connected", "hudState": "active", "windows": 1, "appVersion": "2.43.1", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "hudEnabled": true]
         self.fixtureStatus = initialStatus
         self.status = initialStatus
         assistant.statusValue = LiveStatus(initialStatus)
@@ -64,10 +64,10 @@ final class FixtureContext {
         assistant.cachedAccounts = initialAccounts
 
         let models: [[String: Any]] = [
-            ["model": "gemini-3.8-flash-n", "totalTokens": 78_500_000, "promptTokens": 3_100_000, "cachedTokens": 75_240_000, "candidatesTokens": 160_000, "requestCount": 611, "estimatedUsd": 10.77, "priced": true, "pricingStatus": "historical"],
-            ["model": "gemini-3.8-flash-exp-a", "totalTokens": 12_400_000, "promptTokens": 700_000, "cachedTokens": 11_630_000, "candidatesTokens": 70_000, "requestCount": 84, "estimatedUsd": 6.40, "priced": true, "pricingStatus": "historical"],
-            ["model": "claude-opus-5-5-medium", "totalTokens": 4_500_000, "promptTokens": 500_000, "cachedTokens": 3_930_000, "candidatesTokens": 70_000, "requestCount": 18, "estimatedUsd": 5.25, "priced": true, "pricingStatus": "historical"],
-            ["model": "claude-sonnet-4-6", "totalTokens": 2_800_000, "promptTokens": 400_000, "cachedTokens": 2_390_000, "candidatesTokens": 10_000, "requestCount": 43, "estimatedUsd": 1.36, "priced": true],
+            ["model": "gemini-4-neon", "totalTokens": 72_500_000, "promptTokens": 2_800_000, "cachedTokens": 69_540_000, "candidatesTokens": 160_000, "requestCount": 532, "estimatedUsd": 12.02, "priced": true],
+            ["model": "gemini-helium", "totalTokens": 11_200_000, "promptTokens": 640_000, "cachedTokens": 10_480_000, "candidatesTokens": 80_000, "requestCount": 122, "estimatedUsd": 3.58, "priced": true],
+            ["model": "claude-opus-5-5", "totalTokens": 9_800_000, "promptTokens": 680_000, "cachedTokens": 9_040_000, "candidatesTokens": 80_000, "requestCount": 64, "estimatedUsd": 6.32, "priced": true],
+            ["model": "claude-sonnet-5-5", "totalTokens": 4_700_000, "promptTokens": 380_000, "cachedTokens": 4_280_000, "candidatesTokens": 40_000, "requestCount": 38, "estimatedUsd": 1.86, "priced": true],
         ]
         let todayHourly: [[String: Any]] = [
             ["hour": "2026-10-23 09:00", "total_tokens": 6200000],
@@ -118,9 +118,9 @@ final class FixtureContext {
                 return ["ok":true,"period":period,"snapshotId":"fixture-snapshot","summary":self.totals,"byModel":self.models,"todayHourly":self.todayHourly,"dailyTrends":[]]
             case "usage_events":
                 let eventRows: [[String: Any]] = [
-                    ["model": "gemini-3.8-flash-n", "timestamp_seconds": 1797227467, "input_tokens": 8290, "output_tokens": 374, "cached_tokens": 344104, "cache_write_tokens": 0],
-                    ["model": "claude-opus-5-5-medium", "timestamp_seconds": 1797227459, "input_tokens": 6420, "output_tokens": 428, "cached_tokens": 343720, "cache_write_tokens": 0],
-                    ["model": "gpt-5-turbo", "timestamp_seconds": 1797227455, "input_tokens": 5180, "output_tokens": 306, "cached_tokens": 240500, "cache_write_tokens": 0]
+                    ["model": "gemini-4-neon", "timestamp_seconds": 1797227467, "input_tokens": 8290, "output_tokens": 374, "cached_tokens": 344104, "cache_write_tokens": 0],
+                    ["model": "claude-opus-5-5", "timestamp_seconds": 1797227459, "input_tokens": 6420, "output_tokens": 428, "cached_tokens": 343720, "cache_write_tokens": 0],
+                    ["model": "gemini-helium", "timestamp_seconds": 1797227455, "input_tokens": 5180, "output_tokens": 306, "cached_tokens": 240500, "cache_write_tokens": 0]
                 ]
                 return ["ok":true,"snapshot_id":"fixture-snapshot","rows":eventRows,"total":129,"scope":"全部 344 个会话数据库"]
             case "insights_summary":
@@ -264,36 +264,36 @@ final class FixtureContext {
                         "title": isEn ? "Model Mix" : "模型偏好",
                         "subtitle": isEn ? "Top model share" : "主力模型占比",
                         "headline_value": "54%",
-                        "headline_unit": "Claude Opus",
-                        "summary_line": isEn ? "4 self.models used" : "使用 4 款模型",
+                        "headline_unit": "Claude Opus 5.5",
+                        "summary_line": isEn ? "4 models used" : "使用 4 款模型",
                         "metrics": [
                             ["label": isEn ? "Active Models" : "活跃模型数", "value": "4", "detail": isEn ? "1,480 calls" : "1,480 次调用"],
                             ["label": isEn ? "Deep Thinking" : "深度思考占比", "value": "42.0%", "detail": "HIGH / XHIGH"],
-                            ["label": isEn ? "Runner-Up" : "第二主力模型", "value": "Gemini Pro", "detail": "31.0% · $127.2"]
+                            ["label": isEn ? "Runner-Up" : "第二主力模型", "value": "Gemini Neon", "detail": "31.0% · $127.2"]
                         ],
-                        "narrative": [isEn ? "Claude Opus leads deep coding sessions." : "Claude Opus 承担了超过半数的核心编码任务。"],
+                        "narrative": [isEn ? "Claude Opus 5.5 leads deep coding sessions." : "Claude Opus 5.5 承担了超过半数的核心编码任务。"],
                         "sparkline": [54, 31, 15],
                         "has_data": true,
                         "data": [
                             "default_sub_mode": 0,
                             "deep_thinking_share_pct": 42.0,
                             "top_models": [
-                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "share_pct": 54.0, "usd": 221.5, "requests": 790, "tokens": 69_000_000],
-                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "share_pct": 31.0, "usd": 127.2, "requests": 460, "tokens": 39_600_000],
-                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "share_pct": 15.0, "usd": 61.5, "requests": 230, "tokens": 19_400_000]
+                                ["display_name": "Claude Opus 5.5", "short_name": "Opus 5.5", "share_pct": 54.0, "usd": 221.5, "requests": 790, "tokens": 69_000_000],
+                                ["display_name": "Gemini Neon", "short_name": "Neon", "share_pct": 31.0, "usd": 127.2, "requests": 460, "tokens": 39_600_000],
+                                ["display_name": "Gemini Helium", "short_name": "Helium", "share_pct": 15.0, "usd": 61.5, "requests": 230, "tokens": 19_400_000]
                             ],
-                            "trend_models": ["claude-opus", "gemini-pro", "gemini-flash"],
-                            "trend_model_labels": ["claude-opus": "Claude Opus 4.6", "gemini-pro": "Gemini 3 Pro", "gemini-flash": "Gemini 3 Flash"],
-                            "trend_model_short_labels": ["claude-opus": "Opus 4.6", "gemini-pro": "3 Pro", "gemini-flash": "3 Flash"],
+                            "trend_models": ["claude-opus", "gemini-neon", "gemini-helium"],
+                            "trend_model_labels": ["claude-opus": "Claude Opus 5.5", "gemini-neon": "Gemini Neon", "gemini-helium": "Gemini Helium"],
+                            "trend_model_short_labels": ["claude-opus": "Opus 5.5", "gemini-neon": "Neon", "gemini-helium": "Helium"],
                             "trend_buckets": [
-                                ["label": "2026-09", "is_empty": false, "shares": ["claude-opus": 42.0, "gemini-pro": 38.0, "gemini-flash": 20.0]],
-                                ["label": "2026-10", "is_empty": false, "shares": ["claude-opus": 48.0, "gemini-pro": 35.0, "gemini-flash": 17.0]],
-                                ["label": "2026-11", "is_empty": false, "shares": ["claude-opus": 56.0, "gemini-pro": 30.0, "gemini-flash": 14.0]],
-                                ["label": "2026-12", "is_empty": false, "shares": ["claude-opus": 61.0, "gemini-pro": 28.0, "gemini-flash": 11.0]]
+                                ["label": "2026-09", "is_empty": false, "shares": ["claude-opus": 42.0, "gemini-neon": 38.0, "gemini-helium": 20.0]],
+                                ["label": "2026-10", "is_empty": false, "shares": ["claude-opus": 48.0, "gemini-neon": 35.0, "gemini-helium": 17.0]],
+                                ["label": "2026-11", "is_empty": false, "shares": ["claude-opus": 56.0, "gemini-neon": 30.0, "gemini-helium": 14.0]],
+                                ["label": "2026-12", "is_empty": false, "shares": ["claude-opus": 61.0, "gemini-neon": 28.0, "gemini-helium": 11.0]]
                             ],
                             "handoff_pairs": [
-                                ["from_model": "gemini-flash", "from_display_name": "Gemini 3 Flash", "to_model": "claude-opus", "to_display_name": "Claude Opus 4.6", "count": 48, "share_pct": 60.0],
-                                ["from_model": "claude-opus", "from_display_name": "Claude Opus 4.6", "to_model": "gemini-pro", "to_display_name": "Gemini 3 Pro", "count": 32, "share_pct": 40.0]
+                                ["from_model": "gemini-helium", "from_display_name": "Gemini Helium", "to_model": "claude-opus", "to_display_name": "Claude Opus 5.5", "count": 48, "share_pct": 60.0],
+                                ["from_model": "claude-opus", "from_display_name": "Claude Opus 5.5", "to_model": "gemini-neon", "to_display_name": "Gemini Neon", "count": 32, "share_pct": 40.0]
                             ],
                             "effort_breakdown": [
                                 ["effort": "high", "share_pct": 42.0, "requests": 620],
@@ -323,9 +323,9 @@ final class FixtureContext {
                                 ["label": "12-04", "hit_rate_pct": 82.4]
                             ],
                             "by_model": [
-                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "hit_rate_pct": 85.1, "write_share_pct": 9.1, "uncached_share_pct": 5.8, "requests": 790, "low_sample": false],
-                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "hit_rate_pct": 78.4, "write_share_pct": 11.8, "uncached_share_pct": 9.8, "requests": 460, "low_sample": false],
-                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "hit_rate_pct": 71.2, "write_share_pct": 14.5, "uncached_share_pct": 14.3, "requests": 230, "low_sample": false]
+                                ["display_name": "Claude Opus 5.5", "short_name": "Opus 5.5", "hit_rate_pct": 85.1, "write_share_pct": 9.1, "uncached_share_pct": 5.8, "requests": 790, "low_sample": false],
+                                ["display_name": "Gemini Neon", "short_name": "Neon", "hit_rate_pct": 78.4, "write_share_pct": 11.8, "uncached_share_pct": 9.8, "requests": 460, "low_sample": false],
+                                ["display_name": "Gemini Helium", "short_name": "Helium", "hit_rate_pct": 71.2, "write_share_pct": 14.5, "uncached_share_pct": 14.3, "requests": 230, "low_sample": false]
                             ],
                             "prompt_size_buckets": [
                                 ["id": "le_32k", "requests": 240, "share_pct": 16.2, "tokens": 4_800_000],
@@ -383,9 +383,9 @@ final class FixtureContext {
                                 ["label": "12-04", "avg_tps": 148.6, "median_ttft_sec": 1.18, "p90_ttft_sec": 3.10]
                             ],
                             "by_model": [
-                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "avg_tps": 214.0, "median_ttft_sec": 0.68, "p90_ttft_sec": 1.45, "sample_count": 230],
-                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "avg_tps": 152.0, "median_ttft_sec": 1.15, "p90_ttft_sec": 2.60, "sample_count": 460],
-                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "avg_tps": 112.4, "median_ttft_sec": 1.86, "p90_ttft_sec": 4.20, "sample_count": 790]
+                                ["display_name": "Gemini Helium", "short_name": "Helium", "avg_tps": 214.0, "median_ttft_sec": 0.68, "p90_ttft_sec": 1.45, "sample_count": 230],
+                                ["display_name": "Gemini Neon", "short_name": "Neon", "avg_tps": 152.0, "median_ttft_sec": 1.15, "p90_ttft_sec": 2.60, "sample_count": 460],
+                                ["display_name": "Claude Opus 5.5", "short_name": "Opus 5.5", "avg_tps": 112.4, "median_ttft_sec": 1.86, "p90_ttft_sec": 4.20, "sample_count": 790]
                             ],
                             "by_effort": [
                                 ["group": "standard", "requests": 860, "avg_tps": 168.0, "median_ttft_sec": 0.92, "p90_ttft_sec": 2.10, "speed_sample_count": 720, "ttft_sample_count": 700],
@@ -411,8 +411,8 @@ final class FixtureContext {
                                 ["id": "deep", "label": isEn ? "Deep" : "超长深潜", "range_label": isEn ? "61+ steps" : "61+ 步", "sessions": 8, "share_pct": 8.0]
                             ],
                             "by_model": [
-                                ["display_name": "Claude Opus 4.6", "sessions": 58, "avg_turns": 22.4, "median_turns": 18.0, "p90_turns": 48.0],
-                                ["display_name": "Gemini 3 Pro", "sessions": 42, "avg_turns": 12.1, "median_turns": 10.0, "p90_turns": 28.0]
+                                ["display_name": "Claude Opus 5.5", "sessions": 58, "avg_turns": 22.4, "median_turns": 18.0, "p90_turns": 48.0],
+                                ["display_name": "Gemini Neon", "sessions": 42, "avg_turns": 12.1, "median_turns": 10.0, "p90_turns": 28.0]
                             ],
                             "environment_share": ["has_ssh": false, "local_share_pct": 100.0, "ssh_share_pct": 0.0]
                         ]
@@ -445,7 +445,7 @@ final class FixtureContext {
                             "highlights": [
                                 ["id": "streak", "label": isEn ? "Longest Streak" : "最长连击", "value": isEn ? "14 days" : "14 天", "detail": "2026-11-18 ~ 12-01"],
                                 ["id": "peak_day", "label": isEn ? "Peak Day" : "单日峰值", "value": "22.8M", "detail": "2026-12-04"],
-                                ["id": "marathon", "label": isEn ? "Deepest Thread" : "最长深潜", "value": isEn ? "96 steps" : "96 步", "detail": "Claude Opus 4.6"]
+                                ["id": "marathon", "label": isEn ? "Deepest Thread" : "最长深潜", "value": isEn ? "96 steps" : "96 步", "detail": "Claude Opus 5.5"]
                             ]
                         ]
                     ]
@@ -508,7 +508,7 @@ final class FixtureContext {
                 let cacheLabel = isEnPoster ? "CACHE EFFICIENCY" : "上下文缓存复用"
                 let rhythmLabel = isEnPoster ? "PEAK FLOW" : "深夜心流峰值"
                 let footerLabel = isEnPoster ? "GravityBox · 100% Local Annual Replay" : "GravityBox · 本地零遥测年度回顾"
-                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"\(posterH)\" viewBox=\"0 0 1080 \(posterH)\"><defs><linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"\(bgTop)\"/><stop offset=\"100%\" stop-color=\"\(bgBottom)\"/></linearGradient><radialGradient id=\"orb\" cx=\"50%\" cy=\"42%\" r=\"46%\"><stop offset=\"0%\" stop-color=\"\(accent)\" stop-opacity=\"0.34\"/><stop offset=\"55%\" stop-color=\"\(gold)\" stop-opacity=\"0.14\"/><stop offset=\"100%\" stop-color=\"\(accent)\" stop-opacity=\"0\"/></radialGradient></defs><rect width=\"1080\" height=\"\(posterH)\" fill=\"url(#bg)\"/><circle cx=\"540\" cy=\"470\" r=\"320\" fill=\"url(#orb)\"/><ellipse cx=\"540\" cy=\"470\" rx=\"260\" ry=\"96\" transform=\"rotate(-18 540 470)\" fill=\"none\" stroke=\"\(accent)\" stroke-opacity=\"0.42\" stroke-width=\"2.5\"/><ellipse cx=\"540\" cy=\"470\" rx=\"192\" ry=\"68\" transform=\"rotate(14 540 470)\" fill=\"none\" stroke=\"\(gold)\" stroke-opacity=\"0.45\" stroke-width=\"2\"/><circle cx=\"540\" cy=\"470\" r=\"82\" fill=\"\(surface)\" stroke=\"\(accent)\" stroke-opacity=\"0.55\" stroke-width=\"3\"/><circle cx=\"752\" cy=\"398\" r=\"10\" fill=\"\(gold)\"/><circle cx=\"360\" cy=\"526\" r=\"8\" fill=\"\(mint)\"/><text x=\"540\" y=\"132\" text-anchor=\"middle\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\" letter-spacing=\"4\">ANTIGRAVITY REPLAY &apos;26</text><text x=\"540\" y=\"256\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"118\" font-weight=\"800\">2026</text><text x=\"540\" y=\"678\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"78\" font-weight=\"800\">128.0M Tokens</text><text x=\"540\" y=\"738\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"30\" font-weight=\"500\">\(subtitle)</text><rect x=\"72\" y=\"812\" width=\"936\" height=\"210\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"868\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(leadLabel)</text><text x=\"112\" y=\"942\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"52\" font-weight=\"800\">Claude Opus 4.6</text><text x=\"968\" y=\"942\" text-anchor=\"end\" fill=\"\(gold)\" font-family=\"ui-monospace,monospace\" font-size=\"56\" font-weight=\"800\">54%</text><path d=\"M112 988 C260 976, 360 956, 510 968 C670 980, 780 946, 968 954\" fill=\"none\" stroke=\"\(accent)\" stroke-width=\"4\" stroke-linecap=\"round\"/><rect x=\"72\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(cacheLabel)</text><text x=\"112\" y=\"1192\" fill=\"\(mint)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">82.4%</text><text x=\"112\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">$410.25 · Saved $184</text><rect x=\"556\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"596\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(rhythmLabel)</text><text x=\"596\" y=\"1192\" fill=\"\(accent)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">22:00</text><text x=\"596\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">148.6 tok/s · 96 steps</text><text x=\"540\" y=\"\(posterH - 52)\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"22\" font-weight=\"500\">\(footerLabel)</text></svg>"
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"\(posterH)\" viewBox=\"0 0 1080 \(posterH)\"><defs><linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"\(bgTop)\"/><stop offset=\"100%\" stop-color=\"\(bgBottom)\"/></linearGradient><radialGradient id=\"orb\" cx=\"50%\" cy=\"42%\" r=\"46%\"><stop offset=\"0%\" stop-color=\"\(accent)\" stop-opacity=\"0.34\"/><stop offset=\"55%\" stop-color=\"\(gold)\" stop-opacity=\"0.14\"/><stop offset=\"100%\" stop-color=\"\(accent)\" stop-opacity=\"0\"/></radialGradient></defs><rect width=\"1080\" height=\"\(posterH)\" fill=\"url(#bg)\"/><circle cx=\"540\" cy=\"470\" r=\"320\" fill=\"url(#orb)\"/><ellipse cx=\"540\" cy=\"470\" rx=\"260\" ry=\"96\" transform=\"rotate(-18 540 470)\" fill=\"none\" stroke=\"\(accent)\" stroke-opacity=\"0.42\" stroke-width=\"2.5\"/><ellipse cx=\"540\" cy=\"470\" rx=\"192\" ry=\"68\" transform=\"rotate(14 540 470)\" fill=\"none\" stroke=\"\(gold)\" stroke-opacity=\"0.45\" stroke-width=\"2\"/><circle cx=\"540\" cy=\"470\" r=\"82\" fill=\"\(surface)\" stroke=\"\(accent)\" stroke-opacity=\"0.55\" stroke-width=\"3\"/><circle cx=\"752\" cy=\"398\" r=\"10\" fill=\"\(gold)\"/><circle cx=\"360\" cy=\"526\" r=\"8\" fill=\"\(mint)\"/><text x=\"540\" y=\"132\" text-anchor=\"middle\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\" letter-spacing=\"4\">ANTIGRAVITY REPLAY &apos;26</text><text x=\"540\" y=\"256\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"118\" font-weight=\"800\">2026</text><text x=\"540\" y=\"678\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"78\" font-weight=\"800\">128.0M Tokens</text><text x=\"540\" y=\"738\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"30\" font-weight=\"500\">\(subtitle)</text><rect x=\"72\" y=\"812\" width=\"936\" height=\"210\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"868\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(leadLabel)</text><text x=\"112\" y=\"942\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"52\" font-weight=\"800\">Claude Opus 5.5</text><text x=\"968\" y=\"942\" text-anchor=\"end\" fill=\"\(gold)\" font-family=\"ui-monospace,monospace\" font-size=\"56\" font-weight=\"800\">54%</text><path d=\"M112 988 C260 976, 360 956, 510 968 C670 980, 780 946, 968 954\" fill=\"none\" stroke=\"\(accent)\" stroke-width=\"4\" stroke-linecap=\"round\"/><rect x=\"72\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(cacheLabel)</text><text x=\"112\" y=\"1192\" fill=\"\(mint)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">82.4%</text><text x=\"112\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">$410.25 · Saved $184</text><rect x=\"556\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"596\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(rhythmLabel)</text><text x=\"596\" y=\"1192\" fill=\"\(accent)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">22:00</text><text x=\"596\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">148.6 tok/s · 96 steps</text><text x=\"540\" y=\"\(posterH - 52)\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"22\" font-weight=\"500\">\(footerLabel)</text></svg>"
                 if isLongPoster {
                     return ["ok": true, "width": 1080, "height": posterH, "svg": svg]
                 }
@@ -590,8 +590,7 @@ final class FixtureContext {
                 let resolved = lang == "en" ? "en" : "zh-Hans"
                 self.fixtureStatus["configuredLanguage"] = lang
                 self.fixtureStatus["locale"] = resolved
-                self.fixtureStatus["translationEnabled"] = resolved == "zh-Hans"
-                self.fixtureStatus["mode"] = resolved == "zh-Hans" ? "adaptive" : "paused"
+                self.fixtureStatus["mode"] = "connected"
                 return ["ok":true,"status":self.fixtureStatus]
             case "hud_set":
                 let enabled = payload["enabled"] as? Bool ?? true

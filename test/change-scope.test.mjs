@@ -32,12 +32,12 @@ test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路�
   assert.equal(swiftOnly.ci.native_release_opt, true);
   assert.equal(swiftOnly.ci.browser_e2e, false);
 
-  const dictOnly = classifyChangedFiles(['dict/base.json', 'test/browser/hud-layout.mjs']);
-  assert.equal(dictOnly.dict, true);
-  assert.equal(dictOnly.ci.unit_dict, true);
-  assert.equal(dictOnly.ci.browser_e2e, true);
-  assert.equal(dictOnly.ci.native_swift, false);
-  assert.equal(dictOnly.ci.native_release_opt, false);
+  const runtimeOnly = classifyChangedFiles(['runtime/hud-layout.js', 'test/browser/hud-layout.mjs']);
+  assert.equal(runtimeOnly.runtime, true);
+  assert.equal(runtimeOnly.ci.unit_dict, true);
+  assert.equal(runtimeOnly.ci.browser_e2e, true);
+  assert.equal(runtimeOnly.ci.native_swift, false);
+  assert.equal(runtimeOnly.ci.native_release_opt, false);
 
   const crossPlatformOnly = classifyChangedFiles(['src/poster/orbit.ts', 'tools/release-bump.mjs']);
   assert.equal(crossPlatformOnly.ci.unit_dict, true);
