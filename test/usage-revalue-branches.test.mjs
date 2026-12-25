@@ -234,10 +234,14 @@ test('revalue-mirror: 非 ENOENT、64MiB 预算超限、replaceFile 失败清理
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
-  // 1) lstatSync 非 ENOENT 错误透传（以普通文件作为父路径触发 ENOTDIR）
+  // 1) lstatSync 非 ENOENT 错误透传（POSIX 以普通文件作为父路径触发 ENOTDIR；跨平台校验空字节非法路径与目录拒绝）
   const regularFile = join(dir, 'plain.json');
   await writeFile(regularFile, '{}');
-  assert.throws(() => readRateMirror(join(regularFile, 'child.json')));
+  if (process.platform !== 'win32') {
+    assert.throws(() => readRateMirror(join(regularFile, 'child.json')), (err) => err?.code === 'ENOTDIR');
+  }
+  assert.throws(() => readRateMirror(join(dir, 'invalid\0name')));
+  assert.throws(() => readRateMirror(dir));
 
   // 2) openSync 非 ENOENT（EACCES）错误透传（非 root POSIX）
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
