@@ -84,6 +84,7 @@ test('当前六页原生布局、菜单完整身份、部分计价与真实切�
     const maxParallel = (() => {
       const raw = Number(process.env.GRAVITYBOX_UI_CONCURRENCY);
       if (Number.isInteger(raw) && raw > 0) return Math.min(raw, requestedSuites.length);
+      if (process.env.CI === 'true' || process.env.GRAVITYBOX_CI_HEADLESS === '1') return 1;
       return Math.min(requestedSuites.length, Math.max(2, Math.min(6, cpus().length || 4)));
     })();
 
