@@ -75,6 +75,7 @@ const BINARY_EXTENSIONS = new Set([
 const ANY_DEPTH_SKIPPED_DIRS = new Set(['.git', '.agents', 'node_modules', 'target', '.cache']);
 
 const ROOT_SKIPPED_PREFIXES = [
+  '.wrangler/',
   'dist/',
   'build/',
   'windows/app/dist/',
