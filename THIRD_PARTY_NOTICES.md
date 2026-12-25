@@ -6,7 +6,6 @@ GravityBox's core logic, macOS AppKit UI, Windows Win32 helper, and runtime inst
 
 - Official Google Antigravity bundles (JS / `app.asar`) remain the property of their copyright holders.
 - **No Upstream Binaries Distributed**: `vendor/` is `.gitignore`d; neither this repository nor any release package ships official Antigravity binaries or copied code.
-- `ui-strings/` stores only extracted key structures and official SHA-256 fingerprints for vendor-free verification (`tools/gate.mjs`, `tools/coverage-report.mjs`).
 
 ## 2. Bundled Runtime & Dependencies
 
