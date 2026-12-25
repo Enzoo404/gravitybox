@@ -28,7 +28,12 @@ export function hudInstanceResetToEmptyState(inst) {
   inst.hasActiveWork = false;
   inst.isSubagentRunning = false;
   inst.runningSubagentCount = 0;
-  inst.pinnedPopoverId = null;
+  if (typeof inst.hideAllPopovers === 'function') {
+    inst.hideAllPopovers();
+  } else {
+    inst.activePopoverId = null;
+    inst.pinnedPopoverId = null;
+  }
   inst.lastMetrics = createDefaultMetrics('default', 0);
   if (inst.shadow) {
     inst.applyMetricsToDom(inst.lastMetrics);
@@ -124,7 +129,12 @@ export function hudInstanceSwitchConversation(
       : inst.sessionRevision + 1;
     inst.lastMetricsSequence = 0;
     inst.lastAppliedUpdatedAt = 0;
-    inst.pinnedPopoverId = null;
+    if (typeof inst.hideAllPopovers === 'function') {
+      inst.hideAllPopovers();
+    } else {
+      inst.activePopoverId = null;
+      inst.pinnedPopoverId = null;
+    }
     inst.lastMetrics = createDefaultMetrics(newConvId, inst.sessionRevision);
     if (inst.shadow) {
       inst.applyMetricsToDom(inst.lastMetrics);

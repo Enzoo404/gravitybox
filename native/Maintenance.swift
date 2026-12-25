@@ -133,6 +133,14 @@ final class CachePage: NSObject, NSPopoverDelegate {
     var busy = false
     var confirmDialogOpen = false
     var lastScanError: String? = nil
+
+    func resetScopeSelectionsForSession() {
+        guard !busy else { return }
+        userToggledRuntimeSwitch = false
+        userToggledHistorySwitch = false
+        runtimeCacheEnabled = true
+        historyLogsEnabled = false
+    }
     var latestRestorableSnapshotId: String = ""
     var latestUndoSnapshot: [String: Any]?
     var lastFetchTime: Date = .distantPast

@@ -531,7 +531,28 @@ extension Assistant {
         if !statusValue.activeAccountEmail.isEmpty { known.append(statusValue.activeAccountEmail) }
         known.append(contentsOf: remoteSessions.compactMap { ($0["email"] as? String) ?? ($0["accountEmail"] as? String) })
         known.append(contentsOf: backendEnvironmentNodes.map(\.email))
-        return AccountIdentity.maskEmailsInText(raw, knownEmails: known, masked: true)
+
+        var hostReplacements: [(token: String, replacement: String)] = []
+        let appendHost: (String, String?) -> Void = { rawHost, envId in
+            let cleaned = SshEnvironmentResolver.cleanHostLabel(rawHost)
+            let token = cleaned.isEmpty ? rawHost.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+            guard token.count >= 2 else { return }
+            let repl = SshEnvironmentResolver.displayHostLabel(token, environmentId: envId, masked: true)
+            hostReplacements.append((token: token, replacement: repl))
+        }
+        for host in statusValue.activeSshHosts {
+            appendHost(host, nil)
+        }
+        for session in remoteSessions {
+            let envId = (session["environmentId"] as? String) ?? (session["environment_id"] as? String)
+            if let host = (session["hostLabel"] as? String) ?? (session["host"] as? String) ?? (session["environmentLabel"] as? String) {
+                appendHost(host, envId)
+            }
+        }
+        for node in backendEnvironmentNodes where node.kind == "ssh" || node.environmentId.hasPrefix("ssh:") {
+            appendHost(node.hostLabel, node.environmentId)
+        }
+        return AccountIdentity.maskSensitiveText(raw, knownEmails: known, hostReplacements: hostReplacements, masked: true)
     }
 
     func showMessage(_ message: String, error: Bool = false) {
