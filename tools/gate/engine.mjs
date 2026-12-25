@@ -75,6 +75,7 @@ export async function executeGateDag({
   failedFirst = false,
   explain = false,
   failFast = false,
+  quiet = false,
   maxConcurrency = Math.max(2, Math.min(8, cpus().length || 4)),
 }) {
   const lastFailed = failedFirst ? await readLastFailed(root) : { gateIds: [], testFiles: [] };
@@ -210,7 +211,7 @@ export async function executeGateDag({
             if (evalRes.cachedEntry) {
               state.set(gate.id, 'done');
               const note = `缓存命中 (${evalRes.inputHash.slice(0, 10)})`;
-              process.stdout.write(`⚡ [gate] ${gate.id}：${note}\n`);
+              if (!quiet) process.stdout.write(`⚡ [gate] ${gate.id}：${note}\n`);
               results.push({
                 id: gate.id,
                 label: gate.label || gate.id,
@@ -222,7 +223,7 @@ export async function executeGateDag({
               return;
             }
 
-            process.stdout.write(`▶ [gate] 开始：${gate.id}${gate.label ? ` (${gate.label})` : ''}\n`);
+            if (!quiet) process.stdout.write(`▶ [gate] 开始：${gate.id}${gate.label ? ` (${gate.label})` : ''}\n`);
             const outcome = await gate.run(context);
             const durationMs = performance.now() - started;
             if (outcome?.sarifRun) sarifRuns.push(outcome.sarifRun);
@@ -234,7 +235,7 @@ export async function executeGateDag({
               });
             }
             state.set(gate.id, 'done');
-            process.stdout.write(`✅ [gate] 通过：${gate.id}（${formatDuration(durationMs)}）\n`);
+            if (!quiet) process.stdout.write(`✅ [gate] 通过：${gate.id}（${formatDuration(durationMs)}）\n`);
             results.push({
               id: gate.id,
               label: gate.label || gate.id,
@@ -247,9 +248,11 @@ export async function executeGateDag({
             const durationMs = performance.now() - started;
             const detail = String(error?.detail ?? error?.stdout ?? '') + String(error?.stderr ?? '');
             state.set(gate.id, 'failed');
-            process.stderr.write(
-              `❌ [gate] 失败：${gate.id}（${formatDuration(durationMs)}）：${error?.message ?? error}\n`,
-            );
+            if (!quiet) {
+              process.stderr.write(
+                `❌ [gate] 失败：${gate.id}（${formatDuration(durationMs)}）：${error?.message ?? error}\n`,
+              );
+            }
             if (error?.sarifRun) sarifRuns.push(error.sarifRun);
             const failureRecord = {
               id: gate.id,

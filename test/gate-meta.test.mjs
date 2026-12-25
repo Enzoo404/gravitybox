@@ -816,6 +816,7 @@ test('gate-meta [23]: T3 DAG 传递阻断在逆序门禁数组 [C, B, A] 下通�
     gates,
     context: {},
     noCache: true,
+    quiet: true,
     maxConcurrency: 2,
   });
 
