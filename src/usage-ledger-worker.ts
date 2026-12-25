@@ -10,6 +10,7 @@ import type {
 } from './usage-ledger-protocol.js';
 import { ledgerConversationsPage, ledgerEventPage } from './usage-aggregate.js';
 import { clearLedgerConversationsCacheForDb } from './usage/aggregate-conversations-page.js';
+import { clearDistinctModelEffortCacheForDb } from './usage/aggregate-events-helpers.js';
 import { InsightsAccumulator, type InsightsQueryOptions } from './usage-insights.js';
 import { AnnualReportAccumulator, type AnnualReportQueryOptions } from './annual-report.js';
 import { bt, setActiveLocale } from './i18n.js';
@@ -199,7 +200,12 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
         const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'conversations', 'renew', 'backfill-index-step']);
         if (version === LEDGER_SCHEMA_VERSION_V2 && v2CompatibleNonMigratingOps.has(operation)) {
             db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
-            if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+            if (operation === 'events') {
+                return ledgerEventPage(db, {
+                    ...(options as Parameters<typeof ledgerEventPage>[1]),
+                    dbCacheKey: getDbIdentity(path) || path,
+                });
+            }
             if (operation === 'conversations') {
                 return ledgerConversationsPage(db, {
                     ...(options as Parameters<typeof ledgerConversationsPage>[1]),
@@ -221,6 +227,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             const migratedDbId = getDbIdentity(path);
             invalidateAggregateIndexCache(migratedDbId);
             clearLedgerConversationsCacheForDb(migratedDbId || path);
+            clearDistinctModelEffortCacheForDb(migratedDbId || path);
             initializedDbIdentities.clear();
             db = new DatabaseSync(path);
             db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
@@ -232,7 +239,12 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                 ? LEDGER_SCHEMA_VERSION_V3
                 : LEDGER_SCHEMA_VERSION_V2;
         }
-        if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+        if (operation === 'events') {
+            return ledgerEventPage(db, {
+                ...(options as Parameters<typeof ledgerEventPage>[1]),
+                dbCacheKey: getDbIdentity(path) || path,
+            });
+        }
         if (operation === 'conversations') {
             return ledgerConversationsPage(db, {
                 ...(options as Parameters<typeof ledgerConversationsPage>[1]),
@@ -252,6 +264,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                 const compactedDbId = getDbIdentity(path);
                 invalidateAggregateIndexCache(compactedDbId);
                 clearLedgerConversationsCacheForDb(compactedDbId || path);
+                clearDistinctModelEffortCacheForDb(compactedDbId || path);
             }
             return res;
         }

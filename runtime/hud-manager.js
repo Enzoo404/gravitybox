@@ -6,6 +6,7 @@ import { resolveHudBootContext, createHudStandaloneGuards } from './hud-bootstra
 import {
   ANTIGRAVITY_DOM_SELECTORS,
   RESTRICTED_HUD_ROUTE,
+  SIDE_QUESTION_HEADER_BUTTON_TESTIDS,
   isNodeVisibleInDom,
   findVisibleOrFirstInDom,
   pickNonNestedInDom,
@@ -37,6 +38,26 @@ import {
  * DOM 观测器与定时器调度位于 hud-manager-observers.js，官方 DOM 选择器契约位于
  * hud-dom-selectors.js，探测逻辑位于 hud-dom-probe.js。
  */
+
+const HUD_LAYOUT_MUTATION_ATTRS = new Set([
+  'data-side-panel-open',
+  'data-aux-pane-open',
+  'data-split-transition',
+  'hidden',
+]);
+
+const SUBAGENT_STOP_BUTTON_CANDIDATE_RE =
+  /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体|停止所有子代理|停止子代理)$/i;
+
+function isPotentialSubagentStopButton(btn) {
+  if (!btn) return false;
+  const btnTestId = (btn.getAttribute?.('data-testid') || '').toLowerCase();
+  if (SIDE_QUESTION_HEADER_BUTTON_TESTIDS.has(btnTestId)) return false;
+  const rawLabel =
+    btn.getAttribute?.('aria-label') || btn.getAttribute?.('title') || btn.textContent || '';
+  if (!rawLabel || rawLabel.length > 96) return false;
+  return SUBAGENT_STOP_BUTTON_CANDIDATE_RE.test(rawLabel.trim());
+}
 
 export class AntigravityHudManager {
   constructor(options = {}) {
@@ -82,6 +103,10 @@ export class AntigravityHudManager {
           if (attr === 'data-theme') {
             for (const inst of this.instances.values()) {
               inst.markThemeDirty?.();
+            }
+          } else if (HUD_LAYOUT_MUTATION_ATTRS.has(attr)) {
+            for (const inst of this.instances.values()) {
+              inst.markGeometryDirty?.();
             }
           }
         },
@@ -281,11 +306,26 @@ export class AntigravityHudManager {
       })
       .filter((p) => p.composer);
     const activeSlots = new Set(panes.map((p) => p.slotId));
+    let paneTopologyChanged = false;
     for (const [slot, instance] of this.instances) {
       if (!activeSlots.has(slot)) {
         instance.dispose();
         this.instances.delete(slot);
         this.lastContextWakeupAtBySlot.delete(slot);
+        paneTopologyChanged = true;
+      }
+    }
+    if (!paneTopologyChanged) {
+      for (const p of panes) {
+        if (!this.instances.has(p.slotId)) {
+          paneTopologyChanged = true;
+          break;
+        }
+      }
+    }
+    if (paneTopologyChanged) {
+      for (const instance of this.instances.values()) {
+        instance.markGeometryDirty?.();
       }
     }
     this.syncComposerTextObservers(new Map(panes.map((p) => [p.composer, p.slotId])));
@@ -314,23 +354,24 @@ export class AntigravityHudManager {
         this.resolveActiveModelCapacity(probeRoot, effectiveViewCount) ??
         (externalComposer ? this.resolveActiveModelCapacity(externalComposer, effectiveViewCount) : undefined);
       const visCache = isSubpane ? new WeakMap() : null;
-      const collectVisibleButtons = (root) => {
+      const collectStopCandidateButtons = (root, excludeSubpaneTabs = false) => {
         if (!root || typeof root.querySelectorAll !== 'function') return [];
         const raw = root.querySelectorAll(ANTIGRAVITY_DOM_SELECTORS.activity.interactiveButtons);
         const list = raw ? (typeof raw[Symbol.iterator] === 'function' ? [...raw] : Array.from(raw)) : [];
-        return isSubpane ? list.filter((b) => this.isNodeVisibleInDom(b, view, visCache)) : list;
+        const matched = [];
+        for (const btn of list) {
+          if (!isPotentialSubagentStopButton(btn)) continue;
+          if (excludeSubpaneTabs && btn.closest?.(ps.subpaneTabBoundary)) continue;
+          if (isSubpane && !this.isNodeVisibleInDom(btn, view, visCache)) continue;
+          matched.push(btn);
+        }
+        return matched;
       };
-      const sharedButtons = collectVisibleButtons(probeRoot);
-      const composerButtons = externalComposer ? collectVisibleButtons(externalComposer) : [];
+      const sharedButtons = collectStopCandidateButtons(probeRoot);
+      const composerButtons = externalComposer ? collectStopCandidateButtons(externalComposer) : [];
       const headerButtons =
         isSubpane && paneKind === 'subagent' && probeRoot !== view && typeof view.querySelectorAll === 'function'
-          ? (() => {
-              const raw = view.querySelectorAll(ANTIGRAVITY_DOM_SELECTORS.activity.interactiveButtons);
-              const list = raw ? (typeof raw[Symbol.iterator] === 'function' ? [...raw] : Array.from(raw)) : [];
-              return list.filter(
-                (b) => !b.closest?.(ps.subpaneTabBoundary) && this.isNodeVisibleInDom(b, view, visCache)
-              );
-            })()
+          ? collectStopCandidateButtons(view, true)
           : [];
       const mergedButtons =
         composerButtons.length > 0 || headerButtons.length > 0
@@ -364,7 +405,7 @@ export class AntigravityHudManager {
         this.instances.set(slotId, instance);
         instance.mount(composer);
       } else {
-        instance.reconcile(composer, { skipThemeCheck: true });
+        instance.reconcile(composer, { skipThemeCheck: true, skipGeometryCheck: true });
       }
       instance.isSubpane = isSubpane;
       instance.paneKind = paneKind;

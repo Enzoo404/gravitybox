@@ -114,12 +114,14 @@ export class HudInstance {
     this.shadow = null;
     this.isDarkTheme = false;
     this.themeCheckDirty = false;
+    this.geometryDirty = true;
     this.lastNativeDarkOled = false;
     this.domRefs = null;
     this.domRefsShadow = null;
     this.targetComposer = null;
     this.hostMountedInDom = false;
     this.lastThemeSig = '';
+    this.geometryDirty = true;
     this.lastReconcileWidth = -1;
     this.lastContainerWidthTier = '';
     this.lastCenteringSig = '';
@@ -279,6 +281,10 @@ export class HudInstance {
 
   markThemeDirty() {
     this.themeCheckDirty = true;
+  }
+
+  markGeometryDirty() {
+    this.geometryDirty = true;
   }
 
   computeThemeSignature() {
@@ -659,6 +665,7 @@ export class HudInstance {
     this.targetComposer = null;
     this.hostMountedInDom = false;
     this.lastThemeSig = '';
+    this.geometryDirty = true;
     this.lastReconcileWidth = -1;
     this.lastContainerWidthTier = '';
     this.lastCenteringSig = '';

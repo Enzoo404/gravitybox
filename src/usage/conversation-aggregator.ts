@@ -101,6 +101,7 @@ export function accumulateConversationEvent(
   resolvedModel: string,
   cost: number | null,
   metadataIndex: ConversationMetadataIndex = EMPTY_CONVERSATION_METADATA_INDEX,
+  precomputedEffort?: string | null,
 ): void {
   const parentMap = metadataIndex.parentMap;
   const localUuid = extractLocalConversationUuid(event as LedgerEvent);
@@ -201,8 +202,11 @@ export function accumulateConversationEvent(
     effortSet = new Set<string>();
     acc.modelEfforts.set(resolvedModel, effortSet);
   }
-  const hydratedEffort = resolveHydratedModelInfo(event.model, event.thinking_effort).effort;
-  const rawEffort = hydratedEffort ?? (typeof event.thinking_effort === 'string' ? event.thinking_effort.trim() : '');
+  const hydratedEffort =
+    precomputedEffort !== undefined
+      ? precomputedEffort
+      : resolveHydratedModelInfo(event.model, event.thinking_effort).effort;
+  const rawEffort = hydratedEffort || (typeof event.thinking_effort === 'string' ? event.thinking_effort.trim() : '');
   effortSet.add(rawEffort);
   const dur = event.streaming_duration_seconds;
   if (
@@ -511,10 +515,13 @@ export function queryInMemoryUsageConversationsPage(input: {
       continue;
     }
     if (filterByEnv && normalizeEventEnvironment(e).id !== effectiveEnvironmentId) continue;
-    const resolvedModel = resolveHydratedModelInfo(e.model).resolved;
+    const { resolved: resolvedModel, effort: resolvedEffort } = resolveHydratedModelInfo(
+      e.model,
+      e.thinking_effort,
+    );
     const price = resolvePricing(pricingSource, resolvedModel, e.timestamp_seconds);
     const cost = resolveCost(e, price);
-    accumulateConversationEvent(buckets, e, resolvedModel, cost, metadataIndex);
+    accumulateConversationEvent(buckets, e, resolvedModel, cost, metadataIndex, resolvedEffort ?? '');
   }
 
   const page = finalizeConversationsPage(buckets, normalizeConversationSortBy(sortBy), offset, limit, {

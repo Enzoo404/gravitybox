@@ -166,21 +166,23 @@ export function resolveSubagentStateFromDom(view, options = {}) {
     });
   }
 
-  // 扫描正在执行中的子智能体调度工具卡片 (要求存在明确子智能体工具语义且具备正向加载指示器，杜绝正文文本误判)
-  const activeToolNodes = view.querySelectorAll(ss.toolCallCards);
-  if (activeToolNodes && typeof activeToolNodes.forEach === 'function') {
-    activeToolNodes.forEach((node) => {
+  // 反转探测正在执行中的子智能体调度工具卡片：先查活跃加载指示器再回溯所属工具卡，消除 O(历史工具卡) 全子树遍历
+  const spinnerNodes = view.querySelectorAll(ss.loadingSpinners);
+  if (spinnerNodes && typeof spinnerNodes.forEach === 'function') {
+    const checkedToolCards = new Set();
+    spinnerNodes.forEach((spinner) => {
+      if (detected && runningCount >= 1) return;
+      const node =
+        (typeof spinner.matches === 'function' && spinner.matches(ss.toolCallCards) ? spinner : null) ||
+        spinner.closest?.(ss.toolCallCards) ||
+        null;
+      if (!node || checkedToolCards.has(node)) return;
+      checkedToolCards.add(node);
       if (isSubpane && node === view) return;
       const testId = (node.getAttribute?.('data-testid') || '').toLowerCase();
       if (testId === 'subagent-permission-source' || NON_RUNNING_AGENT_STATUS_TESTIDS.has(testId)) {
         return;
       }
-      // Fast-path: completed historical tool cards without a running state or spinner cannot match.
-      const hasSpinner = Boolean(
-        node.getAttribute?.('data-state') === 'running' ||
-        node.querySelector?.(ss.loadingSpinners)
-      );
-      if (!hasSpinner) return;
       if (!isSubpane && isInsideNestedSubpaneInDom(view, node)) return;
       if (node.closest?.(ss.permissionSource)) return;
       const headerEl = node.querySelector?.(ss.toolCardHeader) || node;

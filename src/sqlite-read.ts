@@ -6,10 +6,21 @@ export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest,
 import { bt, getActiveLocale } from './i18n.js';
 
 const MAX_IDLE_WORKERS = 1;
+export const MAX_ACTIVE_SCAN_WORKERS = 3;
 const DEFAULT_IDLE_WORKER_TTL_MS = 15_000;
 let idleWorkerTtlMs = DEFAULT_IDLE_WORKER_TTL_MS;
 const idleWorkers: Array<{ worker: Worker; timer: NodeJS.Timeout; cleanup: () => void }> = [];
 const noopWorkerErrorHandler = () => {};
+
+interface QueuedScanTask {
+  runWithWorker: (worker: Worker) => void;
+  signal?: AbortSignal;
+  onAbortCancel?: () => void;
+}
+
+let activeScanWorkers = 0;
+const pendingScanTasks: QueuedScanTask[] = [];
+let totalWorkersCreatedForTest = 0;
 
 /** Test-only hook to override the pooled idle worker TTL for deterministic timer regression tests. */
 export function setIdleWorkerTtlForTest(ms?: number): void {
@@ -19,6 +30,26 @@ export function setIdleWorkerTtlForTest(ms?: number): void {
 /** Test-only probe for pooled idle SQLite workers. */
 export function getIdleSqliteWorkerCountForTest(): number {
   return idleWorkers.length;
+}
+
+/** Test-only probe for active/queued scan pool metrics and worker creation counts. */
+export function getSqliteScanPoolStatsForTest(): {
+  idleWorkers: number;
+  activeScanWorkers: number;
+  queuedScanTasks: number;
+  totalWorkersCreated: number;
+} {
+  return {
+    idleWorkers: idleWorkers.length,
+    activeScanWorkers,
+    queuedScanTasks: pendingScanTasks.length,
+    totalWorkersCreated: totalWorkersCreatedForTest,
+  };
+}
+
+/** Test-only helper to reset worker creation counter. */
+export function resetSqliteScanPoolTestCounters(): void {
+  totalWorkersCreatedForTest = 0;
 }
 
 function terminateWorkerSafely(worker: Worker): Promise<number | undefined> {
@@ -48,11 +79,51 @@ function acquirePooledWorker(path: string): Worker {
     }
     return entry.worker;
   }
+  totalWorkersCreatedForTest += 1;
   return new Worker(new URL('./sqlite-worker.js', import.meta.url), {
     workerData: { path, locale: getActiveLocale() },
     execArgv: ['--disable-warning=ExperimentalWarning'],
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
+}
+
+function drainPendingScanTasks(): void {
+  while (activeScanWorkers < MAX_ACTIVE_SCAN_WORKERS && pendingScanTasks.length > 0) {
+    const next = pendingScanTasks.shift()!;
+    if (next.signal && next.onAbortCancel) {
+      next.signal.removeEventListener('abort', next.onAbortCancel);
+    }
+    if (next.signal?.aborted) {
+      next.onAbortCancel?.();
+      continue;
+    }
+    activeScanWorkers += 1;
+    const worker = acquirePooledWorker('');
+    next.runWithWorker(worker);
+  }
+}
+
+function releaseOrReuseScanWorker(worker: Worker, healthy: boolean): void {
+  if (!healthy || worker.threadId < 0) {
+    void terminateWorkerSafely(worker);
+    activeScanWorkers = Math.max(0, activeScanWorkers - 1);
+    drainPendingScanTasks();
+    return;
+  }
+  while (pendingScanTasks.length > 0) {
+    const next = pendingScanTasks.shift()!;
+    if (next.signal && next.onAbortCancel) {
+      next.signal.removeEventListener('abort', next.onAbortCancel);
+    }
+    if (next.signal?.aborted) {
+      next.onAbortCancel?.();
+      continue;
+    }
+    next.runWithWorker(worker);
+    return;
+  }
+  activeScanWorkers = Math.max(0, activeScanWorkers - 1);
+  releasePooledWorker(worker);
 }
 
 function releasePooledWorker(worker: Worker) {
@@ -240,61 +311,101 @@ function runPooledSqliteTask<T>(params: {
   onAbort?: (resolve: (value: T) => void, reject: (err: Error) => void) => void;
 }): Promise<T> {
   const { payload, timeoutMs, signal, onMessage, onError, onExit, onTimeout, onAbort } = params;
-  const worker = acquirePooledWorker('');
-  const id = randomUUID();
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (signal && handleAbort) signal.removeEventListener('abort', handleAbort);
-      worker.removeListener('message', handleMessage);
-      worker.removeListener('error', handleError);
-      worker.removeListener('exit', handleExit);
-    };
-    const handleAbort = onAbort
-      ? () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          void terminateWorkerSafely(worker);
-          onAbort(resolve, reject);
-        }
-      : undefined;
-    const handleMessage = (msg: PooledSqliteWorkerResponse) => {
-      if (!msg || msg.id !== id || settled) return;
+    if (signal?.aborted && onAbort) {
       settled = true;
-      cleanup();
-      releasePooledWorker(worker);
-      onMessage(msg, resolve, reject);
-    };
-    const handleError = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      onError(err, resolve, reject);
-    };
-    const handleExit = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      onExit(resolve, reject);
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      onTimeout(resolve, reject);
-    }, timeoutMs);
-
-    if (signal && handleAbort) {
-      signal.addEventListener('abort', handleAbort, { once: true });
+      onAbort(resolve, reject);
+      return;
     }
-    worker.on('message', handleMessage);
-    worker.once('error', handleError);
-    worker.once('exit', handleExit);
-    worker.postMessage({ id, ...payload, locale: getActiveLocale() });
+    const executeOnWorker = (worker: Worker) => {
+      if (settled) {
+        releaseOrReuseScanWorker(worker, true);
+        return;
+      }
+      if (signal?.aborted && onAbort) {
+        settled = true;
+        releaseOrReuseScanWorker(worker, true);
+        onAbort(resolve, reject);
+        return;
+      }
+      const id = randomUUID();
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (signal && handleAbort) signal.removeEventListener('abort', handleAbort);
+        worker.removeListener('message', handleMessage);
+        worker.removeListener('error', handleError);
+        worker.removeListener('exit', handleExit);
+      };
+      const handleAbort = onAbort
+        ? () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            releaseOrReuseScanWorker(worker, false);
+            onAbort(resolve, reject);
+          }
+        : undefined;
+      const handleMessage = (msg: PooledSqliteWorkerResponse) => {
+        if (!msg || msg.id !== id || settled) return;
+        settled = true;
+        cleanup();
+        releaseOrReuseScanWorker(worker, true);
+        onMessage(msg, resolve, reject);
+      };
+      const handleError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        releaseOrReuseScanWorker(worker, false);
+        onError(err, resolve, reject);
+      };
+      const handleExit = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        releaseOrReuseScanWorker(worker, false);
+        onExit(resolve, reject);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        releaseOrReuseScanWorker(worker, false);
+        onTimeout(resolve, reject);
+      }, timeoutMs);
+
+      if (signal && handleAbort) {
+        signal.addEventListener('abort', handleAbort, { once: true });
+      }
+      worker.on('message', handleMessage);
+      worker.once('error', handleError);
+      worker.once('exit', handleExit);
+      worker.postMessage({ id, ...payload, locale: getActiveLocale() });
+    };
+
+    if (activeScanWorkers < MAX_ACTIVE_SCAN_WORKERS) {
+      activeScanWorkers += 1;
+      executeOnWorker(acquirePooledWorker(''));
+      return;
+    }
+
+    const queuedTask: QueuedScanTask = {
+      runWithWorker: executeOnWorker,
+      signal,
+    };
+    if (signal && onAbort) {
+      const cancelQueued = () => {
+        if (settled) return;
+        settled = true;
+        const idx = pendingScanTasks.indexOf(queuedTask);
+        if (idx >= 0) pendingScanTasks.splice(idx, 1);
+        onAbort(resolve, reject);
+      };
+      queuedTask.onAbortCancel = cancelQueued;
+      signal.addEventListener('abort', cancelQueued, { once: true });
+    }
+    pendingScanTasks.push(queuedTask);
   });
 }
 

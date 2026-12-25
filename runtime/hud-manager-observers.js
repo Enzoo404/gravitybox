@@ -72,13 +72,27 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
     if (!manager.active || !manager.enabled) return;
     const hasPendingTimer = manager.reconcileTimer !== null;
     if (hasPendingTimer && timerUrgent) {
-      // 即使已排定紧急定时器，仍须捕获非根节点 data-theme 变更，避免 skipThemeCheck 漏刷长达 30s。
+      // 即使已排定紧急定时器，仍须捕获非根节点 data-theme 与布局属性变更，避免跳过主题/几何校验。
       if (onNonAriaAttrMutation && Array.isArray(mutations)) {
+        let notifiedTheme = false;
+        let notifiedLayout = false;
         for (const m of mutations) {
-          if (m?.type === 'attributes' && m.attributeName === 'data-theme') {
-            onNonAriaAttrMutation('data-theme');
-            break;
+          if (m?.type !== 'attributes') continue;
+          const a = m.attributeName;
+          if (a === 'data-theme' && !notifiedTheme) {
+            notifiedTheme = true;
+            onNonAriaAttrMutation(a);
+          } else if (
+            !notifiedLayout &&
+            (a === 'data-side-panel-open' ||
+              a === 'data-aux-pane-open' ||
+              a === 'data-split-transition' ||
+              a === 'hidden')
+          ) {
+            notifiedLayout = true;
+            onNonAriaAttrMutation(a);
           }
+          if (notifiedTheme && notifiedLayout) break;
         }
       }
       return;
@@ -182,6 +196,7 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
     if (!manager.active || !manager.enabled) return;
     for (const inst of manager.instances.values()) {
       inst.markThemeDirty?.();
+      inst.markGeometryDirty?.();
     }
     if (manager.reconcileTimer !== null) return;
     manager.reconcileTimer = setTimeout(() => {
@@ -211,6 +226,7 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
       if (!manager.active || document.hidden === true) return;
       for (const inst of manager.instances.values()) {
         inst.markThemeDirty?.();
+        inst.markGeometryDirty?.();
       }
       manager.checkRoute();
       if (manager.enabled && !manager.routeExcluded) {
@@ -253,6 +269,7 @@ export function hudManagerStartRouteTimer(manager, attachDomObservers) {
       needsReconcile = true;
       for (const inst of manager.instances.values()) {
         inst.markThemeDirty?.();
+        inst.markGeometryDirty?.();
       }
     }
     if (needsReconcile) {

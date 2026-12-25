@@ -257,14 +257,23 @@ export function tryRunStandardSqlPushdown(ctx: StandardSqlPushdownContext): Stan
     resolveLocalDateParts,
   } = ctx;
 
+  const expectedRevStamp = `${revision}:${rateRevision}`;
   let ratesReconciledForCurrentRev = false;
+  let ratesCleanForCurrentRev = false;
   try {
-    const recRow = db.prepare("SELECT value FROM ledger_meta WHERE key='rates_reconciled_rev'").get() as
-      | { value?: unknown }
-      | undefined;
-    ratesReconciledForCurrentRev = recRow?.value === `${revision}:${rateRevision}`;
+    const metaRows = db
+      .prepare("SELECT key, value FROM ledger_meta WHERE key IN ('rates_reconciled_rev', 'rates_clean_rev')")
+      .all() as Array<{ key?: unknown; value?: unknown }>;
+    for (const row of metaRows) {
+      if (row.key === 'rates_reconciled_rev' && row.value === expectedRevStamp) {
+        ratesReconciledForCurrentRev = true;
+      } else if (row.key === 'rates_clean_rev' && row.value === expectedRevStamp) {
+        ratesCleanForCurrentRev = true;
+      }
+    }
   } catch {
     ratesReconciledForCurrentRev = false;
+    ratesCleanForCurrentRev = false;
   }
   if (!ratesReconciledForCurrentRev) {
     return notApplied;
@@ -290,38 +299,47 @@ export function tryRunStandardSqlPushdown(ctx: StandardSqlPushdownContext): Stan
   appendEnvPredicates(scopedConds, scopedParams, selectedEnvId);
   const scopedWhereSql = scopedConds.join(' AND ');
 
-  const hasProfiles = hasRateProfilesTable(db);
-  const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
-  const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
+  if (!ratesCleanForCurrentRev) {
+    const hasProfiles = hasRateProfilesTable(db);
+    const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
 
-  const accScanHint = src.isV3 && selectedAccountId === 'all' ? ' NOT INDEXED' : '';
-  const needsPerRowPricing = db
-    .prepare(
-      `SELECT 1 AS hit FROM ${src.table} ei${accScanHint}
-         LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-         ${profileJoin}
-         WHERE ${accWhereSql} AND ei.timestamp > 0 AND (
-           l.event_key IS NULL OR
-           l.usd < 0 OR
-           (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(${priceExpr}, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
-           (ei.cache_write_tokens > 0 AND (
-             json_extract(${priceExpr}, '$.cacheWrite') IS NULL OR
-             json_extract(${priceExpr}, '$.cacheWrite') < 0 OR
-             (
-               json_extract(${priceExpr}, '$.contextTiers') IS NOT NULL AND
-               EXISTS (
-                 SELECT 1 FROM json_each(${priceExpr}, '$.contextTiers') jt
-                 WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
-                   AND json_extract(jt.value, '$.cacheWrite') < 0
+    const accScanHint = src.isV3 && selectedAccountId === 'all' ? ' NOT INDEXED' : '';
+    const needsPerRowPricing = db
+      .prepare(
+        `SELECT 1 AS hit FROM ${src.table} ei${accScanHint}
+           LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+           ${profileJoin}
+           WHERE ${accWhereSql} AND ei.timestamp > 0 AND (
+             l.event_key IS NULL OR
+             l.usd < 0 OR
+             (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(${priceExpr}, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
+             (ei.cache_write_tokens > 0 AND (
+               json_extract(${priceExpr}, '$.cacheWrite') IS NULL OR
+               json_extract(${priceExpr}, '$.cacheWrite') < 0 OR
+               (
+                 json_extract(${priceExpr}, '$.contextTiers') IS NOT NULL AND
+                 EXISTS (
+                   SELECT 1 FROM json_each(${priceExpr}, '$.contextTiers') jt
+                   WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
+                     AND json_extract(jt.value, '$.cacheWrite') < 0
+                 )
                )
-             )
-           ))
-         )
-         LIMIT 1`,
-    )
-    .get(...accParams);
-  if (needsPerRowPricing) {
-    return notApplied;
+             ))
+           )
+           LIMIT 1`,
+      )
+      .get(...accParams);
+    if (needsPerRowPricing) {
+      return notApplied;
+    }
+    if (selectedAccountId === 'all' && (!liveFileSet || liveFileSet.size === 0)) {
+      try {
+        db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_clean_rev',?)").run(expectedRevStamp);
+      } catch {
+        // Read-only connection: leave rates_clean_rev unset
+      }
+    }
   }
 
   const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';

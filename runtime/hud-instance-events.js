@@ -248,6 +248,7 @@ export function hudInstanceMount(inst, targetComposer) {
   if (initialWidth > 0) {
     inst.handleContainerResize(initialWidth);
   }
+  inst.geometryDirty = false;
   inst.bindEvents(targetComposer);
   if (inst.lastMetrics) {
     inst.applyMetricsToDom(inst.lastMetrics);
@@ -275,19 +276,30 @@ export function hudInstanceReconcile(inst, targetComposer, options = undefined) 
   if (composerChanged) {
     inst.rebindResizeObserver(targetComposer);
   }
+  if (moved) {
+    inst.geometryDirty = true;
+  }
   inst.hostMountedInDom = Boolean(inst.host.isConnected);
-  const rect =
-    typeof targetComposer.getBoundingClientRect === 'function'
-      ? targetComposer.getBoundingClientRect()
-      : null;
-  const width = inst.syncHorizontalBounds(targetComposer, rect);
-  const vh =
-    Number((typeof window !== 'undefined' ? window : globalThis.window)?.innerHeight) || 0;
-  const centerSig = `${Math.round(width)}:${Math.round(rect?.top ?? 0)}:${Math.round(rect?.bottom ?? 0)}:${vh}`;
-  const widthChanged = width > 0 && Math.abs(width - inst.lastReconcileWidth) >= 1;
-  if (moved || widthChanged || inst.lastCenteringSig !== centerSig) {
-    inst.lastCenteringSig = centerSig;
-    inst.syncVerticalCentering(true, rect);
+  const skipGeometryCheck =
+    Boolean(options?.skipGeometryCheck) && !moved && !inst.geometryDirty;
+  if (!skipGeometryCheck) {
+    const rect =
+      typeof targetComposer.getBoundingClientRect === 'function'
+        ? targetComposer.getBoundingClientRect()
+        : null;
+    const width = inst.syncHorizontalBounds(targetComposer, rect);
+    const vh =
+      Number((typeof window !== 'undefined' ? window : globalThis.window)?.innerHeight) || 0;
+    const centerSig = `${Math.round(width)}:${Math.round(rect?.top ?? 0)}:${Math.round(rect?.bottom ?? 0)}:${vh}`;
+    const widthChanged = width > 0 && Math.abs(width - inst.lastReconcileWidth) >= 1;
+    if (moved || widthChanged || inst.lastCenteringSig !== centerSig) {
+      inst.lastCenteringSig = centerSig;
+      inst.syncVerticalCentering(true, rect);
+    }
+    if (width > 0 && (moved || widthChanged)) {
+      inst.handleContainerResize(width);
+    }
+    inst.geometryDirty = false;
   }
   const skipThemeCheck = Boolean(options?.skipThemeCheck) && !moved && !inst.themeCheckDirty;
   if (!skipThemeCheck) {
@@ -297,9 +309,6 @@ export function hudInstanceReconcile(inst, targetComposer, options = undefined) 
       inst.lastThemeSig = themeSig;
       inst.syncTheme();
     }
-  }
-  if (width > 0 && (moved || widthChanged)) {
-    inst.handleContainerResize(width);
   }
 }
 
@@ -427,6 +436,7 @@ export function hudInstanceRebindResizeObserver(inst, targetComposer) {
   }
   if (typeof ResizeObserver === 'function' && targetComposer) {
     inst.resizeObserver = new ResizeObserver((entries) => {
+      inst.geometryDirty = true;
       const activeComposer = inst.targetComposer || targetComposer;
       const boundedWidth = inst.syncHorizontalBounds(activeComposer);
       if (boundedWidth > 0) {
@@ -438,6 +448,7 @@ export function hudInstanceRebindResizeObserver(inst, targetComposer) {
         }
       }
       inst.syncVerticalCentering(true);
+      inst.geometryDirty = false;
     });
     try {
       inst.resizeObserver.observe(targetComposer);
@@ -488,6 +499,7 @@ export function hudInstanceHandleContainerResize(inst, width) {
 }
 
 export function hudInstanceHandleWindowResize(inst) {
+  inst.geometryDirty = true;
   if (inst.targetComposer) {
     const width = inst.syncHorizontalBounds(inst.targetComposer);
     inst.syncVerticalCentering(true);
@@ -497,6 +509,7 @@ export function hudInstanceHandleWindowResize(inst) {
   } else {
     inst.syncVerticalCentering();
   }
+  inst.geometryDirty = false;
   if (inst.activePopoverId) {
     inst.repositionActivePopover(true);
   }

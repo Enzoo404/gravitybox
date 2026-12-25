@@ -78,6 +78,7 @@ export const V3_INDEXES_AND_TRIGGERS_SQL: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS events_active_acc_time ON events(account_id, timestamp) WHERE is_superseded = 0 AND is_synthetic = 0;',
   'CREATE INDEX IF NOT EXISTS events_active_email_time ON events(account_email_lower, timestamp) WHERE is_superseded = 0 AND is_synthetic = 0;',
   'CREATE INDEX IF NOT EXISTS events_active_env_time ON events(env_id, timestamp) WHERE is_superseded = 0;',
+  'CREATE INDEX IF NOT EXISTS events_active_db_file ON events(db_file, timestamp) WHERE is_superseded = 0 AND is_synthetic = 0;',
   'CREATE INDEX IF NOT EXISTS events_legacy_key ON events(legacy_event_key);',
   'CREATE INDEX IF NOT EXISTS events_source_gen ON events(source_id, generation_index);',
   'CREATE INDEX IF NOT EXISTS revisions_key ON event_revisions(event_key, seq);',
