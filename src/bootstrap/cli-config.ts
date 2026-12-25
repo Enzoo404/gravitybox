@@ -42,15 +42,12 @@ export interface BootstrapCliConfig {
   target: ApplicationTarget;
   explicitInstallState: InstalledChannelsState | null;
   fixture: { port: number; origin: string } | undefined;
-  shortcutEnabled: boolean;
   explicitLocaleArg: string | undefined;
   effectiveInitialSystemLocales: string[] | undefined;
   configuredChannel: unknown;
   configuredHudEnabled: unknown;
-  configuredTranslationEnabled: unknown;
   configuredAppLanguage: unknown;
   configuredAutoPricingSync: unknown;
-  configuredAutoDictionarySync: unknown;
   configuredPrivacyMaskAccounts: unknown;
 }
 
@@ -96,19 +93,15 @@ export async function loadBootstrapCliConfig(
 
   let configuredChannel: unknown;
   let configuredHudEnabled: unknown;
-  let configuredTranslationEnabled: unknown;
   let configuredAppLanguage: unknown;
   let configuredAutoPricingSync: unknown;
-  let configuredAutoDictionarySync: unknown;
   let configuredPrivacyMaskAccounts: unknown;
   try {
     const parsedCfg = JSON.parse(await readFile(join(stateDir, 'config.json'), 'utf8')) as Record<string, unknown>;
     configuredChannel = parsedCfg.applicationChannel;
     configuredHudEnabled = parsedCfg.hudEnabled;
-    configuredTranslationEnabled = parsedCfg.translationEnabled;
     configuredAppLanguage = parsedCfg.appLanguage;
     configuredAutoPricingSync = parsedCfg.autoPricingSyncEnabled;
-    configuredAutoDictionarySync = parsedCfg.autoDictionarySyncEnabled;
     configuredPrivacyMaskAccounts = parsedCfg.privacyMaskAccounts;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -158,7 +151,7 @@ export async function loadBootstrapCliConfig(
     console.log(
       JSON.stringify(
         endpoint
-          ? { found: true, pid: endpoint.pid, appVersion: endpoint.appVersion, legacyPatch: endpoint.legacyPatch, loopback: true }
+          ? { found: true, pid: endpoint.pid, appVersion: endpoint.appVersion, loopback: true }
           : { found: false }
       )
     );
@@ -193,15 +186,12 @@ export async function loadBootstrapCliConfig(
       target,
       explicitInstallState,
       fixture,
-      shortcutEnabled: Boolean(fixture),
       explicitLocaleArg,
       effectiveInitialSystemLocales,
       configuredChannel,
       configuredHudEnabled,
-      configuredTranslationEnabled,
       configuredAppLanguage,
       configuredAutoPricingSync,
-      configuredAutoDictionarySync,
       configuredPrivacyMaskAccounts,
     },
   };

@@ -154,7 +154,6 @@ export interface AppActionsContextValue {
   refreshRemoteEnvironments: (environmentId?: string, opts?: { rethrow?: boolean }) => Promise<void>;
   refreshAllQuotas: (opts?: { silent?: boolean; rethrow?: boolean }) => Promise<void>;
   refreshSingleAccountQuota: (id: string, opts?: { rethrow?: boolean }) => Promise<void>;
-  toggleLocalization: (enable: boolean) => Promise<void>;
   toggleHud: (enable: boolean) => Promise<void>;
   openAntigravity: () => Promise<void>;
   triggerSafeRelaunch: () => Promise<boolean | void>;

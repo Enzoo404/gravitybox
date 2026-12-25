@@ -670,7 +670,6 @@ test('discovery & pricing-catalog-runtime: Windows 安装包无签名正常探�
 
   const inspected = await inspectBundle(appDir);
   assert.equal(inspected.version, '2.34.0');
-  assert.equal(inspected.legacyPatch, false);
 
   const installedVer = await readInstalledAppBundleVersion(appDir);
   assert.equal(installedVer, '2.34.0');
@@ -1504,7 +1503,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     configRs,
     trayRs,
     commandsRs,
-    typesTs,
+    _typesTs,
     tauriTs,
     uiConfigDefaultsTs,
     appCtxTsx,
@@ -1541,30 +1540,20 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
   assert.match(processRs, /if other_session \{\s*continue;\s*\}/);
   assert.match(processRs, /process_has_same_user_sid\(handle\.as_raw\(\), sid_ptr\)/);
 
-  // W-02: 云端词典自动同步完整配置/IPC/UI 闭环（含共享 UiConfig 默认值防漂移）
-  assert.match(configRs, /pub auto_dictionary_sync_enabled: bool/);
-  assert.match(configRs, /auto_dictionary_sync_enabled: false/);
-  assert.match(commandsRs, /"dictionary_sync_set"\s*\|\s*"dictionary_sync_check"\s*\|\s*"dictionary_sync_clear"/);
-  assert.match(commandsRs, /cmd\.starts_with\("dictionary_sync_"\) && cmd != "dictionary_sync_status"/);
-  assert.match(typesTs, /autoDictionarySyncEnabled: boolean;/);
-  assert.match(typesTs, /export interface DictionarySyncStatus/);
-  assert.match(typesTs, /export interface DictionarySyncReply/);
-  assert.match(uiConfigDefaultsTs, /autoDictionarySyncEnabled: false,/);
-  assert.match(uiConfigDefaultsTs, /translationEnabled: true,/);
+  // W-02: 已彻底下线第三方汉化与词典热同步，确认共享 UiConfig 默认值防漂移且旧字段已移除
+  assert.doesNotMatch(configRs, /pub auto_dictionary_sync_enabled/);
+  assert.doesNotMatch(commandsRs, /dictionary_sync_set|dictionary_sync_check|dictionary_sync_clear/);
   assert.match(uiConfigDefaultsTs, /navigationVersion: NAVIGATION_VERSION,/);
   assert.match(tauriTs, /createDefaultUiConfig\(/);
   assert.match(appCtxTsx, /createDefaultUiConfig\(/);
-  for (const needle of [
+  for (const retired of [
     'dictionary_sync_status',
     'dictionary_sync_set',
     'dictionary_sync_check',
     'dictionary_sync_clear',
-    'autoDictionarySyncEnabled',
     'settings.dictionary_sync.title',
-    'settings.dictionary_sync.check_now',
-    'settings.dictionary_sync.restore_builtin',
   ]) {
-    assert.ok(settingsTsx.includes(needle), `SettingsPage.tsx 缺少词典同步逻辑或文案键: ${needle}`);
+    assert.equal(settingsTsx.includes(retired), false, `SettingsPage.tsx 不应再保留已下线的词典同步引用: ${retired}`);
   }
 
   // W-03: Tray 交互确认弹窗与切换期间禁止失焦自动隐藏，debug-port-missing 启动不再先隐藏托盘
@@ -1677,7 +1666,6 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
     usageToday: { ok: true, summary: { totalTokens: 0 } },
     usageCustom: { ok: true, customRange: { startDate: '2026-11-01', endDate: '2026-11-07', dayCount: 7 } },
     proxyGet: { ok: true, proxy: { mode: 'off' } },
-    dictionarySyncStatus: { ok: true, status: { enabled: false } },
     maintenanceScan: { ok: true, entries: [], buckets: {} },
     apiPricingGet: { ok: true, prices: { 'gemini-3.1-pro': { input: 1.25 } } },
   });
@@ -1689,7 +1677,6 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
       usageToday: { ok: true, summary: { totalTokens: 0 } },
       usageCustom: { ok: true, customRange: { startDate: '2026-11-24', endDate: '2026-11-30', dayCount: 7 } },
       proxyGet: { ok: true, proxy: { mode: 'off' } },
-      dictionarySyncStatus: { ok: true, status: { autoSyncEnabled: false } },
       maintenanceScan: { ok: true, entries: [], buckets: {} },
       apiPricingGet: { ok: true, prices: { 'gemini-3.1-pro': { input: 1.25 } } },
     },
@@ -1702,12 +1689,11 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
     usageToday: { ok: true },
     usageCustom: { ok: true, customRange: { startDate: '2026-11-01', endDate: '2026-11-02', dayCount: 2 } },
     proxyGet: { ok: true },
-    dictionarySyncStatus: { ok: false },
     maintenanceScan: { ok: true },
     apiPricingGet: { ok: true, prices: {} },
   });
   assert.equal(badIpc.ok, false);
-  assert.equal(badIpc.errors.length, 7);
+  assert.equal(badIpc.errors.length, 6);
 
   const winSmokeSrc = await readFile(new URL('../tools/smoke-test-win-package.mjs', import.meta.url), 'utf8');
   assert.equal(winSmokeSrc.includes("child.once('close'"), true, 'runHelperWithStdin 必须监听 close 事件确保 stdout/stderr 刷新完毕');
@@ -1770,9 +1756,7 @@ test('windows/app smoke-ui: i18n 漏译检出、跨平台浏览器解析、Mock 
   const mockScript = buildTauriMockInitScript({ version: '1.3.0' });
   assert.match(mockScript, /window.__TAURI_INTERNALS__/);
   assert.match(mockScript, /alice@example.test/);
-  assert.match(mockScript, /dictionary_sync_status/);
   assert.match(mockScript, /scaleUsageEntries/);
-  assert.match(mockScript, /builtinAntigravityVersion/);
 
   const pricingModalSrc = await readFile(new URL('../windows/app/src/sheets/PricingSyncModal.tsx', import.meta.url), 'utf8');
   assert.equal(pricingModalSrc.includes("toFixed(4).replace(/\\.?0+$/, '')"), true, 'fmtRate 必须去除小数点与尾零，避免整数费率渲染成 $10.');
@@ -1790,15 +1774,13 @@ test('windows/app smoke-ui: i18n 漏译检出、跨平台浏览器解析、Mock 
   const refreshSecIdx = settingsPageSrc.indexOf("t('settings.section.refresh_sync')");
   const langIdx = settingsPageSrc.indexOf("t('settings.language.title')");
   const storageIdx = settingsPageSrc.indexOf("t('settings.storage.title')");
-  const locIdx = settingsPageSrc.indexOf("t('settings.translation.title')");
   const hudIdx = settingsPageSrc.indexOf("t('settings.hud.title')");
   assert.ok(generalSecIdx > 0 && enhanceSecIdx > generalSecIdx && refreshSecIdx > enhanceSecIdx, 'Windows 设置页必须按 通用 -> Antigravity 增强 -> 刷新与同步 排序');
   assert.ok(langIdx > generalSecIdx && storageIdx > langIdx && storageIdx < enhanceSecIdx, '显示语言与存储与维护必须位于「通用」分组内且存储与维护在末尾');
-  assert.ok(locIdx > enhanceSecIdx && hudIdx > locIdx && hudIdx < refreshSecIdx, '界面汉化必须位于「Antigravity 增强」分组首位且在对话状态栏之前');
+  assert.ok(hudIdx > enhanceSecIdx && hudIdx < refreshSecIdx, '对话状态栏必须位于「Antigravity 增强」分组内');
   const pricingSyncIdx = settingsPageSrc.indexOf("t('settings.pricing_sync.title')");
-  const dictSyncIdx = settingsPageSrc.indexOf("t('settings.dictionary_sync.title')");
   const sshIdx = settingsPageSrc.indexOf('SSH Remote Environments & Sync');
-  assert.ok(pricingSyncIdx > refreshSecIdx && dictSyncIdx > pricingSyncIdx && sshIdx > dictSyncIdx, '自动同步汉化词典必须位于「刷新与同步」分组内、自动更新价格基准之后且 SSH 同步之前');
+  assert.ok(pricingSyncIdx > refreshSecIdx && sshIdx > pricingSyncIdx, '自动更新价格基准必须位于「刷新与同步」分组内且在 SSH 同步之前');
 
   const smokeUiSrc = await readFile(new URL('../windows/app/scripts/smoke-ui.mjs', import.meta.url), 'utf8');
   assert.equal(smokeUiSrc.includes("browserCdp.send('Browser.close')"), true, 'smoke-ui 清理阶段必须先发 CDP Browser.close');

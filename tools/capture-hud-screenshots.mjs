@@ -320,10 +320,10 @@ function buildMetricsPayload(scenario, locale = 'zh-Hans') {
   };
 
   const useCompactExecLabel = locale === 'en' && scenario === 'context';
-  const execModelId = useCompactExecLabel ? 'gemini-3.8-flash' : 'gemini-4-hydrogen';
-  const execDisplayName = useCompactExecLabel ? 'Gemini 3.8 Flash' : 'Gemini Hydrogen';
-  const execShortLabel = useCompactExecLabel ? 'Flash' : 'Hydrogen';
-  const execCompactLabel = useCompactExecLabel ? 'F' : 'H';
+  const execModelId = useCompactExecLabel ? 'gemini-helium' : 'gemini-4-hydrogen';
+  const execDisplayName = useCompactExecLabel ? 'Gemini Helium' : 'Gemini Hydrogen';
+  const execShortLabel = useCompactExecLabel ? 'Helium' : 'Hydrogen';
+  const execCompactLabel = useCompactExecLabel ? 'He' : 'H';
 
   const multiContext = {
     hasUsageData: true,

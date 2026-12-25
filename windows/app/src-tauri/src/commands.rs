@@ -78,21 +78,10 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
             | "maintenance_smart_clear"
             | "maintenance_restore"
             | "language_set"
-            | "translation_set"
             | "hud_set"
             | "set_application_channel"
-            | "pause"
-            | "restore"
-            | "resume"
-            | "reapply"
-            | "toggle"
-            | "reload"
-            | "shortcut_set"
             | "pricing_sync_set"
             | "pricing_sync_check"
-            | "dictionary_sync_set"
-            | "dictionary_sync_check"
-            | "dictionary_sync_clear"
             | "api_pricing_revalue"
             | "api_pricing_revalue_rollback"
             | "usage_revalue"
@@ -101,7 +90,6 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
         || cmd.starts_with("language_")
         || cmd.starts_with("hud_")
         || (cmd.starts_with("pricing_sync_") && cmd != "pricing_sync_status")
-        || (cmd.starts_with("dictionary_sync_") && cmd != "dictionary_sync_status")
         || (cmd.starts_with("usage_revalue") && !cmd.ends_with("_preview"));
 
     if is_mutating {

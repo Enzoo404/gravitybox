@@ -428,8 +428,7 @@ test('Main IPC 集成测试: 0.9.0 账号管理、额度策略、Token 用量与
     // 1. 测试扩展后的 dashboard_summary
     const summary = await rpc(directory, { command: 'dashboard_summary' });
     assert.equal(summary.ok, true);
-    assert.ok(summary.dictionary);
-    assert.equal(typeof summary.dictionary.total, 'number');
+    assert.equal(summary.dictionary, undefined);
     assert.ok(summary.accounts);
     assert.equal(typeof summary.accounts.total, 'number');
     assert.equal(typeof summary.accounts.activeEmail, 'string');
@@ -662,29 +661,19 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
     const initialStatus = await rpc(dir, { command: 'status' });
     assert.equal(initialStatus.ok, true);
     assert.equal(initialStatus.status.locale, 'en');
-    assert.equal(initialStatus.status.translationEnabled, false);
 
-    const resumedInEn = await rpc(dir, { command: 'resume' });
-    assert.equal(resumedInEn.ok, false);
-    assert.equal(resumedInEn.errorCode, 'translation_unavailable_in_english');
-
-    const statusAfterRejectedResume = await rpc(dir, { command: 'status' });
-    assert.equal(statusAfterRejectedResume.ok, true);
-    assert.equal(statusAfterRejectedResume.status.locale, 'en');
-    assert.equal(statusAfterRejectedResume.status.translationEnabled, false);
+    const retiredResume = await rpc(dir, { command: 'resume' });
+    assert.equal(retiredResume.ok, false);
 
     const switchedToZh = await rpc(dir, { command: 'language_set', language: 'zh-Hans' });
     assert.equal(switchedToZh.ok, true);
     assert.equal(switchedToZh.status.locale, 'zh-Hans');
     assert.equal(switchedToZh.status.configuredLanguage, 'zh-Hans');
-    assert.equal(switchedToZh.status.translationEnabled, true);
-    assert.ok(switchedToZh.status.entries > 0, '从 en 通过 language_set 切回中文必须加载中文词典词条');
 
     const persistedConfig = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'));
     assert.equal(persistedConfig.appLanguage, 'zh-Hans');
     const persistedPrefs = JSON.parse(await readFile(join(dir, 'runtime-preferences.json'), 'utf8'));
     assert.equal(persistedPrefs.language, 'zh-Hans');
-    assert.equal(persistedPrefs.translationEnabled, true);
 
     const reorderRes = await rpc(dir, { command: 'account_reorder', ids: [acc2.id, acc1.id] });
     assert.equal(reorderRes.ok, true);
@@ -849,7 +838,7 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
     dispatchSerializedWriteCommand,
   } = await import(new URL('../dist/ipc/router.js', import.meta.url).href);
 
-  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 28, '并发只读命令集合大小须与协议一致');
+  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 27, '并发只读命令集合大小须与协议一致');
   for (const cmd of [
     'status',
     'dashboard_summary',
@@ -897,7 +886,6 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
     '../src/ipc/handlers/read-insights.ts',
     '../src/ipc/handlers/write-accounts.ts',
     '../src/ipc/handlers/write-usage.ts',
-    '../src/ipc/handlers/write-localization.ts',
     '../src/ipc/handlers/write-system.ts',
   ];
   for (const rel of extractedFiles) {
@@ -927,7 +915,6 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
 
 test('D6-8: 后台调度器与远端环境协调器单向隔离及 0 仅手动零定时器 / epoch 取消行为契约', async () => {
   const {
-    DictionarySyncScheduler,
     PricingSyncScheduler,
     QuotaRefreshScheduler,
   } = await import(new URL('../dist/background-schedulers.js', import.meta.url).href);
@@ -1002,22 +989,7 @@ test('D6-8: 后台调度器与远端环境协调器单向隔离及 0 仅手动�
     scheduler.dispose();
   }
 
-  // 3. DictionarySyncScheduler 与 PricingSyncScheduler 独立防重与禁用守卫
-  let dictCalls = 0;
-  const dictScheduler = new DictionarySyncScheduler({
-    dictionaryFeed: {
-      isAutoSyncEnabled: () => false,
-      isAutoSyncDue: () => true,
-      syncNow: async () => { dictCalls += 1; return {}; },
-    },
-    isStopping: () => false,
-    isFixture: () => false,
-    isNetworkDisabled: () => false,
-  });
-  dictScheduler.schedule('startup');
-  assert.equal(dictCalls, 0, '关闭词典自动同步时不得触发外联');
-  dictScheduler.dispose();
-
+  // 3. PricingSyncScheduler 独立防重与禁用守卫
   let pricingCalls = 0;
   const pricingScheduler = new PricingSyncScheduler({
     usageManager: {

@@ -1,4 +1,4 @@
-import { bt } from '../../i18n.js';
+import { bt, resolveLocale } from '../../i18n.js';
 import {
   proxyUrlHasCredentials,
   redactProxyUrl,
@@ -20,9 +20,6 @@ export async function handleSystemWriteCommand(
       ...(parsed.manualUrl !== undefined ? { manualUrl: parsed.manualUrl } : {}),
     });
     const resolved = await resolveEffectiveProxy({ forceRefreshSystem: true });
-    if (ctx.dictionaryFeed.resetFailureCooldown() && ctx.dictionaryFeed.isAutoSyncEnabled()) {
-      ctx.maybeScheduleAutoDictionarySync('proxy_updated');
-    }
     if (ctx.usageManager.resetRemotePricingFailureCooldown() && ctx.usageManager.isAutoRemotePricingSyncEnabled()) {
       ctx.maybeScheduleAutoPricingSync('proxy_updated');
     }
@@ -37,6 +34,16 @@ export async function handleSystemWriteCommand(
       },
     });
     return 'replied';
+  }
+
+  if (command === 'language_set') {
+    const requested = typeof parsed.language === 'string' && parsed.language.trim() ? parsed.language.trim() : 'system';
+    const systemLocales = Array.isArray(parsed.systemLocales)
+      ? parsed.systemLocales.filter((v: unknown): v is string => typeof v === 'string' && v.trim().length > 0)
+      : undefined;
+    const resolved = resolveLocale(requested, systemLocales?.length ? systemLocales : undefined);
+    await ctx.applyLocalePreference(requested, resolved);
+    return 'status';
   }
 
   if (command === 'hud_set') {

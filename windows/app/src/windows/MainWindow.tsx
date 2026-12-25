@@ -76,27 +76,11 @@ export function MainWindow() {
       ),
   );
 
-  const isConnectedByState =
-    status.connectionState === 'connected' ||
-    (!status.connectionState && (status.windows ?? 0) > 0);
-  const isConnectedNativeZh =
-    status.localizationState === 'native_upstream' && isConnectedByState;
-  const isConnectedHudOnly =
-    status.mode === 'paused' &&
-    isConnectedByState &&
-    (status.hudState === 'active' || (!status.hudState && status.hudEnabled === true));
-  const isConnectedEnglish =
-    status.mode === 'paused' &&
-    isConnectedByState &&
-    status.localizationState === 'disabled_by_locale';
-
   const statusDotColor = !reachable
     ? 'var(--danger)'
-    : isConnectedNativeZh || status.mode === 'connected' || status.mode === 'adaptive'
+    : status.mode === 'connected'
     ? 'var(--success)'
-    : isConnectedHudOnly || isConnectedEnglish
-    ? 'var(--blue-fill)'
-    : status.mode === 'debug-port-missing' || status.mode === 'unsupported'
+    : status.mode === 'debug-port-missing'
     ? 'var(--warning)'
     : 'var(--text-tertiary)';
 
@@ -249,22 +233,10 @@ export function MainWindow() {
               >
                 {!reachable
                   ? t('sidebar.waiting_service')
-                  : isConnectedNativeZh
-                  ? t('status.connected_native_zh')
-                  : status.mode === 'connected' || status.mode === 'adaptive'
+                  : status.mode === 'connected'
                   ? t('status.connected')
                   : status.mode === 'debug-port-missing'
                   ? t('status.debug_port_missing')
-                  : status.mode === 'unsupported'
-                  ? t('status.unsupported')
-                  : status.mode === 'paused'
-                  ? status.localizationState === 'disabled_by_locale'
-                    ? isConnectedByState
-                      ? t('status.connected_english')
-                      : t('status.english_mode')
-                    : isConnectedHudOnly
-                    ? t('status.connected_hud_only')
-                    : t('status.paused')
                   : t('status.waiting_app')}
               </span>
             </div>

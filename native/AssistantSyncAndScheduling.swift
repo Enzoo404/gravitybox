@@ -645,7 +645,6 @@ extension Assistant {
     /// 合并 status.json 快照：其中缺失的账号字段沿用上一次 socket status 的值，避免账号/费用 UI 瞬时清空。
     func mergeStatusSnapshot(_ raw: [String: Any], previous: LiveStatus) -> LiveStatus {
         var merged = LiveStatus(raw)
-        if raw["translationEnabled"] == nil { merged.translationEnabled = previous.translationEnabled }
         if raw["hudEnabled"] == nil { merged.hudEnabled = previous.hudEnabled }
         if raw["activeAccountEmail"] == nil { merged.activeAccountEmail = previous.activeAccountEmail }
         if raw["activeFiveHourQuota"] == nil { merged.activeFiveHourQuota = previous.activeFiveHourQuota }
@@ -666,11 +665,6 @@ extension Assistant {
             let resolvedLang = L10n.shared.resolveLocale(langTarget)
             merged.configuredLanguage = langTarget
             merged.locale = resolvedLang
-            let explicitDisabled = configuration?.value.translationEnabled == false
-            merged.translationEnabled = resolvedLang != "en" && !explicitDisabled
-        }
-        if let transTarget = pendingTranslationTarget {
-            merged.translationEnabled = transTarget
         }
         if let hudTarget = pendingHudTarget {
             merged.hudEnabled = hudTarget

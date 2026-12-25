@@ -139,7 +139,6 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
         "usage_summary",
         "usage_events",
         "pricing_sync_status",
-        "dictionary_sync_status",
         "api_pricing_revalue_preview",
         "release_update_check",
         "release_update_download_start",
@@ -177,9 +176,6 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
         "hud_set",
         "pricing_sync_check",
         "pricing_sync_set",
-        "dictionary_sync_set",
-        "dictionary_sync_check",
-        "dictionary_sync_clear",
         "api_pricing_revalue",
         "usage_revalue",
     ] {

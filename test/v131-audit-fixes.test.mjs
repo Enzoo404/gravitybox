@@ -26,7 +26,6 @@ import { Controller } from '../dist/controller.js';
 import { AccountsManager } from '../dist/accounts.js';
 import { isManualOnlyQuotaRefreshConfiguredFor } from '../dist/main.js';
 import { isStrictSubagentSummary, SshRemoteRpcClient } from '../dist/ssh-remote-rpc.js';
-import { dictionaryFromEntries } from '../dist/dictionary.js';
 import { CdpHudBridge } from '../dist/hud/hud-bridge.js';
 import { EnvironmentRegistry } from '../dist/ipc-projections.js';
 import { parseCssColor } from '../runtime/hud-instance.js';
@@ -373,8 +372,8 @@ test('P1-5: 慢 SSH 远端绝不拖慢本机 HUD 独立轮询节奏，且分栏�
 
   try {
     const mockCdp = { send: async () => ({}), evaluate: async () => true };
-    await bridge.attachToTarget('local-win', mockCdp, () => 1, 'GRAVITYBOX-localization-v1', { sourceKind: 'local' });
-    await bridge.attachToTarget('remote-win', mockCdp, () => 1, 'GRAVITYBOX-localization-v1', {
+    await bridge.attachToTarget('local-win', mockCdp, () => 1, 'GRAVITYBOX-hud-v1', { sourceKind: 'local' });
+    await bridge.attachToTarget('remote-win', mockCdp, () => 1, 'GRAVITYBOX-hud-v1', {
       sourceKind: 'remote',
       remoteKey: 'rk-slow',
       hostLabel: 'slow-ssh',
@@ -1834,13 +1833,10 @@ test('status environment deltas reject a previous process instance with an ident
   assert.equal(restarted.matchesStatusRevision(rev + 1, restarted.instanceId), false);
 });
 
-test('bilingual release README carries dynamic release badge, latest support bound, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {
+test('bilingual release README carries dynamic release badge, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  const { getLatestSupportedBundleVersion } = await import('../dist/bundle.js');
-  const latestSupported = getLatestSupportedBundleVersion();
   const version = pkg.version;
   assert.ok(typeof version === 'string' && version.length > 0);
-  assert.ok(typeof latestSupported === 'string' && latestSupported.length > 0);
   const expectations = [
     ['README.md', /request-log exports/],
     ['README_ZH.md', /请求明细导出/],
@@ -1856,7 +1852,6 @@ test('bilingual release README carries dynamic release badge, latest support bou
       content.includes('img.shields.io/github/v/release/Enzoo404/gravitybox'),
       `${name} missing dynamic release badge`,
     );
-    assert.ok(content.includes(latestSupported), `${name} missing ${latestSupported} supported bundle upper bound`);
     assert.ok(content.includes('node tools/setup-test-browser.mjs'), `${name} missing setup-test-browser prerequisite`);
     assert.match(content, exportPattern);
   }
@@ -2066,7 +2061,7 @@ test('[04] 小账本游标绑定快照、账号映射及筛选并保留 offset �
 test('[07] 仅手动 SSH 初次失败只探测一次，明确刷新可恢复', async t => {
   const dir = await createSandbox(t);
   const controller = new Controller({ appPath: join(dir, 'fixture.app'), profile: join(dir, 'profile'),
-    dictionary: dictionaryFromEntries({}), hudEnabled: false, onStatus: () => {} });
+    hudEnabled: false, onStatus: () => {} });
   const targetId = 'fixture-remote';
   let calls = 0;
   let reply = { ok: false, reason: 'rpc_error' };
@@ -2165,7 +2160,6 @@ test('[3-01] 仅手动模式口径统一（缺配置默认手动、5->0 零滞�
   const controller = new Controller({
     appPath: join(dir, 'fixture.app'),
     profile: join(dir, 'profile'),
-    dictionary: dictionaryFromEntries({}),
     hudEnabled: false,
     onStatus: () => {},
   });
@@ -2694,7 +2688,6 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
   const controller = new Controller({
     appPath: join(ctrlDir, 'fixture.app'),
     profile: join(ctrlDir, 'profile'),
-    dictionary: dictionaryFromEntries({}),
     hudEnabled: false,
     onStatus: () => {},
   });
@@ -2738,13 +2731,10 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
   await controller.probeRemoteSessions({ includeQuota: true, cacheTtlMs: 5_000 });
   assert.equal(rpcCallSeq, 3, 'cacheTtlMs=5000 must treat 10s-old remote quota observation as expired');
 
-  // 3) hudOnly standalone path in queueBootstrap & runtime/engine.js translationEnabled recovery guard
+  // 3) Pure HUD path in queueBootstrap & observeOnly guard
   const ctrlSrc = await readFile(join(process.cwd(), 'src/controller.ts'), 'utf8');
-  assert.match(ctrlSrc, /private get hudOnly\(\) \{ return this\.paused && this\.hudEnabled; \}/);
-  assert.match(ctrlSrc, /if \(this\.hudOnly\)/);
-  assert.match(ctrlSrc, /hudTransitionTask = session\.updateChain\.catch\(\(\) => \{\}\)\.then/);
-  const engineSrc = await readFile(join(process.cwd(), 'runtime/engine.js'), 'utf8');
-  assert.match(engineSrc, /state\?\.\(\)\?\.hudOnly === true/);
+  assert.match(ctrlSrc, /private get observeOnly\(\)/);
+  assert.match(ctrlSrc, /await this\.hud\.bootstrapHudOnlySession\(session/);
 
   // 4) Half-hour timezone exact-timestamp 900s hourly gap fill (TZ=Asia/Kolkata)
   const tzSubDir = await createSandbox(t, 'gb-v131-halfhr-fill-');

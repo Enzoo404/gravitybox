@@ -210,38 +210,6 @@ export function useAccountAndSystemActions({
     [updateConfig],
   );
 
-  const toggleLocalization = useCallback(
-    async (enable: boolean) => {
-      const prevConfigTranslation = config.translationEnabled;
-      statusFingerprintRef.current = '';
-      setStatus((prev) => ({
-        ...prev,
-        translationEnabled: enable,
-        ...(enable
-          ? prev.mode === 'paused'
-            ? { mode: 'waiting' }
-            : {}
-          : prev.localizationState !== 'native_upstream'
-          ? { localizationState: 'paused', mode: 'paused' }
-          : {}),
-      }));
-      void updateConfig({ translationEnabled: enable });
-      try {
-        const res = await backendRequest<{ status?: LiveStatus }>({
-          command: enable ? 'resume' : 'pause',
-        });
-        if (res?.status) mergePartialStatus(res.status);
-        void fetchStatus({ includeAccounts: true });
-      } catch (err) {
-        statusFingerprintRef.current = '';
-        void updateConfig({ translationEnabled: prevConfigTranslation ?? !enable });
-        showToast(err instanceof Error ? err.message : String(err), true);
-        void fetchStatus({ includeAccounts: true });
-      }
-    },
-    [config.translationEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
-  );
-
   const toggleHud = useCallback(
     async (enable: boolean) => {
       const prevHudEnabled = config.hudEnabled;
@@ -683,7 +651,6 @@ export function useAccountAndSystemActions({
     refreshRemoteEnvironments,
     setLanguage,
     setThemeMode,
-    toggleLocalization,
     toggleHud,
     askBackgroundExitConfirmation,
     closeAntigravitySafely,

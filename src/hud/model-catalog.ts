@@ -15,6 +15,7 @@ import {
   MODEL_CAPACITIES,
   MODEL_NAMES,
   OBSERVED_SOURCE_RANK,
+  resolveCatalogModelIdByDisplayName,
   resolveObservedModelByEnum,
   resolveObservedModelByIdOrAlias,
 } from '../model-catalog.js';
@@ -368,6 +369,10 @@ function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
         return { ...resolved, displayName: observedCleaned.displayName };
       }
       return resolved;
+    }
+    const catalogModelId = resolveCatalogModelIdByDisplayName(cleanedRaw);
+    if (catalogModelId && catalogModelId.toLowerCase() !== cleanedRaw.toLowerCase()) {
+      return resolveModelCapacity(catalogModelId, depth + 1);
     }
     if (/\borchestrator\b|^gemini-flash-worker(?:-agy)?$|^MODEL_PLACEHOLDER_M\d+$/i.test(cleanedRaw)) {
       const resolvedAlias = resolveDatabaseModelFullName(cleanedRaw, cleanedRaw);

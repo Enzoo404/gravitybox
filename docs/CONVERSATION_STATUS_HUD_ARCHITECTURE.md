@@ -1,6 +1,6 @@
 # Conversation Status HUD 指标与展示合同
 
-适用版本：`v1.4.5` 发布标签；开发版见 `main`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.43.0`）。更新日期：2026-12-23。
+适用版本：`v1.4.5` 发布标签；开发版见 `main`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.43.1`）。更新日期：2026-12-25。
 
 ## 1. 统计范围与请求关联
 
@@ -42,13 +42,13 @@
 
 - **分栏与 BTW（`2.34.0+`）**：`HudPaneKind = 'main' | 'subagent' | 'btw'`（`session.isBtwTrajectory`），以物理 DOM 槽位为键，携带 `paneSlotId`、会话代数与单调 `metricsSequence`（拒旧代/乱序包；无可靠多栏身份停绑，不借主 URL）；BTW 账本自动去重克隆前缀记录。
 - **SSH 远端（`2.33.0+`）**：仅经本机 CDP + 同源 RPC 获取指标（`sourceKind: 'remote'`、脱敏 `remoteHostLabel`），**严禁拉起外部 `ssh` 进程**；按连接唯一身份隔离同名远端会话（不按裸主机名互相代探测/回写，重连待核验窗口排除旧配额参与在线融合）；`HudDataAvailability` 显式区分 `remote_unbridged` 与 `remote_stale`，不用本机冒充远端。防部分远端失败/截断子轨迹污染缓存，采用令牌化轮询锁与会话切换解阻塞。
-- **汉化与 HUD 解耦**：独立开关；HUD-only 隔离世界不注册翻译器/项目名标记，`buildSig` 含 `runtimeId` 支持平滑切换；双关时断开连接。
+- **纯 HUD 独立挂载**：第三方界面汉化已退役；CDP 隔离世界（`GRAVITYBOX-hud-v1`，并自动清理残留旧世界 `GRAVITYBOX-localization-v1`）仅注入 `runtime/hud-*.js`（`standalone: true`），关闭 HUD 开关时进入纯观察/休眠态并清理页面挂载。
 
-## 6. 自适应主题、HR-01～HR-14 加固与 `2.36.0`～`2.43.0` 兼容
+## 6. 自适应主题、HR-01～HR-14 加固与 `2.36.0`～`2.43.1` 兼容
 
 - **原生主题与极性保护**：动态采样宿主 Token（`body[style]` 入签名，过滤 `alpha <= 0.05`），输出 `data-theme="light"` 配合 `:host([data-theme=light])`；浅色弹层表面用 `90% --background + 10% --onyx-raised`（经 `.hud-theme-probe` 与 `evaluateNativeThemeSync` 校极性），保 Solarized/Everforest/Gruvbox/Catppuccin 色相并防切换瞬态暗色污染。
 - **HR-01～HR-14 加固**：穿透最多 6 层开放 `ShadowRoot.host` 算分栏边界，窄/短视口扣 `2px` 边框并捕获滚动重定位；挂载清陈旧弹层；走表统一用单调时钟 `performance.now()`；隔离隐藏子标签、保留 BTW 兄弟输入框探测与有界 `MutationObserver`。
 - **版本演进适配**：
   - `2.36.0`：`runtime/hud-manager.js` 显式排除 `[data-testid="aux-pane-floating-composer"]` 与 `[data-testid="aux-pane-floating-composer-host"]`，将 `[data-testid="subagent-tab-content"]` 纳入子分栏识别。
   - `2.40.0`：本机与 SSH 远端 CDP 兼容 `http://127.0.0.1:<port>` 与 `https://127.0.0.1:<port>`，已钉 `https` 禁降级，仍强制进程属主与三联验真。
-  - `2.41.1+`：运行时拆分为 `runtime/hud-bootstrap.js`、`hud-manager*.js`、`hud-instance*.js`、`hud-dom-*.js`、`hud-styles*.js` 等并纳入 `tsconfig.runtime.json` `checkJs`；官中避让优先读主世界 `chrome.i18n.getUILanguage()`，触发 `native_upstream` 时保持独立纯 HUD 通道。
+  - `2.41.1`～`2.43.1`：运行时拆分为 `runtime/hud-bootstrap.js`、`hud-manager*.js`、`hud-instance*.js`、`hud-dom-*.js`、`hud-styles*.js` 等并纳入 `tsconfig.runtime.json` `checkJs`；适配 `2.43.1` 官方原生中文界面，优先读 `[data-testid="model-selector-trigger-label"]`、截断流式期 `aria-label` 尾句并支持无括号中文思考档位与目录展示名反向归一。

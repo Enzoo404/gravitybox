@@ -50,13 +50,13 @@ export function resolveSubagentStateFromDom(view, options = {}) {
         const mixedCountMatch = seg.match(/(\d+)\s*(?:个)?\s*(?:subagents?\s*\/\s*tasks?|子智能体\s*\/\s*任务|子代理\s*\/\s*任务)/i);
         const pureRunningMatch = !mixedCountMatch
           ? seg.match(
-              /(\d+)\s*(?:个)?\s*(?:subagents?\b|子智能体|子代理)\s*(?:is|are|正在|处于)?\s*(?:running|working|运行中|正在运行|执行中|处理中)/i
+              /(\d+)\s*(?:个)?\s*(?:subagents?\b|子智能体|子代理)\s*(?:is|are|正在|处于)?\s*(?:running|working|运行中|正在运行|执行中|处理中|工作中)/i
             )
           : null;
         const pureCountMatch = !mixedCountMatch
           ? pureRunningMatch || seg.match(/(\d+)\s*(?:个)?\s*(?:subagents?\b|子智能体|子代理)/i)
           : null;
-        const hasRunningKeyword = /(?:running|working|运行中|正在运行|执行中|处理中)/i.test(seg);
+        const hasRunningKeyword = /(?:running|working|运行中|正在运行|执行中|处理中|工作中)/i.test(seg);
         if (pureCountMatch && (pureRunningMatch || hasRunningKeyword)) {
           detected = true;
           const parsed = parseInt(pureCountMatch[1], 10);
@@ -130,7 +130,7 @@ export function resolveSubagentStateFromDom(view, options = {}) {
       if (hasActiveDotOrSpinner) {
         const owner = ref.closest?.(ss.refOwner) || ref;
         const ariaIdentity = (ref.getAttribute?.('aria-label') || '')
-          .replace(/^(?:Open Subagent:|打开子智能体[：:]|打开子代理[：:])\s*/i, '')
+          .replace(/^(?:Open Subagent:|打开子智能体[：:]|打开子代理[：:]|打开代理[：:])\s*/i, '')
           .trim();
         const id = owner.getAttribute?.('data-cascade-id') || owner.getAttribute?.('id') || ariaIdentity;
         activeRefOwners.add(id || owner);
@@ -157,8 +157,8 @@ export function resolveSubagentStateFromDom(view, options = {}) {
         ''
       ).trim();
       const isSubagentStopBtn = isSubagentPane
-        ? /^(?:Stop All Subagents|停止所有子智能体)$/i.test(label)
-        : /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体)$/i.test(label);
+        ? /^(?:Stop All Subagents|停止所有子智能体|停止所有子代理)$/i.test(label)
+        : /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体|停止所有子代理|停止子代理)$/i.test(label);
       if (isSubagentStopBtn) {
         detected = true;
         if (runningCount < 1) runningCount = 1;
@@ -302,7 +302,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
             label
           ) ||
           (/(?:cancel|stop)/i.test(btnTestId) && /^(?:Cancel|取消)$/i.test(label)) ||
-          (isSubagentPane && /^(?:Stop subagent|停止子智能体)$/i.test(label))
+          (isSubagentPane && /^(?:Stop subagent|停止子智能体|停止子代理)$/i.test(label))
         ) {
           hasForegroundTurn = true;
         }
@@ -320,7 +320,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
             btn.textContent ||
             ''
           ).trim();
-          if (/^(?:Stop subagent|停止子智能体)$/i.test(label)) {
+          if (/^(?:Stop subagent|停止子智能体|停止子代理)$/i.test(label)) {
             hasForegroundTurn = true;
           }
         });
@@ -337,9 +337,9 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
       if (!isSubpane && isInsideNestedSubpaneInDom(view, node)) return;
       const statusText = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (!statusText) return;
-      if (/(?:Waiting for (?:your )?(?:tool permission |computer app access )?approval|Needs your approval|等待您的批准|正在等待批准|需要您的批准|正在等待您确认敏感操作|等待用户输入)/i.test(statusText)) {
+      if (/(?:Waiting for (?:your )?(?:tool permission |computer app access )?approval|Needs your approval|等待您的批准|正在等待批准|需要您的批准|等待审批|需要审批|等待批准|需要批准|等待确认|需要您确认|正在等待您确认敏感操作|等待用户输入)/i.test(statusText)) {
         hasApprovalWait = true;
-      } else if (/^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩)/i.test(statusText)) {
+      } else if (/^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩|正在整理上下文)/i.test(statusText)) {
         hasEphemeralThinking = true;
       } else {
         hasEphemeralToolRunning = true;
@@ -388,7 +388,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (
         parentTestId === 'agent-loading' ||
-        /^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩)/i.test(text)
+        /^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩|正在整理上下文)/i.test(text)
       ) {
         hasModelThinkingShimmer = true;
       } else if (text) {

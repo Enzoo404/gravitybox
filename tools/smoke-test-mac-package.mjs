@@ -22,7 +22,6 @@ export const REQUIRED_MAC_BUNDLE_FILES = [
   'Contents/Resources/runtime/LICENSE',
   'Contents/Resources/core/dist/main.js',
   'Contents/Resources/core/package.json',
-  'Contents/Resources/core/dict/base.json',
   'Contents/Resources/model-catalog.json',
   'Contents/Resources/i18n/zh-Hans.json',
   'Contents/Resources/i18n/en.json',
@@ -67,7 +66,7 @@ export function validateMacBuildInfo(buildInfo, { expectedVersion, expectedSourc
 /** Render a concise Markdown summary table for GitHub Step Summary. */
 export function renderMacSmokeSummaryMarkdown(report) {
   const steps = Array.isArray(report?.steps) ? report.steps : [];
-  const escapeCell = value => String(value ?? '').replace(/\|/g, '\\|');
+  const escapeCell = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const lines = [
     `## ${report?.ok ? '✅' : '❌'} macOS 打包产物实运行冒烟测试 (v${report?.version ?? 'unknown'})`,
     '',

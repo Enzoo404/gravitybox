@@ -323,7 +323,7 @@ final class BackendBridge {
         "status", "task_list",
         "account_list", "account_get", "account_switch_preflight",
         "auto_switch_get", "account_recovery_info",
-        "api_pricing_get", "pricing_sync_status", "dictionary_sync_status",
+        "api_pricing_get", "pricing_sync_status",
         "proxy_get"
     ]
     static let readOnlyCommands: Set<String> = [

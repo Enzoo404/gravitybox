@@ -504,7 +504,6 @@ async function main() {
         20_000,
       );
       const proxyGet = await sendNdjsonPipeRequest(session.pipeName, { command: 'proxy_get', authToken: session.authToken }, 15_000);
-      const dictionarySyncStatus = await sendNdjsonPipeRequest(session.pipeName, { command: 'dictionary_sync_status', authToken: session.authToken }, 15_000);
       const maintenanceScan = await sendNdjsonPipeRequest(session.pipeName, { command: 'maintenance_scan', retentionDays: 7, authToken: session.authToken }, 20_000);
       const apiPricingGet = await sendNdjsonPipeRequest(session.pipeName, { command: 'api_pricing_get', authToken: session.authToken }, 15_000);
       const ipcCheck = validateWinSmokeIpcReplies(
@@ -513,7 +512,6 @@ async function main() {
           usageToday,
           usageCustom,
           proxyGet,
-          dictionarySyncStatus,
           maintenanceScan,
           apiPricingGet,
         },

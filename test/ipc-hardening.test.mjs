@@ -248,7 +248,7 @@ test('IPC v2：只读命令 dashboard_summary 支持立即应答且异常信息�
     const rep = JSON.parse(raw.split('\n')[0]);
     assert.equal(rep.ok, true);
     assert.equal(rep.id, 'dash-01');
-    assert.ok(rep.dictionary);
+    assert.ok(rep.accounts);
 
     // 测试错误脱敏：不仅校验非法 ID 被拒，更校验确实携带物理路径/凭据的异常经过脱敏函数与 IPC 回包彻底擦除（B07-09）
     const badRaw = await exchange(backend.directory, [JSON.stringify({ command: 'account_upsert', data: { id: '/Users/private/bad' } }) + '\n']);
@@ -389,8 +389,10 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
     store1.complete('small-k', { ok: true, id: 'ok-1' }, resSmall.token, { persist: true });
     assert.equal(await fileExists(cachePath), true);
     const raw = await readFile(cachePath, 'utf8');
+    const persisted = JSON.parse(raw);
     assert.match(raw, /ok-1/);
-    assert.equal(raw.includes('accounts.google.com'), false);
+    assert.equal('sensitive-k' in persisted, false);
+    assert.equal(Object.values(persisted).some(entry => Boolean(entry?.response?.authUrl)), false);
   });
 
   test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', async () => {
@@ -558,7 +560,6 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
 
     for (const rel of [
       'src/ipc/handlers/write-usage.ts',
-      'src/ipc/handlers/write-localization.ts',
       'src/ipc/handlers/write-system.ts',
       'src/ipc/router.ts',
     ]) {

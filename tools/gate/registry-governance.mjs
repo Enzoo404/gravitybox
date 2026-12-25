@@ -35,8 +35,6 @@ export function buildGovernanceGates() {
             'native',
             'tools',
             'test',
-            'dict',
-            'ui-strings',
             'assets',
             'docs',
             '.github',
@@ -169,8 +167,6 @@ export function buildGovernanceGates() {
           files: [
             'windows/app/src-tauri/tauri.conf.json',
             'tools/gate/invariants.mjs',
-            'dict/base.json',
-            'assets/ui-extraction-manifest.json',
           ],
         }),
       run: async (ctx) => {
@@ -205,7 +201,6 @@ export function buildGovernanceGates() {
           files: [
             'package.json',
             'package-lock.json',
-            'src/bundle.ts',
             'assets/master-1024.png',
             'README.md',
             'README_ZH.md',

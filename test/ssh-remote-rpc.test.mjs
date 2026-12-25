@@ -436,7 +436,7 @@ test('CdpHudBridge 隔离：慢远端不阻塞本机 P95、同源 remote_stale �
       remotePushed.push(m);
       return true;
     },
-  }, () => 2, 'GRAVITYBOX-localization-v1', {
+  }, () => 2, 'GRAVITYBOX-hud-v1', {
     sourceKind: 'remote',
     remoteKey: 'rk-demo',
     hostLabel: 'demo-ssh-host',
@@ -503,7 +503,7 @@ test('CdpHudBridge 隔离：慢远端不阻塞本机 P95、同源 remote_stale �
       remotePushed.push(m);
       return true;
     },
-  }, () => 2, 'GRAVITYBOX-localization-v1', {
+  }, () => 2, 'GRAVITYBOX-hud-v1', {
     sourceKind: 'remote',
     remoteKey: 'rk-demo',
     hostLabel: 'demo-ssh-host',

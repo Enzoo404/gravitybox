@@ -16,12 +16,6 @@ export async function handleUsageReadCommand(
     return true;
   }
 
-  if (command === 'dictionary_sync_status') {
-    await ctx.ensureDictionaryFeedHydrated();
-    reply({ ok: true, status: ctx.dictionaryFeed.getStatus() });
-    return true;
-  }
-
   if (command === 'usage_ledger_review') {
     reply({ ok: true, review: await ctx.usageManager.ledgerReview(ctx.signal) });
     return true;

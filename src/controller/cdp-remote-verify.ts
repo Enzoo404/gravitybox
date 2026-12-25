@@ -110,9 +110,6 @@ export function invalidateRemoteSessionIdentity(
   session.contextId = undefined;
   session.rpcClient = undefined;
   session.bundleSha256 = undefined;
-  session.verifiedBundle = undefined;
-  session.domContractPassed = undefined;
-  session.bootedConservative = undefined;
   session.remoteKey = undefined;
   session.hostLabel = undefined;
   session.environmentId = undefined;

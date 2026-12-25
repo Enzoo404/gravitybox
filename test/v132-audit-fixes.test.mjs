@@ -1,100 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { DictionaryStore } from '../dist/dictionary.js';
-import { handleLocalizationWriteCommand } from '../dist/ipc/handlers/write-localization.js';
-import { setActiveLocale, getActiveLocale } from '../dist/i18n.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { aggregateLedger } from '../dist/usage-aggregate.js';
 import { extractQuotaCycleSnapshots } from '../dist/quota-cycle-snapshots.js';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-
-test('v1.3.2 审计 P0-1: native_upstream 退让使用 dispose({keepHud:true}) 而非不存在的 .stop()，且 boot() 遵守避让态', async () => {
-  const controllerSrc = await readFile(join(repoRoot, 'src/controller.ts'), 'utf8');
-  assert.equal(controllerSrc.includes('__GRAVITYBOX_ENGINE_V1__?.stop'), false, '严禁调用 runtime/engine.js 不存在的 .stop()');
-  assert.match(controllerSrc, /__GRAVITYBOX_ENGINE_V1__\?\.dispose\?\.\(\{keepHud:true\}\)/);
-  assert.match(controllerSrc, /if\s*\(session\?\.upstreamNativeLocalized\)/);
-});
-
-test('v1.3.2 审计 P1-2: DictionaryStore.startDeferred 下 selectVersion 保持零加载，ensureLoaded 时按目标版本与远端层加载', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'gb-v132-dict-'));
-  let store;
-  t.after(async () => {
-    store?.close();
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
-  const baseDir = join(root, 'dict');
-  const userDir = join(root, 'user');
-  await mkdir(baseDir, { recursive: true });
-  await mkdir(userDir, { recursive: true });
-  await writeFile(join(baseDir, 'base.json'), JSON.stringify({ Settings: '设置' }), 'utf8');
-  await writeFile(join(baseDir, '2.38.0.json'), JSON.stringify({ 'Live Browser': '实时浏览器' }), 'utf8');
-
-  store = new DictionaryStore(baseDir, userDir);
-  store.startDeferred(async () => undefined);
-  assert.equal(store.isLoaded, false);
-
-  const deferredRes = await store.selectVersion('2.38.0');
-  assert.equal(store.isLoaded, false, 'deferred 模式下 selectVersion 不得触发磁盘全量加载');
-  assert.equal(deferredRes.entries.Settings, undefined);
-
-  store.setInitialRemoteLayer({ 'Remote Key': '远端词条' });
-  const loaded = await store.ensureLoaded();
-  assert.equal(store.isLoaded, true);
-  assert.equal(loaded.entries.Settings, '设置');
-  assert.equal(loaded.entries['Live Browser'], '实时浏览器');
-  assert.equal(loaded.entries['Remote Key'], '远端词条');
-});
-
-test('v1.3.2/v1.4.0 审计 B06-09: 英文界面下开启汉化（translation_set / resume）拒绝改写显示语言并返回明确错误码', async t => {
-  const prevLocale = getActiveLocale();
-  t.after(() => setActiveLocale(prevLocale));
-  setActiveLocale('en');
-
-  const localeCalls = [];
-  const replies = [];
-  const fakeCtx = {
-    setExplicitTranslationPreference() {
-      throw new Error('should not mutate translation preference when locale is en');
-    },
-    async ensureDictionaryReady() {},
-    async applyLocalePreference(requested, resolved, options) {
-      localeCalls.push({ requested, resolved, options });
-      return true;
-    },
-    async saveRuntimePreferences() {
-      throw new Error('should not persist runtime preferences when rejected in en');
-    },
-    cancelRunningDeepScan() {},
-    controller: { async pause() {}, async resume() {} },
-  };
-
-  const out1 = await handleLocalizationWriteCommand(
-    'translation_set',
-    { command: 'translation_set', enabled: true },
-    r => replies.push(r),
-    fakeCtx,
-  );
-  const out2 = await handleLocalizationWriteCommand(
-    'resume',
-    { command: 'resume' },
-    r => replies.push(r),
-    fakeCtx,
-  );
-  assert.equal(out1, 'replied');
-  assert.equal(out2, 'replied');
-  assert.equal(localeCalls.length, 0);
-  assert.equal(replies.length, 2);
-  assert.equal(replies[0].ok, false);
-  assert.equal(replies[0].errorCode, 'translation_unavailable_in_english');
-  assert.equal(replies[1].ok, false);
-  assert.equal(replies[1].errorCode, 'translation_unavailable_in_english');
-});
 
 test('v1.3.2 审计 P1-4: usage-aggregate SQL 下推不得放行含 contextTiers 但缺 cacheWrite 的 cache_write_tokens 事件', () => {
   const db = new DatabaseSync(':memory:');
@@ -293,7 +208,7 @@ test('v1.3.2 审计 P2-21: 独立配额池 excluded_subfamilies 不得按键名�
   assert.equal(carbonRow.excluded_subfamilies.includes('argon'), false);
 });
 
-test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、双端英文词典行隐藏、macOS 构建号与 Windows 可选配置', async () => {
+test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、macOS 构建号与 Windows 亮色 Token', async () => {
   const hudManager = await readFile(join(repoRoot, 'runtime/hud-manager.js'), 'utf8');
   assert.match(hudManager, /if\s*\(globalThis\.__GRAVITYBOX_ATTACH_HUD__\s*===\s*attachGlobalHudController\)/);
   assert.match(hudManager, /this\.externalRouteExcluded\s*\|\|\s*this\.internalRouteExcluded/);
@@ -301,12 +216,6 @@ test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、双端英文�
 
   const macAssistant = await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8');
   assert.equal(macAssistant.includes('hudToggle.isEnabled = reachable && statusValue.mode != "unsupported"'), false);
-
-  const macPrefs =
-    (await readFile(join(repoRoot, 'native/Preferences.swift'), 'utf8')) +
-    '\n' +
-    (await readFile(join(repoRoot, 'native/Pages/PreferencesActions.swift'), 'utf8'));
-  assert.match(macPrefs, /let hideDictionarySyncRow = \(!translationEffective && !isNativeUpstream\) \|\| isEnglishUI/);
 
   const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
   const [maj = 0, min = 0, pat = 0] = String(pkgJson.version || '').split('.').map(Number);
@@ -320,12 +229,6 @@ test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、双端英文�
   ).join('\n');
   assert.match(macUpdate, new RegExp(`return buildStr\\.isEmpty \\? "${expectedMacBuild}" : buildStr`));
   assert.match(macUpdate, /func stripBalancedHtmlBlocks/);
-
-  const winSettings = await readFile(join(repoRoot, 'windows/app/src/pages/SettingsPage.tsx'), 'utf8');
-  assert.match(winSettings, /const hideDictionarySyncRow = \(!translationOn && !isNativeUpstream\) \|\| isEnglishUI/);
-
-  const winConfigRs = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
-  assert.match(winConfigRs, /pub translation_enabled:\s*Option<bool>/);
 
   const winTokensCss = await readFile(join(repoRoot, 'windows/app/src/styles/tokens.css'), 'utf8');
   assert.match(winTokensCss, /\[data-backdrop\]\[data-theme="light"\]/);

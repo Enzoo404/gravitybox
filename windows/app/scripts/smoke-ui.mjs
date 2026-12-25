@@ -1098,37 +1098,11 @@ async function runSmoke({ screenshotDir = null } = {}) {
       }
     });
 
-    await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
+    await runCheck('主窗口-设置页、代理与中英实时切换', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.43.0')`), 8000, 'settings loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('对话状态栏')`), 8000, 'settings loaded');
       await assertViewHealthy(main, '设置页-中文', mainErrors);
       await captureShot(main, screenshotDir, '07-settings-zh.png');
-
-      // Trigger 1.3.0 dictionary hot-sync check and auto-sync toggle
-      const clickedDictCheck = await main.evaluate(`(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(b => /词典|dictionary/i.test(b.getAttribute('aria-label') || '') && /立即检查|Check Now/i.test(b.textContent || ''));
-        if (!btn) return false;
-        btn.click();
-        return true;
-      })()`);
-      assert.equal(clickedDictCheck, true, '设置页未找到词典热同步「立即检查」按钮');
-      await waitUntil(async () => main.evaluate(`window.__GB_SMOKE_STATE__.backendCommands.includes('dictionary_sync_check')`), 5000, 'dictionary_sync_check invoked');
-
-      const toggledDictOn = await main.evaluate(`(() => {
-        const sw = Array.from(document.querySelectorAll('button[role="switch"]')).find(b => /词典|Dictionary/i.test(b.getAttribute('aria-label') || ''));
-        if (!sw) return false;
-        sw.click();
-        return true;
-      })()`);
-      assert.equal(toggledDictOn, true, '设置页未找到「自动同步汉化词典」开关');
-      await waitUntil(async () => main.evaluate(`window.__GB_SMOKE_STATE__.backendCommands.includes('dictionary_sync_set') && Array.from(document.querySelectorAll('button[role="switch"]')).some(b => /词典|Dictionary/i.test(b.getAttribute('aria-label') || '') && b.getAttribute('aria-checked') === 'true')`), 5000, 'dictionary_sync_set on');
-      // Restore toggle off
-      await main.evaluate(`(() => {
-        const sw = Array.from(document.querySelectorAll('button[role="switch"]')).find(b => /词典|Dictionary/i.test(b.getAttribute('aria-label') || ''));
-        sw?.click();
-      })()`);
-      await waitUntil(async () => main.evaluate(`Array.from(document.querySelectorAll('button[role="switch"]')).some(b => /词典|Dictionary/i.test(b.getAttribute('aria-label') || '') && b.getAttribute('aria-checked') === 'false')`), 5000, 'dictionary_sync_set off');
-      await assertViewHealthy(main, '设置页-词典热同步交互', mainErrors);
 
       // Verify Windows proxy runningState rendering (matched hides relaunch; mismatch shows actualUrl + relaunch)
       const proxySelectReady = await main.evaluate(`(() => {
@@ -1202,7 +1176,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-关于页与受控更新检查', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.43.0')`), 8000, 'about loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.43.1')`), 8000, 'about loaded');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
         btn?.click();
@@ -1971,9 +1945,6 @@ async function runSmoke({ screenshotDir = null } = {}) {
     assert.ok(invokedSummary.backendUnique.includes('dashboard_summary'), '未触发 dashboard_summary');
     assert.ok(invokedSummary.backendUnique.includes('account_list'), '未触发 account_list');
     assert.ok(invokedSummary.backendUnique.includes('usage_summary'), '未触发 usage_summary');
-    assert.ok(invokedSummary.backendUnique.includes('dictionary_sync_status'), '未触发 dictionary_sync_status');
-    assert.ok(invokedSummary.backendUnique.includes('dictionary_sync_check'), '未触发 dictionary_sync_check');
-    assert.ok(invokedSummary.backendUnique.includes('dictionary_sync_set'), '未触发 dictionary_sync_set');
     assert.ok(invokedSummary.backendUnique.includes('proxy_get'), '未触发 proxy_get');
     assert.ok(invokedSummary.backendUnique.includes('maintenance_scan'), '未触发 maintenance_scan');
     process.stdout.write(`[smoke-win-ui] 全部 ${checks.length} 项前端冒烟通过；覆盖后端 IPC 命令 ${invokedSummary.backendUnique.length} 个 (${invokedSummary.backendUnique.join(', ')})\n`);

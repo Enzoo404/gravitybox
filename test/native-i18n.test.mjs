@@ -51,8 +51,8 @@ struct L10nDriver {
         let extDir = FileManager.default.temporaryDirectory.appendingPathComponent("gb-l10n-ext-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: extDir) }
-        try Data(#"{"meta":{"code":"en","nativeName":"English","fallback":"en","hasTargetDictionary":false},"app":{"greet":"Hi {name}","only.en":"Fallback"}}"#.utf8).write(to: extDir.appendingPathComponent("en.json"))
-        try Data(#"{"meta":{"code":"ja","nativeName":"日本語","fallback":"en","hasTargetDictionary":false},"app":{"greet":"こんにちは {name}"}}"#.utf8).write(to: extDir.appendingPathComponent("ja.json"))
+        try Data(#"{"meta":{"code":"en","nativeName":"English","fallback":"en"},"app":{"greet":"Hi {name}","only.en":"Fallback"}}"#.utf8).write(to: extDir.appendingPathComponent("en.json"))
+        try Data(#"{"meta":{"code":"ja","nativeName":"日本語","fallback":"en"},"app":{"greet":"こんにちは {name}"}}"#.utf8).write(to: extDir.appendingPathComponent("ja.json"))
         l10n.reloadPacks(directory: extDir)
         precondition(l10n.setLanguage("ja-JP", systemLanguages: ["en-US"]) == "ja")
         precondition(L10n.t("greet", ["name": "GB"]) == "こんにちは GB")
@@ -75,7 +75,7 @@ struct L10nDriver {
         let envDir = FileManager.default.temporaryDirectory.appendingPathComponent("gb-l10n-env-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: envDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: envDir) }
-        try Data(#"{"meta":{"code":"en","nativeName":"English","fallback":"en","hasTargetDictionary":false},"app":{"env.probe":"Env Loaded"}}"#.utf8).write(to: envDir.appendingPathComponent("en.json"))
+        try Data(#"{"meta":{"code":"en","nativeName":"English","fallback":"en"},"app":{"env.probe":"Env Loaded"}}"#.utf8).write(to: envDir.appendingPathComponent("en.json"))
         setenv("GRAVITYBOX_I18N_DIR", envDir.path, 1)
         defer { unsetenv("GRAVITYBOX_I18N_DIR") }
         l10n.reloadPacks()

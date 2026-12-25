@@ -49,7 +49,7 @@ extension FixtureContext {
                     if page == 2 {
                         let usage = assistant.usagePage!
                         func labels(_ view:NSView)->[NSTextField] { (view as? NSTextField).map{[$0]} ?? view.subviews.flatMap{labels($0)} }
-                        for targetName in ["gemini-3.8-flash-n", "gemini-3.8-flash-exp-a", "Claude Opus 5.5"] {
+                        for targetName in ["Gemini Neon", "Gemini Helium", "Claude Opus 5.5"] {
                             for label in labels(usage.donutLegendStack) where label.stringValue == targetName {
                                 let width = (label.stringValue as NSString).size(withAttributes:[.font:label.font!]).width
                                 check(label.bounds.width >= ceil(width), "Cost legend constrains model name \(targetName) at \(Int(size.width))pt width (\(label.bounds.width) < \(ceil(width)))")
@@ -62,6 +62,8 @@ extension FixtureContext {
                     }
                 }
             }
+            let savedCachedForPolicy = assistant.cachedAccounts
+            assistant.cachedAccounts = [NativeUIFixture.account("a", "Alex", "alex@example.invalid", true, includeArgon: true)]
             let policy = AccountPolicySheet(app:assistant,config:["strategy":"priority","monitored_model":"gemini","reserve_percentage":10,"candidate_min_percentage":30],saved:{})
             policy.show(in:window,onDismiss:{})
             policy.window.appearance = NSAppearance(named:appearance); pump()
@@ -85,6 +87,7 @@ extension FixtureContext {
             check(policy.modelPopup.frame.width >= Design.fittedPopUpWidth(policy.modelPopup) - 0.5 && policy.strategyPopup.frame.width >= Design.fittedPopUpWidth(policy.strategyPopup) - 0.5, "Policy popups must never truncate longest option")
             check((policy.window.contentView?.frame.height ?? 999) < 395, "Policy sheet content height must hug content instead of 436pt excess gap (got \(policy.window.contentView?.frame.height ?? -1))")
             check(policy.fieldsCard.frame.height <= (groupStack(policy.fieldsCard)?.fittingSize.height ?? 0) + 34, "Policy fields card must not leave blank space below 候选准入下限 (cardH=\(policy.fieldsCard.frame.height), stackFitH=\(groupStack(policy.fieldsCard)?.fittingSize.height ?? 0))")
+            assistant.cachedAccounts = savedCachedForPolicy
             var dynamicAccount = accounts[0]
             dynamicAccount["standaloneModels"] = [
                 ["key":"argon","displayName":"Gemini 4 Argon","availability":"available","quotaState":"known","period":"weekly","remaining":0.008],
@@ -597,7 +600,18 @@ extension FixtureContext {
         check(menuPanel.quotaAccountNameLabel.stringValue == "Alex" && menuPanel.quotaGemini5h.valueLabel.stringValue == "91%", "Quota tab must display active account identity and contract quota")
         check(menuPanel.quotaStatusBadge.isHidden, "Quota tab must hide redundant current/selected pill badge when live account matches")
         let quotaGroupTexts = allTextValues(menuPanel.quotaGroupsContainer)
-        check(quotaGroupTexts.contains("Gemini Argon") && !quotaGroupTexts.contains("Gemini Carbon") && !quotaGroupTexts.contains("Gemini 4 Carbon"), "PRO menu quota tab must render real Argon without synthesizing fake Carbon")
+        check(!quotaGroupTexts.contains("Gemini Argon") && !quotaGroupTexts.contains("Gemini Carbon") && !quotaGroupTexts.contains("Gemini 4 Carbon"), "Standard PRO menu quota tab must not synthesize standalone Argon/Carbon when absent")
+        // Verify real Argon still renders without synthesizing fake Carbon when present on an account
+        let savedAccForArgon = accounts
+        let argonAcc = NativeUIFixture.account("a", "Alex", "alex@example.invalid", true, includeArgon: true)
+        accounts = [argonAcc] + Array(savedAccForArgon.dropFirst())
+        assistant.cachedAccounts = accounts
+        menuPanel.panelWillOpen(); menuPanel.selectTab(1, persist: false); pump()
+        let argonGroupTexts = allTextValues(menuPanel.quotaGroupsContainer)
+        check(argonGroupTexts.contains("Gemini Argon") && !argonGroupTexts.contains("Gemini Carbon") && !argonGroupTexts.contains("Gemini 4 Carbon"), "PRO menu quota tab must render real Argon without synthesizing fake Carbon")
+        accounts = savedAccForArgon
+        assistant.cachedAccounts = savedAccForArgon
+        menuPanel.panelWillOpen(); menuPanel.selectTab(1, persist: false); pump()
         check(!quotaGroupTexts.contains(where: { $0.contains("周期未知") }), "Menu quota tab must never display 周期未知")
         check(menuPanel.quotaFooterLabel.stringValue.hasPrefix("更新于 ") && !menuPanel.quotaFooterLabel.stringValue.contains("采样于"), "Quota tab footer must use concise 更新于 timestamp")
         check(menuPanel.quotaFooterLabel.superview === menuPanel.quotaRoot, "Quota tab footer must reside directly in quotaRoot")
@@ -910,7 +924,7 @@ extension FixtureContext {
             func findShareBars(_ v: NSView) -> [BentoShareBarView] { (v as? BentoShareBarView).map { [$0] } ?? v.subviews.flatMap { findShareBars($0) } }
             check(findBadges(firstBox).allSatisfy { $0.isHidden }, "Active model row must move USD into subtitle without showing a pill badge")
             check(findShareBars(firstBox).count == 1 && findShareBars(firstBox)[0].fraction > 0.7, "Active model subrow must render token share progress bar")
-            check(firstBox.accessibilityLabel()?.contains("Gemini 3.8 Flash") == true || firstBox.accessibilityLabel()?.contains("gemini-3.8-flash") == true, "Subrow box must expose VoiceOver accessibility label")
+            check(firstBox.accessibilityLabel()?.contains("Gemini Neon") == true || firstBox.accessibilityLabel()?.contains("gemini-4-neon") == true, "Subrow box must expose VoiceOver accessibility label")
             check(firstBox.toolTip == nil || firstBox.toolTip?.isEmpty == true, "Overview Bento subrows must be read-only without deep-link tooltip")
             check(firstBox.accessibilityRole() == .group, "Subrow box must be an accessible display group, not a button")
         }
@@ -993,7 +1007,9 @@ extension FixtureContext {
         check(switches == 1,"Failed preflight must not execute")
         preflightState = "safe"; assistant.confirmSwitchForTesting = { _, reply in reply(false) }
         assistant.switchAccountByIdFromMenu("c"); pump(); check(switches == 1,"Cancelled confirmation must not execute")
-        let summary = QuotaPresentation.menuAccountSummary(accounts[0]); check(summary.contains("Claude/GPT") && summary.contains("已耗尽"),"Menu must disclose exhausted family")
+        var exhaustedAcc = accounts[0]
+        exhaustedAcc["familyWindows"] = ["gemini": ["fiveHour": bucket(91), "weekly": bucket(64)], "claude": ["fiveHour": bucket(0), "weekly": bucket(54)]]
+        let summary = QuotaPresentation.menuAccountSummary(exhaustedAcc); check(summary.contains("Claude/GPT") && summary.contains("已耗尽"),"Menu must disclose exhausted family")
 
         // 校验菜单栏图标纯净性：无论配额是否耗尽（当前账号 a 的 Claude 为 0%），图标始终保持纯净 Template 图标，绝不附带警告圆点
         let statusButton = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
@@ -1005,10 +1021,10 @@ extension FixtureContext {
         check(statusButton.image === baseIcon, "Status item image must be baseMenuConnectedIcon")
         check(statusButton.image?.isTemplate == true, "Status item image must remain template without warning dot")
         check(statusButton.alphaValue == 1.0, "Connected status icon must maintain full opacity (1.0)")
-        let pausedStatus: [String: Any] = ["mode": "paused", "windows": 1, "entries": 4300, "appVersion": "2.25.0", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1]
-        assistant.statusValue = LiveStatus(pausedStatus)
+        let waitingStatus: [String: Any] = ["mode": "waiting", "windows": 0, "appVersion": "2.43.1", "liveAccountEmail": "alex@example.invalid", "activeAccountEmail": "alex@example.invalid", "accountsRevision": "fixture", "pid": -1]
+        assistant.statusValue = LiveStatus(waitingStatus)
         assistant.updateStatusItemState(buttonOverride: statusButton)
-        check(statusButton.alphaValue == 1.0, "Pausing translation must not reduce menu bar icon opacity")
+        check(statusButton.alphaValue == 1.0, "Waiting state must not reduce menu bar icon opacity")
         assistant.statusValue = LiveStatus(status)
 
         DesktopApplicationTarget.installedChannelsOverride = ["stable", "insiders"]
@@ -1027,9 +1043,6 @@ extension FixtureContext {
         check(findEnclosingBox(stableSettings.languagePopup) === findEnclosingBox(stableSettings.login), "Display language must live in the 通用 card")
         check(findEnclosingBox(stableSettings.languagePopup) === findEnclosingBox(stableSettings.manageCacheBtn), "Storage & maintenance must live in the 通用 card alongside display language")
         check(findEnclosingBox(stableSettings.languagePopup) !== findEnclosingBox(stableSettings.hudSwitch), "Display language must be moved out of the Antigravity 增强 card")
-        check(findEnclosingBox(stableSettings.translationSwitch) === findEnclosingBox(stableSettings.hudSwitch), "Interface localization switch must live in the Antigravity 增强 card alongside HUD")
-        check(findEnclosingBox(stableSettings.dictionarySyncCheckBtn) === findEnclosingBox(stableSettings.pricingSyncCheckBtn), "Dictionary sync row must live in the 刷新与同步 card alongside pricing sync")
-        check(findEnclosingBox(stableSettings.dictionarySyncCheckBtn) !== findEnclosingBox(stableSettings.hudSwitch), "Dictionary sync row must be moved out of the Antigravity 增强 card")
         check(stableSettings.manageCacheBtn.title == "管理存储…", "Storage settings row button must display 管理存储…")
         check(stableSettings.pricingSyncCheckBtn.title == "立即检查" && stableSettings.pricingSyncCheckBtn.intrinsicContentSize.height == 28, "Pricing check button must use fixed-width InlineRefreshButton matching global 28pt height")
         stableSettings.pricingSyncCheckBtn.setBusy(true, available: true)
@@ -1037,142 +1050,10 @@ extension FixtureContext {
         stableSettings.pricingSyncCheckBtn.setBusy(false, available: true)
         stableSettings.refreshStorageRowState(force: true); pump()
         check(!stableSettings.storageBadge.isHidden && stableSettings.storageBadge.title.hasPrefix("可释放 "), "Storage settings row must display reclaimable space pill badge")
-        check(stableSettings.dictionarySyncSwitch.state == .off, "Dictionary sync switch must default to OFF")
-        check(stableSettings.dictionarySyncCheckBtn.title == "立即检查" && stableSettings.dictionarySyncCheckBtn.intrinsicContentSize.height == 28, "Dictionary check button must use fixed-width InlineRefreshButton matching global 28pt height")
-        stableSettings.dictionarySyncCheckBtn.setBusy(true, available: true)
-        check(stableSettings.dictionarySyncCheckBtn.isActivitySpinning && stableSettings.dictionarySyncCheckBtn.title == "立即检查", "Dictionary check button must spin in place without title jump")
-        stableSettings.dictionarySyncCheckBtn.setBusy(false, available: true)
-        check(stableSettings.dictionarySyncClearBtn.title == "恢复内置" && stableSettings.dictionarySyncClearBtn.isHidden == true, "Dictionary clear button must start hidden when built-in dictionary is active")
-        stableSettings.applyDictionarySyncStatus([
-            "status": [
-                "autoSyncEnabled": false,
-                "active": true,
-                "entryCount": 6890,
-                "latestAntigravityVersion": "2.44.0",
-                "builtinAntigravityVersion": "2.43.0"
-            ]
-        ])
-        pump()
-        check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.44.0"), "applyDictionarySyncStatus(active=true) must show clear button and remote version")
-        do {
-            let savedDictFixtureReply = assistant.bridge.fixtureReply
-            defer { assistant.bridge.fixtureReply = savedDictFixtureReply }
-            var seenDictCommands: [String] = []
-            var dictCheckMode = "up_to_date"
-            assistant.bridge.fixtureReply = { payload in
-                let cmd = payload["command"] as? String ?? ""
-                seenDictCommands.append(cmd)
-                switch cmd {
-                case "dictionary_sync_check":
-                    if dictCheckMode == "up_to_date" {
-                        return [
-                            "ok": true,
-                            "synced": true,
-                            "unchanged": true,
-                            "upToDateWithBuiltin": true,
-                            "builtinNewerThanRemote": true,
-                            "active": false,
-                            "entryCount": 6812,
-                            "latestAntigravityVersion": "2.43.0",
-                            "builtinAntigravityVersion": "2.43.0",
-                            "remoteBundleCount": 0,
-                            "status": [
-                                "autoSyncEnabled": false,
-                                "active": false,
-                                "lastCheckAt": 1795755509044.0,
-                                "lastCheckSuccess": true,
-                                "entryCount": 6812,
-                                "latestAntigravityVersion": "2.43.0",
-                                "builtinAntigravityVersion": "2.43.0",
-                                "remoteBundleCount": 0
-                            ]
-                        ]
-                    }
-                    return [
-                        "ok": true,
-                        "synced": true,
-                        "active": true,
-                        "entryCount": 6860,
-                        "latestAntigravityVersion": "2.44.1",
-                        "builtinAntigravityVersion": "2.43.0",
-                        "remoteBundleCount": 1,
-                        "status": [
-                            "autoSyncEnabled": false,
-                            "active": true,
-                            "entryCount": 6860,
-                            "latestAntigravityVersion": "2.44.1",
-                            "builtinAntigravityVersion": "2.43.0",
-                            "remoteBundleCount": 1
-                        ]
-                    ]
-                case "dictionary_sync_clear":
-                    return [
-                        "ok": true,
-                        "status": [
-                            "autoSyncEnabled": false,
-                            "active": false,
-                            "entryCount": 6812,
-                            "latestAntigravityVersion": "2.43.0",
-                            "builtinAntigravityVersion": "2.43.0",
-                            "remoteBundleCount": 0
-                        ]
-                    ]
-                case "dictionary_sync_status":
-                    return [
-                        "ok": true,
-                        "status": [
-                            "autoSyncEnabled": false,
-                            "active": false,
-                            "entryCount": 6812,
-                            "latestAntigravityVersion": "2.43.0",
-                            "builtinAntigravityVersion": "2.43.0",
-                            "remoteBundleCount": 0
-                        ]
-                    ]
-                default:
-                    return savedDictFixtureReply?(payload) ?? ["ok": true]
-                }
-            }
-            stableSettings.checkDictionarySync(); pump()
-            check(seenDictCommands.contains("dictionary_sync_check"), "checkDictionarySync must send dictionary_sync_check command")
-            check(assistant.lastOperationError == nil, "upToDateWithBuiltin dictionary check must not trigger alert/error state")
-            check(stableSettings.dictionarySyncClearBtn.isHidden == true, "upToDateWithBuiltin reply must keep clear button hidden")
-            check(
-                stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("当前内置词典已是最新")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.43.0")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
-                "upToDateWithBuiltin reply must update inline subtitle with version and count: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
-            )
-
-            dictCheckMode = "remote_active"
-            stableSettings.checkDictionarySync(); pump()
-            check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.44.1"), "checkDictionarySync reply must show clear button and updated version")
-
-            stableSettings.clearDictionarySync(); pump()
-            check(seenDictCommands.contains("dictionary_sync_clear"), "clearDictionarySync must send dictionary_sync_clear command")
-            check(assistant.lastOperationError == nil, "clearDictionarySync must not trigger error state")
-            check(stableSettings.dictionarySyncClearBtn.isHidden == true, "clearDictionarySync reply must hide remote clear button")
-            check(
-                stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("已恢复内置词典")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.43.0")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
-                "clearDictionarySync reply must update inline subtitle with restored details: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
-            )
-        }
-        let zhDictTitle = L10n.t("settings.dictionary_sync.title")
-        check(allTextValues(stableSettings.view).contains(zhDictTitle), "Chinese settings view must display dictionary sync title")
         _ = L10n.shared.setLanguage("en", notify: true); stableSettings.update(); pump()
-        let enDictTitle = L10n.t("settings.dictionary_sync.title")
-        check(enDictTitle != zhDictTitle && allTextValues(stableSettings.view).contains(enDictTitle), "Dictionary sync title must localize on English switch")
         check(allTextValues(stableSettings.view).contains("Refresh & Sync"), "English settings view must localize section title to Refresh & Sync")
-        check(
-            stableSettings.dictionarySyncSubtitleLabel.stringValue == "Restored built-in dictionary · up to 2.43.0 (6812 entries)",
-            "English switch must localize dictionary sync inline feedback: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
-        )
-        check(stableSettings.dictionarySyncCheckBtn.title == "Check Now" && stableSettings.dictionarySyncClearBtn.title == "Use Built-in", "Dictionary sync action buttons must localize in English")
         _ = L10n.shared.setLanguage("zh-Hans", notify: true); stableSettings.update(); pump()
         check(allTextValues(stableSettings.view).contains("刷新与同步"), "Simplified Chinese switch must restore 刷新与同步 section title")
-        check(stableSettings.dictionarySyncCheckBtn.title == "立即检查" && stableSettings.dictionarySyncClearBtn.title == "恢复内置", "Dictionary sync action buttons must restore Simplified Chinese localization")
         check(!allTextValues(stableSettings.view).contains("检查更新") && !allTextValues(stableSettings.view).contains("关于"), "Settings UI must extract 关于 section out into its own top-level sidebar tab")
         assistant.selectPage(5); pump()
         let aboutPage = assistant.aboutPage!
@@ -1551,7 +1432,7 @@ extension FixtureContext {
         let collapsedFirstCardHeight = accPage.cardsStack.arrangedSubviews.first?.bounds.height ?? 0
         check(collapsedFirstCardHeight > 40 && collapsedFirstCardHeight < expandedFirstCardHeight - 100, "Collapsed account card height must shrink by >100pt (got \(collapsedFirstCardHeight) vs \(expandedFirstCardHeight))")
         let collapsedTexts = allTextValues(accPage.cardsStack)
-        check(collapsedTexts.contains { $0.contains("Gemini 周 33%") && $0.contains("Claude/GPT 5h 0%") }, "Collapsed account card must display tightest inline quota summary with explicit period (got \(collapsedTexts))")
+        check(collapsedTexts.contains { $0.contains("Gemini 周 64%") && $0.contains("Claude/GPT 周 54%") }, "Collapsed account card must display tightest inline quota summary with explicit period (got \(collapsedTexts))")
         verifyAccountsCardsGeometry(accPage, context: "accounts-all-collapsed")
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
@@ -1603,13 +1484,6 @@ extension FixtureContext {
         check((stableSettings.languagePopup.selectedItem?.representedObject as? String) == "zh-Hans", "languagePopup must select zh-Hans when configuredLanguage=zh-Hans")
         check(stableSettings.languagePopup.toolTip == nil && stableSettings.hudSwitch.toolTip == nil, "Settings language/hud controls must not display hover tooltips")
 
-        let unsupportedPrev = assistant.statusValue
-        assistant.statusValue = LiveStatus(["mode": "unsupported", "appVersion": "2.25.0"])
-        stableSettings.update()
-        check(stableSettings.languagePopup.isEnabled == true && stableSettings.hudSwitch.isEnabled == true && stableSettings.translationSwitch.isEnabled == false, "unsupported localization must keep languagePopup and hudSwitch enabled while disabling translationSwitch")
-        assistant.statusValue = unsupportedPrev
-        stableSettings.update()
-
         // Verify More Menu (…) includes 显示语言 submenu directly above 对话状态栏
         let moreMenu = assistant.buildMoreMenu()
         let moreTitles = moreMenu.items.map(\.title)
@@ -1651,12 +1525,11 @@ extension FixtureContext {
         let enFontWindowSize = NSSize(width: 880, height: 580)
         assistant.setGlobalLanguage("en")
         waitUntil(description: "setGlobalLanguage(en) callback") {
-            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+            lastLanguageCommand == "en" && assistant.statusValue.locale == "en"
         }
         pump()
         check(lastLanguageCommand == "en", "setGlobalLanguage(en) must send language_set(en)")
         check(L10n.shared.currentLocale == "en" && assistant.configuration.value.appLanguage == "en", "setGlobalLanguage(en) must update L10n locale and configuration")
-        check(assistant.statusValue.translationEnabled == false, "English mode must disable Antigravity translation injection")
         check(assistant.names == ["Overview", "Accounts", "Usage", "Insights", "Settings", "About"], "Sidebar tabs must hot-switch to English: \(assistant.names)")
         check(assistant.launchApplicationButton?.title == "Open Antigravity", "Sidebar primary CTA must hot-switch to English")
         if let enWinItems = NSApp.windowsMenu?.items {
@@ -1806,12 +1679,12 @@ extension FixtureContext {
         window.appearance = nil
         window.setContentSize(NSSize(width: 1060, height: 760))
         assistant.selectPage(4); pump()
-        fixtureStatus["translationEnabled"] = true
-        fixtureStatus["mode"] = "adaptive"
+        fixtureStatus["mode"] = "connected"
+        fixtureStatus["hudEnabled"] = true
         assistant.statusValue = LiveStatus(fixtureStatus)
         let restoredSettings = assistant.preferencesController!
         restoredSettings.update()
-        check(restoredSettings.hudSwitch.isEnabled == true && restoredSettings.hudSwitch.state == .on, "hudSwitch must default to on and enabled when translation is active")
+        check(restoredSettings.hudSwitch.isEnabled == true && restoredSettings.hudSwitch.state == .on, "hudSwitch must default to on and enabled when connected")
         restoredSettings.hudSwitch.state = .off
         restoredSettings.toggleHud()
         pump()

@@ -266,17 +266,6 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
         true,
         None::<&str>,
     )?;
-    let toggle_loc = MenuItem::with_id(
-        app,
-        "toggle_localization",
-        if is_english {
-            "Toggle Localization"
-        } else {
-            "切换汉化"
-        },
-        true,
-        None::<&str>,
-    )?;
     let open_ag = MenuItem::with_id(
         app,
         "open_antigravity",
@@ -318,7 +307,6 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
         &[
             &open_main,
             &sep1,
-            &toggle_loc,
             &open_ag,
             &safe_relaunch,
             &sep2,
@@ -377,74 +365,6 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
             "open_main" => {
                 hide_tray_window(app);
                 show_main_window_and_focus(app, None);
-            }
-            "toggle_localization" => {
-                let mgr = Arc::clone(&backend_for_menu);
-                let handle = app.clone();
-                std::thread::spawn(move || {
-                    let status_val = mgr
-                        .request(
-                            json!({ "command": "status", "includeAccounts": false, "includeTasks": false }),
-                        )
-                        .ok();
-                    let Some(status_obj) = status_val.as_ref().and_then(|v| v.get("status")) else {
-                        let _ = handle.emit(
-                            "toast-message",
-                            json!({
-                                "message": crate::i18n::tr("无法获取当前状态，请稍后重试", "Unable to fetch current status. Please try again shortly."),
-                                "error": true
-                            }),
-                        );
-                        return;
-                    };
-                    let loc_state = status_obj
-                        .get("localizationState")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let active_locale = status_obj.get("locale").and_then(|v| v.as_str()).unwrap_or("");
-                    // 英文界面或官方原生中文避让态下忽略托盘右键切换汉化，防止破坏语言解耦与原生中文避让
-                    if loc_state == "native_upstream"
-                        || loc_state == "disabled_by_locale"
-                        || active_locale == "en"
-                    {
-                        return;
-                    }
-                    let Some(currently_enabled) =
-                        status_obj.get("translationEnabled").and_then(|b| b.as_bool())
-                    else {
-                        let _ = handle.emit(
-                            "toast-message",
-                            json!({
-                                "message": crate::i18n::tr("无法读取当前汉化开关状态，请稍后重试", "Unable to read localization toggle state. Please try again."),
-                                "error": true
-                            }),
-                        );
-                        return;
-                    };
-                    let next_enabled = !currently_enabled;
-                    let cmd = if currently_enabled { "pause" } else { "resume" };
-                    match mgr.request(json!({ "command": cmd })) {
-                        Ok(val) if val.get("ok").and_then(|v| v.as_bool()) != Some(false) => {
-                            let _ = crate::config::save_config_patch(
-                                mgr.state_dir.as_path(),
-                                json!({ "translationEnabled": next_enabled }),
-                            );
-                            let _ = handle.emit("backend-data-changed", json!({ "command": cmd }));
-                        }
-                        Ok(val) => {
-                            let msg = val
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(crate::i18n::tr("操作未能完成", "Action could not be completed"))
-                                .to_string();
-                            let _ = handle.emit("toast-message", json!({ "message": msg, "error": true }));
-                            let _ = handle.emit("backend-data-changed", json!({ "command": cmd }));
-                        }
-                        Err(err) => {
-                            let _ = handle.emit("toast-message", json!({ "message": err, "error": true }));
-                        }
-                    }
-                });
             }
             "open_antigravity" => {
                 hide_tray_window(app);

@@ -140,7 +140,7 @@ test('P1-2 回归：SSH 远程模式仅采信 allSummaries 中归属当前会话
       },
     },
     () => 1,
-    'GRAVITYBOX-localization-v1',
+    'GRAVITYBOX-hud-v1',
     {
       sourceKind: 'remote',
       remoteKey: 'ssh-box',
@@ -239,7 +239,7 @@ test('P1-20: SSH 超过 32 个子轨迹跨轮完整采集、终态复用且单�
       },
     },
     () => 1,
-    'GRAVITYBOX-localization-v1',
+    'GRAVITYBOX-hud-v1',
     { sourceKind: 'remote', remoteKey: 'ssh-33', hostLabel: 'ssh-33', origin: 'https://ssh-33.local', rpcClient }
   );
 
@@ -294,7 +294,7 @@ test('P1-20: SSH 超过 32 个子轨迹跨轮完整采集、终态复用且单�
       },
     },
     () => 1,
-    'GRAVITYBOX-localization-v1',
+    'GRAVITYBOX-hud-v1',
     { sourceKind: 'remote', remoteKey: 'ssh-sf', hostLabel: 'ssh-sf', origin: 'https://ssh-sf.local', rpcClient: rpcSingleFail }
   );
   bridge2.handleRawBindingPayload('ssh-single-fail', JSON.stringify({
@@ -760,7 +760,7 @@ test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite Wal
         remoteCdpEvaluateCalls++;
         return true;
       },
-    }, () => 1, 'GRAVITYBOX-localization-v1', {
+    }, () => 1, 'GRAVITYBOX-hud-v1', {
       sourceKind: 'remote',
       remoteKey: 'rk-idle',
       hostLabel: 'host-idle',

@@ -1,12 +1,10 @@
 import type { Account, AccountsManager } from '../accounts.js';
 import {
-  DictionarySyncScheduler,
   PricingSyncScheduler,
   QuotaRefreshScheduler,
   type ActiveIpcIdentity,
 } from '../background-schedulers.js';
 import type { AssistantStatus, Controller } from '../controller.js';
-import type { DictionaryFeedManager } from '../dictionary-feed.js';
 import { bt } from '../i18n.js';
 import { registerObservedModelsFromSource, type sanitizeLiveIdeModelsSnapshot } from '../pricing-catalog-runtime.js';
 import type { RemoteEnvCoordinator } from '../remote-env-coordinator.js';
@@ -118,7 +116,6 @@ export function createStartQuotaRefreshTask(deps: StartQuotaRefreshTaskDeps) {
 
 export interface BackgroundSchedulersHandle {
   pricingSyncScheduler: PricingSyncScheduler;
-  dictionarySyncScheduler: DictionarySyncScheduler;
   quotaRefreshScheduler: QuotaRefreshScheduler;
   disposeAll: () => void;
 }
@@ -126,7 +123,6 @@ export interface BackgroundSchedulersHandle {
 export function startBackgroundSchedulers(deps: {
   stateDir: string;
   usageManager: UsageStatsManager;
-  dictionaryFeed: DictionaryFeedManager;
   controller: Controller;
   accountsManager: AccountsManager;
   tasks: Tasks;
@@ -141,7 +137,6 @@ export function startBackgroundSchedulers(deps: {
   const {
     stateDir,
     usageManager,
-    dictionaryFeed,
     controller,
     accountsManager,
     tasks,
@@ -160,25 +155,6 @@ export function startBackgroundSchedulers(deps: {
   });
   usageManager.setOnAutoPricingSyncDue(() => pricingSyncScheduler.schedule('timer'));
   pricingSyncScheduler.start();
-
-  const dictionarySyncScheduler = new DictionarySyncScheduler({
-    dictionaryFeed,
-    isStopping,
-    isFixture,
-    isLocalizationActive: () => {
-      const snap = controller.snapshot();
-      if (snap.translationEnabled === false) return false;
-      if (
-        snap.localizationState === 'native_upstream' ||
-        snap.localizationState === 'disabled_by_locale' ||
-        snap.localizationState === 'paused'
-      ) {
-        return false;
-      }
-      return true;
-    },
-  });
-  dictionarySyncScheduler.start();
 
   const quotaRefreshScheduler = new QuotaRefreshScheduler({
     stateDir,
@@ -199,11 +175,9 @@ export function startBackgroundSchedulers(deps: {
 
   return {
     pricingSyncScheduler,
-    dictionarySyncScheduler,
     quotaRefreshScheduler,
     disposeAll: () => {
       pricingSyncScheduler.dispose();
-      dictionarySyncScheduler.dispose();
       quotaRefreshScheduler.dispose();
       remoteEnv.stopPeriodicSync();
     },

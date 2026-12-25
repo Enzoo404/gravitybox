@@ -36,7 +36,7 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 | :--- | :--- |
 | `npm run gate -- commit` | Staged pre-commit gate (`<0.5s`: privacy + Biome lint/new-file format + staged JSON syntax) |
 | `npm run gate -- push` | Change-aware parallel DAG gate (`tools/gate/scope.mjs` AST dependency graph + incremental Swift + Rust/frontend checks) |
-| `npm run gate` (`pr`) | Full PR gate with `.cache/gate/` content-addressed cache: privacy v2 (high-entropy), Biome, arch-ratchet v2, three-stack IPC & security invariants, workflow & dependency audits, docs/contracts, LPT unit tests, SQLite persistence migration, core coverage ratchet, dictionary gates, headless browser E2E, poster visual audit, incremental native Swift tests |
+| `npm run gate` (`pr`) | Full PR gate with `.cache/gate/` content-addressed cache: privacy v2 (high-entropy), Biome, arch-ratchet v2, three-stack IPC & security invariants, workflow & dependency audits, docs/contracts, LPT unit tests, SQLite persistence migration, core coverage ratchet, headless browser E2E, poster visual audit, incremental native Swift tests |
 | `npm run gate -- release` | Zero-cache (`--no-cache`) full release gate + Swift `-O -whole-module-optimization` + strict consistency check + `.cache/gate/verified-release.json` stamp (single version via `--target-app-version <x.y.z>`) |
 | `npm run gate -- --explain` / `--fix` / `--failed-first` / `--sarif` | Dry-run DAG & cache preview / auto-fix formats & ratchets / prioritize last-failed suites / export SARIF 2.1.0 |
 | `npm run dev:mac` | Incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`/`dict/`/`assets/`, sandbox `.cache/dev-mac-state`) |

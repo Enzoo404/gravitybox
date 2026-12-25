@@ -241,8 +241,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var languageCommandGeneration = 0
     var pendingHudTarget: Bool?
     var hudCommandGeneration = 0
-    var pendingTranslationTarget: Bool?
-    var translationCommandGeneration = 0
     var pendingLocalizedRebuildAfterMaintenance = false
     var nextRecoveryAt = Date.distantPast
     #if NATIVE_UI_TEST

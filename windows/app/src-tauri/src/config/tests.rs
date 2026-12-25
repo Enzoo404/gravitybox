@@ -21,26 +21,22 @@ fn temp_state_dir(suffix: &str) -> PathBuf {
 fn default_ui_config_sets_privacy_mask_accounts_false() {
     let cfg = UiConfig::default();
     assert!(!cfg.privacy_mask_accounts);
-    assert!(!cfg.auto_dictionary_sync_enabled);
+    assert!(!cfg.auto_pricing_sync_enabled);
 }
 
 #[test]
-fn ui_config_patch_updates_auto_dictionary_sync_enabled() {
-    let dir = temp_state_dir("dict-sync");
-    let saved = save_config_patch(&dir, serde_json::json!({ "autoDictionarySyncEnabled": true }))
-        .expect("save autoDictionarySyncEnabled patch");
-    assert!(saved.auto_dictionary_sync_enabled);
-
+fn load_config_ignores_retired_localization_fields() {
+    let dir = temp_state_dir("retired-l10n");
+    fs::write(
+        dir.join("config.json"),
+        r#"{"schema":2,"hudEnabled":true,"translationEnabled":false,"autoDictionarySyncEnabled":true}"#,
+    )
+    .unwrap();
     let loaded = load_config(&dir);
-    assert!(loaded.auto_dictionary_sync_enabled);
-
+    assert!(loaded.hud_enabled);
     let serialized = serde_json::to_value(&loaded).expect("serialize UiConfig");
-    assert_eq!(
-        serialized.get("autoDictionarySyncEnabled"),
-        Some(&Value::Bool(true))
-    );
-    assert!(serialized.get("auto_dictionary_sync_enabled").is_none());
-
+    assert!(serialized.get("translationEnabled").is_none());
+    assert!(serialized.get("autoDictionarySyncEnabled").is_none());
     let _ = fs::remove_dir_all(&dir);
 }
 

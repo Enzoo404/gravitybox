@@ -1,10 +1,24 @@
-import { lstat, readdir, unlink } from 'node:fs/promises';
+import { access, lstat, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isOwnedByCurrentUser } from './platform/index.js';
+import {
+  atomicRenameWithRetry,
+  defaultTrashDir,
+  isOwnedByCurrentUser,
+  isWindows,
+  moveToSystemTrash,
+} from './platform/index.js';
 
 export const DEFAULT_REPORTS_KEEP_VERSIONS = 3;
 export const DEFAULT_QUOTA_REJECTED_MAX_FILES = 10;
 export const DEFAULT_QUOTA_REJECTED_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+/**
+ * 第三方界面汉化退役后已失效的缓存/备份文件（绝不触碰用户个人 `词典/` 目录），
+ * 启动维护时安全移入系统废纸篓/回收站，永不硬删。
+ */
+export const RETIRED_LOCALIZATION_FILES = Object.freeze([
+  'last-valid-dictionary.json',
+  'native-language-backup.plist',
+] as const);
 
 interface FileEntryMeta {
   name: string;
@@ -155,13 +169,110 @@ export async function pruneQuotaRejectedDirectory(
   return { removedExpired, removedOverflow };
 }
 
+async function resolveUniqueTrashDest(trashDir: string, fileName: string, nowMs: number): Promise<string> {
+  const base = join(trashDir, fileName);
+  try {
+    await access(base);
+  } catch {
+    return base;
+  }
+  const dotIdx = fileName.lastIndexOf('.');
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : '';
+  const stamp = new Date(nowMs).toISOString().replace(/[:.]/g, '-');
+  for (let i = 0; i < 100; i++) {
+    const suffix = i === 0 ? stamp : `${stamp}-${i}`;
+    const candidate = join(trashDir, `${stem}.${suffix}${ext}`);
+    try {
+      await access(candidate);
+    } catch {
+      return candidate;
+    }
+  }
+  return join(trashDir, `${stem}.${nowMs}-${Math.random().toString(36).slice(2, 8)}${ext}`);
+}
+
+/**
+ * 将第三方汉化退役后已失效的缓存/备份文件安全移入系统废纸篓/回收站（绝不硬删，且保留个人 `词典/` 目录）。
+ */
+export async function trashRetiredLocalizationFiles(
+  stateDir: string,
+  options?: {
+    nowMs?: number;
+    trashDir?: string;
+    moveToSystemTrashFn?: (paths: string[]) => Promise<{ moved: string[] }>;
+    platform?: NodeJS.Platform;
+  }
+): Promise<{ trashedFiles: string[] }> {
+  const candidates: Array<{ name: string; fullPath: string }> = [];
+  for (const name of RETIRED_LOCALIZATION_FILES) {
+    const fullPath = join(stateDir, name);
+    try {
+      const st = await lstat(fullPath);
+      if (!st.isFile() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) continue;
+      candidates.push({ name, fullPath });
+    } catch {
+      // file does not exist or cannot be stat'd
+    }
+  }
+  if (candidates.length === 0) return { trashedFiles: [] };
+
+  const platform = options?.platform ?? process.platform;
+  const nowMs = options?.nowMs ?? Date.now();
+  const trashedFiles: string[] = [];
+
+  if (options?.moveToSystemTrashFn || (platform === 'win32' && !options?.trashDir && isWindows())) {
+    const mover = options?.moveToSystemTrashFn ?? moveToSystemTrash;
+    try {
+      const result = await mover(candidates.map(c => c.fullPath));
+      if (Array.isArray(result?.moved) && result.moved.length > 0) {
+        const movedSet = new Set(result.moved);
+        for (const c of candidates) {
+          if (movedSet.has(c.fullPath)) trashedFiles.push(c.name);
+        }
+      }
+    } catch {
+      // 系统回收站不可用时跳过，严禁硬删
+    }
+    return { trashedFiles };
+  }
+
+  const trashDir = options?.trashDir ?? (platform === 'darwin' ? defaultTrashDir() : '');
+  if (!trashDir) return { trashedFiles: [] };
+  try {
+    const trashSt = await lstat(trashDir);
+    if (!trashSt.isDirectory() || trashSt.isSymbolicLink() || !isOwnedByCurrentUser(trashSt)) {
+      return { trashedFiles: [] };
+    }
+  } catch {
+    return { trashedFiles: [] };
+  }
+
+  for (const c of candidates) {
+    try {
+      const dest = await resolveUniqueTrashDest(trashDir, c.name, nowMs);
+      await atomicRenameWithRetry(c.fullPath, dest);
+      trashedFiles.push(c.name);
+    } catch {
+      // 废纸篓不可写入或跨卷失败时保留原文件，严禁硬删
+    }
+  }
+  return { trashedFiles };
+}
+
 export async function runStateDirRetentionMaintenance(
   stateDir: string,
-  options?: { currentVersion?: string; nowMs?: number }
+  options?: {
+    currentVersion?: string;
+    nowMs?: number;
+    trashDir?: string;
+    moveToSystemTrashFn?: (paths: string[]) => Promise<{ moved: string[] }>;
+  }
 ): Promise<{
   removedUiStrings: number;
   removedPending: number;
   removedQuotaRejected: number;
+  trashedRetiredFiles: number;
 }> {
   const rep = await pruneReportsDirectory(join(stateDir, 'reports'), {
     currentVersion: options?.currentVersion,
@@ -169,9 +280,15 @@ export async function runStateDirRetentionMaintenance(
   const qr = await pruneQuotaRejectedDirectory(join(stateDir, 'quota-rejected'), {
     nowMs: options?.nowMs,
   });
+  const retired = await trashRetiredLocalizationFiles(stateDir, {
+    nowMs: options?.nowMs,
+    trashDir: options?.trashDir,
+    moveToSystemTrashFn: options?.moveToSystemTrashFn,
+  });
   return {
     removedUiStrings: rep.removedUiStrings,
     removedPending: rep.removedPending,
     removedQuotaRejected: qr.removedExpired + qr.removedOverflow,
+    trashedRetiredFiles: retired.trashedFiles.length,
   };
 }

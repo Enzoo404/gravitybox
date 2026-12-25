@@ -18,6 +18,7 @@ import { atomicJson } from '../dist/files.js';
 import {
   pruneReportsDirectory,
   pruneQuotaRejectedDirectory,
+  trashRetiredLocalizationFiles,
   runStateDirRetentionMaintenance,
 } from '../dist/state-dir-retention.js';
 import { UsageStatsManager } from '../dist/usage.js';
@@ -102,7 +103,40 @@ test('pruneQuotaRejectedDirectory enforces both 14-day TTL and max file count ca
   const emptyState = makeTempDir('gb-ret-empty-');
   t.after(() => rmSync(emptyState, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const emptyRes = await runStateDirRetentionMaintenance(emptyState);
-  assert.deepEqual(emptyRes, { removedUiStrings: 0, removedPending: 0, removedQuotaRejected: 0 });
+  assert.deepEqual(emptyRes, { removedUiStrings: 0, removedPending: 0, removedQuotaRejected: 0, trashedRetiredFiles: 0 });
+});
+
+test('trashRetiredLocalizationFiles moves obsolete dictionary cache/backup files to Trash while preserving personal 词典 directory', async (t) => {
+  const stateDir = makeTempDir('gb-ret-retired-state-');
+  const trashDir = makeTempDir('gb-ret-retired-trash-');
+  t.after(() => {
+    rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmSync(trashDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // Create retired files + personal dictionary folder + colliding filename already in trash
+  writeFileSync(join(stateDir, 'last-valid-dictionary.json'), '{"retired":true}');
+  writeFileSync(join(stateDir, 'native-language-backup.plist'), '<plist/>');
+  mkdirSync(join(stateDir, '词典'), { recursive: true });
+  writeFileSync(join(stateDir, '词典', 'personal.json'), '{"keep":true}');
+  writeFileSync(join(trashDir, 'last-valid-dictionary.json'), '{"older":true}');
+
+  const res = await runStateDirRetentionMaintenance(stateDir, { trashDir, nowMs: 1_798_174_899_000 });
+  assert.equal(res.trashedRetiredFiles, 2);
+  assert.equal(existsSync(join(stateDir, 'last-valid-dictionary.json')), false);
+  assert.equal(existsSync(join(stateDir, 'native-language-backup.plist')), false);
+  // Personal dictionary folder must never be touched
+  assert.equal(existsSync(join(stateDir, '词典', 'personal.json')), true);
+  // Both files landed safely in trash without overwriting existing trash file
+  const trashedNames = readdirSync(trashDir).sort();
+  assert.equal(trashedNames.length, 3);
+  assert.ok(trashedNames.includes('native-language-backup.plist'));
+  assert.ok(trashedNames.some((n) => n.startsWith('last-valid-dictionary.') && n.endsWith('.json')));
+  assert.equal(readFileSync(join(trashDir, 'last-valid-dictionary.json'), 'utf8'), '{"older":true}');
+
+  // Second run is a no-op
+  const second = await trashRetiredLocalizationFiles(stateDir, { trashDir });
+  assert.deepEqual(second.trashedFiles, []);
 });
 
 test('atomicJson supports compact single-line mode while keeping default pretty-print for human configs', async (t) => {

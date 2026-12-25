@@ -265,42 +265,31 @@ export async function handleSystemReadCommand(
 
   if (command === 'dashboard_summary') {
     const targetEnvironmentId = optTrimmedString(parsed.environmentId);
-    if (ctx.controller.snapshot().translationEnabled === true && !ctx.store.isLoaded) {
-      await ctx.ensureDictionaryReady().catch(() => {});
-    }
-    const counts = ctx.store.layerCounts;
-    const dictTotal = (counts?.builtin ?? 0) + (counts?.incremental ?? 0) + (counts?.personal ?? 0);
     const livePromise = ctx.probeLiveCached({ identityOnly: parsed.skipLiveQuotaProbe === true }).catch(() => null);
     const pricingSyncPromise = Promise.all([
       ctx.syncActiveOfficialModelsToUsageManager(),
       ctx.syncActiveAccountToUsageManager().catch(() => {}),
     ]);
-    const [{ buildDashboardAggregate }, { coverageMetricSnapshot }] = await Promise.all([
-      import('../dashboard-aggregate.js'),
-      import('../../coverage.js'),
-    ]);
-    const [report, aggregate] = await Promise.all([
-      ctx.controller.coverageReport(),
-      buildDashboardAggregate({
-        listAccounts: async () => {
-          const liveForDashboard = await livePromise;
-          return ctx.accountsManager.listAccounts({ liveEmailHint: liveForDashboard?.email ?? null });
-        },
-        getAutoSwitchConfig: () => ctx.accountsManager.getAutoSwitchConfig(),
-        probeLiveLanguageServer: () => livePromise,
-        getAccount: (id: string) => ctx.accountsManager.getAccount(id),
-        getAccountQuotaOverview: (account, options) => ctx.accountsManager.getAccountQuotaOverview(account, options),
-        getUsageSummary: () => {
-          ctx.syncRemoteTargetStateAndMaybeTriggerSync();
-          return ctx.usageManager.getUsageSummary(false, undefined, targetEnvironmentId);
-        },
-        getPricingTable: async () => {
-          await pricingSyncPromise;
-          return ctx.usageManager.getActivePricingTable();
-        },
-        getRemoteSessions: () => ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot()),
-      }),
-    ]);
+    const { buildDashboardAggregate } = await import('../dashboard-aggregate.js');
+    const aggregate = await buildDashboardAggregate({
+      listAccounts: async () => {
+        const liveForDashboard = await livePromise;
+        return ctx.accountsManager.listAccounts({ liveEmailHint: liveForDashboard?.email ?? null });
+      },
+      getAutoSwitchConfig: () => ctx.accountsManager.getAutoSwitchConfig(),
+      probeLiveLanguageServer: () => livePromise,
+      getAccount: (id: string) => ctx.accountsManager.getAccount(id),
+      getAccountQuotaOverview: (account, options) => ctx.accountsManager.getAccountQuotaOverview(account, options),
+      getUsageSummary: () => {
+        ctx.syncRemoteTargetStateAndMaybeTriggerSync();
+        return ctx.usageManager.getUsageSummary(false, undefined, targetEnvironmentId);
+      },
+      getPricingTable: async () => {
+        await pricingSyncPromise;
+        return ctx.usageManager.getActivePricingTable();
+      },
+      getRemoteSessions: () => ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot()),
+    });
     const dashAvailEnvs = Array.isArray(aggregate.usage?.availableEnvironments)
       ? (aggregate.usage.availableEnvironments as AvailableEnvironmentUsageOption[])
       : undefined;
@@ -312,24 +301,8 @@ export async function handleSystemReadCommand(
       aggregate.usage.remoteSyncRevision = envSnapshot.remoteSyncRevision;
       aggregate.usage.focusedEnvironmentId = envSnapshot.focusedEnvironmentId;
     }
-    const coverageMetrics = coverageMetricSnapshot(report);
     reply({
       ok: true,
-      dictionary: {
-        ...counts,
-        total: coverageMetrics.translated,
-        dictionaryTotal: dictTotal,
-        covered: coverageMetrics.covered,
-        translated: coverageMetrics.translated,
-        verified: coverageMetrics.verified,
-        extracted: coverageMetrics.extracted,
-        missing: coverageMetrics.missing,
-        review: coverageMetrics.review,
-        dynamic: coverageMetrics.dynamic,
-        nativeCount: coverageMetrics.native,
-        coverageAvailable: coverageMetrics.available,
-      },
-      coverage: report ? coverageMetrics : null,
       accounts: aggregate.accounts,
       usage: aggregate.usage,
       remoteSessions: envSnapshot.remoteSessions,

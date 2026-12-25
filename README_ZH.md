@@ -7,7 +7,7 @@
 
   <p>
     <strong>面向 Google Antigravity 的零侵入伴侣工具箱（macOS 原生主线 · Windows x64 Preview）</strong><br />
-    对话框 HUD · 零改包双语热汉化 · 双周期配额与成本分析 · 多账号安全切换 · 免 TUN 代理转发
+    对话框 HUD · 双周期配额与成本分析 · 多账号安全切换 · 洞察与年度回顾 · 免 TUN 代理转发
   </p>
 
   <p>
@@ -45,7 +45,7 @@
 
 > **100% 本地运行 · 不做 API 反代 · 不篡改 `app.asar` · 不劫持 OAuth · 零遥测**
 
-**GravityBox** 面向官方正式版 **Google Antigravity**，通过 **对话框 HUD**、**菜单栏 / 托盘浮窗**（`⌘1/2/3`）与 **六页桌面主控制台**（总览、账号、用量、洞察、设置、关于）协同运行，零改包提供实时遥测、双语热汉化、配额与费用分析、安全切号与免 TUN 代理。
+**GravityBox** 面向官方正式版 **Google Antigravity**，通过 **对话框 HUD**、**菜单栏 / 托盘浮窗**（`⌘1/2/3`）与 **六页桌面主控制台**（总览、账号、用量、洞察、设置、关于）协同运行，零改包提供实时遥测、双语自身界面、配额与费用分析、安全切号与免 TUN 代理。
 
 ### 为什么选择零侵入方案
 
@@ -70,7 +70,7 @@
     </tr>
     <tr>
       <td><b>集成形态</b></td>
-      <td>汉化、切号、配额、代理与 HUD 分散维护</td>
+      <td>切号、配额、用量、代理与 HUD 分散维护</td>
       <td><b>单个原生应用</b>（macOS Swift 6 / Windows Tauri 2）一站覆盖</td>
     </tr>
   </tbody>
@@ -86,11 +86,7 @@
   <tbody>
     <tr>
       <td><b>对话 HUD</b></td>
-      <td>输入框下方原生主题三联遥测条（兼容 BTW 侧边分栏）：轮次耗时、<code>tok/s</code>、累计 Token、KV 缓存命中率、自动压缩次数与上下文水位。</td>
-    </tr>
-    <tr>
-      <td><b>零改包汉化</b></td>
-      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦、零重启切换（内置 <code>2.23.0</code>–<code>2.43.0</code>，<code>2.41.1+</code> 兼容 <code>chrome.i18n</code> 与实时官方 <code>zh-CN</code> 叠层，可选纯数据热同步）；关闭后为零词典纯 HUD，遇官方中文自动避让，正文/代码块/Diff/终端全程受保护。</td>
+      <td>输入框下方原生主题三联遥测条（兼容 BTW 侧边分栏）：轮次耗时、<code>tok/s</code>、累计 Token、KV 缓存命中率、自动压缩次数与上下文水位；中英双语自适应，全程隔离世界注入、零修改官方应用包。</td>
     </tr>
     <tr>
       <td><b>双周期配额</b></td>
@@ -114,7 +110,7 @@
     </tr>
     <tr>
       <td><b>SSH 远程</b></td>
-      <td>经本机 CDP 适配 <code>2.33.0+</code> SSH 远端窗口（不调外部 <code>ssh</code>），提供双语界面、HUD、<code>本机 / SSH: &lt;host&gt;</code> 配额与增量合账。</td>
+      <td>经本机 CDP 适配 <code>2.33.0+</code> SSH 远端窗口（不调外部 <code>ssh</code>），提供双语 HUD、<code>本机 / SSH: &lt;host&gt;</code> 配额与增量合账。</td>
     </tr>
   </tbody>
 </table>
@@ -282,7 +278,7 @@
 
 ## 安装与平台
 
-需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.43.0`，更新的版本会尝试自适应回退，但不代表已验证；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
+需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.43.1`，更新的版本会尝试自适应回退，但不代表已验证；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
 
 **macOS 14+ (Apple Silicon)** — Homebrew（或 [Releases](https://github.com/Enzoo404/gravitybox/releases/latest) `arm64.dmg`；首次运行前放行 Gatekeeper）：
 ```bash
@@ -326,7 +322,7 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
   <tbody>
     <tr>
       <td><b>零遥测外联</b></td>
-      <td>无统计、云端配额直连或反代；<b>定价同步</b>与<b>词典热同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下载安装包，并校验 SHA-256；发布产物另提供 <b>SLSA Build Provenance</b> 构建证明，可独立核验；「仅手动」配额零后台轮询。</td>
+      <td>无统计、云端配额直连或反代；<b>定价同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下载安装包，并校验 SHA-256；发布产物另提供 <b>SLSA Build Provenance</b> 构建证明，可独立核验；「仅手动」配额零后台轮询。</td>
     </tr>
     <tr>
       <td><b>不改官方包</b></td>
@@ -334,7 +330,7 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
     </tr>
     <tr>
       <td><b>隔离与保护</b></td>
-      <td>输入框、正文、代码块、Diff、CSV、LSP、Notebook 与终端全程受保护；本地账号池（<code>accounts/&lt;id&gt;.json</code>）存于用户目录（macOS <code>0600</code> / Windows 用户权限，非加密），官方登录态由 Keychain / Windows 凭据管理器（2560B + 清零）读写；Windows IPC 由客户端助手（<code>win-helper</code>）单句柄核验服务端 PID/SID/完整性后传 256-bit <code>authToken</code>，Node 校验并配严格 Tauri CSP。</td>
+      <td>全程仅在隔离世界按需挂载 HUD，绝不改写官方界面文案或编辑区正文；本地账号池（<code>accounts/&lt;id&gt;.json</code>）存于用户目录（macOS <code>0600</code> / Windows 用户权限，非加密），官方登录态由 Keychain / Windows 凭据管理器（2560B + 清零）读写；Windows IPC 由客户端助手（<code>win-helper</code>）单句柄核验服务端 PID/SID/完整性后传 256-bit <code>authToken</code>，Node 校验并配严格 Tauri CSP。</td>
     </tr>
     <tr>
       <td><b>脱敏与清理</b></td>
@@ -353,7 +349,7 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
 ```mermaid
 flowchart LR
   UI["桌面前端<br/>macOS: Swift 6 / AppKit · Win: Tauri 2 / React"] <-->|"macOS: UDS · Win: 客户端 SID 核验 Named Pipe + authToken"| Core["核心引擎 (Node 22 / TypeScript)<br/>四阶段切号 · SQLite 账本 · 配额融合"]
-  Core -->|"本机回环 CDP (零改包)"| IDE["官方正式版 Antigravity<br/>界面热汉化 · 对话状态栏 HUD"]
+  Core -->|"本机回环 CDP (零改包)"| IDE["官方正式版 Antigravity<br/>对话状态栏 HUD · SSH 远端桥接"]
   Core -->|"只读分析 · 确认切号写入 · 废纸篓/回收站"| Local["本机数据与凭据<br/>macOS App Support / Keychain · Win %APPDATA% / 凭据管理器"]
 ```
 
@@ -387,10 +383,8 @@ gravitybox/
 ├── native/       # Swift 6 / AppKit 六页主控制台、MenuFloatingPanel、年度回顾与更新器（macOS）
 ├── src/          # Node 22 / TS 核心（accounts/、controller/、hud/、insights/、ipc/、poster/、usage/、platform/、upstream/）
 ├── windows/      # 同仓隔离 Windows x64 客户端（win-helper Rust Win32 + Tauri 2 / React）
-├── runtime/      # CDP 注入脚本（DOM 翻译、保护守卫与双语 HUD，checkJs 校验）
-├── dict/         # 分层词典与覆盖配置
-├── ui-strings/   # 受支持正式版文案快照（2.23.0 – 2.43.0）
-├── assets/       # 图标、i18n、模型/定价目录与 Retina 截图
+├── runtime/      # CDP 隔离世界双语 HUD 注入脚本（checkJs 校验）
+├── assets/       # 图标、应用与 HUD 双语 i18n、模型/定价目录与 Retina 截图
 ├── test/         # 领域单测、4 路并行 Chromium E2E（browser/）、跨平台与 6 路并行 Swift UI（native-ui/）
 └── tools/        # Swift 增量/开发、变更路由、门禁与打包发版工具
 ```
@@ -402,6 +396,13 @@ gravitybox/
 ## 常见问题
 
 <details>
+<summary><b>为什么新版移除了「Antigravity 界面汉化」与「自动同步汉化词典」？</b></summary>
+
+Antigravity 官方已全量稳定支持原生简体中文。为坚守轻量、零侵入、低风控的伴侣定位，GravityBox 已正式退役第三方 DOM 文本汉化与词典热同步，不再向官方界面注入文本替换；GravityBox 自身主控制台与对话状态栏 HUD 仍完整保留中英双语切换。若官方个别斜杠命令或插件描述暂时仍为英文，将随官方后续版本自然补齐。升级后旧配置会被安全兼容忽略；个人 `词典/` 目录完整保留，已失效的旧缓存快照（`last-valid-dictionary.json`、`native-language-backup.plist`）会在启动维护时自动安全移入废纸篓/回收站，绝不硬删。
+
+</details>
+
+<details>
 <summary><b>为什么切号前需要先退出 Antigravity？</b></summary>
 
 运行中的 Antigravity 持有 `state.vscdb` 与凭据锁。GravityBox 先确认优雅退出并保护可见窗口（绝不后台静默强杀；Windows 端仅在用户显式确认且复核无可见顶层窗口后才允许终止无窗口残留进程），再以四阶段快照事务写入 `state.vscdb`、系统凭据与同源 `agy` 配置；提交前失败自动回滚，结果不确定时暂停覆盖并保留恢复日志。
@@ -409,16 +410,9 @@ gravitybox/
 </details>
 
 <details>
-<summary><b>只想开启输入框 HUD，不汉化 Antigravity 可以吗？</b></summary>
+<summary><b>为什么 Antigravity 升级后，不需要重打 <code>app.asar</code> 补丁？</b></summary>
 
-可以。前往 **设置 → Antigravity 增强** 关闭 **Antigravity 界面汉化** 即可进入零词典纯 HUD 模式，无需切换 GravityBox 显示语言；检测到官方原生中文时也会自动避让。
-
-</details>
-
-<details>
-<summary><b>Antigravity 2.0 升级后，为什么不用重打 <code>app.asar</code> 补丁？</b></summary>
-
-运行期经 `127.0.0.1` CDP 隔离世界注入，官方应用包零修改。内置覆盖 `2.23.0`–`2.43.0`，未验证的新版本会尝试自适应回退，也可开启 **设置 → 刷新与同步 → 自动同步汉化词典**（默认关闭）热更新纯数据词典。
+GravityBox 运行期经 `127.0.0.1` CDP 隔离世界挂载对话状态栏 HUD 与 SSH 远端观测桥接，全程不修改官方应用包；关闭 HUD 开关后立即退出页面注入并保持配额、账本与切号能力完整可用。
 
 </details>
 

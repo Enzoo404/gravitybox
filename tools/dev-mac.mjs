@@ -94,10 +94,9 @@ export async function buildDevMacApp(projectRoot = root, { skipBackend = false }
   });
   await chmod(binaryPath, 0o755);
 
-  // Symlink runtime, dist, dict, and assets so TS/runtime/i18n edits reflect without re-copying
+  // Symlink runtime, dist, and assets so TS/runtime/i18n edits reflect without re-copying
   await ensureSymlink(process.execPath, join(resourcesDir, 'runtime', 'node'));
   await ensureSymlink(join(projectRoot, 'dist'), join(resourcesDir, 'core', 'dist'));
-  await ensureSymlink(join(projectRoot, 'dict'), join(resourcesDir, 'core', 'dict'));
   await ensureSymlink(join(projectRoot, 'assets', 'icons'), join(resourcesDir, 'icons'));
   await ensureSymlink(join(projectRoot, 'assets', 'model-icons'), join(resourcesDir, 'model-icons'));
   await ensureSymlink(join(projectRoot, 'assets', 'i18n'), join(resourcesDir, 'i18n'));
@@ -236,7 +235,7 @@ async function main() {
             await cleanDist({ projectRoot: root });
             await runCommand(process.execPath, [tscBin], root);
             await copyRuntime();
-            process.stdout.write('[dev:mac] 后端 dist/engine.js 已热更新（重连或重启生效）\n');
+            process.stdout.write('[dev:mac] 后端 dist/hud-runtime.js 已热更新（重连或重启生效）\n');
           }
         } catch (err) {
           process.stderr.write(`[dev:mac] 重建失败：${err?.message ?? err}\n`);

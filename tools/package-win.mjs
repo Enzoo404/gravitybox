@@ -8,7 +8,6 @@ import {
   WIN_RELEASE_BUILD_META_REL,
   sourceDigest,
   windowsSourceDigest,
-  includeDictionaryPath,
   assertReleaseArtifacts,
   listCompiledScripts,
   writeSha256Sidecar,
@@ -441,11 +440,7 @@ async function main() {
   }
   await writeFile(join(resourcesDir, 'core', 'package.json'), JSON.stringify({ type: 'module', version }) + '\n', 'utf8');
 
-  // 5. Dictionaries, model catalog, i18n, icons
-  await cp(join(root, 'dict'), join(resourcesDir, 'core', 'dict'), {
-    recursive: true,
-    filter: source => includeDictionaryPath(join('dict', relative(join(root, 'dict'), source)).replaceAll('\\', '/')),
-  });
+  // 5. Model catalog, i18n, icons
   await copyFile(join(root, 'assets', 'model-catalog.json'), join(resourcesDir, 'model-catalog.json'));
 
   const filterAsset = source => includePackagedWinAssetPath(relative(join(root, 'assets'), source));

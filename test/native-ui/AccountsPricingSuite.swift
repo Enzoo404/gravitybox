@@ -725,7 +725,7 @@ extension FixtureContext {
             check(window.activeSheetWindow === sheetObj.sheet, "P0-06: PricingSyncSheetController must attach before language switch")
             assistant.setGlobalLanguage("en")
         waitUntil(description: "setGlobalLanguage(en) callback") {
-            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+            lastLanguageCommand == "en" && assistant.statusValue.locale == "en"
         }
         pump()
             check(window.activeSheetWindow === sheetObj.sheet && sheetObj.closeBtn.target != nil, "P0-06: PricingSyncSheetController must stay retained and responsive across live language change")
@@ -749,7 +749,7 @@ extension FixtureContext {
             // P1-01, P1-21, P1-25, P1-27, P1-29 English assertions
             assistant.setGlobalLanguage("en")
         waitUntil(description: "setGlobalLanguage(en) callback") {
-            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+            lastLanguageCommand == "en" && assistant.statusValue.locale == "en"
         }
         pump()
             let updateBuild = assistant.updateManager.currentBuildDisplay
@@ -890,7 +890,7 @@ extension FixtureContext {
             check(enPricingSheet.retiredToggleBtn?.title == "▸ 已下架模型（2 款 · 仅用于历史账单核算）", "Live switch test starts in zh-Hans before switching to en")
             assistant.setGlobalLanguage("en")
         waitUntil(description: "setGlobalLanguage(en) callback") {
-            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+            lastLanguageCommand == "en" && assistant.statusValue.locale == "en"
         }
         pump()
             check(enPricingSheet.retiredToggleBtn?.title == "▸ Deprecated Models (2 · Historical Ledger Only)", "Live setGlobalLanguage(\"en\") must localize collapsed toggle title: \(enPricingSheet.retiredToggleBtn?.title ?? "nil")")
@@ -1371,7 +1371,7 @@ extension FixtureContext {
             let debugStatus = LiveStatus(["mode": "debug-port-missing"])
             check(debugStatus.title == "未开启调试端口", "LiveStatus debug-port-missing title must be 未开启调试端口 (got \(debugStatus.title))")
             check(debugStatus.color == .systemOrange, "LiveStatus debug-port-missing color must be .systemOrange")
-            check(debugStatus.enabled == false, "LiveStatus debug-port-missing enabled must be false")
+            check(debugStatus.isConnected == false, "LiveStatus debug-port-missing isConnected must be false")
 
             let prevStatus = assistant.statusValue
             let prevReachable = assistant.reachable
@@ -1581,44 +1581,30 @@ extension FixtureContext {
             assistant.showMessage("", error: false)
             assistant.setSafeRelaunchTestingHooks(nil)
 
-            // P2-03: Switching global language while in debug-port-missing never alters localization/debug-port-missing, while disabling localization transitions to paused only when HUD is disabled
+            // P2-03: Switching global language while in debug-port-missing never alters debug-port-missing when HUD is enabled
             let dbgLangHost = Assistant(state: state.appendingPathComponent("dbg-lang-host"))
             dbgLangHost.configuration = try ConfigurationStore(state: dbgLangHost.state)
             dbgLangHost.bridge = BackendBridge(resources: state, state: dbgLangHost.state)
             dbgLangHost.reachable = true
-            var dbgHudOn = true
-            var dbgLocOn = true
+            let dbgHudOn = true
             var dbgCurrentLang = "zh-Hans"
             dbgLangHost.bridge.fixtureReply = { payload in
                 let cmd = payload["command"] as? String ?? ""
                 if cmd == "language_set" {
                     dbgCurrentLang = payload["language"] as? String ?? "zh-Hans"
-                } else if cmd == "pause" {
-                    dbgLocOn = false
-                } else if cmd == "resume" {
-                    dbgLocOn = true
                 }
-                if cmd == "language_set" || cmd == "pause" || cmd == "resume" || cmd == "status" {
+                if cmd == "language_set" || cmd == "status" {
                     let resolved = dbgCurrentLang == "en" ? "en" : "zh-Hans"
-                    let nextMode = (!dbgLocOn && !dbgHudOn) ? "paused" : "debug-port-missing"
-                    return ["ok": true, "status": ["mode": nextMode, "running": true, "hudEnabled": dbgHudOn, "configuredLanguage": dbgCurrentLang, "locale": resolved, "translationEnabled": dbgLocOn], "tasks": [], "taskRevision": 0]
+                    return ["ok": true, "status": ["mode": "debug-port-missing", "running": true, "hudEnabled": dbgHudOn, "configuredLanguage": dbgCurrentLang, "locale": resolved], "tasks": [], "taskRevision": 0]
                 }
                 return ["ok": true]
             }
             dbgLangHost.configuration.value.hudEnabled = true
-            dbgLangHost.configuration.value.translationEnabled = true
-            dbgLangHost.statusValue = LiveStatus(["mode": "debug-port-missing", "running": true, "hudEnabled": true, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true])
+            dbgLangHost.statusValue = LiveStatus(["mode": "debug-port-missing", "running": true, "hudEnabled": true, "configuredLanguage": "zh-Hans", "locale": "zh-Hans"])
             dbgLangHost.setGlobalLanguage("en")
-            check(dbgLangHost.statusValue.mode == "debug-port-missing", "P2-03: setGlobalLanguage(en) with HUD enabled must preserve debug-port-missing synchronously without flashing paused")
+            check(dbgLangHost.statusValue.mode == "debug-port-missing", "P2-03: setGlobalLanguage(en) with HUD enabled must preserve debug-port-missing synchronously")
             pump()
             check(dbgLangHost.statusValue.mode == "debug-port-missing", "P2-03: debug-port-missing must remain steady after language_set reply when HUD is enabled")
-
-            dbgHudOn = false
-            dbgLangHost.configuration.value.hudEnabled = false
-            dbgLangHost.statusValue = LiveStatus(["mode": "debug-port-missing", "running": true, "hudEnabled": false, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true])
-            dbgLangHost.setGlobalLanguage("en")
-            check(dbgLangHost.statusValue.mode == "paused", "P2-03: setGlobalLanguage(en) with HUD disabled must transition to paused")
-            pump()
             _ = L10n.shared.setLanguage("zh-Hans", notify: true); pump()
 
             // Connection restored -> banners hide

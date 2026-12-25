@@ -433,6 +433,7 @@ test('Task C (#16): 统一 Orchestrator 平衡括号/全角/前缀/尾缀识别�
   assert.equal(unwrapBalancedOrchestratorParens('Orchestrator（Neon）'), 'Neon');
   assert.equal(unwrapBalancedOrchestratorParens('Orchestrator (Gemini 4 Neon (High))'), 'Gemini 4 Neon (High)');
   assert.equal(unwrapBalancedOrchestratorParens('Orchestrator（Gemini 4 Neon（高））'), 'Gemini 4 Neon（高）');
+  assert.equal(unwrapBalancedOrchestratorParens('编排器（Gemini Neon 高）'), 'Gemini Neon 高');
   assert.equal(unwrapBalancedOrchestratorParens('Orchestrator (Neon) trailing'), null);
 
   // 2. parseOrchestratorWrapper & HUD stripOrchestratorWrapper 一致性
@@ -475,12 +476,18 @@ test('Task C (#16): 统一 Orchestrator 平衡括号/全角/前缀/尾缀识别�
   assert.equal(quotaNormMod.isOrchestratorMetaModel('gemini-4-neon', 'Gemini 4 Neon'), false);
   assert.equal(isOrchestratorModelIdentity('gemini-4-neon', 'Gemini 4 Neon'), false);
 
-  // 4. stripDisplayEffortSuffix（英文多层 + 可选中文 effort）
+  // 4. stripDisplayEffortSuffix（英文多层 + 可选中文 effort，含无括号/紧贴尾部形态）
   assert.equal(stripDisplayEffortSuffix('Gemini 4 Neon (Thinking) (High)'), 'Gemini 4 Neon');
   assert.equal(stripDisplayEffortSuffix('Gemini 4 Neon（Extra High）'), 'Gemini 4 Neon');
   assert.equal(stripDisplayEffortSuffix('Gemini 4 Neon（高）'), 'Gemini 4 Neon（高）');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon 高'), 'Gemini Neon 高');
   assert.equal(stripDisplayEffortSuffix('Gemini 4 Neon（高）', { includeCjkEffort: true }), 'Gemini 4 Neon');
   assert.equal(stripDisplayEffortSuffix('Gemini 4 Neon (思考)', { includeCjkEffort: true }), 'Gemini 4 Neon');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon 高', { includeCjkEffort: true }), 'Gemini Neon');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon高', { includeCjkEffort: true }), 'Gemini Neon');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon 极高', { includeCjkEffort: true }), 'Gemini Neon');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon 极高 ⌄', { includeCjkEffort: true, stripTrailingAfterSpaceEffort: true }), 'Gemini Neon');
+  assert.equal(stripDisplayEffortSuffix('Gemini Neon 中文版', { includeCjkEffort: true, stripTrailingAfterSpaceEffort: true }), 'Gemini Neon 中文版');
 
   // 5. usage-types & HUD context-stage-classifier 对嵌套括号与全角括号的端到端兼容
   assert.equal(

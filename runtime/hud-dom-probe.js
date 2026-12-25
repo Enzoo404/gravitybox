@@ -346,9 +346,24 @@ export function resolveActiveModelFromDom(view, totalViews = 1) {
       trigger.getAttribute?.('data-model-id') || trigger.getAttribute?.('data-value');
     if (dataModel && dataModel.trim()) return dataModel.trim();
 
+    // 2.43.1+ 提供专用模型名子节点，优先读取以避免流式期 aria-label 附带说明尾句干扰
+    const labelNode =
+      typeof trigger.querySelector === 'function' ? trigger.querySelector(ms.triggerLabel) : null;
+    const labelText = (labelNode?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (labelText && !/^(Model|模型|Select model|选择模型)$/i.test(labelText)) {
+      return labelText;
+    }
+
     const aria = trigger.getAttribute?.('aria-label') || trigger.getAttribute?.('title') || '';
     const ariaMatch = aria.match(/(?:current:|当前[：:])\s*(.+)$/i);
-    if (ariaMatch && ariaMatch[1]) return ariaMatch[1].trim();
+    if (ariaMatch && ariaMatch[1]) {
+      // 剥离 2.43.1+ 流式期追加的说明句（如 ". Applies to /btw..." / ". 适用于 /btw..."），保留版本号小数点（如 5.5 / 3.8）
+      const cleanedAria = ariaMatch[1]
+        .replace(/(?:\.\s+.*|。.*|\.$)$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedAria) return cleanedAria;
+    }
 
     const text = (trigger.textContent || '').replace(/\s+/g, ' ').trim();
     if (text && !/^(Model|模型|Select model|选择模型)$/i.test(text)) {
@@ -387,7 +402,7 @@ export function resolveActiveModelFromDom(view, totalViews = 1) {
           return;
         }
         const t = (btn.textContent || '').replace(/\s+/g, ' ').trim();
-        if (/\b(?:Orchestrator|Gemini|Claude|GPT|o1|o3|o4)\b/i.test(t)) {
+        if (/\b(?:Orchestrator|Gemini|Claude|GPT|o1|o3|o4)\b|编排器/i.test(t)) {
           matchedModel = t;
         }
       });

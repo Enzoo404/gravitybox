@@ -8,12 +8,9 @@ import {
   sweepOrphanedBrowserBackends,
 } from './browser/harness.mjs';
 import { runCoreLifecycleChecks, runExitCheck } from './browser/core-lifecycle.mjs';
-import { runInlineAndCatalogChecks } from './browser/inline-and-catalog.mjs';
-import { runSettingsAndVersionsChecks } from './browser/settings-and-versions.mjs';
 import { runHudLayoutChecks } from './browser/hud-layout.mjs';
 import { runHudIsolationChecks } from './browser/hud-isolation.mjs';
 import { runHudThemesChecks } from './browser/hud-themes.mjs';
-import { runModernVersionsChecks } from './browser/modern-versions.mjs';
 
 const releaseVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
 const evidenceDir = join(root, '.cache', 'gate', 'reports', releaseVersion, '浏览器');
@@ -35,14 +32,7 @@ const SUITES = [
     name: 'core',
     run: async (ctx) => {
       await runCoreLifecycleChecks(ctx);
-      await runInlineAndCatalogChecks(ctx);
       await runExitCheck(ctx);
-    },
-  },
-  {
-    name: 'settings',
-    run: async (ctx) => {
-      await runSettingsAndVersionsChecks(ctx);
     },
   },
   {
@@ -53,10 +43,9 @@ const SUITES = [
     },
   },
   {
-    name: 'modern',
+    name: 'themes',
     run: async (ctx) => {
       await runHudThemesChecks(ctx);
-      await runModernVersionsChecks(ctx);
     },
   },
 ];

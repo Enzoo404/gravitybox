@@ -1,5 +1,4 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile,rm} from 'node:fs/promises';
-import {verifyBundleSource} from '../tools/coverage-report.mjs';import {extractUiStringsAst} from '../tools/extract-ui-ast.mjs';
 import {buildPricingFeed} from '../tools/sync-pricing-feed.mjs';import {CdpHudBridge} from '../dist/hud/hud-bridge.js';
 function registerDirCleanup(t, dir) {
  const closables = [];
@@ -11,17 +10,6 @@ function registerDirCleanup(t, dir) {
  });
  return (item) => { closables.push(item); return item; };
 }
-test('F16: trusted snapshot detects deletion, relabeling, counts, duplicates and covered-text substitution',async()=>{
- const original=JSON.parse(await readFile(new URL('../ui-strings/2.24.0.json',import.meta.url)));
- const good=await verifyBundleSource(original,{noVendor:true});assert.equal(good.verified,true);assert.equal(good.byteVerified,false);assert.equal(good.actualSha256,undefined);
- for(const mutate of [v=>v.strings.pop(),v=>v.strings[0].kinds=['template'],v=>v.strings[0].count++,v=>v.strings.push(v.strings[0]),v=>v.strings[0].text='Cancel']){
-  const altered=structuredClone(original);mutate(altered);assert.equal((await verifyBundleSource(altered,{noVendor:true})).verified,false);
- }
-});
-test('F16: AST extractor recognizes actual UI syntax, excludes comments and leaves user execution untouched',()=>{
- const source='// label:"A fake comment"\nconst x={label:"Save changes",description:`Delete ${count} items`};React.createElement("button",{},"Open panel");React.createElement();';
- const rows=extractUiStringsAst(source);assert.ok(rows.some(r=>r.text==='Save changes'));assert.ok(rows.some(r=>r.text==='Open panel'));assert.ok(rows.some(r=>r.kinds.includes('template')));assert.ok(!rows.some(r=>r.text.includes('fake comment')));
-});
 test('F06: the public feed is generated from the shipped catalog and identical validity intervals',async()=>{
  const catalog=JSON.parse(await readFile(new URL('../assets/model-catalog.json',import.meta.url)));const feed=JSON.parse(await readFile(new URL('../assets/pricing-feed.json',import.meta.url)));assert.deepEqual(buildPricingFeed(catalog),feed);
 });
@@ -123,7 +111,7 @@ test('P0-Batch1: 单账号下钻时请求明细保持严格时间倒序且 HUD �
  assert.equal(mCompacted.tokens.totalTokens,6*150+2*280);
  hudDb.close();
 });
-test('P1-Batch2: 归档容量裁剪、只读 StateDb、四档套餐权重与基础词典完整性验证',async t=>{
+test('P1-Batch2: 归档容量裁剪、只读 StateDb 与四档套餐权重验证',async t=>{
  const {mkdtemp,readdir}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
@@ -183,17 +171,10 @@ test('P1-Batch2: 归档容量裁剪、只读 StateDb、四档套餐权重与基�
  assert.equal(stateMap.get('antigravityAuthStatus'),'{"email":"test@example.com"}');
  assert.equal(stripModelProviderPrefix('publishers/google/models/gemini-4-carbon:generateContent'),'gemini-4-carbon');
  assert.equal(formatTurnDurationCompact(125,'zh'),'本轮 2m');
-
- // 5) 基础词典修复核验
- const baseDict=JSON.parse(await readFile(new URL('../dict/base.json',import.meta.url),'utf8'));
- assert.equal(baseDict['Browser Subagent'],'浏览器子智能体');
- assert.equal(baseDict['The browser subagent can be invoked by typing /browser'],'您可以通过在对话框中输入 /browser 来调用浏览器子智能体');
 });
-test('P2-Batch3: Protobuf 超长损毁 varint 安全保护、JSX 运行时 AST 提取与全版本零 caseOnly 校验',async()=>{
+test('P2-Batch3: Protobuf 超长损毁 varint 安全保护与设备指纹校验',async()=>{
  const {ProtobufReader}=await import('../dist/protobuf.js');
  const {generateDeviceProfile}=await import('../dist/accounts.js');
- const {reconcile}=await import('../tools/coverage-report.mjs');
- const {readdir}=await import('node:fs/promises');
 
  // 1) 超过 10 字节的恶意未终止 varint 返回 null 而不越界或精度溢出
  const malformedVarint=Buffer.alloc(14,0x81);
@@ -206,27 +187,9 @@ test('P2-Batch3: Protobuf 超长损毁 varint 安全保护、JSX 运行时 AST �
  const devProfile=generateDeviceProfile();
  assert.match(devProfile.machine_id,/^[0-9a-f]{64}$/);
  assert.match(devProfile.mac_machine_id,/^[0-9a-f]{64}$/);
-
- // 3) includeJsxRuntime 可提取 React 18/19 jsx/jsxs 自动运行时、三元分支与数组子节点，默认模式保持原快照稳定
- const jsxSample='(0,r.jsx)("button",{children:saving?"Saving changes":"Save changes"});(0,r.jsxs)("h2",{children:["Account settings"]});';
- assert.equal(extractUiStringsAst(jsxSample).length,0,'默认 v1 模式不改变历史冻结快照边界');
- const jsxExtracted=extractUiStringsAst(jsxSample,{includeJsxRuntime:true}).map(r=>r.text);
- assert.ok(jsxExtracted.includes('Saving changes'));
- assert.ok(jsxExtracted.includes('Save changes'));
- assert.ok(jsxExtracted.includes('Account settings'));
-
- // 4) 全部 12 个受支持版本的 ui-strings 精确大小写命中（caseOnly === 0）
- const baseDict=JSON.parse(await readFile(new URL('../dict/base.json',import.meta.url),'utf8'));
- const entryMap=new Map(Object.entries(baseDict).map(([k,v])=>[k,{value:v,source:'dict/base.json'}]));
- for(const file of (await readdir(new URL('../ui-strings/',import.meta.url))).filter(f=>f.endsWith('.json'))){
-  const snap=JSON.parse(await readFile(new URL(`../ui-strings/${file}`,import.meta.url),'utf8'));
-  const rep=reconcile(snap,entryMap);
-  assert.equal(rep.caseOnly.length,0,`${file} 不应存在大小写不一致的兜底词条`);
-  assert.equal(rep.missing.length,0,`${file} 不应存在漏译词条`);
- }
 });
 
-test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧、移除账号凭据脱敏与 AST v2 对账',async t=>{
+test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧与移除账号凭据脱敏',async t=>{
  const {mkdtemp,mkdir,readdir}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
@@ -235,7 +198,6 @@ test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧�
  const {AccountsManager}=await import('../dist/accounts.js');
  const {ProtobufWriter:W}=await import('../dist/protobuf.js');
  const {buildConversationHudMetrics,parseLatestGenMetadataBlob,resolveModelCapacity}=await import('../dist/hud.js');
- const {reconcileExtraction}=await import('../tools/coverage-report.mjs');
  const dir=await mkdtemp(join(tmpdir(),'gb-release-p0-'));
  const track=registerDirCleanup(t,dir);
 
@@ -305,17 +267,6 @@ test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧�
  const removedSnapFiles=await readdir(join(dir,'accounts-removed')).catch(()=>[]);
  assert.equal(removedSnapFiles.length,0);
  assert.equal(await readFile(join(dir,'accounts',`${victim.id}.json`),'utf8').catch(()=>null),null);
-
- // 4) typescript-ast-v2 对账与 2.32.1 新增 JSX 词条核验
- const jsxSource='(0,r.jsx)("h2",{children:"Agent working"});';
- const v2Rows=extractUiStringsAst(jsxSource,{includeJsxRuntime:true});
- assert.equal(reconcileExtraction({extractor:'typescript-ast-v2',strings:v2Rows},jsxSource).ok,true);
- const snap2321=JSON.parse(await readFile(new URL('../ui-strings/2.32.1.json',import.meta.url),'utf8'));
- assert.equal(snap2321.extractor,'typescript-ast-v2');
- const dict=JSON.parse(await readFile(new URL('../dict/base.json',import.meta.url),'utf8'));
- assert.equal(dict['Agent working'],'智能体工作中');
- assert.equal(dict['Sort and filter conversations'],'排序和筛选对话');
- assert.equal(dict['Live chat'],'实时对话');
 });
 
 test('Release-Audit-P1: 大账本模型归一化搜索、starter 套餐映射、OAuth 未配置提示、日志脱敏与价格源白名单',async t=>{
@@ -577,137 +528,5 @@ test('Release-1.1.1-Final-Audit: P0→P1→P2 全量审计修复项端到端回�
  const mSub2=await engine.getConversationMetrics({conversationId:parentId,isSubagentRunning:true});
  assert.equal(mSub2.session.subagentCount,2,'2.5s 窗口内新增第 2 个子代理库必须被即刻嗅探纳入');
  assert.equal(mSub2.tokens.estimatedCostUsd,8.0);
-});
-
-test('Release-1.1.2-Audit: dist/engine.js 复合提示组整句原子保护/回退/采集与内联 SVG 紧凑中文排版',async()=>{
- const {runInNewContext}=await import('node:vm');
- const entries=JSON.parse(await readFile(new URL('../dict/base.json',import.meta.url),'utf8'));
- const engineSrc=await readFile(new URL('../dist/engine.js',import.meta.url),'utf8');
- const activeObservers=new Set();
- const pendingRecords=[];
- const timers=[];
- class TNode{
-  constructor(v,doc){this.nodeType=3;this._v=String(v);this.parentElement=null;this.ownerDocument=doc;this.isConnected=true;}
-  get nodeValue(){return this._v;}
-  set nodeValue(v){const old=this._v;const next=String(v);if(old===next)return;this._v=next;pendingRecords.push({type:'characterData',target:this,oldValue:old});}
-  get textContent(){return this._v;}
-  set textContent(v){this.nodeValue=v;}
-  get nextSibling(){if(!this.parentElement)return null;const i=this.parentElement.childNodes.indexOf(this);return this.parentElement.childNodes[i+1]||null;}
-  getRootNode(){return this.ownerDocument;}
- }
- class ENode{
-  constructor(tag,attrs={},doc=null){
-   this.nodeType=1;this.tagName=tag.toUpperCase();this.attrs=new Map(Object.entries(attrs));this.childNodes=[];this.parentElement=null;
-   this.ownerDocument=doc;this.isConnected=true;this.dataset={};this.style={};this.className=attrs.class||'';this.shadowRoot=null;
-   this.classList={contains:()=>false,add(){},remove(){}};
-  }
-  append(...kids){for(const k of kids){k.parentElement=this;k.ownerDocument=this.ownerDocument;this.childNodes.push(k);}return this;}
-  get firstChild(){return this.childNodes[0]||null;}
-  get nextSibling(){if(!this.parentElement)return null;const i=this.parentElement.childNodes.indexOf(this);return this.parentElement.childNodes[i+1]||null;}
-  get childElementCount(){return this.childNodes.filter(c=>c.nodeType===1).length;}
-  get textContent(){return this.childNodes.map(c=>c.textContent).join('');}
-  getAttribute(k){return this.attrs.has(k)?this.attrs.get(k):null;}
-  setAttribute(k,v){this.attrs.set(k,String(v));}
-  hasAttribute(k){return this.attrs.has(k);}
-  getRootNode(){return this.ownerDocument;}
-  getClientRects(){return[{width:120,height:20}];}
-  getBoundingClientRect(){return{top:10,left:10,bottom:30,right:130,width:120,height:20};}
-  matchesOne(part){
-   const s=part.trim();if(!s)return false;
-   if(s==='[data-gravitybox-ui]')return this.hasAttribute('data-gravitybox-ui');
-   if(s==='[role="dialog"]')return this.getAttribute('role')==='dialog';
-   if(s==='button')return this.tagName==='BUTTON';
-   if(s==='svg')return this.tagName==='SVG';
-   if(s==='p')return this.tagName==='P';
-   if(s==='span')return this.tagName==='SPAN';
-   if(s==='div')return this.tagName==='DIV';
-   const attrEq=s.match(/^\[([\w-]+)="([^"]+)"\]$/);
-   if(attrEq)return this.getAttribute(attrEq[1])===attrEq[2];
-   return false;
-  }
-  matches(sel){return String(sel).split(',').some(p=>this.matchesOne(p));}
-  closest(sel){let cur=this;while(cur&&cur.nodeType===1){if(cur.matches(sel))return cur;cur=cur.parentElement;}return null;}
-  querySelectorAll(sel){const out=[];const walk=n=>{for(const c of n.childNodes||[]){if(c.nodeType===1){if(c.matches(sel))out.push(c);walk(c);}}};walk(this);return out;}
-  querySelector(sel){return this.querySelectorAll(sel)[0]||null;}
- }
- const doc=new ENode('document');doc.nodeType=9;doc.ownerDocument=doc;
- const body=new ENode('body',{},doc);doc.body=body;doc.documentElement=body;doc.append(body);
- doc.getElementById=()=>null;doc.addEventListener=()=>{};doc.removeEventListener=()=>{};
- doc.createElement=t=>new ENode(t,{},doc);
- doc.createTreeWalker=(root)=>{
-  const texts=[];const collect=n=>{for(const c of n.childNodes||[]){if(c.nodeType===3)texts.push(c);else if(c.nodeType===1)collect(c);}};
-  collect(root);let idx=-1;
-  return{get currentNode(){return idx<0?root:texts[idx];},nextNode(){if(idx+1<texts.length){idx++;return texts[idx];}return null;}};
- };
- const uiRoot=new ENode('div',{'data-gravitybox-ui':'1',role:'dialog'},doc);
- // P2-02 fixtures
- const toastArchived=new ENode('p',{},doc).append(new TNode('View archived in the sidebar (',doc),new ENode('svg',{},doc),new TNode(' menu).',doc));
- const emptySearch=new ENode('span',{},doc).append(new TNode('Search conversations with ',doc),new ENode('svg',{},doc),new TNode(' in the top left.',doc));
- const emptyArchivedInner=new ENode('span',{},doc).append(new TNode('(',doc),new ENode('svg',{},doc),new TNode(' menu)',doc));
- const emptyArchived=new ENode('span',{},doc).append(new TNode('View archived in the sidebar ',doc),emptyArchivedInner,new TNode('.',doc));
- // P1-03 fixtures
- const dupPrefix=new ENode('span',{},doc).append(new TNode('A',doc));
- const dupBtn=new ENode('button',{},doc).append(new TNode('project',doc));
- const dupSuffix=new ENode('span',{},doc).append(new TNode('with the same folder exists',doc));
- const createDup=new ENode('div',{},doc).append(new ENode('svg',{},doc),dupPrefix,dupBtn,dupSuffix);
- const untranBtn=new ENode('button',{},doc).append(new TNode('project',doc));
- const createUntran=new ENode('div',{},doc).append(new ENode('svg',{},doc),new ENode('span',{},doc).append(new TNode('A',doc)),untranBtn,new ENode('span',{},doc).append(new TNode('is invalid',doc)));
- uiRoot.append(toastArchived,emptySearch,emptyArchived,createDup,createUntran);
- body.append(uiRoot);
- const flushTimers=()=>{
-  let guard=0;
-  while((pendingRecords.length||timers.length)&&guard++<50){
-   if(pendingRecords.length){
-    const batch=pendingRecords.splice(0,pendingRecords.length);
-    for(const obs of [...activeObservers])obs.cb(batch);
-   }
-   while(timers.length){const fn=timers.shift();fn();}
-  }
- };
- const loc={origin:'http://localhost',pathname:'/fixture',search:'',hash:'',href:'http://localhost/fixture'};
- const sandbox={
-  window:{location:loc,innerWidth:1280,innerHeight:800,addEventListener(){},removeEventListener(){},getComputedStyle:()=>({visibility:'visible',pointerEvents:'auto'})},
-  location:loc,innerWidth:1280,innerHeight:800,getComputedStyle:()=>({visibility:'visible',pointerEvents:'auto'}),
-  document:doc,performance,URL,WeakRef,WeakMap,Map,Set,
-  Node:{ELEMENT_NODE:1,TEXT_NODE:3,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11,DOCUMENT_POSITION_FOLLOWING:4},
-  NodeFilter:{SHOW_TEXT:4},CSS:{escape:s=>String(s)},
-  MutationObserver:class{constructor(cb){this.cb=cb;}observe(){activeObservers.add(this);}disconnect(){activeObservers.delete(this);}},
-  setTimeout:(fn)=>{timers.push(fn);return timers.length;},clearTimeout(){},setInterval:()=>1,clearInterval(){},requestAnimationFrame:fn=>fn(),
-  __GRAVITYBOX_BOOT__:{origin:'http://localhost',path:'/fixture',dictionary:{schema:1,version:'v112-audit',entries}},
- };
- sandbox.globalThis=sandbox;
- runInNewContext(engineSrc,sandbox,{filename:'dist-engine-p103-p202.js'});
- flushTimers();
-
- // P2-02 断言：内联 SVG 占位符无多余半角空格
- assert.equal(toastArchived.textContent,'可在侧边栏（菜单）中查看已归档项。');
- assert.equal(emptySearch.textContent,'使用左上角的搜索对话。');
- assert.equal(emptyArchived.textContent,'可在侧边栏（菜单）中查看已归档项。');
-
- // P1-03 断言 1：已支持复合组成组翻译，未支持复合组保留完整英文（不孤立把 project 译为“项目”）并整句采集
- assert.equal(dupPrefix.textContent,'已存在使用相同文件夹的');
- assert.equal(dupBtn.textContent,'项目');
- assert.equal(dupSuffix.textContent,'');
- assert.equal(untranBtn.textContent,'project','未命中词典的 compositePromptGroup 不得将中间按钮孤立汉化为“项目”');
- assert.equal(createUntran.textContent,'Aprojectis invalid');
- const collected=sandbox.__GRAVITYBOX_ENGINE_V1__.collectUntranslated({fullScan:true});
- assert.equal(collected.some(item=>item.key==='A {0} is invalid'),true,'collectUntranslated 应按整句模板采集 A {0} is invalid');
- assert.equal(collected.some(item=>item.key==='is invalid'),false,'collectUntranslated 不得将复合组拆成局部碎片');
-
- // P1-03 断言 2：已翻译复合组动态变更为未知句式时，连带还原中间 <button> 回英文原文
- dupSuffix.firstChild.nodeValue='has an invalid location';
- flushTimers();
- assert.equal(dupPrefix.textContent,'A');
- assert.equal(dupBtn.textContent,'project','复合组失效回退时必须同步还原中间按钮为 project');
- assert.equal(dupSuffix.textContent,'has an invalid location');
- assert.equal(Boolean(createDup.dataset.gravityboxLoc),false);
-
- // P1-03 断言 3：动态恢复为受支持句式后再次原子汉化
- dupSuffix.firstChild.nodeValue='with the same folders exists';
- flushTimers();
- assert.equal(dupPrefix.textContent,'已存在使用相同文件夹的');
- assert.equal(dupBtn.textContent,'项目');
- assert.equal(dupSuffix.textContent,'');
- sandbox.__GRAVITYBOX_ENGINE_V1__.dispose();
 });
 

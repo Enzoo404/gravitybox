@@ -26,7 +26,7 @@ export interface CdpSessionManagerDeps {
   fixture?: { port: number; origin: string };
   isAppRunning?: () => Promise<boolean>;
   discoverEndpoint?: (appPath: string, profile: string) => Promise<Endpoint | undefined>;
-  inspectAppBundle?: (appPath: string) => Promise<{ version: string; legacyPatch: boolean }>;
+  inspectAppBundle?: (appPath: string) => Promise<{ version: string }>;
   verifyPage?: (url: string, appPath: string) => Promise<boolean>;
   inspectPage?: (url: string, appPath: string) => Promise<PageServiceKind>;
   verifyRemoteWindow?: (params: {
@@ -43,13 +43,11 @@ export interface CdpSessionManagerDeps {
   isDormant: () => boolean;
   isHudEnabled: () => boolean;
   getBootScript: (url: string, session?: PageSession) => string;
-  getRegistrationMeta: (session: PageSession) => { verifiedBundle: boolean; fullTranslation: boolean };
   onEndpointConnected: (endpoint: Endpoint) => Promise<void>;
   onTargetAttached: (session: PageSession) => Promise<void>;
   onTargetDetached: (targetId: string) => void;
   onTargetContextCleared: (targetId: string) => void;
   onTargetOriginChanged: (targetId: string, origin: string) => void;
-  onLanguageChanged: (session: PageSession, mode: string) => void;
   onHudBridgeBinding: (targetId: string, payload: string) => void;
   onQueueBootstrap: (session: PageSession, reportUnhandledError?: boolean) => Promise<void>;
   onSyncCompleted: () => void;
@@ -95,7 +93,7 @@ export class CdpSessionManager {
     return this.deps.discoverEndpoint ? this.deps.discoverEndpoint(appPath, profile) : discover(appPath, profile);
   }
 
-  public inspectAppBundle(appPath: string): Promise<{ version: string; legacyPatch: boolean }> {
+  public inspectAppBundle(appPath: string): Promise<{ version: string }> {
     return this.deps.inspectAppBundle ? this.deps.inspectAppBundle(appPath) : inspectBundle(appPath);
   }
 
@@ -218,7 +216,7 @@ export class CdpSessionManager {
         const version = (await response.json()) as { webSocketDebuggerUrl: string };
         const url = assertLoopback(version.webSocketDebuggerUrl);
         if (Number(url.port) !== port) throw new Error(this.deps.t('controller.err.fixture_port_mismatch'));
-        this.endpoint = { port, browserURL: url.href, pid: 0, appVersion: 'fixture', legacyPatch: false };
+        this.endpoint = { port, browserURL: url.href, pid: 0, appVersion: 'fixture' };
       } else {
         this.endpoint = await this.discoverEndpoint(this.deps.appPath, this.deps.profile);
       }
@@ -231,7 +229,7 @@ export class CdpSessionManager {
           if (this.stopped) return;
           if (inspected?.version) status.appVersion = inspected.version;
           if (this.deps.isObserveOnly()) {
-            this.deps.publish('paused', this.deps.t('status.paused_keep'));
+            this.deps.publish('waiting', this.deps.t('status.connected_hud_disabled'));
             this.retry(60_000);
           } else {
             this.deps.publish('debug-port-missing', this.deps.t('status.debug_port_missing'));
@@ -240,20 +238,11 @@ export class CdpSessionManager {
           }
           return;
         }
-        if (this.deps.isObserveOnly()) {
-          this.deps.publish('paused', this.deps.t('status.paused_keep'));
-        } else {
-          this.deps.publish('waiting', this.deps.t('status.waiting_app'));
-        }
+        this.deps.publish('waiting', this.deps.t('status.waiting_app'));
         this.retry();
         return;
       }
       status.appVersion = this.endpoint.appVersion;
-      if (this.endpoint.legacyPatch) {
-        this.deps.publish('legacy-blocked', this.deps.t('status.legacy_blocked'));
-        this.retry(30000);
-        return;
-      }
       await this.deps.onEndpointConnected(this.endpoint);
       const browser = (this.browser = new CDP(this.endpoint.browserURL));
       await browser.connect();
@@ -399,7 +388,6 @@ export class CdpSessionManager {
         onTargetDetached: targetId => this.deps.onTargetDetached(targetId),
         onTargetContextCleared: targetId => this.deps.onTargetContextCleared(targetId),
         onTargetOriginChanged: (targetId, origin) => this.deps.onTargetOriginChanged(targetId, origin),
-        onLanguageChanged: (session, mode) => this.deps.onLanguageChanged(session, mode),
         onHudBridgeBinding: (targetId, payload) => this.deps.onHudBridgeBinding(targetId, payload),
         onQueueBootstrap: (session, reportUnhandledError) => this.deps.onQueueBootstrap(session, reportUnhandledError),
         onSyncCompleted: () => this.deps.onSyncCompleted(),
@@ -534,8 +522,6 @@ export class CdpSessionManager {
     if (session.detaching || this.deps.isDormant() || this.stopped) return;
     const bootSource = this.deps.getBootScript(session.url, session);
     if (!bootSource) {
-      session.registeredVerifiedBundle = undefined;
-      session.registeredFullTranslation = false;
       return;
     }
     const registered = await session.cdp.send<{ identifier?: string }>('Page.addScriptToEvaluateOnNewDocument', {
@@ -547,9 +533,6 @@ export class CdpSessionManager {
       return;
     }
     session.registration = registered.identifier;
-    const meta = this.deps.getRegistrationMeta(session);
-    session.registeredVerifiedBundle = meta.verifiedBundle;
-    session.registeredFullTranslation = meta.fullTranslation;
   }
 
   public refreshRegistration(session: PageSession): Promise<void> {
@@ -576,7 +559,7 @@ export class CdpSessionManager {
       if (!isValidExecutionContextId(ctxId)) throw new Error(this.deps.t('cdp.connection_closed'));
       await this.invokeIsolatedEvaluate(
         session.cdp,
-        '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose())',
+        '(globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())',
         ctxId
       );
     } catch {

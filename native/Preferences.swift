@@ -8,9 +8,6 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     var view: NSView!
     let languagePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     weak var languageSubtitleField: NSTextField?
-    let translationSwitch = DesignSwitch()
-    weak var translationTitleField: NSTextField?
-    weak var translationSubtitleField: NSTextField?
     let hudSwitch = DesignSwitch()
     let proxyModePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let proxySubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
@@ -32,24 +29,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     var lastInspectedProxyState: (resolution: ProxyResolution, state: RunningAntigravityProxyState)?
     let pricingSyncSwitch = DesignSwitch()
     var pricingSyncCheckBtn: InlineRefreshButton!
-    enum DictionarySyncFeedback {
-        case upToDate(version: String, count: Int)
-        case restored(version: String, count: Int)
-        case failed(message: String)
-    }
-
-    let dictionarySyncSwitch = DesignSwitch()
-    var dictionarySyncCheckBtn: InlineRefreshButton!
-    var dictionarySyncClearBtn: NSButton!
-    let dictionarySyncSubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
-    weak var dictionarySyncTitleField: NSTextField?
-    weak var dictionarySyncRowView: NSView?
-    weak var dictionarySyncDividerView: NSView?
     weak var dataSyncSectionHeader: NSTextField?
-    var dictionarySyncFeedback: DictionarySyncFeedback?
-    var lastDictionarySyncStatusPayload: [String: Any]?
-    var lastDictionarySyncStatusAt: Date = .distantPast
-    var dictionarySyncStatusInFlight = false
     let refresh = DesignPopUpButton(frame: .zero, pullsDown: false)
     let login = DesignSwitch()
     let launchAntigravityOnStartSwitch = DesignSwitch()
@@ -72,13 +52,6 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         languagePopup.action = #selector(languageChanged)
         languagePopup.setAccessibilityLabel(L10n.t("settings.language.title", fallback: "显示语言"))
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
-
-        translationSwitch.controlSize = .small
-        translationSwitch.state = app.effectiveTranslationEnabled() ? .on : .off
-        translationSwitch.isEnabled = app.reachable && !app.statusValue.isNativeUpstreamLocalized && app.statusValue.mode != "unsupported" && L10n.shared.currentLocale != "en"
-        translationSwitch.target = self
-        translationSwitch.action = #selector(toggleTranslation)
-        translationSwitch.setAccessibilityLabel(L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化"))
 
         hudSwitch.controlSize = .small
         hudSwitch.state = app.effectiveHudEnabled() ? .on : .off
@@ -120,62 +93,6 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
            let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView,
            let subField = captionsStack.arrangedSubviews.dropFirst().first as? NSTextField {
             languageSubtitleField = subField
-        }
-
-        let translationRow = settingRow(
-            icon: "character.bubble",
-            tint: Design.GlassIconTone.blue.color,
-            title: L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化"),
-            subtitle: translationSubtitleText(),
-            control: translationSwitch
-        )
-        if let rowStack = translationRow as? NSStackView,
-           let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView {
-            translationTitleField = captionsStack.arrangedSubviews.first as? NSTextField
-            translationSubtitleField = captionsStack.arrangedSubviews.dropFirst().first as? NSTextField
-        }
-
-        dictionarySyncSwitch.controlSize = .small
-        dictionarySyncSwitch.state = app.configuration.value.autoDictionarySyncEnabled ? .on : .off
-        dictionarySyncSwitch.target = self
-        dictionarySyncSwitch.action = #selector(toggleDictionarySync)
-        dictionarySyncSwitch.setAccessibilityLabel(L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典"))
-
-        dictionarySyncCheckBtn = InlineRefreshButton(
-            L10n.t("settings.dictionary_sync.check_now", fallback: "立即检查"),
-            width: 104,
-            target: self,
-            action: #selector(checkDictionarySync)
-        )
-        dictionarySyncCheckBtn.setAccessibilityLabel(L10n.t("settings.dictionary_sync.check_a11y", fallback: "检查词典更新"))
-
-        dictionarySyncClearBtn = button(
-            L10n.t("settings.dictionary_sync.restore_builtin", fallback: "恢复内置"),
-            target: self,
-            action: #selector(clearDictionarySync)
-        )
-        dictionarySyncClearBtn.setAccessibilityLabel(L10n.t("settings.dictionary_sync.restore_a11y", fallback: "恢复使用内置词典"))
-        dictionarySyncClearBtn.isHidden = true
-
-        let dictionaryControlGroup = horizontal([dictionarySyncClearBtn, dictionarySyncCheckBtn, dictionarySyncSwitch], spacing: 8)
-        dictionaryControlGroup.alignment = .centerY
-        dictionaryControlGroup.detachesHiddenViews = true
-
-        let dictionarySyncRow = settingRow(
-            icon: "character.book.closed",
-            tint: Design.GlassIconTone.emerald.color,
-            title: L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典"),
-            subtitle: "",
-            control: dictionaryControlGroup
-        )
-        dictionarySyncSubtitleLabel.stringValue = defaultDictionarySyncSubtitle()
-        dictionarySyncSubtitleLabel.maximumNumberOfLines = 0
-        dictionarySyncSubtitleLabel.lineBreakMode = .byWordWrapping
-        dictionarySyncSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if let rowStack = dictionarySyncRow as? NSStackView,
-           let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView {
-            dictionarySyncTitleField = captionsStack.arrangedSubviews.first as? NSTextField
-            captionsStack.addArrangedSubview(dictionarySyncSubtitleLabel)
         }
 
         rebuildProxyModePopup()
@@ -241,23 +158,16 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         fillWidth(proxyManualContainer, in: proxySection)
 
         let enhanceGroup = vertical([
-            translationRow,
-            divider(),
             settingRow(icon: "dock.rectangle", tint: Design.GlassIconTone.indigo.color, title: L10n.t("settings.hud.title", fallback: "对话状态栏"), subtitle: L10n.t("settings.hud.subtitle", fallback: "在 Antigravity 输入框下方显示轮次、Token 与上下文"), control: hudSwitch),
             divider(),
             proxySection
         ], spacing: 12)
         for child in enhanceGroup.arrangedSubviews { fillWidth(child, in: enhanceGroup) }
 
-        let dictDivider = divider()
-        dictionarySyncDividerView = dictDivider
-        dictionarySyncRowView = dictionarySyncRow
         let dataSyncGroup = vertical([
             settingRow(icon: "timer", tint: Design.GlassIconTone.blue.color, title: L10n.t("settings.refresh.title", fallback: "配额刷新间隔"), subtitle: L10n.t("settings.refresh.subtitle", fallback: "本地读取在线账号，备用账号切换后更新；仅手动时零后台刷新"), control: refresh),
             divider(),
-            settingRow(icon: "tag", tint: Design.GlassIconTone.teal.color, title: L10n.t("settings.pricing_sync.title", fallback: "自动更新价格基准"), subtitle: L10n.t("settings.pricing_sync.subtitle", fallback: "自动同步公开模型费率，每 24 小时检查一次"), control: pricingControlGroup),
-            dictDivider,
-            dictionarySyncRow
+            settingRow(icon: "tag", tint: Design.GlassIconTone.teal.color, title: L10n.t("settings.pricing_sync.title", fallback: "自动更新价格基准"), subtitle: L10n.t("settings.pricing_sync.subtitle", fallback: "自动同步公开模型费率，每 24 小时检查一次"), control: pricingControlGroup)
         ], spacing: 12)
         dataSyncGroup.detachesHiddenViews = true
         for child in dataSyncGroup.arrangedSubviews { fillWidth(child, in: dataSyncGroup) }

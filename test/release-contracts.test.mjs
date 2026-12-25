@@ -295,7 +295,6 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(swiftUiTypecheckBlock, /tools\/native-build\.mjs'\),\s*'--typecheck',\s*'--ui-test',/);
     assert.match(swiftUiTypecheckBlock, /tools\/native-build\.mjs'\),\s*'--typecheck',\s*\]/);
     assert.match(governanceRegistrySrc, /test\/release-contracts\.test\.mjs/);
-    assert.match(changeScopeSrc, /assets\\\/ui-extraction-manifest\\\.json/);
 
     const pkg = JSON.parse(await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
     assert.equal(pkg.scripts['smoke:mac'], 'node tools/smoke-test-mac-package.mjs');

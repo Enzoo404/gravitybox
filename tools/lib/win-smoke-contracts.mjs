@@ -204,13 +204,6 @@ export function validateWinSmokeIpcReplies(replies, options = {}) {
     errors.push('proxy_get 未返回有效代理状态对象');
   }
   if (
-    replies.dictionarySyncStatus?.ok !== true ||
-    !replies.dictionarySyncStatus?.status ||
-    typeof replies.dictionarySyncStatus.status !== 'object'
-  ) {
-    errors.push('dictionary_sync_status 未返回有效词典同步状态对象');
-  }
-  if (
     replies.maintenanceScan?.ok !== true ||
     !Array.isArray(replies.maintenanceScan?.entries) ||
     !replies.maintenanceScan?.buckets

@@ -100,7 +100,6 @@ export const CORE_COVERAGE_SUITES = [
       'dist/ipc/handlers/read-system.js',
       'dist/ipc/handlers/read-usage.js',
       'dist/ipc/handlers/write-accounts.js',
-      'dist/ipc/handlers/write-localization.js',
       'dist/ipc/handlers/write-system.js',
       'dist/ipc/handlers/write-usage.js',
     ],
@@ -131,14 +130,13 @@ export const CORE_COVERAGE_SUITES = [
   },
   {
     id: 'controller-orchestration',
-    label: 'Controller 本地化诊断、HUD 与生命周期编排',
+    label: 'Controller HUD、远端防伪与生命周期编排',
     include: [
       'dist/controller/hud-coordinator.js',
       'dist/controller/lifecycle-actions.js',
-      'dist/controller/localization-bundle-inspector.js',
-      'dist/controller/localization-diagnostics.js',
+      'dist/controller/remote-bundle-verify.js',
     ],
-    tests: ['test/controller-contracts.test.mjs', 'test/controller-orchestration-branches.test.mjs'],
+    tests: ['test/controller-contracts.test.mjs', 'test/controller-orchestration-branches.test.mjs', 'test/cdp-remote-verify.test.mjs'],
   },
   {
     id: 'platform-and-bootstrap',

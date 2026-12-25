@@ -31,11 +31,9 @@ export const PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
     '[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"],[data-testid*="mention-chip"],[data-testid="entity-pill"],[data-testid="user-message-document-chip"],[data-testid="comment-pill"],.chat-mention-chip',
 } as const);
 
-export function buildRunningAgentTaskProbeScript(streamingBusyMsg: string, agentBusyMsg: string): string {
+export function buildRunningAgentTaskProbeScript(_streamingBusyMsg: string, agentBusyMsg: string): string {
   const S = PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS;
   return `(() => {
-    const engineState = globalThis.__GRAVITYBOX_ENGINE_V1__?.draftState?.();
-    if (engineState?.generating) return { busy: true, checked: true, reason: ${JSON.stringify(streamingBusyMsg)} };
     const rendered = e => !!e?.getClientRects?.().length && getComputedStyle(e).visibility !== 'hidden';
     const hasIdleBanner = [...document.querySelectorAll(${JSON.stringify(S.idleStatusText)})].some(e => rendered(e) && !!(e.textContent || '').trim());
     const hasTurnSignal = [...document.querySelectorAll(${JSON.stringify(S.foregroundTurnSignals)})].some(e => {
@@ -66,12 +64,9 @@ export function buildRunningAgentTaskProbeScript(streamingBusyMsg: string, agent
 }
 
 /**
- * 独立于汉化引擎的维护态/草稿只读探针：
- * 优先兼容已加载引擎的 maintenanceState()；在纯 HUD / 观察模式下退回等价自包含只读 DOM 检查。
+ * 自包含维护态/草稿只读 DOM 探针。
  */
 export const MAINTENANCE_PREFLIGHT_PROBE_SCRIPT = `(() => {
-  const fromEngine = globalThis.__GRAVITYBOX_ENGINE_V1__?.maintenanceState?.();
-  if (fromEngine && typeof fromEngine === 'object') return fromEngine;
   const rendered = e => !!e?.getClientRects?.().length && getComputedStyle(e).visibility !== 'hidden';
   const visibleUi = e => {
     if (!e || !rendered(e)) return false;

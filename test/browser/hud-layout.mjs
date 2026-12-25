@@ -9,7 +9,7 @@ export async function runHudLayoutChecks(ctx) {
     await main.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     try {
     const tree = await main.send('Page.getFrameTree');
-    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+    const ctx = await main.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
     await main.evaluate(`(() => {
       const convView = document.createElement('div');
       convView.id = 'hud-e2e-fixture';

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { createServer, } from 'node:net';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -33,13 +33,6 @@ import {
 } from '../dist/model-catalog.js';
 import { resolveModelCapacity } from '../dist/hud/model-catalog.js';
 import {
-  DictionaryStore,
-  dictionaryFromEntries,
-  hasNestedQuantifiedGroup,
-  loadDictionaryLayers,
-  validateTemplateRules,
-} from '../dist/dictionary.js';
-import {
   classifyWindowsProcesses,
   peVersion,
 } from '../dist/platform/win32-helper.js';
@@ -60,7 +53,7 @@ import {
   parseAsarHeaderPrefix,
   resolveAsarEntryRange,
 } from '../dist/asar.js';
-import { fetchRemoteBundleHashViaCdp } from '../dist/bundle.js';
+import { fetchRemoteBundleHashViaCdp } from '../dist/controller/remote-bundle-verify.js';
 import { atomicRenameWithRetry } from '../dist/platform/fs.js';
 import { acquireProcessLease, withProcessLease } from '../dist/process-lock.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
@@ -70,7 +63,6 @@ import { computeWindowsStateHash16, resolveIpcEndpoint } from '../dist/platform/
 import { isPathUnder } from '../dist/platform/paths.js';
 import { CDP } from '../dist/cdp.js';
 import { parseVerifiedLoopbackIpv4Ports } from '../dist/discovery.js';
-import { coverageScopes } from '../dist/coverage.js';
 
 const ROOT_DIR = fileURLToPath(new URL('..', import.meta.url));
 const MAIN_JS = join(ROOT_DIR, 'dist', 'main.js');
@@ -130,7 +122,6 @@ test('1A-01 (CE-06): disconnectPages 同步快照并置 detaching/clear，绝不
   const ctrl = new Controller({
     appPath: '/Applications/Antigravity.app',
     profile: '/tmp/nonexistent-profile',
-    dictionary: dictionaryFromEntries({ Hello: '你好' }),
     onStatus: () => {},
   });
 
@@ -258,54 +249,6 @@ test('1A-05 & CE-01: 思考档位后缀单一事实源跨模块统一，且严�
   } finally {
     clearObservedIdeModelsForTest();
   }
-});
-
-test('1A-06: dictionary.ts 拒绝符号链接与超限文件，且拦截重叠分支/反向引用/环视 ReDoS 模板', async t => {
-  const root = await makeTempDir(t, 'gb-dict-safe-');
-  const baseDir = join(root, 'base');
-  const userDir = join(root, 'user');
-  const outsideFile = join(root, 'secret.json');
-  await mkdir(baseDir, { recursive: true });
-  await mkdir(userDir, { recursive: true });
-  await writeFile(join(baseDir, 'base.json'), JSON.stringify({ Settings: '设置' }), 'utf8');
-  await writeFile(outsideFile, JSON.stringify({ Secret: '泄露' }), 'utf8');
-
-  // 1) 符号链接词典 JSON 必须被拒
-  const linkedDict = join(userDir, 'linked.json');
-  await symlink(outsideFile, linkedDict);
-  await assert.rejects(() => loadDictionaryLayers(baseDir, userDir));
-  await rm(linkedDict);
-
-  // 2) 符号链接 template-rules.json 必须被拒
-  const linkedRules = join(userDir, 'template-rules.json');
-  await symlink(outsideFile, linkedRules);
-  await assert.rejects(() => loadDictionaryLayers(baseDir, userDir));
-  await rm(linkedRules);
-
-  // 3) 超限词典文件 (>2MB) 在读取前即被拒
-  const oversized = join(userDir, 'huge.json');
-  await writeFile(oversized, Buffer.alloc(2_000_005, 0x20));
-  await assert.rejects(() => loadDictionaryLayers(baseDir, userDir));
-  await rm(oversized);
-
-  // 4) ReDoS 重叠分支、反向引用、环视全拦截；合法枚举模板放行
-  assert.equal(hasNestedQuantifiedGroup('^(a|a)+$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(a|aa)+$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^((?:a|b))+$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(.*)\\1+$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(?<w>a+)\\k<w>$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(?=foo)bar$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(?<!foo)bar$'), true);
-  assert.equal(hasNestedQuantifiedGroup('^(?:Create|Delete) (\\d+) files$'), false);
-
-  const validated = validateTemplateRules([
-    { key: 'evil1', pattern: '^(a|a)+$', replacement: 'x' },
-    { key: 'evil2', pattern: '^(.*)\\1+$', replacement: 'x' },
-    { key: 'evil3', pattern: '^(?=a)b$', replacement: 'x' },
-    { key: 'good {0}', pattern: '^(?:Create|Delete) (\\d+) files$', replacement: '操作 {0} 个文件' },
-  ]);
-  assert.equal(validated.length, 1);
-  assert.equal(validated[0].key, 'good {0}');
 });
 
 test('1A-07 & 1A-18: win32-helper 识别自定义目录 Antigravity - Insiders 且严格限制 stderr 与 stdout 缓冲', async t => {
@@ -914,7 +857,7 @@ test('IT-05 & IT-07 (CE-12): src/i18n.ts 主表与 DEFAULT_FALLBACK_LOCALE 均�
     [
       'en',
       {
-        meta: { code: 'en', nativeName: 'English', fallback: 'en', hasTargetDictionary: false },
+        meta: { code: 'en', nativeName: 'English', fallback: 'en' },
         app: {},
         backend: {
           'test.path': '~/Library/Application Support/GravityBox/.env',
@@ -929,7 +872,7 @@ test('IT-05 & IT-07 (CE-12): src/i18n.ts 主表与 DEFAULT_FALLBACK_LOCALE 均�
     [
       'zh-Hans',
       {
-        meta: { code: 'zh-Hans', nativeName: '简体中文', fallback: 'en', hasTargetDictionary: true },
+        meta: { code: 'zh-Hans', nativeName: '简体中文', fallback: 'en' },
         app: {},
         backend: {
           'test.path': '钥匙串',
@@ -950,7 +893,7 @@ test('IT-05 & IT-07 (CE-12): src/i18n.ts 主表与 DEFAULT_FALLBACK_LOCALE 均�
     [
       'ja',
       {
-        meta: { code: 'ja', nativeName: '日本語', fallback: 'ja', hasTargetDictionary: false },
+        meta: { code: 'ja', nativeName: '日本語', fallback: 'ja' },
         app: {},
         backend: {},
         hud: {},
@@ -970,30 +913,16 @@ test('IT-05 & IT-07 (CE-12): src/i18n.ts 主表与 DEFAULT_FALLBACK_LOCALE 均�
   assert.equal(resolveLocale('system', ['fr-FR', 'ja-JP'], packs), 'en');
 });
 
-test('1A-21 ~ 1A-26: P3 平台哈希、词典串行切版、CDP 握手提前关闭、discovery 端口契约与目录/覆盖率加固', async t => {
+test('1A-21 ~ 1A-26: P3 平台哈希、CDP 握手提前关闭、discovery 端口契约与目录加固', async t => {
   // 1A-21
   assert.equal(computeWindowsStateHash16('\\\\?\\C:\\'), computeWindowsStateHash16('C:\\'));
 
-  // 1A-22: 并发 reload() 与 selectVersion() 串行无竞态
-  const dir = await mkdtemp(join(tmpdir(), 'gb-dict-race-'));
-  let store = null;
   const openSockets = new Set();
   let hangingSrv = null;
   t.after(async () => {
     for (const s of openSockets) s.destroy();
     if (hangingSrv) await new Promise(resolve => hangingSrv.close(() => resolve()));
-    if (store) store.close();
-    await rm(dir, { recursive: true, force: true });
   });
-  const baseDir = join(dir, 'base');
-  await mkdir(baseDir, { recursive: true });
-  await writeFile(join(baseDir, 'base.json'), JSON.stringify({ Open: '打开' }), 'utf8');
-  await writeFile(join(baseDir, '2.34.0.json'), JSON.stringify({ Open: '打开-234' }), 'utf8');
-  store = new DictionaryStore(baseDir);
-  await store.start();
-  const [, dict] = await Promise.all([store.reload(), store.selectVersion('2.34.0')]);
-  assert.equal(store.targetVersion, '2.34.0');
-  assert.equal(dict.entries.Open, '打开-234');
 
   // 1A-23: CDP 握手期间调用 close() 毫秒级 reject
   hangingSrv = createServer(sock => {
@@ -1013,7 +942,7 @@ test('1A-21 ~ 1A-26: P3 平台哈希、词典串行切版、CDP 握手提前关�
   assert.equal(parseVerifiedLoopbackIpv4Ports('p100\nn[::1]:54321\n'), null);
   assert.deepEqual(parseVerifiedLoopbackIpv4Ports('p100\nn127.0.0.1:54321\nn[::1]:54321\n'), [54321]);
 
-  // 1A-26: deprecated 模型不覆写活跃基座模型名 + coverageScopes 兼容 Visible UI
+  // 1A-26: deprecated 模型不覆写活跃基座模型名
   clearObservedIdeModelsForTest();
   try {
     registerObservedIdeModels([
@@ -1025,14 +954,6 @@ test('1A-21 ~ 1A-26: P3 平台哈希、词典串行切版、CDP 握手提前关�
   } finally {
     clearObservedIdeModelsForTest();
   }
-
-  assert.deepEqual(
-    coverageScopes({ sources: ['可见界面 /settings button', 'Visible UI /history label'] }),
-    [
-      { route: '/settings', kind: 'button' },
-      { route: '/history', kind: 'label' },
-    ],
-  );
 });
 
 test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁、stop 先释锁、account_rename/account_delete、usage_events snapshotId）', async t => {
@@ -1060,7 +981,7 @@ test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁
   // 1A-02: 启动阶段在持锁后抛错时，必须完整清理并释放 backend.lock，进程迅速退出且后续启动不撞锁
   const failStateDir = join(root, 'fail-state');
   await mkdir(failStateDir, { recursive: true });
-  await writeFile(join(failStateDir, '词典'), 'not-a-directory', 'utf8');
+  await mkdir(join(failStateDir, 'control.sock'));
   const failChild = spawn(
     process.execPath,
     [

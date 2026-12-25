@@ -15,7 +15,6 @@
   "i18nDynamicPrefixes": [
     "annual_report.model_era.",
     "annual_report.month.",
-    "coverage.status.",
     "insights.archetype.",
     "insights.model_mix.affinity.",
     "insights.model_mix.role.",

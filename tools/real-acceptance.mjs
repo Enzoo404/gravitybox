@@ -48,7 +48,7 @@ try {
   for (const { target, kind, browserContextId } of inspectedTargets) {
     if (kind === 'local') {
       const cdp = new CDP(target.webSocketDebuggerUrl); await cdp.connect();
-      const tree = await cdp.send('Page.getFrameTree'); const context = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+      const tree = await cdp.send('Page.getFrameTree'); const context = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
       clients.push({ cdp, id: target.id, contextId: context.executionContextId, sourceKind: 'local', hostLabel: null });
     } else if (kind === 'unlisted') {
       const cdp = new CDP(target.webSocketDebuggerUrl);
@@ -67,7 +67,7 @@ try {
         });
         if (verification.status === 'verified') {
           const tree = await cdp.send('Page.getFrameTree');
-          const context = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+          const context = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-v1' });
           clients.push({
             cdp,
             id: target.id,

@@ -1,3 +1,4 @@
+import { stripDisplayEffortSuffix } from '../model-identity.js';
 import type {
   ComputeHudMetricsInput,
   HudModelContextStage,
@@ -225,6 +226,34 @@ export function resolveEmptyContextStages(params: {
   };
 }
 
+function normalizeComparableDisplayName(slot: ClassifiedContextSlot): string {
+  if (slot.role !== 'model' || !slot.displayName) return '';
+  const cleaned = stripDisplayEffortSuffix(slot.displayName, {
+    includeCjkEffort: true,
+    stripTrailingAfterSpaceEffort: true,
+  })
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return cleaned && cleaned !== '—' ? cleaned : '';
+}
+
+function isSameContextSlot(a: ClassifiedContextSlot, b: ClassifiedContextSlot): boolean {
+  if (a.slotKey === b.slotKey) return true;
+  if (
+    a.modelId !== 'unknown' &&
+    a.modelId !== 'pending' &&
+    b.modelId !== 'unknown' &&
+    b.modelId !== 'pending' &&
+    a.modelId === b.modelId
+  ) {
+    return true;
+  }
+  const aDisp = normalizeComparableDisplayName(a);
+  const bDisp = normalizeComparableDisplayName(b);
+  return Boolean(aDisp && bDisp && aDisp === bDisp);
+}
+
 function hasPendingInputSlot(
   accs: ReadonlyArray<StageAccumulator>,
   inputAsStandaloneSlot: ClassifiedContextSlot | null
@@ -234,9 +263,7 @@ function hasPendingInputSlot(
       inputAsStandaloneSlot.hasExplicitEvidence &&
       inputAsStandaloneSlot.modelId !== 'unknown' &&
       inputAsStandaloneSlot.modelId !== 'pending' &&
-      !accs.some(
-        (a) => a.slot.slotKey === inputAsStandaloneSlot.slotKey || a.slot.modelId === inputAsStandaloneSlot.modelId
-      )
+      !accs.some((a) => isSameContextSlot(a.slot, inputAsStandaloneSlot))
   );
 }
 
@@ -244,11 +271,7 @@ function findMatchingSlot(
   accs: ReadonlyArray<StageAccumulator>,
   target: ClassifiedContextSlot
 ): StageAccumulator | undefined {
-  return accs.find(
-    (a) =>
-      a.slot.slotKey === target.slotKey ||
-      (target.modelId !== 'unknown' && target.modelId !== 'pending' && a.slot.modelId === target.modelId)
-  );
+  return accs.find((a) => isSameContextSlot(a.slot, target));
 }
 
 export function buildOrchestratorOrderedEntries(params: {

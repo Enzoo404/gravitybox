@@ -21,7 +21,6 @@ import {
 } from '../dist/application-target.js';
 import { ProtobufWriter as W } from '../dist/protobuf.js';
 import { defaultAntigravityProfileDir } from '../dist/platform/index.js';
-import { compareLayers } from '../dist/dictionary.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { AccountsManager, MockKeychainAdapter, cloudProviderContextFromCommand, validCachedCloudProviderContext } from '../dist/accounts.js';
 import { AccountSwitchService } from '../dist/account-switch.js';
@@ -103,8 +102,6 @@ test('只发现正式版，不向仅安装的 Insiders 回落；保留正式版 
   assert.equal(futureCaps.architecture, 'wcv-hub');
   assert.equal(futureCaps.supportsAccountSwitch, true);
   assert.equal(futureCaps.dataDirectoryName, 'antigravity');
-
-  assert.equal(compareLayers('2.28.0.json', '1.0.20261103010115.json') < 0, true);
 });
 
 test('仅统计正式版与同源 agy CLI 会话库，排除 Insiders、备份、旧 IDE、非同源目录和符号链接', async t => {
