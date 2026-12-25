@@ -21,6 +21,7 @@ import {
 import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 import {
   backendRequest,
+  backendRequestRaw,
   getAppInfo,
   launchAntigravity,
   quitAntigravityAndWait,
@@ -434,7 +435,24 @@ export function useAccountAndSystemActions({
           if (!silent) showToast(taskFailureMessage, true);
         }
       } else {
-        await backendRequest({ command: 'quota_refresh_all' });
+        const res = await backendRequestRaw<{
+          ok?: boolean;
+          error?: string;
+          message?: string;
+          partial?: boolean;
+          failures?: Array<{ email?: string; error?: string }>;
+        }>({ command: 'quota_refresh_all' });
+        if (res?.ok !== true) {
+          const firstFailure = Array.isArray(res?.failures)
+            ? res.failures.find((f) => typeof f?.error === 'string' && f.error.trim())?.error?.trim()
+            : undefined;
+          taskFailureMessage =
+            (typeof res?.error === 'string' && res.error.trim()) ||
+            (typeof res?.message === 'string' && res.message.trim()) ||
+            firstFailure ||
+            t('assistant.quota_refresh_incomplete');
+          if (!silent) showToast(taskFailureMessage, true);
+        }
       }
       if (mountedRef.current) {
         await Promise.all([fetchDashboard(true), fetchAccounts(), fetchAutoSwitch()]);

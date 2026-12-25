@@ -142,3 +142,63 @@ fn reports_pipe_not_found_when_missing() {
     assert!(res.server_pid.is_none());
     assert_eq!(res.reason.as_deref(), Some("pipe_not_found"));
 }
+
+#[test]
+fn pipe_identity_policy_blocks_cross_user_low_il_and_non_elevated_token_owner() {
+    use super::policy::{
+        evaluate_pipe_server_identity, is_allowed_file_owner_sid, PipeIdentityFailure, PipePeerIdentityInput,
+        SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_LOW_RID, SECURITY_MANDATORY_MEDIUM_RID,
+    };
+
+    let user_a = b"S-1-5-21-1-2-3-1001";
+    let user_b = b"S-1-5-21-1-2-3-1002";
+    let admins = b"S-1-5-32-544";
+
+    // Cross-user pipe server rejected even with matching PID/IL/exe
+    assert_eq!(
+        evaluate_pipe_server_identity(&PipePeerIdentityInput {
+            self_user_sid: Some(user_a),
+            server_user_sid: Some(user_b),
+            self_integrity_rid: Some(SECURITY_MANDATORY_MEDIUM_RID),
+            server_integrity_rid: Some(SECURITY_MANDATORY_MEDIUM_RID),
+            server_pid: 1234,
+            expected_pid: Some(1234),
+            exe_matches: true,
+        }),
+        Err(PipeIdentityFailure::Sid)
+    );
+
+    // Same-user Low-IL pipe squatter rejected
+    assert_eq!(
+        evaluate_pipe_server_identity(&PipePeerIdentityInput {
+            self_user_sid: Some(user_a),
+            server_user_sid: Some(user_a),
+            self_integrity_rid: Some(SECURITY_MANDATORY_MEDIUM_RID),
+            server_integrity_rid: Some(SECURITY_MANDATORY_LOW_RID),
+            server_pid: 1234,
+            expected_pid: Some(1234),
+            exe_matches: true,
+        }),
+        Err(PipeIdentityFailure::Integrity)
+    );
+
+    // Elevated TokenOwner (BUILTIN\Administrators) accepted ONLY when elevated, never at Medium-IL
+    assert!(is_allowed_file_owner_sid(
+        Some(admins),
+        Some(user_a),
+        Some(admins),
+        Some(SECURITY_MANDATORY_HIGH_RID)
+    ));
+    assert!(!is_allowed_file_owner_sid(
+        Some(admins),
+        Some(user_a),
+        Some(admins),
+        Some(SECURITY_MANDATORY_MEDIUM_RID)
+    ));
+    assert!(!is_allowed_file_owner_sid(
+        Some(user_b),
+        Some(user_a),
+        Some(admins),
+        Some(SECURITY_MANDATORY_HIGH_RID)
+    ));
+}

@@ -11,7 +11,7 @@ const pkg = JSON.parse(
 export default defineConfig({
   plugins: [react()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version || '1.4.3'),
+    __APP_VERSION__: JSON.stringify(pkg.version || '1.4.5'),
   },
   resolve: {
     alias: {

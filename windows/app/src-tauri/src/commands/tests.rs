@@ -34,6 +34,15 @@ fn external_url_whitelist_enforces_https_and_rejects_spoofing() {
     assert!(validate_external_url("https://github.com/Enzoo404\0").is_err());
     assert!(validate_external_url(r"https://github.com\example.invalid").is_err());
     assert!(validate_external_url("javascript:alert(1)").is_err());
+
+    // SID-06 / WIN-06: non-https error must respect bilingual i18n toggle
+    crate::i18n::set_english(false);
+    let zh_err = validate_external_url("http://github.com/Enzoo404/gravitybox").unwrap_err();
+    assert!(zh_err.contains("https://") && zh_err.contains("白名单"));
+    crate::i18n::set_english(true);
+    let en_err = validate_external_url("http://github.com/Enzoo404/gravitybox").unwrap_err();
+    assert!(en_err.contains("https://") && en_err.contains("allowlisted"));
+    crate::i18n::set_english(false);
 }
 
 #[test]
@@ -140,6 +149,10 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
         "usage_events",
         "pricing_sync_status",
         "api_pricing_revalue_preview",
+        "api_pricing_revalue",
+        "api_pricing_revalue_rollback",
+        "usage_revalue",
+        "usage_revalue_rollback",
         "release_update_check",
         "release_update_download_start",
         "release_update_download_status",
@@ -148,7 +161,7 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
         assert_eq!(
             is_backend_mutating_command(&serde_json::json!({ "command": read_cmd })),
             None,
-            "read command must not emit backend-data-changed: {read_cmd}"
+            "read/retired command must not emit backend-data-changed: {read_cmd}"
         );
     }
     assert_eq!(
@@ -176,8 +189,6 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
         "hud_set",
         "pricing_sync_check",
         "pricing_sync_set",
-        "api_pricing_revalue",
-        "usage_revalue",
     ] {
         assert_eq!(
             is_backend_mutating_command(&serde_json::json!({ "command": write_cmd })),
@@ -185,6 +196,19 @@ fn backend_mutating_command_classification_excludes_reads_and_includes_writes() 
             "write command must emit backend-data-changed: {write_cmd}"
         );
     }
+
+    assert!(should_emit_backend_data_changed(
+        &serde_json::json!({ "ok": true })
+    ));
+    assert!(should_emit_backend_data_changed(&serde_json::json!({
+        "ok": false,
+        "partial": true,
+        "failures": [{ "id": "a", "error": "timeout" }]
+    })));
+    assert!(!should_emit_backend_data_changed(&serde_json::json!({
+        "ok": false,
+        "error": "rate_limited"
+    })));
 }
 
 #[test]
@@ -435,7 +459,6 @@ fn export_stream_rejects_write_during_concurrent_commit_without_cancelling() {
 
 #[test]
 fn proxy_reply_enrichment_injects_running_state_and_actual_url() {
-    let dir = std::env::temp_dir();
     let mut reply = serde_json::json!({
         "ok": true,
         "proxy": {
@@ -445,16 +468,109 @@ fn proxy_reply_enrichment_injects_running_state_and_actual_url() {
             "source": "manual"
         }
     });
-    enrich_proxy_reply_with(&mut reply, &dir, |http, https| {
-        assert_eq!(http, "http://127.0.0.1:7890");
-        assert_eq!(https, "http://127.0.0.1:7890");
-        RunningProxyInspection {
-            running_state: "mismatch".to_string(),
-            actual_url: Some("http://127.0.0.1:10808".to_string()),
-        }
-    });
+    enrich_proxy_reply_with_plan(
+        &mut reply,
+        || panic!("manual mode must not query system proxy plan"),
+        |http, https| {
+            assert_eq!(http, "http://127.0.0.1:7890");
+            assert_eq!(https, "http://127.0.0.1:7890");
+            RunningProxyInspection {
+                running_state: "mismatch".to_string(),
+                actual_url: Some("http://127.0.0.1:10808".to_string()),
+            }
+        },
+    );
     assert_eq!(reply["proxy"]["runningState"], "mismatch");
     assert_eq!(reply["proxy"]["runningActualUrl"], "http://127.0.0.1:10808");
+
+    // WIN-02: switching manual -> system BEFORE config.json is patched must use live system
+    // proxy plan (10808), NOT stale manual config (7890), avoiding a fake-green `matched`.
+    let mut manual_to_system = serde_json::json!({
+        "ok": true,
+        "proxy": {
+            "mode": "system",
+            "manualUrl": "http://127.0.0.1:7890",
+            "effectiveUrl": "http://127.0.0.1:10808",
+            "source": "system"
+        }
+    });
+    enrich_proxy_reply_with_plan(
+        &mut manual_to_system,
+        || {
+            Some(LaunchProxyPlan {
+                http_url: "http://127.0.0.1:10808".to_string(),
+                https_url: "http://127.0.0.1:10808".to_string(),
+                no_proxy: "127.0.0.1,localhost,::1".to_string(),
+            })
+        },
+        |http, https| {
+            assert_eq!(http, "http://127.0.0.1:10808");
+            assert_eq!(https, "http://127.0.0.1:10808");
+            RunningProxyInspection {
+                running_state: "mismatch".to_string(),
+                actual_url: Some("http://127.0.0.1:7890".to_string()),
+            }
+        },
+    );
+    assert_eq!(manual_to_system["proxy"]["runningState"], "mismatch");
+    assert_eq!(
+        manual_to_system["proxy"]["runningActualUrl"],
+        "http://127.0.0.1:7890"
+    );
+
+    // WIN-02: switching off -> split-protocol system BEFORE config.json is patched must use
+    // separate HTTP/HTTPS endpoints from live system proxy plan, avoiding a false `mismatch`.
+    let mut off_to_split_system = serde_json::json!({
+        "ok": true,
+        "proxy": {
+            "mode": "system",
+            "manualUrl": "",
+            "effectiveUrl": "http://127.0.0.1:7891",
+            "source": "system"
+        }
+    });
+    enrich_proxy_reply_with_plan(
+        &mut off_to_split_system,
+        || {
+            Some(LaunchProxyPlan {
+                http_url: "http://127.0.0.1:7890".to_string(),
+                https_url: "http://127.0.0.1:7891".to_string(),
+                no_proxy: "127.0.0.1,localhost,::1".to_string(),
+            })
+        },
+        |http, https| {
+            assert_eq!(http, "http://127.0.0.1:7890");
+            assert_eq!(https, "http://127.0.0.1:7891");
+            RunningProxyInspection {
+                running_state: "matched".to_string(),
+                actual_url: Some("http://127.0.0.1:7891".to_string()),
+            }
+        },
+    );
+    assert_eq!(off_to_split_system["proxy"]["runningState"], "matched");
+
+    // Fallback to effectiveUrl when system proxy plan is unavailable
+    let mut system_fallback = serde_json::json!({
+        "ok": true,
+        "proxy": {
+            "mode": "system",
+            "effectiveUrl": "http://127.0.0.1:7890",
+            "source": "system"
+        }
+    });
+    enrich_proxy_reply_with_plan(
+        &mut system_fallback,
+        || None,
+        |http, https| {
+            assert_eq!(http, "http://127.0.0.1:7890");
+            assert_eq!(https, "http://127.0.0.1:7890");
+            RunningProxyInspection {
+                running_state: "matched".to_string(),
+                actual_url: Some("http://127.0.0.1:7890".to_string()),
+            }
+        },
+    );
+    assert_eq!(system_fallback["proxy"]["runningState"], "matched");
 
     let mut off_reply = serde_json::json!({
         "ok": true,
@@ -466,7 +582,7 @@ fn proxy_reply_enrichment_injects_running_state_and_actual_url() {
             "runningState": "stale"
         }
     });
-    enrich_proxy_reply_with(&mut off_reply, &dir, |_, _| {
+    enrich_proxy_reply_with(&mut off_reply, |_, _| {
         panic!("off mode must not invoke proxy inspector");
     });
     assert!(off_reply["proxy"].get("runningState").is_none());

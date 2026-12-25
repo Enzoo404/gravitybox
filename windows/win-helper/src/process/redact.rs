@@ -199,7 +199,7 @@ fn match_inline_url_credentials(s: &str) -> Option<(usize, usize)> {
     let candidate = &rest[..ws_end];
     let authority_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
     let authority = &candidate[..authority_end];
-    let at_pos = authority.rfind('@').or_else(|| candidate.rfind('@'))?;
+    let at_pos = authority.rfind('@')?;
     Some((prefix_len, at_pos + 1))
 }
 
@@ -636,5 +636,13 @@ mod tests {
         assert!(!unicode_clean.contains("cd_secret"));
         assert!(unicode_clean.contains("--csrf_token=\"[REDACTED]\""));
         assert!(unicode_clean.contains("--next-flag"));
+
+        // WIN-07: `@` inside URL path/query/fragment must NOT trigger over-redaction; only authority userinfo is redacted
+        let path_at_cmd = r#"node.exe https://example.invalid/@scope/pkg https://example.invalid/users/@alice?ref=v1@2 https://bob:pw99@example.invalid/@scope/pkg"#;
+        let path_at_clean = redact_sensitive_cmd_line(path_at_cmd);
+        assert!(path_at_clean.contains("https://example.invalid/@scope/pkg"));
+        assert!(path_at_clean.contains("https://example.invalid/users/@alice?ref=v1@2"));
+        assert!(path_at_clean.contains("https://[REDACTED]@example.invalid/@scope/pkg"));
+        assert!(!path_at_clean.contains("pw99"));
     }
 }

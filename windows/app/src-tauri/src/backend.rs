@@ -344,13 +344,20 @@ impl BackendManager {
         OpenOptions::new().create(true).append(true).open(&log_path).ok()
     }
 
+    pub(crate) fn is_ping_reply_ok(res: &Result<Value, PipeError>) -> bool {
+        matches!(
+            res,
+            Ok(val) if val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        )
+    }
+
     pub fn ping(&self) -> bool {
-        send_session_ndjson_request(
+        let reply = send_session_ndjson_request(
             &self.state_dir,
             &json!({ "command": "ping" }),
             Duration::from_millis(450),
-        )
-        .is_ok()
+        );
+        Self::is_ping_reply_ok(&reply)
     }
 
     fn consume_restart_budget(&self) -> Result<u32, String> {

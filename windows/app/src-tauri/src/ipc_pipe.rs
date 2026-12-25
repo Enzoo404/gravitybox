@@ -1,6 +1,7 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
+#[cfg(any(not(windows), test))]
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -276,12 +277,35 @@ fn exe_file_name_matches(exe_path: &str, expected_exe: &str) -> bool {
     file_name.eq_ignore_ascii_case(trimmed_exp)
 }
 
-/// Read and strictly validate `<stateDir>/ipc-session.json` against `state_dir`.
-/// - Returns `Ok(None)` when the session file is absent or transiently incomplete during startup.
-/// - Returns `Err(non-retryable)` if the session path is a symlink or non-regular file.
-pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, PipeError> {
-    let session_path = state_dir.join(IPC_SESSION_FILENAME);
-    let meta = match fs::symlink_metadata(&session_path) {
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_ndjson_reply_line(raw: &[u8]) -> Result<Value, PipeError> {
+    let line = match raw.iter().position(|&b| b == b'\n') {
+        Some(pos) => &raw[..pos],
+        None => raw,
+    };
+    let value: Value = serde_json::from_slice(line).map_err(|_| PipeError {
+        message: crate::i18n::tr_s(
+            "后台响应无效或连接已中断",
+            "Invalid backend reply or connection lost",
+        ),
+        retryable: false,
+    })?;
+    if !value.is_object() {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "后台响应无效或连接已中断",
+                "Invalid backend reply or connection lost",
+            ),
+            retryable: false,
+        });
+    }
+    Ok(value)
+}
+
+#[cfg(not(windows))]
+fn read_session_file_checked(session_path: &Path, max_bytes: u64) -> Result<Option<String>, PipeError> {
+    use std::io::Read;
+    let meta = match fs::symlink_metadata(session_path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
@@ -303,7 +327,7 @@ pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, P
             retryable: false,
         });
     }
-    if meta.len() > MAX_SESSION_FILE_BYTES {
+    if meta.len() > max_bytes {
         return Err(PipeError {
             message: crate::i18n::tr_s(
                 "本机服务会话文件超出大小限制，已拒绝连接",
@@ -312,10 +336,55 @@ pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, P
             retryable: false,
         });
     }
-
-    let raw = match fs::read_to_string(&session_path) {
-        Ok(s) => s,
+    let file = match fs::File::open(session_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Ok(None),
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        zeroize_bytes(&mut bytes);
+        return Ok(None);
+    }
+    if bytes.len() as u64 > max_bytes {
+        zeroize_bytes(&mut bytes);
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件超出大小限制，已拒绝连接",
+                "Local service session file exceeds size limit; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(Some(s)),
+        Err(err) => {
+            let mut bad = err.into_bytes();
+            zeroize_bytes(&mut bad);
+            Ok(None)
+        }
+    }
+}
+
+/// Read and strictly validate `<stateDir>/ipc-session.json` against `state_dir`.
+/// - Returns `Ok(None)` when the session file is absent or transiently incomplete during startup.
+/// - Returns `Err(non-retryable)` if the session path is a symlink/reparse point, non-regular file,
+///   oversized, or (on Windows) not owned by the current user SID.
+pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, PipeError> {
+    let session_path = state_dir.join(IPC_SESSION_FILENAME);
+    #[cfg(windows)]
+    let raw = match win_session_file::read_session_file_checked(&session_path, MAX_SESSION_FILE_BYTES)? {
+        Some(s) => s,
+        None => return Ok(None),
+    };
+    #[cfg(not(windows))]
+    let raw = match read_session_file_checked(&session_path, MAX_SESSION_FILE_BYTES)? {
+        Some(s) => s,
+        None => return Ok(None),
     };
     let parsed_res = serde_json::from_str::<Value>(&raw);
     let mut raw_bytes = raw.into_bytes();
@@ -377,6 +446,8 @@ pub fn read_ipc_session(state_dir: &Path) -> Result<Option<WindowsIpcSession>, P
 
 #[cfg(windows)]
 mod win_impl;
+#[cfg(windows)]
+mod win_session_file;
 
 /// Read `<stateDir>/ipc-session.json`, verify the pipe server's PID & same-user SID,
 /// inject `authToken`, and send a single NDJSON request over the verified Windows Named Pipe.
