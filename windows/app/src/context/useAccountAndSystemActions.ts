@@ -104,6 +104,8 @@ export function useAccountAndSystemActions({
   const [refreshingAccountIds, setRefreshingAccountIds] = useState<Set<string>>(new Set());
   const [relaunching, setRelaunching] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectingRef = useRef(false);
   const quotaRefreshLockRef = useRef(false);
 
   const applyProxy = useCallback(
@@ -485,8 +487,8 @@ export function useAccountAndSystemActions({
   );
 
   const interactiveSwitchAccount = useCallback(
-    async (acc: { id: string; email: string; name?: string }) => {
-      if (!acc.id || switchingAccount || !reachable) return;
+    async (acc: { id: string; email: string; name?: string; disabled?: boolean; validation_blocked?: boolean }) => {
+      if (!acc.id || switchingAccount || !reachable || acc.disabled || acc.validation_blocked) return;
       setSwitchingAccount(true);
       try {
         const procState = await inspectAntigravityProcessState({ accountId: acc.id });
@@ -612,6 +614,9 @@ export function useAccountAndSystemActions({
   );
 
   const reconnectBackend = useCallback(async () => {
+    if (reconnectingRef.current) return;
+    reconnectingRef.current = true;
+    setReconnecting(true);
     try {
       await restartBackend();
       const ok = await refreshAll(true);
@@ -622,9 +627,13 @@ export function useAccountAndSystemActions({
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      reconnectingRef.current = false;
+      if (mountedRef.current) {
+        setReconnecting(false);
+      }
     }
-  }, [refreshAll, showToast, t]);
-
+  }, [mountedRef, refreshAll, showToast, t]);
 
   return {
     sshWindowsCount,
@@ -635,6 +644,7 @@ export function useAccountAndSystemActions({
     relaunching,
     setRelaunching,
     switchingAccount,
+    reconnecting,
     quotaRefreshLockRef,
     applyProxy,
     refreshAll,

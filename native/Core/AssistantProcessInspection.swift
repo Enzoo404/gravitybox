@@ -198,14 +198,18 @@ extension Assistant {
         let mapped = kinds.map { kind in
             switch kind {
             case DetachedDaemonKind.languageServer.rawValue:
-                return L10n.t("process.daemon_kind.language_server", fallback: "language_server")
+                return L10n.t("process.daemon_kind.language_server", fallback: "语言服务")
             case DetachedDaemonKind.sidecar.rawValue:
-                return L10n.t("process.daemon_kind.sidecar", fallback: "sidecar 宿主")
+                return L10n.t("process.daemon_kind.sidecar", fallback: "后台辅助服务")
             default:
                 return kind
             }
         }
-        return mapped.isEmpty ? "language_server / sidecar" : mapped.joined(separator: sep)
+        let defaultKinds = [
+            L10n.t("process.daemon_kind.language_server", fallback: "语言服务"),
+            L10n.t("process.daemon_kind.sidecar", fallback: "后台辅助服务"),
+        ].joined(separator: " / ")
+        return mapped.isEmpty ? defaultKinds : mapped.joined(separator: sep)
     }
 
     static func formatDetachedDaemonPids(_ pids: [Int32]) -> String {

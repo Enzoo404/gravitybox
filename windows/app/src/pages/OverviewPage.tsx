@@ -52,6 +52,7 @@ export function OverviewPage() {
     remoteSyncing,
     quotaRefreshing,
     relaunching,
+    reconnecting,
     maskText,
     fetchDashboard,
     refreshAllQuotas,
@@ -68,6 +69,9 @@ export function OverviewPage() {
   const [scopedDashboard, setScopedDashboard] = useState<DashboardSummaryReply | null>(null);
   const [liveQuotaRefreshError, setLiveQuotaRefreshError] = useState<string>('');
   const [scopedEnvKey, setScopedEnvKey] = useState<string>('');
+  const [scopedLoading, setScopedLoading] = useState(false);
+  const [scopedError, setScopedError] = useState(false);
+  const [scopedRetryNonce, setScopedRetryNonce] = useState(0);
   const envFetchSeqRef = useRef(0);
   const prevScopedEnvRef = useRef<string>('all');
 
@@ -122,9 +126,14 @@ export function OverviewPage() {
       envFetchSeqRef.current += 1;
       setScopedDashboard(null);
       setScopedEnvKey('');
+      setScopedLoading(false);
+      setScopedError(false);
       return;
     }
-    if (!reachable) return;
+    if (!reachable) {
+      setScopedLoading(false);
+      return;
+    }
     const seq = ++envFetchSeqRef.current;
     const targetEnv = selectedEnvId;
     if (prevScopedEnvRef.current !== targetEnv) {
@@ -132,16 +141,29 @@ export function OverviewPage() {
       setScopedDashboard(null);
       setScopedEnvKey('');
     }
+    setScopedLoading(true);
+    setScopedError(false);
     let cancelled = false;
-    void fetchDashboard(false, targetEnv).then((res) => {
-      if (cancelled || envFetchSeqRef.current !== seq || !res) return;
-      setScopedDashboard(res);
-      setScopedEnvKey(targetEnv);
-    });
+    void fetchDashboard(false, targetEnv)
+      .then((res) => {
+        if (cancelled || envFetchSeqRef.current !== seq) return;
+        if (res) {
+          setScopedDashboard(res);
+          setScopedEnvKey(targetEnv);
+          setScopedError(false);
+        } else {
+          setScopedError(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled && envFetchSeqRef.current === seq) {
+          setScopedLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedEnvId, reachable, dashboardRefreshMarker, fetchDashboard]);
+  }, [selectedEnvId, reachable, dashboardRefreshMarker, scopedRetryNonce, fetchDashboard]);
 
   const handleSelectEnv = (nextEnv: string) => {
     setSelectedEnvId(nextEnv);
@@ -287,7 +309,12 @@ export function OverviewPage() {
           <h1 className="gb-page-title">{t('overview.title')}</h1>
           <span className={`gb-pill ${statusPill.cls}`}>{statusPill.label}</span>
           {!reachable && (
-            <button type="button" className="gb-btn gb-btn-sm" onClick={() => void reconnectBackend()}>
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              disabled={reconnecting}
+              onClick={() => void reconnectBackend()}
+            >
               <WifiOff size={12} />
               <span>{t('common.reconnect')}</span>
             </button>
@@ -576,6 +603,32 @@ export function OverviewPage() {
         )}
       </div>
 
+      {selectedEnvId !== 'all' && !effectiveDashboard && scopedError && (
+        <div
+          className="gb-subcard"
+          data-testid="win-overview-scoped-error"
+          style={{
+            padding: '8px 12px',
+            fontSize: 11.5,
+            color: 'var(--warning)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <span>{t('overview.usage.stats_unavailable')}</span>
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            disabled={!reachable || scopedLoading}
+            onClick={() => setScopedRetryNonce((n) => n + 1)}
+          >
+            {t('insights.ui.retry')}
+          </button>
+        </div>
+      )}
+
       {usageQualityNotice && (
         <div
           className="gb-subcard"
@@ -601,6 +654,8 @@ export function OverviewPage() {
         isDark={isDark}
         t={t}
         setActivePage={setActivePage}
+        hideMetrics={selectedEnvId !== 'all' && !effectiveDashboard && (scopedLoading || scopedError)}
+        loadingMetrics={selectedEnvId !== 'all' && !effectiveDashboard && scopedLoading}
         todayTokens={todayTokens}
         totalTokens={totalTokens}
         todayCost={todayCost}

@@ -509,13 +509,12 @@ export function hudInstanceHandleCapsuleHover(inst, capsule) {
     clearTimeout(inst.hoverLeaveTimer);
     inst.hoverLeaveTimer = null;
   }
+  if (inst.pinnedPopoverId && inst.pinnedPopoverId !== id) return;
   if (inst.activePopoverId === id) return;
   if (inst.hoverEnterTimer) clearTimeout(inst.hoverEnterTimer);
   inst.hoverEnterTimer = setTimeout(() => {
     inst.hoverEnterTimer = null;
-    if (inst.pinnedPopoverId && inst.pinnedPopoverId !== id) {
-      inst.pinnedPopoverId = null;
-    }
+    if (inst.pinnedPopoverId && inst.pinnedPopoverId !== id) return;
     inst.showPopover(id);
   }, 90);
 }
@@ -704,6 +703,14 @@ export function hudInstanceRepositionActivePopover(inst, force = false) {
 }
 
 export function hudInstanceHideAllPopovers(inst) {
+  if (inst.hoverEnterTimer) {
+    clearTimeout(inst.hoverEnterTimer);
+    inst.hoverEnterTimer = null;
+  }
+  if (inst.hoverLeaveTimer) {
+    clearTimeout(inst.hoverLeaveTimer);
+    inst.hoverLeaveTimer = null;
+  }
   inst.activePopoverId = null;
   inst.pinnedPopoverId = null;
   if (!inst.shadow || typeof inst.shadow.querySelectorAll !== 'function') return;

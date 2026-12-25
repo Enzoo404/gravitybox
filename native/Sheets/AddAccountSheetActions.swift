@@ -49,7 +49,7 @@ extension AddAccountSheet {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.t("accounts.export.confirm_title", fallback: "导出未加密的账号凭据？")
-        alert.informativeText = L10n.t("accounts.export.confirm_body", fallback: "导出的 JSON 文件包含未加密的 OAuth 登录凭据（access_token 与 refresh_token）。请妥善保管在安全的本地位置，切勿上传至公开网盘或分享给他人。")
+        alert.informativeText = L10n.t("accounts.export.confirm_body", fallback: "导出的 JSON 文件包含未加密的登录凭据。请妥善保管在安全的本地位置，切勿上传至公开网盘或分享给他人。")
 
         let picker: ExportAccountPickerView?
         let confirmButton: NSButton
@@ -72,8 +72,9 @@ extension AddAccountSheet {
             picker = nil
             confirmButton = alert.addButton(withTitle: L10n.t("accounts.export.confirm_action", fallback: "继续导出…"))
         }
-        _ = confirmButton
-        alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+        confirmButton.keyEquivalent = ""
+        let cancelButton = alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+        cancelButton.keyEquivalent = "\u{1b}"
 
         let proceedWithPicker: () -> Void = { [weak self] in
             guard let self else { return }

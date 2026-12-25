@@ -101,6 +101,7 @@ export interface LiveStatusContextValue {
   activeSshHosts: string[];
   remoteSyncing: boolean;
   relaunching: boolean;
+  reconnecting: boolean;
 }
 
 export interface AccountsContextValue {

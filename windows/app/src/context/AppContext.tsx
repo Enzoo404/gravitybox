@@ -7,7 +7,8 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { maskEmailsInText } from '../lib/format';
+import { maskEmailsInText, maskKnownHostsInText } from '../lib/format';
+import { cleanSshHostLabel, displaySshHostLabel } from '../lib/ssh';
 import {
   normalizeLanguageSetting,
   resolveLocale,
@@ -222,10 +223,36 @@ export function AppProvider({
     [locale],
   );
 
+  const knownHostReplacements = useMemo(() => {
+    const pairs: Array<{ token: string; replacement: string }> = [];
+    const fallbackHost = t('ssh.remote_fallback');
+    const append = (rawHost: unknown, envId?: unknown) => {
+      const raw = typeof rawHost === 'string' ? rawHost.trim() : '';
+      if (!raw) return;
+      const cleaned = cleanSshHostLabel(raw, '');
+      const token = cleaned || raw;
+      if (token.length < 2) return;
+      const envIdStr = typeof envId === 'string' ? envId : undefined;
+      pairs.push({
+        token,
+        replacement: displaySshHostLabel(token, envIdStr, true, locale, fallbackHost),
+      });
+    };
+    for (const host of status.activeSshHosts ?? []) append(host);
+    for (const env of sshEnvironments) {
+      append(env.hostLabel ?? env.label ?? env.host, env.environmentId ?? env.id);
+    }
+    return pairs;
+  }, [locale, sshEnvironments, status.activeSshHosts, t]);
+
   const maskText = useCallback(
     (raw: string | undefined | null): string =>
-      maskEmailsInText(String(raw ?? ''), knownEmails, Boolean(config.privacyMaskAccounts)),
-    [knownEmails, config.privacyMaskAccounts],
+      maskKnownHostsInText(
+        maskEmailsInText(String(raw ?? ''), knownEmails, Boolean(config.privacyMaskAccounts)),
+        knownHostReplacements,
+        Boolean(config.privacyMaskAccounts),
+      ),
+    [knownEmails, knownHostReplacements, config.privacyMaskAccounts],
   );
 
   // Store raw toast message so ToastBanner renders live-masked text via maskText when Ctrl+Shift+M toggles
@@ -420,6 +447,7 @@ export function AppProvider({
     relaunching,
     setRelaunching,
     switchingAccount,
+    reconnecting,
     quotaRefreshLockRef,
     applyProxy,
     refreshAll,
@@ -561,6 +589,7 @@ export function AppProvider({
       activeSshHosts,
       remoteSyncing,
       relaunching,
+      reconnecting,
     }),
     [
       reachable,
@@ -574,6 +603,7 @@ export function AppProvider({
       activeSshHosts,
       remoteSyncing,
       relaunching,
+      reconnecting,
     ],
   );
 

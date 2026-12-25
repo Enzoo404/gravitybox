@@ -232,8 +232,8 @@ enum InterfaceText {
     }
 
     static func quotaMessage(_ raw: String) -> String {
-        if raw.contains("3501") { return L10n.t("quota.msg.license_3501", fallback: "许可校验失败 · 3501") }
-        if raw.range(of: "HTTP\\s*403", options: .regularExpression) != nil { return L10n.t("quota.msg.http_403", fallback: "配额查询受限 · 403") }
+        if raw.contains("3501") { return L10n.t("quota.msg.license_3501", fallback: "账号许可校验失败") }
+        if raw.range(of: "HTTP\\s*403", options: .regularExpression) != nil { return L10n.t("quota.msg.http_403", fallback: "配额查询受限") }
         if raw.range(of: "HTTP\\s*401|invalid_grant", options: .regularExpression) != nil { return L10n.t("quota.msg.http_401", fallback: "登录已失效") }
         if raw.contains("凭据") || raw.localizedCaseInsensitiveContains("credential") { return L10n.t("quota.msg.credential", fallback: "登录凭据待更新") }
         if raw.contains("超时") || raw.localizedCaseInsensitiveContains("timeout") || raw.localizedCaseInsensitiveContains("timed out") { return L10n.t("quota.msg.timeout", fallback: "配额查询超时") }

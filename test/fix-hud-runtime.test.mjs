@@ -1477,19 +1477,23 @@ describe('HR-13: HUD 运行时子模块边界与零耦合守卫', () => {
     assert.equal(capSession.getAttribute('aria-pressed'), 'true');
     assert.equal(popSession.classList.contains('is-pinned'), true);
 
-    // Hovering sibling capsule while pinned unpins and switches after 90ms intent delay
+    // Hovering sibling capsule while pinned must keep the pinned popover stable (no silent unpin after 90ms)
     eventsMod.hudInstanceHandleCapsuleHover(inst, capTokens);
     await new Promise(r => setTimeout(r, 130));
-    assert.equal(inst.activePopoverId, 'tokens');
-    assert.equal(inst.pinnedPopoverId, null);
-    assert.equal(capSession.classList.contains('is-pinned'), false);
-    assert.equal(capSession.getAttribute('aria-pressed'), 'false');
+    assert.equal(inst.activePopoverId, 'session');
+    assert.equal(inst.pinnedPopoverId, 'session');
+    assert.equal(capSession.classList.contains('is-pinned'), true);
+    assert.equal(capSession.getAttribute('aria-pressed'), 'true');
 
-    // Re-pin and verify hideAllPopovers clears all pin markers
+    // Explicitly clicking sibling capsule switches the pinned target cleanly, and hideAllPopovers clears all pin markers
     eventsMod.hudInstanceHandleCapsuleClick(inst, capTokens, {});
+    assert.equal(inst.pinnedPopoverId, 'tokens');
+    assert.equal(inst.activePopoverId, 'tokens');
+    assert.equal(capSession.classList.contains('is-pinned'), false);
     assert.equal(capTokens.classList.contains('is-pinned'), true);
     inst.hideAllPopovers();
     assert.equal(inst.pinnedPopoverId, null);
+    assert.equal(inst.activePopoverId, null);
     assert.equal(capTokens.classList.contains('is-pinned'), false);
     assert.equal(capTokens.getAttribute('aria-pressed'), 'false');
     assert.equal(popTokens.classList.contains('is-pinned'), false);

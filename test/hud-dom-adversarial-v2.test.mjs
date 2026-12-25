@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeUpwardPopoverPosition, applyPopoverGeometry } from '../runtime/hud-popover.js';
 
@@ -11,6 +11,19 @@ function setupMockBrowser(vw = 1000, vh = 800) {
 }
 
 describe('DOM & 布局对抗性复验 (直接验证 runtime/hud-popover.js 与 runtime/hud-styles.js 生产模块)', () => {
+  let savedWindowDescriptor;
+
+  beforeEach(() => {
+    savedWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  });
+
+  afterEach(() => {
+    if (savedWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', savedWindowDescriptor);
+    } else {
+      delete globalThis.window;
+    }
+  });
 
   describe('复验重点 1: Popover 极窄视口防裁切 (Case C 实测)', () => {
     it('Case C1 (视口 290px, 卡片 280px): effectivePopoverWidth 应自适应缩容并杜绝溢出', () => {

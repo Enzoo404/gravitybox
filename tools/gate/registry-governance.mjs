@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   biomeBinary,
   biomeCommand,
@@ -9,6 +10,9 @@ import {
   verifyChangedJsonFiles,
   verifyMarkdownMediaLinks,
 } from './runners.mjs';
+import { expandTransitiveGateInputs } from './scope.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 /**
  * 静态治理、安全审计与发布契约门禁。
@@ -149,21 +153,22 @@ export function buildGovernanceGates() {
       priority: 19,
       cacheable: true,
       when: (ctx) => (ctx.profile === 'push' && ctx.onlyDocs ? { run: false, reason: '纯文档变更' } : true),
-      inputs: async () => ({
-        dirs: [
-          'src',
-          'runtime',
-          'native',
-          'windows/app/src',
-          'windows/app/src-tauri/src',
-          'windows/app/src-tauri/capabilities',
-          'windows/win-helper/src',
-        ],
-        files: [
-          'windows/app/src-tauri/tauri.conf.json',
-          'tools/gate/invariants.mjs',
-        ],
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: [
+            'src',
+            'runtime',
+            'native',
+            'windows/app/src',
+            'windows/app/src-tauri/src',
+            'windows/app/src-tauri/capabilities',
+            'windows/win-helper/src',
+          ],
+          files: [
+            'windows/app/src-tauri/tauri.conf.json',
+            'tools/gate/invariants.mjs',
+          ],
+        }),
       run: async (ctx) => {
         const { evaluateSecurityInvariants } = await import('./invariants.mjs');
         const res = evaluateSecurityInvariants(ctx.root);
@@ -190,36 +195,38 @@ export function buildGovernanceGates() {
         ctx.profile === 'push' && !ctx.scope.docs && !ctx.changedFiles.includes('package.json')
           ? { run: false, reason: '未涉及文档或版本清单' }
           : true,
-      inputs: async () => ({
-        dirs: ['assets/screenshots', '.github/ISSUE_TEMPLATE'],
-        files: [
-          'package.json',
-          'package-lock.json',
-          'assets/master-1024.png',
-          'README.md',
-          'README_ZH.md',
-          'README.zh-CN.md',
-          'README_EN.md',
-          'CHANGELOG.md',
-          'PROJECT.md',
-          'SECURITY.md',
-          'CONTRIBUTING.md',
-          'AGENTS.md',
-          'docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md',
-          'windows/app/package.json',
-          'windows/app/package-lock.json',
-          'windows/app/vite.config.ts',
-          'windows/app/src/lib/tauri.ts',
-          'windows/app/src/pages/AboutPage.tsx',
-          'windows/app/src-tauri/tauri.conf.json',
-          'windows/app/src-tauri/Cargo.toml',
-          'windows/win-helper/Cargo.toml',
-          'tools/check-docs.mjs',
-          'tools/release-integrity.mjs',
-          'tools/native-target.mjs',
-          'tools/update-acceptance.mjs',
-        ],
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['assets/screenshots', '.github/ISSUE_TEMPLATE'],
+          files: [
+            'package.json',
+            'package-lock.json',
+            'assets/master-1024.png',
+            'README.md',
+            'README_ZH.md',
+            'README.zh-CN.md',
+            'README_EN.md',
+            'CHANGELOG.md',
+            'PROJECT.md',
+            'SECURITY.md',
+            'CONTRIBUTING.md',
+            'AGENTS.md',
+            'docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md',
+            'windows/app/package.json',
+            'windows/app/package-lock.json',
+            'windows/app/vite.config.ts',
+            'windows/app/src/lib/tauri.ts',
+            'windows/app/src/pages/AboutPage.tsx',
+            'windows/app/src-tauri/tauri.conf.json',
+            'windows/app/src-tauri/Cargo.toml',
+            'windows/win-helper/Cargo.toml',
+            'tools/check-docs.mjs',
+            'tools/release-integrity.mjs',
+            'tools/native-target.mjs',
+            'tools/update-acceptance.mjs',
+            'tools/gate/runners.mjs',
+          ],
+        }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '文档一致性', process.execPath, [
           join(ctx.root, 'tools/check-docs.mjs'),
@@ -236,15 +243,16 @@ export function buildGovernanceGates() {
       priority: 21,
       cacheable: true,
       when: (ctx) => (ctx.profile === 'push' && !ctx.scope.workflows ? { run: false, reason: '未修改工作流' } : true),
-      inputs: async (ctx) => ({
-        dirs: ['.github/workflows'],
-        files: ['tools/gate/workflow-audit.mjs', '.github/dependabot.yml'],
-        extra: {
-          requireExternal: Boolean(ctx.options?.requireExternal),
-          actionlint: probeCliVersionTag('actionlint', ['-version']),
-          zizmor: probeCliVersionTag('zizmor', ['--version']),
-        },
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['.github/workflows'],
+          files: ['tools/gate/workflow-audit.mjs', '.github/dependabot.yml'],
+          extra: {
+            requireExternal: Boolean(ctx.options?.requireExternal),
+            actionlint: probeCliVersionTag('actionlint', ['-version']),
+            zizmor: probeCliVersionTag('zizmor', ['--version']),
+          },
+        }),
       run: async (ctx) => {
         const { auditWorkflows } = await import('./workflow-audit.mjs');
         const res = auditWorkflows(ctx.root, { requireExternal: Boolean(ctx.options?.requireExternal) });
@@ -268,24 +276,25 @@ export function buildGovernanceGates() {
       priority: 21,
       cacheable: true,
       when: (ctx) => (ctx.profile === 'push' && !ctx.scope.deps ? { run: false, reason: '未修改依赖清单' } : true),
-      inputs: async (ctx) => ({
-        files: [
-          'package-lock.json',
-          'windows/app/package-lock.json',
-          'windows/win-helper/Cargo.lock',
-          'windows/app/src-tauri/Cargo.lock',
-          'windows/deny.toml',
-          '.github/security-allowlist.json',
-          'tools/gate/dep-audit.mjs',
-        ],
-        extra: {
-          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
-          strict: Boolean(ctx.options?.strict),
-          requireExternal: Boolean(ctx.options?.requireExternal),
-          utcDay: new Date().toISOString().slice(0, 10),
-          cargoDeny: probeCliVersionTag('cargo-deny', ['--version']),
-        },
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          files: [
+            'package-lock.json',
+            'windows/app/package-lock.json',
+            'windows/win-helper/Cargo.lock',
+            'windows/app/src-tauri/Cargo.lock',
+            'windows/deny.toml',
+            '.github/security-allowlist.json',
+            'tools/gate/dep-audit.mjs',
+          ],
+          extra: {
+            online: Boolean(ctx.options?.online || process.env.CI === 'true'),
+            strict: Boolean(ctx.options?.strict),
+            requireExternal: Boolean(ctx.options?.requireExternal),
+            utcDay: new Date().toISOString().slice(0, 10),
+            cargoDeny: probeCliVersionTag('cargo-deny', ['--version']),
+          },
+        }),
       run: async (ctx) => {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
         const res = runDependencyAudit(ctx.root, {
@@ -319,33 +328,35 @@ export function buildGovernanceGates() {
       profiles: ['pr', 'release'],
       priority: 22,
       cacheable: true,
-      inputs: async () => ({
-        dirs: ['.github/workflows', 'tools/homebrew', 'tools/scoop'],
-        files: [
-          'test/release-contracts.test.mjs',
-          'tools/release-integrity.mjs',
-          'tools/lib/manual-acceptance.mjs',
-          'tools/release-scope.mjs',
-          'tools/check-docs.mjs',
-          'tools/package-mac.mjs',
-          'tools/package-win.mjs',
-          'tools/gravitybox-win.nsi',
-          'tools/update-homebrew-cask.mjs',
-          'tools/update-scoop-manifest.mjs',
-          'tools/lib/package-manifest.mjs',
-          'tools/smoke-test-mac-package.mjs',
-          'tools/gate/registry.mjs',
-          'tools/gate/registry-governance.mjs',
-          'tools/gate/registry-platform.mjs',
-          'tools/gate/scope.mjs',
-          'windows/app/src-tauri/tauri.conf.json',
-          'package.json',
-          'SECURITY.md',
-          'README.md',
-          'README_ZH.md',
-          'PROJECT.md',
-        ],
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['.github/workflows', 'tools/homebrew', 'tools/scoop'],
+          files: [
+            'test/release-contracts.test.mjs',
+            'tools/release-integrity.mjs',
+            'tools/lib/manual-acceptance.mjs',
+            'tools/release-scope.mjs',
+            'tools/check-docs.mjs',
+            'tools/package-mac.mjs',
+            'tools/package-win.mjs',
+            'tools/gravitybox-win.nsi',
+            'tools/update-homebrew-cask.mjs',
+            'tools/update-scoop-manifest.mjs',
+            'tools/lib/package-manifest.mjs',
+            'tools/smoke-test-mac-package.mjs',
+            'tools/gate/registry.mjs',
+            'tools/gate/registry-governance.mjs',
+            'tools/gate/registry-platform.mjs',
+            'tools/gate/scope.mjs',
+            'tools/gate/runners.mjs',
+            'windows/app/src-tauri/tauri.conf.json',
+            'package.json',
+            'SECURITY.md',
+            'README.md',
+            'README_ZH.md',
+            'PROJECT.md',
+          ],
+        }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '发布契约', process.execPath, [
           '--test',

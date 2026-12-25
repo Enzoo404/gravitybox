@@ -49,6 +49,7 @@ export function useReleaseUpdater({
   const [starPromptDismissed, setStarPromptDismissed] = useState<boolean>(() => readStarPromptDismissed());
   const updateCheckInFlightRef = useRef(false);
   const readyExpectedShaRef = useRef<string | null>(null);
+  const demotedDownloadVersionRef = useRef<string | null>(null);
 
   const openUpdateModal = useCallback(() => setUpdateModalOpen(true), []);
   const closeUpdateModal = useCallback(() => {
@@ -63,6 +64,11 @@ export function useReleaseUpdater({
   const applyDownloadStatusSnapshot = useCallback((dl: ReleaseUpdateDownloadStatus) => {
     setUpdateCheck((prev) => {
       if (prev.status === 'installing') return prev;
+      const dlVersion = (dl.version ?? prev.latestVersion ?? '').trim().replace(/^v/i, '');
+      const isLocallyDemoted =
+        Boolean(demotedDownloadVersionRef.current) &&
+        Boolean(dlVersion) &&
+        demotedDownloadVersionRef.current === dlVersion;
       if (dl.phase === 'downloading' || dl.phase === 'verifying') {
         readyExpectedShaRef.current = null;
         return {
@@ -73,12 +79,13 @@ export function useReleaseUpdater({
           downloadedBytes: dl.downloadedBytes,
           totalBytes: dl.totalBytes,
           downloadProgressPercent: dl.percent,
-          downloadSilent: dl.silent,
+          downloadSilent: Boolean(dl.silent) || isLocallyDemoted,
           error: undefined,
           errorCode: undefined,
         };
       }
       if (dl.phase === 'ready') {
+        demotedDownloadVersionRef.current = null;
         readyExpectedShaRef.current =
           typeof dl.expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(dl.expectedSha256.trim())
             ? dl.expectedSha256.trim().toLowerCase()
@@ -97,6 +104,7 @@ export function useReleaseUpdater({
         };
       }
       if (dl.phase === 'cancelled') {
+        demotedDownloadVersionRef.current = null;
         readyExpectedShaRef.current = null;
         return {
           ...prev,
@@ -110,9 +118,10 @@ export function useReleaseUpdater({
         };
       }
       if (dl.phase === 'failed') {
+        demotedDownloadVersionRef.current = null;
         readyExpectedShaRef.current = null;
-        // 后台静默预下载瞬时失败不打扰用户、保留可用版本状态；显式下载失败才展示错误与重试按钮。
-        if (prev.downloadSilent) {
+        // 后台静默预下载或用户已降级到后台的下载瞬时失败不打扰用户、保留可用版本状态；显式前景下载失败才展示错误与重试按钮。
+        if (prev.downloadSilent || isLocallyDemoted) {
           return {
             ...prev,
             status: prev.latestVersion ? 'available' : 'idle',
@@ -141,6 +150,7 @@ export function useReleaseUpdater({
       const version = (current.latestVersion ?? '').trim().replace(/^v/i, '');
       if (!version) return;
       const silent = opts?.silent === true;
+      demotedDownloadVersionRef.current = silent ? version : null;
       setUpdateCheck((prev) => ({
         ...prev,
         ...(opts?.releaseOverride ?? {}),
@@ -224,6 +234,11 @@ export function useReleaseUpdater({
   }, [applyDownloadStatusSnapshot]);
 
   const demoteUpdateDownloadToBackground = useCallback(() => {
+    const cur = updateCheckRef.current;
+    if (cur.status === 'downloading' || cur.status === 'verifying') {
+      const version = (cur.latestVersion ?? '').trim().replace(/^v/i, '');
+      if (version) demotedDownloadVersionRef.current = version;
+    }
     setUpdateCheck((prev) =>
       prev.status === 'downloading' || prev.status === 'verifying'
         ? { ...prev, downloadSilent: true }

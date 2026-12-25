@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import { runProcessStep } from './runners.mjs';
-import { collectTransitiveDependencies, resolveImpactedTestFiles } from './scope.mjs';
+import { collectTransitiveDependencies, expandTransitiveGateInputs, resolveImpactedTestFiles } from './scope.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -110,17 +110,19 @@ export function buildNodeGates({ isMac, isWin }) {
       dependsOn: ['build-ts'],
       priority: 31,
       cacheable: true,
-      inputs: async () => ({
-        dirs: ['src/sqlite', 'src/usage'],
-        files: [
-          'src/usage-ledger.ts',
-          'src/usage-ledger-worker.ts',
-          'src/usage-ledger-protocol.ts',
-          'src/process-lock.ts',
-          'src/i18n.ts',
-          'test/persistence-migration.test.mjs',
-        ],
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['src/sqlite', 'src/usage'],
+          files: [
+            'src/usage-ledger.ts',
+            'src/usage-ledger-worker.ts',
+            'src/usage-ledger-protocol.ts',
+            'src/process-lock.ts',
+            'src/i18n.ts',
+            'test/persistence-migration.test.mjs',
+            'tools/gate/runners.mjs',
+          ],
+        }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '持久化迁移门禁', process.execPath, [
           '--test',
@@ -149,22 +151,24 @@ export function buildNodeGates({ isMac, isWin }) {
         }
         return true;
       },
-      inputs: async () => ({
-        dirs: ['runtime', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
-        files: [
-          'package.json',
-          'test/browser.mjs',
-          'test/fixture.html',
-          'src/cdp.ts',
-          'src/controller.ts',
-          'src/main.ts',
-          'src/metric-format.ts',
-          'tools/copy-runtime.mjs',
-          'tools/setup-test-browser.mjs',
-          'tools/lib/chrome.mjs',
-        ],
-        extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['runtime', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
+          files: [
+            'package.json',
+            'test/browser.mjs',
+            'test/fixture.html',
+            'src/cdp.ts',
+            'src/controller.ts',
+            'src/main.ts',
+            'src/metric-format.ts',
+            'tools/copy-runtime.mjs',
+            'tools/setup-test-browser.mjs',
+            'tools/lib/chrome.mjs',
+            'tools/gate/runners.mjs',
+          ],
+          extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
+        }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '浏览器回归', process.execPath, [
           join(ctx.root, 'test/browser.mjs'),
@@ -186,18 +190,21 @@ export function buildNodeGates({ isMac, isWin }) {
         }
         return true;
       },
-      inputs: async () => ({
-        dirs: ['src/poster', 'src/insights'],
-        files: [
-          'src/annual-report.ts',
-          'src/usage-insights.ts',
-          'tools/poster-void-audit.mjs',
-          'tools/poster-void-geometry.mjs',
-          'tools/poster-audit-fixtures.mjs',
-          'tools/lib/chrome.mjs',
-        ],
-        extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
-      }),
+      inputs: async (ctx) =>
+        expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
+          dirs: ['src/poster', 'src/insights', 'assets/i18n'],
+          files: [
+            'src/annual-report.ts',
+            'src/usage-insights.ts',
+            'tools/poster-void-audit.mjs',
+            'tools/poster-void-geometry.mjs',
+            'tools/poster-audit-fixtures.mjs',
+            'tools/setup-test-browser.mjs',
+            'tools/lib/chrome.mjs',
+            'tools/gate/runners.mjs',
+          ],
+          extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
+        }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '海报视觉审计', process.execPath, [
           join(ctx.root, 'tools/poster-void-audit.mjs'),
