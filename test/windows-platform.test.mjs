@@ -2343,10 +2343,17 @@ test('H-05/H-06/H-07/H-15: Helper 非法列表抛 HELPER_INVALID_RESPONSE、Wind
 test('B06-01: Windows backendRequest 将 ok:false 转为 BackendRequestError，且写操作不误报成功', async () => {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tauriSrc = await readFile(join(repoRoot, 'windows/app/src/lib/tauri.ts'), 'utf8');
-  assert.match(tauriSrc, /export class BackendRequestError extends Error/);
+  const backendResponseSrc = await readFile(join(repoRoot, 'windows/app/src/lib/backend-response.ts'), 'utf8');
+  assert.match(tauriSrc, /export\s*\{[^}]*\bBackendRequestError\b[^}]*\}/);
   assert.match(tauriSrc, /export async function backendRequestRaw/);
-  assert.match(tauriSrc, /if \(rec\.ok !== true\)/);
-  assert.match(tauriSrc, /throw new BackendRequestError\(message,\s*\{\s*errorCode,\s*payload:\s*rec\s*\}\)/);
+  assert.match(tauriSrc, /return unwrapBackendResponse<T>\(res\)/);
+  assert.match(backendResponseSrc, /export class BackendRequestError extends Error/);
+  assert.match(backendResponseSrc, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
+  assert.match(backendResponseSrc, /if \(rec\.ok !== true\)/);
+  assert.match(
+    backendResponseSrc,
+    /throw new BackendRequestError\(message,\s*\{[\s\S]*?\berrorCode\b[\s\S]*?\bpayload:\s*rec\b[\s\S]*?\}\)/,
+  );
 
   const addModalSrc = await readFile(join(repoRoot, 'windows/app/src/sheets/AddAccountModal.tsx'), 'utf8');
   assert.match(addModalSrc, /await backendRequest\(\{\s*command:\s*'account_save_current'\s*\}\)/);
