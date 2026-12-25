@@ -330,11 +330,13 @@ extension AccountsPage {
             : SshEnvironmentResolver.matchingHosts(forAccount: item, hosts: resolvedRemoteHosts)
         if let primaryHost = matchingHosts.first {
             card.hostTagBadge.update(
-                hostLabel: primaryHost.cleanHostLabel,
+                hostLabel: primaryHost.cleanHostLabel(masked: masked),
+                environmentId: primaryHost.environmentId,
                 state: primaryHost.state,
                 windowCount: primaryHost.windowCount,
                 extraCount: max(0, matchingHosts.count - 1),
-                showStatusDot: true
+                showStatusDot: true,
+                masked: masked
             )
             card.hostTagBadge.setAccessibilityHelp(Self.hostPresenceTooltip(for: matchingHosts, isBackup: !isActive))
             card.hostTagBadge.isHidden = false
@@ -484,7 +486,8 @@ extension AccountsPage {
                 let isStale = displayState.freshness.isStaleOrDegraded
                 var updateText = isStale ? L10n.t("accounts.updated_at_stale", ["time": dateStr]) : L10n.t("accounts.updated_at", ["time": dateStr])
                 if let displayRemoteHost = displayState.displayRemoteHost {
-                    let sourceNote = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
+                    let remoteHostLabel = displayRemoteHost.cleanHostLabel(masked: masked)
+                    let sourceNote = L10n.t("accounts.ssh.quota_from_remote", ["host": remoteHostLabel], fallback: "同步自 \(remoteHostLabel)")
                     updateText += " · \(sourceNote)"
                 }
                 card.updateLabel.stringValue = updateText
@@ -494,7 +497,8 @@ extension AccountsPage {
             }
             card.updateLabel.isHidden = false
         } else if !isCollapsed, let displayRemoteHost = displayState.displayRemoteHost {
-            card.updateLabel.stringValue = L10n.t("accounts.ssh.quota_from_remote", ["host": displayRemoteHost.cleanHostLabel], fallback: "同步自 \(displayRemoteHost.cleanHostLabel)")
+            let remoteHostLabel = displayRemoteHost.cleanHostLabel(masked: masked)
+            card.updateLabel.stringValue = L10n.t("accounts.ssh.quota_from_remote", ["host": remoteHostLabel], fallback: "同步自 \(remoteHostLabel)")
             card.updateLabel.textColor = .secondaryLabelColor
             card.updateLabel.toolTip = nil
             card.updateLabel.setAccessibilityHelp(nil)

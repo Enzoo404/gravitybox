@@ -181,7 +181,7 @@ final class MenuRemoteHostJumpRow: NSBox {
     func apply(host: CanonicalHostEnvironment, masked: Bool = AccountIdentity.isPrivacyMaskEnabled) {
         environmentId = host.environmentId
         statusDot.state = host.state
-        let fallbackHost = host.cleanHostLabel
+        let fallbackHost = host.cleanHostLabel(masked: masked)
         let hostPart = fallbackHost.count > 14 ? String(fallbackHost.prefix(13)) + "…" : fallbackHost
         let shownEmail = AccountIdentity.displayEmail(host.email, masked: masked)
         let emailPart = shownEmail.isEmpty ? L10n.t("common.unknown", fallback: "未知") : shownEmail

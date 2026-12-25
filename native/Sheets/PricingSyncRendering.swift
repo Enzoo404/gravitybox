@@ -518,15 +518,27 @@ extension PricingSyncSheetController {
         NSWorkspace.shared.open(sender.sourceURL)
     }
 
+    static func resolveReloadSyncedFlag(payload: [String: Any], previousPayload: [String: Any]?) -> Bool {
+        if let explicit = payload["synced"] as? Bool {
+            return explicit
+        }
+        if let status = payload["status"] as? [String: Any],
+           let statusSynced = status["lastSyncSuccess"] as? Bool {
+            return statusSynced
+        }
+        return previousPayload?["synced"] as? Bool ?? false
+    }
+
     func reloadFromBackend() {
         guard !isClosed, !checking, let app else { return }
+        requestGeneration &+= 1
+        let token = requestGeneration
         app.bridge.send(["command": "api_pricing_get"]) { [weak self] result in
             guard let self, !self.isClosed, self.sheet.isVisible else { return }
+            guard token == self.requestGeneration, !self.checking else { return }
             if case .success(var payload) = result {
-                let status = payload["status"] as? [String: Any]
-                let statusSynced = status?["lastSyncSuccess"] as? Bool
                 if payload["synced"] == nil {
-                    payload["synced"] = statusSynced ?? (self.lastPayload?["synced"] as? Bool ?? true)
+                    payload["synced"] = Self.resolveReloadSyncedFlag(payload: payload, previousPayload: self.lastPayload)
                 }
                 self.apply(payload: payload)
             }
@@ -536,6 +548,8 @@ extension PricingSyncSheetController {
     @objc func recheck() {
         guard !isClosed, !checking, let app else { return }
         checking = true
+        requestGeneration &+= 1
+        let token = requestGeneration
         recheckBtn.setBusy(true, available: true)
         let appRef = app
         app.bridge.send(["command": "pricing_sync_check"]) { [weak self, weak appRef] result in
@@ -545,6 +559,7 @@ extension PricingSyncSheetController {
                 appRef?.usagePage?.fetch(force: true)
             }
             guard let self else { return }
+            guard token == self.requestGeneration else { return }
             self.checking = false
             self.recheckBtn.setBusy(false, available: self.app?.reachable ?? false)
             guard !self.isClosed else { return }
@@ -559,6 +574,9 @@ extension PricingSyncSheetController {
     func show(in parent: NSWindow, payload: [String: Any], onDismiss: (() -> Void)? = nil) {
         guard let app else { return }
         isClosed = false
+        checking = false
+        requestGeneration &+= 1
+        recheckBtn.setBusy(false, available: app.reachable)
         registerObservers()
         self.onDismiss = onDismiss
         retiredExpanded = false
@@ -567,6 +585,9 @@ extension PricingSyncSheetController {
             app.presentRetainedSheet(controller: self, sheet: sheet, in: parent) { [weak self] _ in
                 guard let self else { return }
                 self.isClosed = true
+                self.checking = false
+                self.requestGeneration &+= 1
+                self.recheckBtn.setBusy(false, available: self.app?.reachable ?? false)
                 self.unregisterObservers()
                 let cb = self.onDismiss
                 self.onDismiss = nil
@@ -583,6 +604,9 @@ extension PricingSyncSheetController {
 
     @objc func closeSheet() {
         isClosed = true
+        checking = false
+        requestGeneration &+= 1
+        recheckBtn.setBusy(false, available: app?.reachable ?? false)
         unregisterObservers()
         sheet.sheetParent?.endSheet(sheet)
     }

@@ -233,22 +233,34 @@ struct CanonicalHostEnvironment {
         kind == "local" || environmentId == "local"
     }
 
-    var cleanHostLabel: String {
+    var unmaskedHostLabel: String {
+        cleanHostLabel(masked: false)
+    }
+
+    func cleanHostLabel(masked: Bool) -> String {
         if isLocal {
             return L10n.t("ssh.scope.local", fallback: "本机")
         }
         return SshEnvironmentResolver.displayHostLabel(
             hostLabel,
             environmentId: environmentId,
-            masked: AccountIdentity.isPrivacyMaskEnabled
+            masked: masked
         )
     }
 
-    var displayName: String {
+    var cleanHostLabel: String {
+        cleanHostLabel(masked: AccountIdentity.isPrivacyMaskEnabled)
+    }
+
+    func displayName(masked: Bool) -> String {
         if !email.isEmpty {
-            return AccountIdentity.displayName(name: name, email: email, masked: AccountIdentity.isPrivacyMaskEnabled)
+            return AccountIdentity.displayName(name: name, email: email, masked: masked)
         }
-        return cleanHostLabel
+        return cleanHostLabel(masked: masked)
+    }
+
+    var displayName: String {
+        displayName(masked: AccountIdentity.isPrivacyMaskEnabled)
     }
 
     var effectiveQuotaTimestamp: Double {

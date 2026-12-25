@@ -1,4 +1,9 @@
-import { hasRedactedProxyPlaceholder, stripProxyCredentials, validateManualProxyInput } from './settings/proxy-helpers';
+import {
+  hasRedactedProxyPlaceholder,
+  resolveProxyStatusView,
+  stripProxyCredentials,
+  validateManualProxyInput,
+} from './settings/proxy-helpers';
 import { SettingsEnhancementsAndSync } from './settings/SettingsEnhancementsAndSync';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -171,96 +176,21 @@ export function SettingsPage() {
     }
   }, [proxyInfo?.runningState]);
 
-  const proxyStatus = useMemo<{ text: string; tone: 'muted' | 'warning' | 'active'; showRelaunch: boolean }>(() => {
-    if (proxyError) {
-      return { text: maskText(proxyError), tone: 'warning', showRelaunch: false };
-    }
-    if (proxyModeDraft === 'off') {
-      return {
-        text: t('settings.proxy.status.disabled'),
-        tone: 'muted',
-        showRelaunch: proxyDirtyRelaunch && antigravityRunning,
-      };
-    }
-    const source = proxyInfo?.source ?? (proxyModeDraft === 'manual' ? 'manual' : 'system');
-    const redactedEffective = redactProxyUrl(proxyInfo?.effectiveUrl);
-
-    if (proxyModeDraft === 'manual' && !proxyInfo?.effectiveUrl && !proxyManualInput.trim()) {
-      return { text: t('settings.proxy.status.manual_prompt'), tone: 'muted', showRelaunch: false };
-    }
-    if (source === 'invalid_manual') {
-      return { text: t('settings.proxy.status.invalid_manual'), tone: 'warning', showRelaunch: false };
-    }
-    if (source === 'system_unconfigured') {
-      return { text: t('settings.proxy.status.system_not_configured'), tone: 'warning', showRelaunch: false };
-    }
-    if (source === 'system_pac_unsupported') {
-      return { text: t('settings.proxy.status.system_pac'), tone: 'warning', showRelaunch: false };
-    }
-    if (source === 'system_socks_unsupported') {
-      return { text: t('settings.proxy.status.system_socks_only'), tone: 'warning', showRelaunch: false };
-    }
-    if (redactedEffective) {
-      const runtimeState = proxyInfo?.runningState;
-      const redactedActual = redactProxyUrl(proxyInfo?.runningActualUrl);
-      if (antigravityRunning && runtimeState !== 'not_running') {
-        // VC-P1-28: Never report fake green unless host/backend explicitly confirms runningState === 'matched'
-        if (!proxyDirtyRelaunch && runtimeState === 'matched') {
-          return {
-            text: t('settings.proxy.status.matched', { url: redactedActual || redactedEffective }),
-            tone: 'active',
-            showRelaunch: false,
-          };
-        }
-        if (runtimeState === 'overridden' || runtimeState === 'overridden_by_shell') {
-          return {
-            text: t('settings.proxy.status.overridden_by_shell', {
-              expected: redactedEffective,
-              actual: redactedActual || '-',
-            }),
-            tone: 'warning',
-            showRelaunch: false,
-          };
-        }
-        if (runtimeState === 'mismatch') {
-          return {
-            text: t('settings.proxy.status.mismatch', {
-              expected: redactedEffective,
-              actual: redactedActual || '-',
-            }),
-            tone: 'warning',
-            showRelaunch: true,
-          };
-        }
-        if (!proxyDirtyRelaunch && runtimeState === 'unknown') {
-          return {
-            text: t('settings.proxy.status.unknown_running', { url: redactedEffective }),
-            tone: 'warning',
-            showRelaunch: true,
-          };
-        }
-        const key =
-          proxyModeDraft === 'manual'
-            ? 'settings.proxy.status.missing_manual'
-            : 'settings.proxy.status.missing_system';
-        return {
-          text: t(key, { url: redactedEffective }),
-          tone: 'warning',
-          showRelaunch: true,
-        };
-      }
-      return {
-        text: t('settings.proxy.status.not_running', { url: redactedEffective }),
-        tone: 'active',
-        showRelaunch: false,
-      };
-    }
-    return {
-      text: proxyModeDraft === 'manual' ? t('settings.proxy.status.manual_prompt') : t('settings.proxy.status.disabled'),
-      tone: 'muted',
-      showRelaunch: false,
-    };
-  }, [antigravityRunning, maskText, proxyDirtyRelaunch, proxyError, proxyInfo, proxyManualInput, proxyModeDraft, t]);
+  const proxyStatus = useMemo(
+    () =>
+      resolveProxyStatusView({
+        proxyError,
+        proxyModeDraft,
+        proxyInfo,
+        proxyManualInput,
+        proxyDirtyRelaunch,
+        antigravityRunning,
+        maskText,
+        redactUrl: redactProxyUrl,
+        t,
+      }),
+    [antigravityRunning, maskText, proxyDirtyRelaunch, proxyError, proxyInfo, proxyManualInput, proxyModeDraft, t],
+  );
 
   const handleProxyModeChange = async (nextMode: ProxyMode) => {
     const prevMode = proxyModeDraft;

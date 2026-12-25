@@ -95,9 +95,9 @@ extension MenuPanelController {
             let lastErr = host.lastError
             let freshness = app.quotaFreshness(forHost: host, now: now)
 
-            let hostDisplay = host.cleanHostLabel
             let masked = app.privacyMaskAccounts
-            quotaPrivacyEyeButton.isHidden = email.isEmpty
+            let hostDisplay = host.cleanHostLabel(masked: masked)
+            quotaPrivacyEyeButton.isHidden = email.isEmpty && hostDisplay.isEmpty
             applyPrivacyEyeButtonState(quotaPrivacyEyeButton, masked: masked, symbolSize: 12.5)
             quotaAccountNameLabel.stringValue = email.isEmpty
                 ? hostDisplay
@@ -321,7 +321,8 @@ extension MenuPanelController {
             let timeStr = fmt.string(from: date)
             let baseText: String
             if let sourceHost {
-                let syncNote = L10n.t("accounts.ssh.quota_from_remote", ["host": sourceHost.cleanHostLabel], fallback: "同步自 \(sourceHost.cleanHostLabel)")
+                let sourceHostLabel = sourceHost.cleanHostLabel(masked: masked)
+                let syncNote = L10n.t("accounts.ssh.quota_from_remote", ["host": sourceHostLabel], fallback: "同步自 \(sourceHostLabel)")
                 baseText = "\(syncNote) · \(timeStr)"
             } else {
                 baseText = L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)")

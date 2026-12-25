@@ -1,5 +1,10 @@
 import { MaintenanceScopeAndFooter } from './maintenance/MaintenanceScopeAndFooter';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  applyManualRuntimeCacheToggle,
+  reconcileRuntimeCacheToggle,
+  resetRuntimeCacheToggle,
+} from './maintenance/runtime-toggle';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Info,
   RotateCw,
@@ -62,6 +67,16 @@ export function MaintenanceModal({
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>(null);
+  const runtimeAutoDisabledRef = useRef<boolean>(false);
+  const runtimeEnabledRef = useRef<boolean>(runtimeEnabled);
+  runtimeEnabledRef.current = runtimeEnabled;
+
+  const handleToggleRuntimeEnabled = useCallback((next: boolean) => {
+    const resolved = applyManualRuntimeCacheToggle(next);
+    runtimeAutoDisabledRef.current = resolved.autoDisabled;
+    runtimeEnabledRef.current = resolved.enabled;
+    setRuntimeEnabled(resolved.enabled);
+  }, []);
 
   const runScan = useCallback(
     async (days: number, preserveFeedback = false) => {
@@ -74,7 +89,18 @@ export function MaintenanceModal({
           setScan(res);
           const rtBytes = res.buckets?.runtimeCache?.clearableBytes ?? res.safeBytes ?? 0;
           const hiBytes = res.buckets?.historyLogs?.clearableBytes ?? res.statefulBytes ?? 0;
-          if (rtBytes <= 0) setRuntimeEnabled(false);
+          const nextRuntime = reconcileRuntimeCacheToggle(
+            {
+              enabled: runtimeEnabledRef.current,
+              autoDisabled: runtimeAutoDisabledRef.current,
+            },
+            rtBytes,
+          );
+          runtimeAutoDisabledRef.current = nextRuntime.autoDisabled;
+          if (nextRuntime.enabled !== runtimeEnabledRef.current) {
+            runtimeEnabledRef.current = nextRuntime.enabled;
+            setRuntimeEnabled(nextRuntime.enabled);
+          }
           if (hiBytes <= 0) setHistoryEnabled(false);
         }
       } catch (err) {
@@ -93,7 +119,10 @@ export function MaintenanceModal({
     } else {
       setDetailTab(null);
       setFeedback(null);
-      setRuntimeEnabled(true);
+      const reset = resetRuntimeCacheToggle();
+      runtimeAutoDisabledRef.current = reset.autoDisabled;
+      runtimeEnabledRef.current = reset.enabled;
+      setRuntimeEnabled(reset.enabled);
       setHistoryEnabled(false);
     }
   }, [open, retentionDays, runScan]);
@@ -660,7 +689,7 @@ export function MaintenanceModal({
           retentionDays={retentionDays}
           setRetentionDays={setRetentionDays}
           runtimeEnabled={runtimeEnabled}
-          setRuntimeEnabled={setRuntimeEnabled}
+          setRuntimeEnabled={handleToggleRuntimeEnabled}
           runtimeBytes={runtimeBytes}
           historyEnabled={historyEnabled}
           setHistoryEnabled={setHistoryEnabled}

@@ -622,12 +622,22 @@ struct NativeCoreFixesDriver {
             )
             check(card.emailLabel.stringValue == L10n.t("menu_panel.account_card.unnamed", fallback: "未命名账号"), "VC-P1-06: empty email must not be masked into placeholder dots (got \\(card.emailLabel.stringValue))")
             check(!card.warningLabel.stringValue.contains("notice@example.invalid"), "VC-P1-06: singleNotice must mask email")
+            check(!card.timestampLabel.stringValue.contains("prod-gpu-cluster-east-01.internal.invalid"), "U7: masked timestampLabel must not leak raw SSH host")
+            check(!(card.timestampLabel.toolTip ?? "").contains("prod-gpu-cluster-east-01.internal.invalid"), "U7: masked timestampLabel toolTip must not leak raw SSH host")
+
+            card.apply(
+                account: ["id": "u1", "email": "", "quotaSourceEnvironmentId": "ssh:prod-gpu-cluster-east-01", "quota": ["last_updated": Date().timeIntervalSince1970]],
+                isCurrent: false, isLiveVerified: false, isRecommended: false, isExpanded: true,
+                reachable: true, switchInFlight: false, globalBusy: false, singleBusy: false,
+                singleError: nil, singleNotice: nil,
+                matchingSshHosts: [longSshHost],
+                masked: false
+            )
             check((card.timestampLabel.toolTip ?? "").contains("prod-gpu-cluster-east-01.internal.invalid"), "VC-P2-08: truncated timestampLabel must expose safe toolTip (got \\(card.timestampLabel.toolTip ?? "nil"))")
 
-            // VC-P2-08: MenuRemoteHostJumpRow safe toolTip
+            // VC-P2-08 & U7: MenuRemoteHostJumpRow safe toolTip (masked hides host & email; unmasked exposes full host)
             let jumpRow = MenuRemoteHostJumpRow()
             let longHost = longSshHost
-            jumpRow.apply(host: longHost, masked: true)
             func firstButton(in view: NSView) -> NSButton? {
                 if let btn = view as? NSButton { return btn }
                 for sub in view.subviews {
@@ -635,8 +645,14 @@ struct NativeCoreFixesDriver {
                 }
                 return nil
             }
-            let tip = firstButton(in: jumpRow)?.toolTip ?? ""
-            check(tip.contains("prod-gpu-cluster-east-01.internal.invalid") && !tip.contains("sshuser@example.invalid"), "VC-P2-08: remote host row toolTip must contain full host and masked email (got \\(tip))")
+            jumpRow.apply(host: longHost, masked: true)
+            let maskedTip = firstButton(in: jumpRow)?.toolTip ?? ""
+            check(!jumpRow.summaryLabel.stringValue.contains("prod-gpu-cluster-east-01.internal.invalid") && !jumpRow.summaryLabel.stringValue.contains("sshuser@example.invalid"), "U7: masked remote host row must hide raw host and email")
+            check(!maskedTip.contains("prod-gpu-cluster-east-01.internal.invalid") && !maskedTip.contains("sshuser@example.invalid"), "U7: masked remote host row toolTip must not leak raw host or email (got \\(maskedTip))")
+
+            jumpRow.apply(host: longHost, masked: false)
+            let unmaskedTip = firstButton(in: jumpRow)?.toolTip ?? ""
+            check(unmaskedTip.contains("prod-gpu-cluster-east-01.internal.invalid"), "VC-P2-08: unmasked remote host row toolTip must contain full host (got \\(unmaskedTip))")
 
             // VC-P2-04: DesignButton .imageTrailing renders cleanly
             let trailingBtn = MenuRemoteMoreHostsButton()

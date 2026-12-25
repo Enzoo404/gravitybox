@@ -142,7 +142,7 @@ extension DashboardPage {
             }
             let r1 = rank(lhs), r2 = rank(rhs)
             if r1 != r2 { return r1 < r2 }
-            return lhs.cleanHostLabel.localizedCaseInsensitiveCompare(rhs.cleanHostLabel) == .orderedAscending
+            return lhs.unmaskedHostLabel.localizedCaseInsensitiveCompare(rhs.unmaskedHostLabel) == .orderedAscending
         }
 
         let now = Date()

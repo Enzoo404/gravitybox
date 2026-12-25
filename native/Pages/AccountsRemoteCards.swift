@@ -3,8 +3,9 @@ import Cocoa
 extension AccountsPage {
     func makeRemoteAccountCardViews(host: CanonicalHostEnvironment) -> RemoteAccountCardViews {
         let masked = app.privacyMaskAccounts
+        let hostDisplay = host.cleanHostLabel(masked: masked)
         let remoteTitle = host.email.isEmpty
-            ? host.displayName
+            ? host.displayName(masked: masked)
             : AccountIdentity.displayName(name: host.name, email: host.email, masked: masked)
         let titleLbl = text(remoteTitle, size: 15, weight: .semibold, color: .labelColor)
         titleLbl.lineBreakMode = .byTruncatingTail
@@ -17,11 +18,13 @@ extension AccountsPage {
         tierPill.isHidden = host.tier.isEmpty
 
         let hostTagBadge = SshHostTagBadge(
-            hostLabel: host.cleanHostLabel,
+            hostLabel: hostDisplay,
+            environmentId: host.environmentId,
             state: host.state,
             windowCount: host.windowCount,
             scale: .regular,
-            showStatusDot: true
+            showStatusDot: true,
+            masked: masked
         )
         let remoteHostMaxWidth = hostTagBadge.widthAnchor.constraint(lessThanOrEqualToConstant: 220)
         remoteHostMaxWidth.priority = NSLayoutConstraint.Priority(750)
@@ -151,8 +154,9 @@ extension AccountsPage {
         let isCollapsed = collapsedRemoteEnvIds.contains(host.environmentId)
         card.primaryRemoteKey = host.primaryRemoteKey
         let masked = app.privacyMaskAccounts
+        let hostDisplay = host.cleanHostLabel(masked: masked)
         let remoteDisplayName = host.email.isEmpty
-            ? host.displayName
+            ? host.displayName(masked: masked)
             : AccountIdentity.displayName(name: host.name, email: host.email, masked: masked)
 
         if card.titleLbl.stringValue != remoteDisplayName {
@@ -162,14 +166,16 @@ extension AccountsPage {
         card.tierPill.isHidden = host.tier.isEmpty
 
         card.hostTagBadge.update(
-            hostLabel: host.cleanHostLabel,
+            hostLabel: hostDisplay,
+            environmentId: host.environmentId,
             state: host.state,
             windowCount: host.windowCount,
-            showStatusDot: true
+            showStatusDot: true,
+            masked: masked
         )
         card.hostTagBadge.setAccessibilityHelp(Self.hostSummaryLine(for: host))
         let duplicateHostTag = remoteDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare(host.cleanHostLabel.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            .caseInsensitiveCompare(hostDisplay.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
         card.hostTagBadge.isHidden = duplicateHostTag
         card.statusDotView.state = host.state
         card.statusDotView.isHidden = !(duplicateHostTag && host.email.isEmpty)
@@ -181,14 +187,14 @@ extension AccountsPage {
             card.subRow.isHidden = isCollapsed
         } else {
             let stateText = host.probing
-                ? L10n.t("accounts.ssh.probing_host", ["host": host.cleanHostLabel], fallback: "正在连接 \(host.cleanHostLabel)…")
+                ? L10n.t("accounts.ssh.probing_host", ["host": hostDisplay], fallback: "正在连接 \(hostDisplay)…")
                 : host.state.localizedStateLabel
             if card.emailLbl.stringValue != stateText { card.emailLbl.stringValue = stateText }
             card.emailLbl.menu = nil
             card.subRow.isHidden = isCollapsed
         }
 
-        let accountLabel = "\(host.cleanHostLabel) · \(host.displayName)"
+        let accountLabel = "\(hostDisplay) · \(remoteDisplayName)"
         let canRefresh = app.reachable && host.state.isOnlineOrAuthExpired && !host.primaryRemoteKey.isEmpty
         card.singleRefreshBtn.identifier = NSUserInterfaceItemIdentifier(host.primaryRemoteKey)
         card.singleRefreshBtn.setBusy(app.remoteQuotaRefreshing && canRefresh, available: canRefresh)
@@ -479,7 +485,7 @@ extension AccountsPage {
                 $0.removeFromSuperview()
             }
             if let message = accountReadError {
-                let safeMessage = AccountIdentity.maskEmailsInText(message, knownEmails: [], masked: app.privacyMaskAccounts)
+                let safeMessage = app.maskSensitiveText(message, masked: app.privacyMaskAccounts)
                 let failure = text(safeMessage, size: 12, color: accessibleDangerColor(), wrap: true)
                 failure.setAccessibilityLabel(safeMessage)
                 let row = group([failure], inset: 14)
@@ -514,7 +520,7 @@ extension AccountsPage {
 
         var orderedBoxes: [NSView] = []
         if let message = accountReadError {
-            let safeMessage = AccountIdentity.maskEmailsInText(message, knownEmails: [], masked: app.privacyMaskAccounts)
+            let safeMessage = app.maskSensitiveText(message, masked: app.privacyMaskAccounts)
             let failure = text(safeMessage, size: 12, color: accessibleDangerColor(), wrap: true)
             failure.setAccessibilityLabel(safeMessage)
             let row = group([failure], inset: 14)

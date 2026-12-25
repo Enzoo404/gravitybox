@@ -134,6 +134,13 @@ export function UsageLogModal({
     (opt) => opt.id && opt.id !== 'all' && opt.id !== 'unattributed',
   );
 
+  const cancelPendingDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
   const releaseSnapshot = useCallback(() => {
     const id = snapshotIdRef.current;
     snapshotIdRef.current = null;
@@ -161,11 +168,11 @@ export function UsageLogModal({
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+      cancelPendingDebounce();
       exportAbortRef.current?.abort();
       releaseSnapshot();
     };
-  }, [releaseSnapshot]);
+  }, [cancelPendingDebounce, releaseSnapshot]);
 
   const fetchRows = useCallback(
     async (opts: {
@@ -183,6 +190,7 @@ export function UsageLogModal({
       conversationId?: string;
       force?: boolean;
     }) => {
+      cancelPendingDebounce();
       const seq = ++reqSeqRef.current;
       const mode = opts.mode ?? 'events';
       const pageSize = mode === 'conversations' ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
@@ -266,7 +274,7 @@ export function UsageLogModal({
         }
       }
     },
-    [t],
+    [cancelPendingDebounce, t],
   );
 
   useEffect(() => {
@@ -317,11 +325,12 @@ export function UsageLogModal({
         force: false,
       });
     } else {
+      cancelPendingDebounce();
       reqSeqRef.current += 1;
       releaseSnapshot();
     }
     return () => {
-      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+      cancelPendingDebounce();
     };
   }, [
     open,
@@ -333,6 +342,7 @@ export function UsageLogModal({
     initialCustomRangeLabel,
     initialEnvironmentId,
     safeInitialAccountId,
+    cancelPendingDebounce,
     fetchRows,
     releaseSnapshot,
   ]);
@@ -362,7 +372,7 @@ export function UsageLogModal({
 
   const handleClearDrilldown = () => {
     if (exporting) return;
-    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    cancelPendingDebounce();
     const prevOffset = savedConvOffsetRef.current;
     const prevQuery = savedConvQueryRef.current;
     savedConvOffsetRef.current = 0;
@@ -380,6 +390,7 @@ export function UsageLogModal({
       return;
     }
     if (nextMode === viewMode && drillConversation === null) return;
+    cancelPendingDebounce();
     setDrillConversation(null);
     savedConvOffsetRef.current = 0;
     savedConvQueryRef.current = '';
@@ -388,6 +399,7 @@ export function UsageLogModal({
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, mode: nextMode, sortBy });
   };
   const handleSortByChange = (nextSort: UsageConversationSortBy) => {
+    cancelPendingDebounce();
     setSortBy(nextSort);
     setOffset(0);
     if (isConversationList) {
@@ -396,7 +408,7 @@ export function UsageLogModal({
   };
   const handleSelectConversation = (convId: string, code: string, title?: string, workspaceName?: string) => {
     if (exporting) return;
-    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    cancelPendingDebounce();
     savedConvOffsetRef.current = offset;
     savedConvQueryRef.current = query;
     setQuery('');
@@ -413,14 +425,16 @@ export function UsageLogModal({
 
   const handleQueryChange = (val: string) => {
     setQuery(val);
-    if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    cancelPendingDebounce();
     debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
       setOffset(0);
       void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: val, offset: 0, ...modeParams });
     }, 180);
   };
 
   const handlePeriodChange = (next: FixedUsagePeriodKey) => {
+    cancelPendingDebounce();
     releaseSnapshot();
     if (usingCustomRange) setUsingCustomRange(false);
     setPeriod(next);
@@ -430,6 +444,7 @@ export function UsageLogModal({
 
   const handleReturnToCustomRange = () => {
     if (!customRange || usingCustomRange) return;
+    cancelPendingDebounce();
     releaseSnapshot();
     setUsingCustomRange(true);
     setOffset(0);
@@ -448,6 +463,7 @@ export function UsageLogModal({
   };
 
   const handleEnvironmentChange = (nextEnv: string) => {
+    cancelPendingDebounce();
     releaseSnapshot();
     setEnvironmentId(nextEnv);
     setOffset(0);
@@ -455,6 +471,7 @@ export function UsageLogModal({
   };
 
   const handleAccountChange = (nextAcc: string) => {
+    cancelPendingDebounce();
     releaseSnapshot();
     const safeAcc = nextAcc === 'unattributed' ? 'all' : nextAcc;
     setAccountId(safeAcc);
@@ -463,14 +480,14 @@ export function UsageLogModal({
   };
 
   const handleClearSearchOnly = () => {
-    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    cancelPendingDebounce();
     setQuery('');
     setOffset(0);
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: '', offset: 0, ...modeParams, force: false });
   };
 
   const handleClearAllFilters = () => {
-    if (debounceRef.current) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
+    cancelPendingDebounce();
     if (environmentId !== 'all' || accountId !== 'all') releaseSnapshot();
     savedConvOffsetRef.current = 0;
     savedConvQueryRef.current = '';
@@ -504,6 +521,7 @@ export function UsageLogModal({
       setPageInput(String(n));
       return;
     }
+    cancelPendingDebounce();
     setOffset(nextOffset);
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: nextOffset, ...modeParams });
   };
@@ -611,6 +629,7 @@ export function UsageLogModal({
           onSortByChange={handleSortByChange}
           onClearDrilldown={handleClearDrilldown}
           onRefresh={() => {
+            cancelPendingDebounce();
             releaseSnapshot();
             setOffset(0);
             void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, ...modeParams, force: true });
@@ -649,11 +668,13 @@ export function UsageLogModal({
             handleClearAllFilters={handleClearAllFilters}
             handleSelectConversation={handleSelectConversation}
             handlePageStep={(next) => {
+              cancelPendingDebounce();
               setOffset(next);
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, mode: 'conversations', sortBy });
             }}
             handleJumpPage={handleJumpPage}
             onRetry={() => {
+              cancelPendingDebounce();
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, mode: 'conversations', sortBy, force: true });
             }}
             onClose={onClose}
@@ -687,11 +708,13 @@ export function UsageLogModal({
             handleClearAllFilters={handleClearAllFilters}
             handleCopyModelId={(rawModelId) => { void handleCopyModelId(rawModelId); }}
             handlePageStep={(next) => {
+              cancelPendingDebounce();
               setOffset(next);
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, ...modeParams });
             }}
             handleJumpPage={handleJumpPage}
             onRetry={() => {
+              cancelPendingDebounce();
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, ...modeParams, force: true });
             }}
             onClose={onClose}

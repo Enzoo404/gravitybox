@@ -452,7 +452,7 @@ enum SshEnvironmentResolver {
             if lhs.observedAt != rhs.observedAt {
                 return lhs.observedAt > rhs.observedAt
             }
-            return lhs.cleanHostLabel.localizedCaseInsensitiveCompare(rhs.cleanHostLabel) == .orderedAscending
+            return lhs.unmaskedHostLabel.localizedCaseInsensitiveCompare(rhs.unmaskedHostLabel) == .orderedAscending
         }
     }
 

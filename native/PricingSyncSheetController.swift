@@ -27,6 +27,7 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
     var lastPayload: [String: Any]?
     var languageObserver: NSObjectProtocol?
     var isClosed = false
+    var requestGeneration: UInt64 = 0
 
     init(app: Assistant) {
         self.app = app
