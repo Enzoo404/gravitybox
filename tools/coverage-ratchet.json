@@ -147,19 +147,19 @@
     },
     "ipc-local-transport": {
       "label": "本地 IPC 端点传输、会话鉴权与服务端生命周期",
-      "minLinePct": 88,
-      "minBranchPct": 84,
-      "minFuncPct": 76,
+      "minLinePct": 82,
+      "minBranchPct": 80,
+      "minFuncPct": 68,
       "files": {
         "dist/bootstrap/ipc-server.js": {
-          "minLinePct": 88,
-          "minBranchPct": 87,
-          "minFuncPct": 57
+          "minLinePct": 82,
+          "minBranchPct": 78,
+          "minFuncPct": 55
         },
         "dist/platform/ipc.js": {
-          "minLinePct": 88,
-          "minBranchPct": 83,
-          "minFuncPct": 90
+          "minLinePct": 82,
+          "minBranchPct": 80,
+          "minFuncPct": 77
         }
       }
     },

@@ -136,7 +136,11 @@ export const CORE_COVERAGE_SUITES = [
       'dist/usage/conversation-id.js',
       'dist/usage/conversation-metadata.js',
     ],
-    tests: ['test/usage-conversations.test.mjs', 'test/usage-conversations-branches.test.mjs'],
+    tests: [
+      'test/usage-conversations.test.mjs',
+      'test/usage-conversations-branches.test.mjs',
+      'test/v146-ledger-perf-and-drilldown.test.mjs',
+    ],
   },
   {
     id: 'remote-usage-sync',
