@@ -48,7 +48,7 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
   const wdInt = totalWvw > 0 ? Math.round(weekly.weekday_share_pct) : 0;
   const weInt = totalWvw > 0 ? Math.max(0, 100 - wdInt) : 0;
   const byWeekday = Array.isArray(weekly?.by_weekday_requests) && weekly.by_weekday_requests.length === 7
-    ? weekly.by_weekday_requests
+    ? weekly.by_weekday_requests.map(n => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0))
     : [0, 0, 0, 0, 0, 0, 0];
   const busiestIdx = typeof weekly?.busiest_weekday === 'number' ? weekly.busiest_weekday : -1;
 

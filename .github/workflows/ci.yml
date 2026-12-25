@@ -93,6 +93,10 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --strict --sarif
 
+      - name: Verify Release Scope Resolution (No --only Regression Guard)
+        run: |
+          node --input-type=module -e "import { resolveValidationScope } from './tools/release-scope.mjs'; const scope = resolveValidationScope([]); if (!Array.isArray(scope.targetAppVersions) || scope.targetAppVersions.length === 0) { throw new Error('release scope resolved empty supported version list'); } console.log('[ci] release scope verified:', scope.mode, scope.targetAppVersions.join(', '));"
+
       - name: Upload Static Gate SARIF Report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -164,6 +168,7 @@ jobs:
           path: .cache/gate/reports/*/gate.sarif
           if-no-files-found: ignore
 
+  # 保留 job key `unit-and-dict` 与显示名以兼容 GitHub 分支保护（protect-main）及 tools/release-publish-checks.mjs REQUIRED_RELEASE_CI_JOBS
   unit-and-dict:
     name: Unit Tests & Dictionary Gates
     needs: changes
@@ -183,7 +188,7 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Check Development Environment (Node & Dictionaries)
+      - name: Check Development Environment (Node)
         run: node tools/doctor.mjs --skip-native
 
       - name: Build TypeScript & Runtime
@@ -197,7 +202,7 @@ jobs:
       - name: Core High-Risk Coverage Ratchet
         run: node tools/gate/coverage-gate.mjs
 
-      - name: Upload Dictionary Gate Reports on Failure
+      - name: Upload Unit & Coverage Gate Reports on Failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -294,6 +299,9 @@ jobs:
 
       - name: Native Swift Unit Tests
         run: node tools/run-tests.mjs --native
+
+      - name: Native Swift Headless UI Regression Suites
+        run: npm run test:native-ui
 
       - name: Darwin Platform-Specific Unit Tests
         run: |

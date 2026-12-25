@@ -150,7 +150,7 @@ export async function writeGitHubStepSummary({
     `| **平台与运行时** | ${process.platform} (${process.arch}) / Node ${process.version} |`,
     `| **总耗时** | \`${formatDuration(totalMs)}\` |`,
     `| **缓存命中率** | ${hitRate} |`,
-    ...(scopeDesc ? [`| **词典验证范围** | ${escapeMdCell(scopeDesc)} |`] : []),
+    ...(scopeDesc ? [`| **验证范围** | ${escapeMdCell(scopeDesc)} |`] : []),
     ...(digest ? [`| **源码指纹** | \`${digest.slice(0, 16)}...\` |`] : []),
     '',
     '### 门禁耗时瀑布',

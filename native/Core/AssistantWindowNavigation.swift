@@ -2,6 +2,14 @@ import Cocoa
 import ServiceManagement
 import Carbon
 
+#if NATIVE_UI_TEST
+private final class HeadlessUnconstrainedWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        Assistant.headlessOffscreenUI ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+#endif
+
 extension Assistant {
     @objc func showPanel() {
         guard !quitting else { return }
@@ -10,12 +18,21 @@ extension Assistant {
             closeMenuPopover(animated: false)
         }
         if window == nil {
+            #if NATIVE_UI_TEST
+            let window: NSWindow = HeadlessUnconstrainedWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1024, height: 710),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            #else
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1024, height: 710),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
+            #endif
             #if NATIVE_UI_TEST
             Assistant.configureHeadlessWindowIfNeeded(window)
             #endif

@@ -84,6 +84,7 @@ async function fetchBoundedPricingFeed(
     });
     if (res.status >= 300 && res.status < 400 && res.status !== 304) {
       const loc = res.headers?.get?.('location');
+      await res.body?.cancel?.().catch(() => {});
       if (!loc) throw new Error(`HTTP ${res.status}`);
       const nextUrl = assertAllowedPricingFeedUrl(new URL(loc, currentUrl).href, { allowLoopback });
       const parsedNext = new URL(nextUrl);
@@ -100,24 +101,32 @@ async function fetchBoundedPricingFeed(
   }
   if (!res) throw new Error(bt('pricing.err.url_invalid'));
   if (res.status >= 300 && res.status < 400 && res.status !== 304) {
+    void res.body?.cancel?.().catch(() => {});
     throw new Error(bt('pricing.err.too_many_redirects'));
   }
   if (res.url) {
     const verifiedFinal = assertAllowedPricingFeedUrl(res.url, { allowLoopback });
     if (initialIsHttps && new URL(verifiedFinal).protocol !== 'https:') {
+      void res.body?.cancel?.().catch(() => {});
       throw new Error(bt('pricing.err.https_trusted_only'));
     }
     if (restrictOfficial && !isOfficialPricingFeedUrl(verifiedFinal)) {
+      void res.body?.cancel?.().catch(() => {});
       throw new Error(bt('pricing.err.https_trusted_only'));
     }
   }
   const responseEtag = res.headers?.get?.('etag') ?? null;
   if (res.status === 304) {
+    void res.body?.cancel?.().catch(() => {});
     return { notModified: true, etag: responseEtag ?? options?.etag ?? null };
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    void res.body?.cancel?.().catch(() => {});
+    throw new Error(`HTTP ${res.status}`);
+  }
   const contentLen = Number(res.headers.get('content-length') ?? 0);
   if (Number.isFinite(contentLen) && contentLen > MAX_PRICING_FEED_BYTES) {
+    void res.body?.cancel?.().catch(() => {});
     throw new Error(bt('pricing.err.response_too_large'));
   }
   if (res.body && typeof res.body.getReader === 'function') {

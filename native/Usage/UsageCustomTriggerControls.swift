@@ -346,6 +346,25 @@ final class UsageCustomTriggerButton: NSButton {
         chevron.lineJoinStyle = .round
         fg.withAlphaComponent(0.8).setStroke()
         chevron.stroke()
+
+        if window?.firstResponder === self {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+            Design.blue.setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
     }
 }
 
@@ -426,6 +445,25 @@ final class UsageDatePillButton: NSButton {
             height: sz.height
         )
         (title as NSString).draw(in: textRect, withAttributes: attrs)
+
+        if window?.firstResponder === self {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+            Design.blue.setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
     }
 }
 

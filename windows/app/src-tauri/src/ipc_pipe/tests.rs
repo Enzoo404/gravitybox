@@ -175,7 +175,77 @@ fn ipc_session_parsing_validates_fields_and_redacts_debug() {
     .unwrap();
     assert!(read_ipc_session(&dir).unwrap().is_none());
 
+    // 5. Oversized session file (> MAX_SESSION_FILE_BYTES) is rejected as non-retryable
+    fs::write(
+        dir.join(IPC_SESSION_FILENAME),
+        vec![b' '; (MAX_SESSION_FILE_BYTES as usize) + 1],
+    )
+    .unwrap();
+    let size_err = read_ipc_session(&dir).expect_err("oversized session file must fail closed");
+    assert!(!size_err.retryable);
+
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(dir.join(IPC_SESSION_FILENAME));
+        let target = dir.join("real-session.json");
+        fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(IPC_SESSION_FILENAME)).unwrap();
+        let sym_err = read_ipc_session(&dir).expect_err("symlink session file must fail closed");
+        assert!(!sym_err.retryable);
+    }
+
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_ndjson_reply_line_preserves_structured_ok_false_and_rejects_malformed_protocol() {
+    // 1. Standard ok: true response
+    let ok_val = parse_ndjson_reply_line(b"{\"ok\":true,\"pid\":42}\n").unwrap();
+    assert_eq!(ok_val["ok"], json!(true));
+    assert_eq!(ok_val["pid"], json!(42));
+
+    // 2. XCORE-01: rate_limited with retryAt preserved verbatim
+    let rate_limited = parse_ndjson_reply_line(
+        b"{\"ok\":false,\"error\":\"GitHub API rate limit\",\"errorCode\":\"rate_limited\",\"retryAt\":1735100000000}\n",
+    )
+    .expect("structured ok:false must return Ok(Value)");
+    assert_eq!(rate_limited["ok"], json!(false));
+    assert_eq!(rate_limited["errorCode"], json!("rate_limited"));
+    assert_eq!(rate_limited["retryAt"], json!(1735100000000i64));
+
+    // 3. XCORE-01: access_denied & snapshot_expired preserved verbatim
+    let expired = parse_ndjson_reply_line(
+        b"{\"ok\":false,\"error\":\"Snapshot expired\",\"errorCode\":\"snapshot_expired\"}\n",
+    )
+    .expect("snapshot_expired must return Ok(Value)");
+    assert_eq!(expired["errorCode"], json!("snapshot_expired"));
+
+    let denied =
+        parse_ndjson_reply_line(b"{\"ok\":false,\"error\":\"Forbidden\",\"errorCode\":\"access_denied\"}\n")
+            .expect("access_denied must return Ok(Value)");
+    assert_eq!(denied["errorCode"], json!("access_denied"));
+
+    // 4. XCORE-01: quota_refresh_all partial failure payload preserved verbatim
+    let partial = parse_ndjson_reply_line(
+        b"{\"ok\":false,\"partial\":true,\"failures\":[{\"id\":\"acc-1\",\"error\":\"timeout\"}]}\n",
+    )
+    .expect("partial failure payload must return Ok(Value)");
+    assert_eq!(partial["ok"], json!(false));
+    assert_eq!(partial["partial"], json!(true));
+    assert_eq!(partial["failures"][0]["id"], json!("acc-1"));
+    assert_eq!(partial["failures"][0]["error"], json!("timeout"));
+
+    // 5. Invalid JSON or non-object JSON rejected as protocol error
+    for bad in [
+        b"" as &[u8],
+        b"not json\n",
+        b"[1,2,3]\n",
+        b"\"plain-string\"\n",
+        b"123\n",
+    ] {
+        let err = parse_ndjson_reply_line(bad).expect_err("malformed reply must return Err(PipeError)");
+        assert!(!err.retryable);
+    }
 }
 
 #[cfg(windows)]
@@ -403,7 +473,7 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
     let exe_session = WindowsIpcSession {
         schema: 1,
         pipe_name: exe_pipe_name,
-        auth_token: token,
+        auth_token: token.clone(),
         pid: self_pid,
         created_at: "2026-11-23T00:00:00.000Z".to_string(),
     };
@@ -421,6 +491,89 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
         "client must NEVER write authToken when server executable mismatches"
     );
     drop(exe_srv);
+
+    // Case 4 (XCORE-01): Structured `{ ok: false, errorCode, retryAt }` JSON reply is returned
+    // verbatim as `Ok(Value)` rather than collapsed into a plain `Err(PipeError)` string.
+    let err_rand = format!(
+        "{:016x}",
+        ((stamp ^ 0x33cc_33cc_33cc_33cc) & 0xffff_ffff_ffff_ffff) as u64
+    );
+    let err_pipe_name = format!(r"\\.\pipe\gravitybox-{}-{}", hash16, err_rand);
+    let err_pipe_w = win_impl::to_wide_null(&err_pipe_name);
+    let raw_err_srv = unsafe {
+        CreateNamedPipeW(
+            err_pipe_w.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            4096,
+            4096,
+            0,
+            std::ptr::null(),
+        )
+    };
+    let err_srv = win_impl::OwnedHandle::new(raw_err_srv).expect("create ok:false test pipe");
+    let err_srv_raw = err_srv.0 as usize;
+    let err_thread = std::thread::spawn(move || {
+        let h = err_srv_raw as windows_sys::Win32::Foundation::HANDLE;
+        let connected = unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) };
+        assert!(connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED);
+        let mut buf = [0u8; 2048];
+        let mut n: u32 = 0;
+        assert!(
+            unsafe {
+                ReadFile(
+                    h,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            } != 0
+        );
+        let reply = b"{\"ok\":false,\"error\":\"rate limited\",\"errorCode\":\"rate_limited\",\"retryAt\":1735100000000}\n";
+        let mut wn: u32 = 0;
+        unsafe {
+            WriteFile(
+                h,
+                reply.as_ptr(),
+                reply.len() as u32,
+                &mut wn,
+                std::ptr::null_mut(),
+            );
+            FlushFileBuffers(h);
+            DisconnectNamedPipe(h);
+        }
+    });
+    fs::write(
+        dir.join(IPC_SESSION_FILENAME),
+        serde_json::to_string(&json!({
+            "schema": 1,
+            "pipeName": err_pipe_name,
+            "authToken": token,
+            "pid": self_pid,
+            "createdAt": "2026-11-23T00:00:00.000Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let structured_resp = send_session_ndjson_request(
+        &dir,
+        &json!({ "command": "release_update_check" }),
+        Duration::from_secs(3),
+    )
+    .expect("structured ok:false JSON reply must return Ok(Value)");
+    assert_eq!(structured_resp.get("ok").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        structured_resp.get("errorCode").and_then(|v| v.as_str()),
+        Some("rate_limited")
+    );
+    assert_eq!(
+        structured_resp.get("retryAt").and_then(|v| v.as_i64()),
+        Some(1735100000000)
+    );
+    err_thread.join().unwrap();
+    drop(err_srv);
 
     let _ = fs::remove_dir_all(&dir);
 }

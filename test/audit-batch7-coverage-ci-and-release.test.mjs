@@ -26,6 +26,7 @@ import {
 } from '../tools/release-control.mjs';
 import { fileSha256, writeSha256Sidecar } from '../tools/release-integrity.mjs';
 import { renderReleaseNotes } from '../tools/release-prepare.mjs';
+import { matchesGitHubRepoDependencyUri } from '../tools/release-publish-checks.mjs';
 
 const VERSION = '1.4.2';
 const TAG = `v${VERSION}`;
@@ -1123,4 +1124,31 @@ test('[16] release-publish-checks 边界分支：非法 SHA/仓库、分页超�
   assert.equal(verified.dmg.sha256, shas.dmg);
   assert.equal(verified.zip.sha256, shas.zip);
   assert.equal(verified.exe.sha256, shas.exe);
+
+  // 5) matchesGitHubRepoDependencyUri: 覆盖所有合法分隔符与前缀碰撞拒斥边界
+  assert.equal(matchesGitHubRepoDependencyUri('', REPO), false);
+  assert.equal(matchesGitHubRepoDependencyUri(null, REPO), false);
+  assert.equal(matchesGitHubRepoDependencyUri(`https://github.com/${REPO}`, ''), false);
+  assert.equal(matchesGitHubRepoDependencyUri(`https://github.com/${REPO}`, null), false);
+
+  for (const base of [`git+https://github.com/${REPO}`, `https://github.com/${REPO}`]) {
+    for (const suffix of [
+      '',
+      `@refs/tags/${TAG}`,
+      '/tree/main',
+      '?ref=main',
+      '#readme',
+      '.git',
+      `.git@refs/tags/${TAG}`,
+      '.git/info/refs',
+      '.git?service=git-upload-pack',
+      '.git#head',
+    ]) {
+      assert.equal(matchesGitHubRepoDependencyUri(`${base}${suffix}`, REPO), true, `应匹配 ${base}${suffix}`);
+    }
+    for (const badSuffix of ['-evil', '2@refs/tags/v1.4.2', '.git2', '.github.io', '_fork/repo']) {
+      assert.equal(matchesGitHubRepoDependencyUri(`${base}${badSuffix}`, REPO), false, `应拒绝 ${base}${badSuffix}`);
+    }
+  }
+  assert.equal(matchesGitHubRepoDependencyUri(`https://evil.example/${REPO}`, REPO), false);
 });

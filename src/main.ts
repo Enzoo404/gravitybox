@@ -284,20 +284,39 @@ async function run() {
     await ipcServer.listen();
     ipcListening = true;
 
-    const stop = async (code = 0) => {
+    const SHUTDOWN_COMMAND_CHAIN_TIMEOUT_MS = 5_000;
+    let stopInFlight: Promise<void> | null = null;
+    const stop = async (code = 0, options?: { fromSignal?: boolean }) => {
       if (stopping) {
-        await shutdownPromise?.catch(() => {});
+        if (options?.fromSignal) {
+          backendLease.releaseSync();
+          process.exit(code || 1);
+        }
+        await (shutdownPromise ?? stopInFlight)?.catch(() => {});
         return;
       }
       stopping = true;
-      await ipcServer.awaitCommandChain();
-      await runShutdownCleanup();
+      runtime.tasks.cancel();
+      schedulersHandle?.disposeAll();
+      stopInFlight = (async () => {
+        let chainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          ipcServer.awaitCommandChain().catch(() => {}),
+          new Promise<void>(resolveTimeout => {
+            chainTimer = setTimeout(resolveTimeout, SHUTDOWN_COMMAND_CHAIN_TIMEOUT_MS);
+            chainTimer.unref?.();
+          }),
+        ]);
+        if (chainTimer) clearTimeout(chainTimer);
+        await runShutdownCleanup();
+      })();
+      await stopInFlight;
       process.exit(code);
     };
     process.off('SIGTERM', earlySignalExit);
     process.off('SIGINT', earlySignalExit);
-    process.on('SIGTERM', () => void stop());
-    process.on('SIGINT', () => void stop());
+    process.on('SIGTERM', () => void stop(0, { fromSignal: true }));
+    process.on('SIGINT', () => void stop(0, { fromSignal: true }));
     if (process.argv.includes('--parent-stdin-lifeline')) {
       process.stdin.resume();
       process.stdin.once('end', () => void stop());

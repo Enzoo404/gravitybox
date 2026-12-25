@@ -26,9 +26,9 @@ export type MaintenanceManifest = Record<string, unknown> & {
 };
 export type JournalMoveFn = (from: string, to: string) => Promise<void>;
 
-const MAX_FULL_HASH_BYTES = 4 * 1024 * 1024;
+const LEGACY_INLINE_HASH_BYTES = 4 * 1024 * 1024;
 const STREAM_HASH_CHUNK_BYTES = 256 * 1024;
-const MAX_DIR_FINGERPRINT_ENTRIES = 5000;
+const LEGACY_INLINE_DIR_ENTRIES = 5000;
 
 async function defaultMovePath(from: string, to: string): Promise<void> {
     await atomicRenameWithRetry(from, to, { allowCrossDevice: true });
@@ -88,48 +88,64 @@ export async function computePathFingerprint(targetPath: string): Promise<{ size
         return null;
     }
     let totalBytes = 0;
-    let hashedBytes = 0;
     let count = 0;
-    let isPartial = false;
-    const entries: string[] = [];
-    const walk = async (dir: string, relPrefix: string): Promise<boolean> => {
-        const names = (await readdir(dir)).sort();
+    // Keep legacy in-memory entry list for small directories (<=4 MiB and <=5000 entries) so
+    // existing snapshots created by earlier versions remain byte-for-byte digest-compatible;
+    // seamlessly switch to O(1)-memory streaming full SHA-256 digest above either threshold
+    // with zero truncation and full per-file content verification.
+    let legacyEntries: string[] | null = [];
+    const streamHash = createHash('sha256');
+    streamHash.update('dir-stream-v1:\n');
+
+    const stack: Array<{ dir: string; relPrefix: string }> = [{ dir: targetPath, relPrefix: '' }];
+    while (stack.length > 0) {
+        const current = stack.pop()!;
+        const names = (await readdir(current.dir)).sort();
+        const childDirs: Array<{ dir: string; relPrefix: string }> = [];
         for (const name of names) {
-            if (++count > MAX_DIR_FINGERPRINT_ENTRIES) return false;
-            const full = join(dir, name);
-            const rel = relPrefix ? `${relPrefix}/${name}` : name;
+            count += 1;
+            const full = join(current.dir, name);
+            const rel = current.relPrefix ? `${current.relPrefix}/${name}` : name;
             const st = await lstat(full);
             if (st.isSymbolicLink()) {
                 throw Error(bt('maintenance.journal.err.symlink'));
             }
+            let line: string;
             if (st.isDirectory()) {
-                entries.push(`d:${rel}`);
-                const ok = await walk(full, rel);
-                if (!ok) return false;
+                line = `d:${rel}`;
+                childDirs.push({ dir: full, relPrefix: rel });
             } else if (st.isFile()) {
                 totalBytes += st.size;
-                let filePart = '';
-                if (hashedBytes + st.size <= MAX_FULL_HASH_BYTES) {
-                    hashedBytes += st.size;
-                    filePart = `:${await hashFileContent(full, st.size, { dev: st.dev, ino: st.ino })}`;
-                } else {
-                    isPartial = true;
-                }
-                entries.push(`f:${rel}:${st.size}${filePart}`);
+                const fileDigest = await hashFileContent(full, st.size, { dev: st.dev, ino: st.ino });
+                line = `f:${rel}:${st.size}:${fileDigest}`;
             } else {
-                entries.push(`o:${rel}`);
+                line = `o:${rel}`;
+            }
+            streamHash.update(line).update('\n');
+            if (legacyEntries !== null) {
+                if (count > LEGACY_INLINE_DIR_ENTRIES || totalBytes > LEGACY_INLINE_HASH_BYTES) {
+                    legacyEntries = null;
+                } else {
+                    legacyEntries.push(line);
+                }
             }
         }
-        return true;
-    };
-    const complete = await walk(targetPath, '');
-    if (!complete) return null;
-    const hash = createHash('sha256');
-    hash.update(`dir:${totalBytes}:${entries.length}:`);
-    for (const line of entries) {
-        hash.update(line).update('\n');
+        // Push subdirectories in reverse lexical order so iterative DFS matches recursive order.
+        for (let i = childDirs.length - 1; i >= 0; i -= 1) {
+            stack.push(childDirs[i]!);
+        }
     }
-    return { size: totalBytes, digest: hash.digest('hex'), precision: isPartial ? 'partial' : 'full', kind: 'directory' };
+
+    if (legacyEntries !== null) {
+        const legacyHash = createHash('sha256');
+        legacyHash.update(`dir:${totalBytes}:${legacyEntries.length}:`);
+        for (const line of legacyEntries) {
+            legacyHash.update(line).update('\n');
+        }
+        return { size: totalBytes, digest: legacyHash.digest('hex'), precision: 'full', kind: 'directory' };
+    }
+    streamHash.update(`end:${totalBytes}:${count}\n`);
+    return { size: totalBytes, digest: streamHash.digest('hex'), precision: 'full', kind: 'directory' };
 }
 
 async function identity(path: string): Promise<string | null> {

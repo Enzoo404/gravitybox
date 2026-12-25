@@ -3,21 +3,92 @@ import { getCanonicalTrustedPublicDisplayValue, getTrustedPublicModelDisplayName
 import { CANONICAL_UNKNOWN_MODEL } from '../usage-types.js';
 
 const PUBLIC_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
-const PUBLIC_EMAIL_LIKE_RE = /[^\s@]+@[^\s@]+/;
-const PUBLIC_PATH_LIKE_RE = /\\|^[/~]|(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])|(?:^|[\s:("'])[^\s/\\]+\/[^\s/\\]+/i;
+const PUBLIC_KNOWN_UNIX_PATH_RE = /(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])/i;
 const PUBLIC_PRIVATE_HOST_RE = /\bssh:[^\s]+|\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b/i;
 const PUBLIC_IPV4_RE = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/;
-const PUBLIC_IPV6_RE = /(?:^|[\s[\](:,@"'=])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?|:(?::[0-9a-f]{1,4}){1,7}|::)(?:$|[\s\]),"'/%])/i;
+const HEX_GROUP_RE = /^[0-9a-f]{1,4}$/i;
+
+function hasEmailLikeToken(raw: string): boolean {
+  if (!raw.includes('@')) return false;
+  let idx = raw.indexOf('@');
+  while (idx !== -1) {
+    if (idx > 0 && idx + 1 < raw.length) {
+      const prev = raw[idx - 1]!;
+      const next = raw[idx + 1]!;
+      if (!/\s/.test(prev) && prev !== '@' && !/\s/.test(next) && next !== '@') {
+        return true;
+      }
+    }
+    idx = raw.indexOf('@', idx + 1);
+  }
+  return false;
+}
+
+function hasPathLikeToken(raw: string): boolean {
+  if (raw.includes('\\')) return true;
+  if (raw.startsWith('/') || raw.startsWith('~')) return true;
+  if (!raw.includes('/')) return false;
+  if (PUBLIC_KNOWN_UNIX_PATH_RE.test(raw)) return true;
+  // Linear O(N) check equivalent to `(?:^|[\s:("'])[^\s/\\]+\/[^\s/\\]+` without backtracking
+  let idx = raw.indexOf('/');
+  while (idx !== -1) {
+    if (idx > 0 && idx + 1 < raw.length) {
+      const prev = raw[idx - 1]!;
+      const next = raw[idx + 1]!;
+      if (!/[\s:("'\\/]/.test(prev) && !/[\s\\/]/.test(next)) {
+        return true;
+      }
+    }
+    idx = raw.indexOf('/', idx + 1);
+  }
+  return false;
+}
+
+function isIpv6AddressCandidate(candidate: string): boolean {
+  if (candidate.length < 2 || candidate.length > 45) return false;
+  if (!candidate.includes(':')) return false;
+  if (candidate === '::') return true;
+  if (!/^[0-9a-f:]+$/i.test(candidate)) return false;
+  const doubleColonIdx = candidate.indexOf('::');
+  if (doubleColonIdx !== -1) {
+    // At most one `::` compression marker
+    if (candidate.indexOf('::', doubleColonIdx + 2) !== -1) return false;
+    const left = candidate.slice(0, doubleColonIdx);
+    const right = candidate.slice(doubleColonIdx + 2);
+    const leftParts = left ? left.split(':') : [];
+    const rightParts = right ? right.split(':') : [];
+    if (leftParts.length + rightParts.length > 7) return false;
+    return leftParts.every(part => HEX_GROUP_RE.test(part)) && rightParts.every(part => HEX_GROUP_RE.test(part));
+  }
+  const parts = candidate.split(':');
+  return parts.length === 8 && parts.every(part => HEX_GROUP_RE.test(part));
+}
+
+function hasIpv6LikeToken(raw: string): boolean {
+  if (!raw.includes(':')) return false;
+  const tokens = raw.split(/[\s[\](),@"'=/%]+/);
+  for (const tok of tokens) {
+    if (!tok || !tok.includes(':')) continue;
+    if (isIpv6AddressCandidate(tok)) return true;
+    // Handle `label:fe80::1` or `host:2001:db8::1` in O(len(tok)) without nested quantifiers
+    const firstColon = tok.indexOf(':');
+    if (firstColon > 0) {
+      const afterFirst = tok.slice(firstColon + 1);
+      if (isIpv6AddressCandidate(afterFirst)) return true;
+    }
+  }
+  return false;
+}
 
 export function containsUnsafePublicPii(raw: string): boolean {
   if (!raw) return false;
   return (
     PUBLIC_CONTROL_CHAR_RE.test(raw) ||
-    PUBLIC_EMAIL_LIKE_RE.test(raw) ||
-    PUBLIC_PATH_LIKE_RE.test(raw) ||
-    PUBLIC_PRIVATE_HOST_RE.test(raw) ||
-    PUBLIC_IPV4_RE.test(raw) ||
-    PUBLIC_IPV6_RE.test(raw)
+    hasEmailLikeToken(raw) ||
+    hasPathLikeToken(raw) ||
+    ((raw.includes(':') || raw.includes('.')) && PUBLIC_PRIVATE_HOST_RE.test(raw)) ||
+    (raw.includes('.') && PUBLIC_IPV4_RE.test(raw)) ||
+    hasIpv6LikeToken(raw)
   );
 }
 

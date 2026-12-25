@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { sampleAntigravityProcesses, type DetachedDaemonKind } from '../../antigravity-processes.js';
-import { accountErrorCode, type Account } from '../../accounts.js';
+import { accountErrorCode, cleanAndLocalizeRefreshError, type Account } from '../../accounts.js';
 import { bt } from '../../i18n.js';
 import { registerObservedModelsFromSource } from '../../pricing-catalog-runtime.js';
 import { fuseAccountQuotaAcrossEnvironments, normalizeSubscriptionTier } from '../../ipc-projections.js';
@@ -294,10 +294,21 @@ export async function handleAccountsReadCommand(
         });
       }
       const overview = ctx.accountsManager.getAccountQuotaOverview(acc, { nowMs: refreshNowMs });
+      const isActiveRefreshed = ctx.isIdentityActiveAccount(identity, acc);
+      if (isActiveRefreshed) {
+        ctx.setCachedLocalAccountSnapshot?.({
+          email: acc.email,
+          name: acc.name ?? '',
+          tier: normalizeSubscriptionTier(overview.subscriptionTier),
+          quota: acc.quota ?? null,
+          observedAtSec: acc.quota?.last_updated ?? null,
+          lastError: cleanAndLocalizeRefreshError(acc.quota_refresh_error) ?? '',
+        });
+      }
       const projected = ctx.projectAccountForIpcNormalized(acc, {
         overview,
         nowMs: refreshNowMs,
-        isActive: ctx.isIdentityActiveAccount(identity, acc),
+        isActive: isActiveRefreshed,
         hasLocalOAuthClient,
         includeOverviewFields: true,
         formatResetTime,

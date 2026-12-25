@@ -474,6 +474,7 @@ import Cocoa
         let interactive = CommandLine.arguments.contains("--interactive")
         Assistant.headlessOffscreenUI = !interactive
         application.setActivationPolicy(interactive ? .regular : .prohibited)
+        _ = L10n.shared.setLanguage("zh-Hans", notify: false)
         let state = URL(fileURLWithPath: CommandLine.arguments[1])
         let output = URL(fileURLWithPath: CommandLine.arguments[2])
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)

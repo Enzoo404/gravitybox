@@ -92,6 +92,18 @@ extension Assistant {
         inspectLiveAntigravityProcessesDetailed(appPaths: appPaths).inspection
     }
 
+    static func inspectLiveAntigravityProcessesAsync(
+        appPaths: [String] = DesktopApplicationTarget.allTargets.map(\.path),
+        completion: @escaping (AntigravityProcessInspection) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let inspection = inspectLiveAntigravityProcesses(appPaths: appPaths)
+            DispatchQueue.main.async {
+                completion(inspection)
+            }
+        }
+    }
+
     static func inspectLiveAntigravityProcessesDetailed(
         appPaths: [String] = DesktopApplicationTarget.allTargets.map(\.path)
     ) -> DetailedAntigravityProcessInspection {

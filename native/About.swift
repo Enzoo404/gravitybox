@@ -435,31 +435,42 @@ final class AboutPage: NSObject {
         case .failed(let message):
             let manager = app.updateManager
             let failureKind = manager.checkFailureKind
+            let hasReleaseFailure = manager.availableRelease != nil && failureKind == nil
             let rateLimitActive = manager.isCheckRateLimitActive
             statusLine.isHidden = false
             updateStatusIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
             updateStatusIcon.contentTintColor = accessibleWarningColor()
-            if failureKind != nil {
-                // 限流 / 拒绝访问文案自成一句，不再套「检查更新未完成：」前缀。
+            if hasReleaseFailure || failureKind != nil {
+                // 已发现新版本后的下载/校验/安装失败，或限流/拒绝访问文案自成一句，不误套「检查更新未完成：」前缀。
                 setUpdateStatus(message, color: .labelColor, isError: true)
             } else {
                 setUpdateStatus(L10n.t("about.status.failed", ["message": message], fallback: "检查更新未完成：\(message)"), color: .labelColor, isError: true)
             }
             updateMetaLabel.stringValue = L10n.t("about.status.retry_meta", fallback: "可重试")
-            updateMetaLabel.isHidden = failureKind == .rateLimited
-            // Hero 右侧始终仅 1 个按钮：限流解除前以「前往下载页」替代「检查更新」，到点自动恢复。
-            checkUpdateBtn.isHidden = rateLimitActive
-            checkUpdateBtn.setBusy(false, available: true)
-            installNowBtn.isHidden = true
-            cancelDownloadBtn.isHidden = true
-            releaseNotesBtn.title = L10n.t("about.open_download_page", fallback: "前往下载页")
-            releaseNotesBtn.isHidden = !rateLimitActive
-            if rateLimitActive, let until = manager.rateLimitedUntil {
-                let timer = Timer(timeInterval: max(1, until.timeIntervalSinceNow + 0.5), repeats: false) { [weak self] _ in
-                    self?.refreshUpdateState()
+            updateMetaLabel.isHidden = !hasReleaseFailure && failureKind == .rateLimited
+            if hasReleaseFailure {
+                checkUpdateBtn.isHidden = true
+                checkUpdateBtn.setBusy(false, available: true)
+                installNowBtn.title = L10n.t("update.sheet.retry", fallback: "重试更新")
+                installNowBtn.isEnabled = true
+                installNowBtn.isHidden = false
+                cancelDownloadBtn.isHidden = true
+                releaseNotesBtn.isHidden = true
+            } else {
+                // Hero 右侧始终仅 1 个按钮：限流解除前以「前往下载页」替代「检查更新」，到点自动恢复。
+                checkUpdateBtn.isHidden = rateLimitActive
+                checkUpdateBtn.setBusy(false, available: true)
+                installNowBtn.isHidden = true
+                cancelDownloadBtn.isHidden = true
+                releaseNotesBtn.title = L10n.t("about.open_download_page", fallback: "前往下载页")
+                releaseNotesBtn.isHidden = !rateLimitActive
+                if rateLimitActive, let until = manager.rateLimitedUntil {
+                    let timer = Timer(timeInterval: max(1, until.timeIntervalSinceNow + 0.5), repeats: false) { [weak self] _ in
+                        self?.refreshUpdateState()
+                    }
+                    RunLoop.main.add(timer, forMode: .common)
+                    rateLimitRefreshTimer = timer
                 }
-                RunLoop.main.add(timer, forMode: .common)
-                rateLimitRefreshTimer = timer
             }
         }
     }

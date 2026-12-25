@@ -9,15 +9,26 @@
  * 本模块无副作用，供 tools/gate.mjs、tools/package-mac.mjs 与测试共用。
  */
 
+import { SUPPORTED_APP_VERSIONS } from './lib/supported-versions.mjs';
+
 export const VALIDATION_SCOPE_ALL = 'all';
 export const VALIDATION_SCOPE_TARGETED = 'targeted';
 const SEMVER = /^\d+\.\d+\.\d+$/;
+
+function resolveKnownSupportedVersions(supportedVersions) {
+  if (supportedVersions === undefined || supportedVersions === null) {
+    return [...SUPPORTED_APP_VERSIONS];
+  }
+  const list = [...supportedVersions];
+  return list.length > 0 ? list : [...SUPPORTED_APP_VERSIONS];
+}
 
 export function assertKnownVersions(supportedVersions) {
   const versions = [...(supportedVersions ?? [])];
   if (!versions.length) throw new Error('缺少受支持应用版本清单，无法确定发布验证范围');
   for (const version of versions) {
-    if (typeof version !== 'string' || !SEMVER.test(version)) throw new Error(`受支持版本清单含非法版本号：${JSON.stringify(version)}`);
+    if (typeof version !== 'string' || !SEMVER.test(version))
+      throw new Error(`受支持版本清单含非法版本号：${JSON.stringify(version)}`);
   }
   if (new Set(versions).size !== versions.length) throw new Error('受支持版本清单含重复版本号');
   return versions;
@@ -44,7 +55,8 @@ export function parseTargetAppVersionArg(argv = []) {
     let value;
     if (argument === '--target-app-version') {
       value = argv[index + 1];
-      if (value === undefined || value.startsWith('--')) throw new Error('--target-app-version 需要一个明确的应用版本，例如 2.24.0');
+      if (value === undefined || value.startsWith('--'))
+        throw new Error('--target-app-version 需要一个明确的应用版本，例如 2.24.0');
       index += 1;
     } else if (argument.startsWith('--target-app-version=')) {
       value = argument.slice('--target-app-version='.length);
@@ -52,7 +64,8 @@ export function parseTargetAppVersionArg(argv = []) {
     } else {
       continue;
     }
-    if (!SEMVER.test(value)) throw new Error(`--target-app-version 版本格式无效：${JSON.stringify(value)}（应形如 2.24.0）`);
+    if (!SEMVER.test(value))
+      throw new Error(`--target-app-version 版本格式无效：${JSON.stringify(value)}（应形如 2.24.0）`);
     if (target !== undefined) throw new Error('--target-app-version 只能指定一次，不得同时声明多个发布范围');
     target = value;
   }
@@ -65,11 +78,16 @@ export function parseTargetAppVersionArg(argv = []) {
  * - 有 → `targeted`（只有目标版本作为发布通过条件，其余列为本轮未验证，不是通过）。
  */
 export function resolveValidationScope(argv = [], supportedVersions) {
-  const supported = assertKnownVersions(supportedVersions).sort(compareVersions);
+  const supported = assertKnownVersions(resolveKnownSupportedVersions(supportedVersions)).sort(compareVersions);
   const target = parseTargetAppVersionArg(argv);
-  if (target === undefined) return { mode: VALIDATION_SCOPE_ALL, targetAppVersions: supported, historicalUnverified: [] };
+  if (target === undefined)
+    return { mode: VALIDATION_SCOPE_ALL, targetAppVersions: supported, historicalUnverified: [] };
   if (!supported.includes(target)) throw new Error(`未知目标应用版本 ${target}；受支持版本：${supported.join('、')}`);
-  return { mode: VALIDATION_SCOPE_TARGETED, targetAppVersions: [target], historicalUnverified: supported.filter(version => version !== target) };
+  return {
+    mode: VALIDATION_SCOPE_TARGETED,
+    targetAppVersions: [target],
+    historicalUnverified: supported.filter((version) => version !== target),
+  };
 }
 
 /** verified-release.json 中与范围相关的字段。 */
@@ -87,8 +105,9 @@ export function recordedScopeFields(scope) {
  * 但定向记录缺失/损坏时绝不降级为全量。
  */
 export function readRecordedScope(verification, supportedVersions) {
-  if (!verification || typeof verification !== 'object') throw new Error('缺少可用的 .cache/gate/verified-release.json 验证记录');
-  const supported = assertKnownVersions(supportedVersions).sort(compareVersions);
+  if (!verification || typeof verification !== 'object')
+    throw new Error('缺少可用的 .cache/gate/verified-release.json 验证记录');
+  const supported = assertKnownVersions(resolveKnownSupportedVersions(supportedVersions)).sort(compareVersions);
   const declaredScope = verification.validationScope;
   const declaredTargets = verification.targetAppVersions;
   if (declaredScope === undefined && declaredTargets === undefined) {
@@ -97,9 +116,11 @@ export function readRecordedScope(verification, supportedVersions) {
   if (declaredScope !== VALIDATION_SCOPE_ALL && declaredScope !== VALIDATION_SCOPE_TARGETED) {
     throw new Error(`验证记录 validationScope 无效：${JSON.stringify(declaredScope)}（应为 all 或 targeted）`);
   }
-  if (!Array.isArray(declaredTargets) || !declaredTargets.length) throw new Error('验证记录缺少 targetAppVersions，无法确认本次验证覆盖范围');
+  if (!Array.isArray(declaredTargets) || !declaredTargets.length)
+    throw new Error('验证记录缺少 targetAppVersions，无法确认本次验证覆盖范围');
   for (const version of declaredTargets) {
-    if (typeof version !== 'string' || !SEMVER.test(version)) throw new Error(`验证记录 targetAppVersions 含非法版本号：${JSON.stringify(version)}`);
+    if (typeof version !== 'string' || !SEMVER.test(version))
+      throw new Error(`验证记录 targetAppVersions 含非法版本号：${JSON.stringify(version)}`);
     if (!supported.includes(version)) throw new Error(`验证记录 targetAppVersions 含未知版本 ${version}`);
   }
   const targets = [...new Set(declaredTargets)].sort(compareVersions);
@@ -107,8 +128,10 @@ export function readRecordedScope(verification, supportedVersions) {
     throw new Error('验证记录声明为全量范围，但 targetAppVersions 未覆盖全部受支持版本');
   }
   const historical = Array.isArray(verification.historicalUnverified)
-    ? [...new Set(verification.historicalUnverified.filter(version => typeof version === 'string'))].sort(compareVersions)
-    : supported.filter(version => !targets.includes(version));
+    ? [...new Set(verification.historicalUnverified.filter((version) => typeof version === 'string'))].sort(
+        compareVersions,
+      )
+    : supported.filter((version) => !targets.includes(version));
   return { mode: declaredScope, targetAppVersions: targets, historicalUnverified: historical, legacy: false };
 }
 
@@ -117,20 +140,37 @@ export function readRecordedScope(verification, supportedVersions) {
  * 返回可供 build-info 与日志使用的范围对象（packagingTarget 为本次显式打包目标，可为 undefined）。
  */
 export function resolvePackagingScope({ verification, argv = [], supportedVersions } = {}) {
-  const supported = assertKnownVersions(supportedVersions).sort(compareVersions);
+  const supported = assertKnownVersions(resolveKnownSupportedVersions(supportedVersions)).sort(compareVersions);
   const recorded = readRecordedScope(verification, supported);
   const cliTarget = parseTargetAppVersionArg(argv);
-  if (cliTarget !== undefined && !supported.includes(cliTarget)) throw new Error(`未知目标应用版本 ${cliTarget}；受支持版本：${supported.join('、')}`);
+  if (cliTarget !== undefined && !supported.includes(cliTarget))
+    throw new Error(`未知目标应用版本 ${cliTarget}；受支持版本：${supported.join('、')}`);
   if (recorded.mode === VALIDATION_SCOPE_TARGETED) {
     if (cliTarget === undefined) {
-      throw new Error(`已验证记录只覆盖定向版本 ${recorded.targetAppVersions.join('、')}；打包必须显式传 --target-app-version 且与记录一致，不能把单版本验证当作全版本通过`);
+      throw new Error(
+        `已验证记录只覆盖定向版本 ${recorded.targetAppVersions.join('、')}；打包必须显式传 --target-app-version 且与记录一致，不能把单版本验证当作全版本通过`,
+      );
     }
     if (!recorded.targetAppVersions.includes(cliTarget)) {
-      throw new Error(`--target-app-version ${cliTarget} 与已验证定向范围 ${recorded.targetAppVersions.join('、')} 不匹配，拒绝打包`);
+      throw new Error(
+        `--target-app-version ${cliTarget} 与已验证定向范围 ${recorded.targetAppVersions.join('、')} 不匹配，拒绝打包`,
+      );
     }
-    return { mode: VALIDATION_SCOPE_TARGETED, targetAppVersions: [cliTarget], historicalUnverified: recorded.historicalUnverified.filter(version => version !== cliTarget), packagingTarget: cliTarget, legacy: recorded.legacy };
+    return {
+      mode: VALIDATION_SCOPE_TARGETED,
+      targetAppVersions: [cliTarget],
+      historicalUnverified: recorded.historicalUnverified.filter((version) => version !== cliTarget),
+      packagingTarget: cliTarget,
+      legacy: recorded.legacy,
+    };
   }
-  return { mode: VALIDATION_SCOPE_ALL, targetAppVersions: supported, historicalUnverified: [], packagingTarget: cliTarget, legacy: recorded.legacy };
+  return {
+    mode: VALIDATION_SCOPE_ALL,
+    targetAppVersions: supported,
+    historicalUnverified: [],
+    packagingTarget: cliTarget,
+    legacy: recorded.legacy,
+  };
 }
 
 /** build-info.json 的纯数据构造（validationScope 必须随包记录，不能把定向 stamp 当全版本）。 */

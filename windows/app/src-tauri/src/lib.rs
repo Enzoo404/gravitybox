@@ -441,6 +441,7 @@ pub fn run() {
                         api.prevent_close();
                         let _ = tauri::Emitter::emit_to(&handle, "main", "main-window-hidden", ());
                         commands::cleanup_all_export_streams();
+                        commands::cleanup_all_png_batches();
                         if let Some(w) = handle.get_webview_window("main") {
                             let _ = w.hide();
                         }

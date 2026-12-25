@@ -7,7 +7,7 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, IsValidSid, OWNER_SECURITY_INFORMATION,
+    GetKernelObjectSecurity, GetLengthSid, GetSecurityDescriptorOwner, IsValidSid, OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileAttributesW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
@@ -16,9 +16,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TYPE_DISK, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, READ_CONTROL,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::error::HelperError;
-use crate::util::{to_wide_null, zeroize_bytes, OwnedHandle, TokenOwnerBuffer, TokenUserBuffer};
+use crate::pipe::policy::is_allowed_file_owner_sid;
+use crate::util::{
+    process_integrity_rid, to_wide_null, zeroize_bytes, OwnedHandle, TokenOwnerBuffer, TokenUserBuffer,
+};
 
 const MAX_SECURITY_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_SAFE_READ_BYTES: usize = 16 * 1024 * 1024;
@@ -264,28 +268,28 @@ fn verify_handle_owned_by_current_user(handle: &OwnedHandle) -> Result<bool, Hel
         return Ok(false);
     }
 
+    let owner_sid_len = unsafe { GetLengthSid(owner_sid) } as usize;
+    let owner_sid_bytes = if owner_sid_len >= 8 {
+        Some(unsafe { std::slice::from_raw_parts(owner_sid as *const u8, owner_sid_len) })
+    } else {
+        None
+    };
+
     let self_user = TokenUserBuffer::from_current_process()
         .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
     let self_sid = self_user
-        .sid_ptr()
+        .sid_bytes()
         .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
+    let self_owner = TokenOwnerBuffer::from_current_process().ok();
+    let self_owner_sid = self_owner.as_ref().and_then(TokenOwnerBuffer::sid_bytes);
+    let self_il = process_integrity_rid(unsafe { GetCurrentProcess() });
 
-    if unsafe { EqualSid(self_sid, owner_sid) != 0 } {
-        return Ok(true);
-    }
-
-    // In elevated Windows sessions (e.g. UAC admin), files created by the current process are
-    // stamped with the process token's default `TokenOwner` SID (commonly BUILTIN\Administrators)
-    // instead of `TokenUser`. For standard non-elevated users, `TokenOwner == TokenUser`.
-    if let Ok(self_owner) = TokenOwnerBuffer::from_current_process() {
-        if let Some(token_owner_sid) = self_owner.sid_ptr() {
-            if unsafe { EqualSid(token_owner_sid, owner_sid) != 0 } {
-                return Ok(true);
-            }
-        }
-    }
-
-    Ok(false)
+    Ok(is_allowed_file_owner_sid(
+        owner_sid_bytes,
+        Some(self_sid),
+        self_owner_sid,
+        self_il,
+    ))
 }
 
 /// Validate that `target` is a canonical-form local drive absolute path (e.g. `C:\dir\file.json`),

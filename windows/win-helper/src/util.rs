@@ -107,6 +107,12 @@ impl TokenUserBuffer {
         }
         Some(sid)
     }
+
+    pub fn sid_bytes(&self) -> Option<&[u8]> {
+        let sid = self.sid_ptr()?;
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        Some(unsafe { std::slice::from_raw_parts(sid as *const u8, sid_len) })
+    }
 }
 
 /// Pointer-aligned owned buffer holding a `TOKEN_OWNER` structure returned by `GetTokenInformation`.
@@ -196,6 +202,12 @@ impl TokenOwnerBuffer {
         }
         Some(sid)
     }
+
+    pub fn sid_bytes(&self) -> Option<&[u8]> {
+        let sid = self.sid_ptr()?;
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        Some(unsafe { std::slice::from_raw_parts(sid as *const u8, sid_len) })
+    }
 }
 
 /// Query the integrity-level RID of a process token (fails closed with `None`).
@@ -273,17 +285,6 @@ pub fn process_integrity_rid(process_handle: HANDLE) -> Option<u32> {
         return None;
     }
     Some(unsafe { *rid_ptr })
-}
-
-/// Check that `process_handle` runs at an integrity level >= the current process (blocks Low-IL / AppContainer pipe squatters).
-pub fn process_has_compatible_integrity(process_handle: HANDLE) -> bool {
-    let Some(self_rid) = process_integrity_rid(unsafe { GetCurrentProcess() }) else {
-        return false;
-    };
-    let Some(proc_rid) = process_integrity_rid(process_handle) else {
-        return false;
-    };
-    proc_rid >= self_rid
 }
 
 /// Query a process's Win32 creation timestamp (`FILETIME` packed as `u64`) to guard against PID-reuse races.
@@ -425,7 +426,9 @@ pub fn read_stdin_bounded() -> Result<Vec<u8>, HelperError> {
     }
     if total > MAX_STDIN_BYTES {
         zeroize_bytes(&mut buf);
-        return Err(HelperError::invalid_input("stdin payload exceeds 1 MiB limit"));
+        return Err(HelperError::invalid_input(format!(
+            "stdin payload exceeds 4 MiB + 64 KiB ({MAX_STDIN_BYTES} bytes) limit"
+        )));
     }
     zeroize_bytes(&mut buf[total..]);
     buf.truncate(total);

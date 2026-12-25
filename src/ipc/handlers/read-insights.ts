@@ -229,7 +229,15 @@ export async function handleInsightsReadCommand(
       return true;
     }
     const forPdf = parsed?.forPdf === true;
+    if (parsed?.nickname !== undefined && parsed?.nickname !== null && typeof parsed.nickname !== 'string') {
+      reply({ ok: false, error: 'INVALID_NICKNAME: nickname must be a string' });
+      return true;
+    }
     const nickname = typeof parsed?.nickname === 'string' ? parsed.nickname : '';
+    if (nickname.length > 128) {
+      reply({ ok: false, error: 'INVALID_NICKNAME: nickname must not exceed 128 characters' });
+      return true;
+    }
     const targetAccountId = accRes.value;
     const targetEnvironmentId = envRes.value;
     const snapshotId = snapRes.value;
@@ -280,13 +288,16 @@ export async function handleInsightsReadCommand(
         }
         report = resolved;
       } else {
+        if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
         report = await ctx.usageManager.getInsightsSummary({
           range,
           accountId: targetAccountId,
           environmentId: targetEnvironmentId,
           ...(locale ? { locale } : {}),
           force: false,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
+        if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
       }
 
       if (cardId === 'quota_value') {
@@ -338,13 +349,16 @@ export async function handleInsightsReadCommand(
       }
       annual = resolved;
     } else {
+      if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
       annual = await ctx.usageManager.getAnnualReport({
         year,
         accountId: targetAccountId,
         environmentId: targetEnvironmentId,
         ...(locale ? { locale } : {}),
         force: false,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
+      if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
     }
 
     if (kind === 'annual_slide') {

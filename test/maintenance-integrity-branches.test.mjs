@@ -18,6 +18,7 @@ import {
   hasAllExpectedSidecarsPresent,
   hasForbiddenRelativeSegment,
   inspectProcessStateForHost,
+  isAllowedMaintenanceEntryPath,
   isSqliteSidecarTarget,
   isTrashPermissionError,
   probeBrowserStateForHost,
@@ -432,4 +433,122 @@ test('maintenance-safety: sidecar 判定与严格提取、禁区段检测、目�
   assert.equal(runningRes.running, true);
   assert.equal(runningRes.browserBusy, true);
   assert.equal(runningRes.processProbeUnknown, false);
+
+  // 6) isAllowedMaintenanceEntryPath 全量 entryName 精确白名单与越界拒斥
+  const profileRoot = join(dir, 'profile');
+  const roots = { profile: profileRoot, agentDir };
+  const validUuid = '12345678-1234-4123-8123-123456789abc';
+
+  assert.equal(isAllowedMaintenanceEntryPath('', profileRoot, join(profileRoot, 'Cache'), roots), false);
+  assert.equal(isAllowedMaintenanceEntryPath('Cache', profileRoot, join(dir, 'outside'), roots), false);
+  assert.equal(isAllowedMaintenanceEntryPath('Cache', profileRoot, join(profileRoot, 'Cache'), roots), true);
+  assert.equal(isAllowedMaintenanceEntryPath('Cache', profileRoot, join(profileRoot, 'Local State'), roots), false);
+  assert.equal(isAllowedMaintenanceEntryPath('Cache', agentDir, join(agentDir, 'Cache'), roots), false);
+
+  assert.equal(
+    isAllowedMaintenanceEntryPath('PartitionsCache', profileRoot, join(profileRoot, 'Partitions', 'p1', 'Cache'), roots),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('PartitionsCache', profileRoot, join(profileRoot, 'Partitions', 'p1', 'Cookies'), roots),
+    false,
+  );
+
+  assert.equal(
+    isAllowedMaintenanceEntryPath('AgentBrowserCache', agentDir, join(agentDir, 'browser_profile', 'ShaderCache'), roots),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentBrowserCache',
+      agentDir,
+      join(agentDir, 'browser_profile', 'Default', 'Cache'),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentBrowserCache',
+      agentDir,
+      join(agentDir, 'browser_profile', 'Profile 1', 'Service Worker', 'CacheStorage'),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentBrowserCache',
+      agentDir,
+      join(agentDir, 'browser_profile', 'Default', 'Cache', 'a', 'b'),
+      roots,
+    ),
+    false,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('AgentBrowserCache', profileRoot, join(profileRoot, 'browser_profile', 'ShaderCache'), roots),
+    false,
+  );
+
+  assert.equal(
+    isAllowedMaintenanceEntryPath('OrphanAgentData', agentDir, join(agentDir, 'crashes', 'dump-1'), roots),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('OrphanAgentData', agentDir, join(agentDir, 'brain', 'tempmediaStorage', 'a.png'), roots),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'OrphanAgentData',
+      agentDir,
+      join(agentDir, 'brain', validUuid, '.tempmediaStorage'),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('OrphanAgentData', agentDir, join(agentDir, 'brain', 'other'), roots),
+    false,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('OrphanAgentData', profileRoot, join(profileRoot, 'crashes', 'dump-1'), roots),
+    false,
+  );
+
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentTaskStepLogs',
+      agentDir,
+      join(agentDir, 'brain', validUuid, '.system_generated', 'tasks'),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentVerboseTranscripts',
+      agentDir,
+      join(agentDir, 'brain', validUuid, '.system_generated', 'logs', 'transcript_full.jsonl'),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath(
+      'AgentSubagentDatabases',
+      agentDir,
+      join(agentDir, 'conversations', `${validUuid}.db`),
+      roots,
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('AgentSubagentDatabases', agentDir, join(agentDir, 'conversations', 'main.db'), roots),
+    false,
+  );
+  assert.equal(
+    isAllowedMaintenanceEntryPath('UnknownEntry', profileRoot, join(profileRoot, 'Cache'), roots),
+    false,
+  );
 });

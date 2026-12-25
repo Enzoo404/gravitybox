@@ -7,8 +7,11 @@ import { isDirectEntry } from '../lib/common.mjs';
 const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SHA_USES_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
 const LOCAL_WORKFLOW_RE = /^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/;
+const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[1-9][-+]?|[-+]?[1-9]?)\s*(?:#.*)?$/;
+const ANY_GH_EXPR_RE = /\$\{\{[^}]*?\}\}/g;
+const DEFAULT_GH_TOKEN_RE = /^\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}$/;
 const UNTRUSTED_EXPR_RE =
-  /\$\{\{[^}]*?\b(?:github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.full_name)|comment\.body|review\.body|discussion\.(?:title|body)|release\.body|workflow_run\.head_branch|head_commit\.(?:message|author\.[A-Za-z0-9_]+)|commits\[[^\]]+\]\.message))\b[^}]*?\}\}/g;
+  /\$\{\{[^}]*?\b(?:github\.head_ref|github\.ref_name|github\.ref|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|sender\.login|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.full_name)|comment\.body|review\.body|discussion\.(?:title|body)|release\.(?:body|name|tag_name)|workflow_run\.head_branch|head_commit\.(?:message|author\.[A-Za-z0-9_]+)|commits\[[^\]]+\]\.message))\b[^}]*?\}\}/g;
 
 function probeBinaryVersion(cmd, versionArgs = ['--version'], { spawnImpl = spawnSync } = {}) {
   const res = spawnImpl(cmd, versionArgs, {
@@ -89,6 +92,8 @@ export function auditWorkflows(
 
     let inRunBlock = false;
     let runIndent = 0;
+    let inScriptBlock = false;
+    let scriptIndent = 0;
     let currentStep = null;
 
     const stripYamlComment = (value) => value.replace(/\s+#.*$/, '').trim();
@@ -101,19 +106,38 @@ export function auditWorkflows(
       }
       return value;
     };
-    const recordWithInput = (step, key, rawVal) => {
+    const recordWithInput = (step, key, rawVal, lineNo, propIndent) => {
       const cleaned = unquoteYamlScalar(stripYamlComment(rawVal));
       if (key === 'persist-credentials' && cleaned.toLowerCase() === 'false') {
         step.hasPersistCredentialsFalse = true;
       } else if (key === 'token' && cleaned.length > 0) {
-        step.hasExplicitToken = true;
+        if (!DEFAULT_GH_TOKEN_RE.test(cleaned)) {
+          step.hasExplicitToken = true;
+        }
+      } else if (key === 'script' && step.isGithubScript) {
+        const trimmedVal = rawVal.trim();
+        if (BLOCK_SCALAR_HEADER_RE.test(trimmedVal)) {
+          inScriptBlock = true;
+          scriptIndent = propIndent;
+        } else {
+          ANY_GH_EXPR_RE.lastIndex = 0;
+          for (const m of rawVal.matchAll(ANY_GH_EXPR_RE)) {
+            findings.push({
+              ruleId: 'workflow/template-injection',
+              file: rel,
+              line: lineNo,
+              level: 'error',
+              message: `actions/github-script 的 script 中禁止直接插值表达式（请改经 env: 传参）：${m[0]}`,
+            });
+          }
+        }
       }
     };
-    const parseInlineWithMapping = (step, body) => {
+    const parseInlineWithMapping = (step, body, lineNo, propIndent) => {
       const inner = body.slice(1, -1);
       for (const part of inner.split(',')) {
         const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(part.trim());
-        if (kv) recordWithInput(step, kv[1], kv[2]);
+        if (kv) recordWithInput(step, kv[1], kv[2], lineNo, propIndent);
       }
     };
     const finalizeStep = () => {
@@ -128,7 +152,7 @@ export function auditWorkflows(
           file: rel,
           line: currentStep.checkoutLine,
           level: 'error',
-          message: 'actions/checkout 必须显式设置 persist-credentials: false（或在写场景显式传入 token:）',
+          message: 'actions/checkout 必须显式设置 persist-credentials: false（或在写场景显式传入非默认 token:）',
         });
       }
       currentStep = null;
@@ -142,6 +166,8 @@ export function auditWorkflows(
         const ref = unquoteYamlScalar(stepUses[1]);
         if (ref.startsWith('actions/checkout@')) {
           step.checkoutLine = lineNo;
+        } else if (ref.startsWith('actions/github-script@')) {
+          step.isGithubScript = true;
         }
         return;
       }
@@ -150,7 +176,7 @@ export function auditWorkflows(
       if (withMatch) {
         const rest = stripYamlComment(withMatch[1]);
         if (rest.startsWith('{') && rest.endsWith('}')) {
-          parseInlineWithMapping(step, rest);
+          parseInlineWithMapping(step, rest, lineNo, propIndent);
         } else if (rest === '') {
           step.inWith = true;
           step.withIndent = propIndent;
@@ -169,6 +195,23 @@ export function auditWorkflows(
       if (inRunBlock && indent <= runIndent) {
         inRunBlock = false;
       }
+      if (inScriptBlock && indent <= scriptIndent) {
+        inScriptBlock = false;
+      }
+
+      if (inScriptBlock) {
+        ANY_GH_EXPR_RE.lastIndex = 0;
+        for (const m of raw.matchAll(ANY_GH_EXPR_RE)) {
+          findings.push({
+            ruleId: 'workflow/template-injection',
+            file: rel,
+            line: lineNo,
+            level: 'error',
+            message: `actions/github-script 的 script 脚本块中禁止直接插值表达式（请改经 env: 传参）：${m[0]}`,
+          });
+        }
+        continue;
+      }
 
       if (!inRunBlock) {
         if (currentStep && indent <= currentStep.dashIndent) {
@@ -182,6 +225,7 @@ export function auditWorkflows(
             dashIndent: indent,
             propIndent,
             checkoutLine: null,
+            isGithubScript: false,
             inWith: false,
             withIndent: 0,
             withKeyIndent: null,
@@ -201,7 +245,7 @@ export function auditWorkflows(
             if (indent === currentStep.withKeyIndent) {
               const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
               if (kv) {
-                recordWithInput(currentStep, kv[1], kv[2]);
+                recordWithInput(currentStep, kv[1], kv[2], lineNo, indent);
               }
             }
           }
@@ -210,7 +254,7 @@ export function auditWorkflows(
 
       const usesMatch = /^(?:-\s*)?uses:\s*([^\s#]+)/.exec(trimmed);
       if (usesMatch) {
-        const ref = usesMatch[1];
+        const ref = unquoteYamlScalar(usesMatch[1]);
         if (LOCAL_WORKFLOW_RE.test(ref)) {
           const localName = ref.split('/').pop();
           if (!files.includes(localName)) {
@@ -233,8 +277,9 @@ export function auditWorkflows(
         }
       }
 
-      if (/^(?:-\s*)?run:\s*/.test(trimmed)) {
-        inRunBlock = /run:\s*[|>][-+]?\s*$/.test(trimmed);
+      const runMatch = /^(?:-\s*)?run:\s*(.*)$/.exec(trimmed);
+      if (runMatch) {
+        inRunBlock = BLOCK_SCALAR_HEADER_RE.test(runMatch[1]);
         runIndent = indent;
         UNTRUSTED_EXPR_RE.lastIndex = 0;
         for (const m of trimmed.matchAll(UNTRUSTED_EXPR_RE)) {

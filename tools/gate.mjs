@@ -2,12 +2,11 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDirectEntry } from './lib/common.mjs';
 import { executeGateDag, readLastFailed, resolveDagSelection } from './gate/engine.mjs';
 import { runGateAutoFix } from './gate/fix.mjs';
 import { recordGateHealth } from './gate/health.mjs';
 import { gateReportsDir, resolveVerifiedWinBinaryHashes } from './gate/paths.mjs';
-import { buildPushContext, buildGateRegistry, finalizeReleaseStamp } from './gate/registry.mjs';
+import { buildGateRegistry, buildPushContext, finalizeReleaseStamp } from './gate/registry.mjs';
 import {
   renderTerminalSummary,
   writeGateTimingsReport,
@@ -15,6 +14,7 @@ import {
   writeSarifReport,
 } from './gate/reporter.mjs';
 import { detectAddedManagedFiles, detectLocalChangedFiles } from './gate/scope.mjs';
+import { isDirectEntry } from './lib/common.mjs';
 import { sourceDigest, windowsSourceDigest } from './release-integrity.mjs';
 import { parseTargetAppVersionArg, resolveValidationScope } from './release-scope.mjs';
 
@@ -221,7 +221,7 @@ function printHelp() {
 档位：
   commit    pre-commit 暂存区毫秒检查（隐私 + Biome + 暂存 JSON）
   push      pre-push 变更感知并行门禁（AST 精准受影响单测 + 增量原生）
-  pr        默认完整校验（静态 + 全量非原生单测 + 词典 + 浏览器 + 增量原生）
+  pr        默认完整校验（静态 + 全量非原生单测 + 浏览器 + 增量原生）
   release   发版强制无缓存全检（含 Swift -O WMO + strict 一致性 + verified-release 凭证）
 
 常用选项：
@@ -338,7 +338,10 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
 
   let releaseMeta = null;
   if (dagResult.ok && options.profile === 'release' && options.only.length === 0) {
-    const scope = context.validationScope ?? resolveValidationScope(options.scopeArgv, []);
+    const scope = context.validationScope ?? resolveValidationScope(options.scopeArgv);
+    const nativeUiIncluded = dagResult.results.some(
+      (r) => r.id === 'native-ui' && (r.status === 'passed' || r.status === 'cached'),
+    );
     releaseMeta = await finalizeReleaseStamp({
       root,
       version,
@@ -346,6 +349,7 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
       initialWinDigest,
       strict: options.strict,
       scope,
+      nativeUiIncluded,
     });
   }
 

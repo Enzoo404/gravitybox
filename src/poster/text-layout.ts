@@ -46,20 +46,25 @@ export function sanitizePosterPublicModelLabel(raw: unknown, fallback = 'Custom 
   return fallback;
 }
 
+export const MAX_POSTER_NICKNAME_CHARS = 128;
+
 /**
- * 清洗用户可选手填署名：去除控制字符、按子串拦截任意邮箱（含无点号内网邮箱）与本机路径，并限制视觉宽度 ≤ 20 units（约 10 汉字或 20 英文字母）。
+ * 清洗用户可选手填署名：去除控制字符、限制输入长度 ≤ 128、拦截任意邮箱与本机路径/私网地址、
+ * 统一剥离前导 `@`（消除 `@@alice`），并限制视觉宽度 ≤ 20 units（约 10 汉字或 20 英文字母）。
  */
 export function sanitizePosterNickname(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
+  if (raw.length > MAX_POSTER_NICKNAME_CHARS) return '';
   const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
-  if (!cleaned) return '';
+  if (!cleaned || cleaned.length > MAX_POSTER_NICKNAME_CHARS) return '';
   if (containsUnsafePublicPii(cleaned)) return '';
-  if (/[^\s@]+@[^\s@]+/.test(cleaned)) return '';
-  if (/[/\\]/.test(cleaned) || /^~(?=$|[\s/\\])/.test(cleaned)) return '';
+  if (cleaned.includes('/') || cleaned.includes('\\') || /^~(?=$|[\s/\\])/.test(cleaned)) return '';
+  const stripped = cleaned.replace(/^@+/, '').trim();
+  if (!stripped) return '';
 
   let units = 0;
   let out = '';
-  for (const ch of cleaned) {
+  for (const ch of stripped) {
     const u = charVisualUnits(ch);
     if (units + u > 20) break;
     units += u;

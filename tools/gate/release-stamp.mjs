@@ -23,6 +23,7 @@ export async function finalizeReleaseStamp({
   initialWinDigest,
   strict,
   scope,
+  nativeUiIncluded = false,
   installedApp = '/Applications/GravityBox.app',
 }) {
   const isWin = process.platform === 'win32';
@@ -69,7 +70,7 @@ export async function finalizeReleaseStamp({
       strictConsistency: strict,
       at: new Date().toISOString(),
       version,
-      nativeUi: { included: false, command: 'npm run test:native-ui' },
+      nativeUi: { included: Boolean(nativeUiIncluded), command: 'npm run test:native-ui' },
       ...recordedScopeFields(scope),
     };
   } else {
@@ -97,7 +98,9 @@ export async function finalizeReleaseStamp({
   } else if (isWin) {
     process.stdout.write('[gate] Windows 平台跳过 macOS DMG 发布一致性检查（manualAcceptanceVerified=false）\n');
   } else {
-    process.stdout.write(`[gate] ${process.platform} 平台跳过 macOS DMG 发布一致性检查（manualAcceptanceVerified=false）\n`);
+    process.stdout.write(
+      `[gate] ${process.platform} 平台跳过 macOS DMG 发布一致性检查（manualAcceptanceVerified=false）\n`,
+    );
   }
 
   await writeFile(tempVerifiedPath, `${JSON.stringify(verifiedPayload, null, 2)}\n`, 'utf8');

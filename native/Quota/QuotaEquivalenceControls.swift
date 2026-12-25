@@ -231,6 +231,25 @@ final class QuotaEstInspectLinkButton: NSButton {
             )
             chevImg.draw(in: cRect)
         }
+
+        if window?.firstResponder === self {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 4, yRadius: 4)
+            Design.blue.setStroke()
+            ring.lineWidth = 1.5
+            ring.stroke()
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -350,6 +369,25 @@ final class QuotaEstBadgeButton: NSButton {
             height: ceil(sz.height)
         )
         (title as NSString).draw(in: textRect, withAttributes: attrs)
+
+        if window?.firstResponder === self {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
+            Design.blue.setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
     }
 
     override func viewDidChangeEffectiveAppearance() {

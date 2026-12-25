@@ -274,7 +274,11 @@ export async function executeGateDag({
 
   const failedIds = results.filter((r) => r.status === 'failed').map((r) => r.id);
   const orderedResults = gates.map((g) => results.find((r) => r.id === g.id)).filter(Boolean);
-  await writeLastFailed(root, { gateIds: failedIds, testFiles: lastFailed.testFiles });
+  const diskLastFailed = await readLastFailed(root);
+  const unitTestsResult = orderedResults.find((r) => r.id === 'unit-tests');
+  const unitTestsPassed = unitTestsResult?.status === 'passed' || unitTestsResult?.status === 'cached';
+  const preservedTestFiles = unitTestsPassed ? [] : diskLastFailed.testFiles;
+  await writeLastFailed(root, { gateIds: failedIds, testFiles: preservedTestFiles });
 
   return {
     ok: failedIds.length === 0,

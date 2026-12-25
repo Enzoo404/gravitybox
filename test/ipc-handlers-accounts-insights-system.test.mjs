@@ -604,6 +604,75 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
     /INVALID_FOR_PDF/,
   );
   assert.match(
+    (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { nickname: 123 }, ctx)).replyPayload.error,
+    /INVALID_NICKNAME/,
+  );
+  assert.match(
+    (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { nickname: 'x'.repeat(129) }, ctx)).replyPayload
+      .error,
+    /INVALID_NICKNAME/,
+  );
+  // Pre-aborted and mid-flight aborted poster generation (card & annual)
+  assert.equal(
+    (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { kind: 'card' }, { ...ctx, signal: ac.signal }))
+      .replyPayload.error,
+    'aborted',
+  );
+  {
+    const midAc = new AbortController();
+    const midCtx = {
+      ...ctx,
+      signal: midAc.signal,
+      usageManager: {
+        ...ctx.usageManager,
+        getInsightsSummary: async (opts) => {
+          midAc.abort();
+          return ctx.usageManager.getInsightsSummary(opts);
+        },
+      },
+    };
+    assert.equal(
+      (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { kind: 'card' }, midCtx)).replyPayload.error,
+      'aborted',
+    );
+  }
+  assert.equal(
+    (
+      await runHandler(
+        handleInsightsReadCommand,
+        'insights_poster_svg',
+        { kind: 'annual_slide', year: 2026 },
+        { ...ctx, signal: ac.signal },
+      )
+    ).replyPayload.error,
+    'aborted',
+  );
+  {
+    const midAc = new AbortController();
+    const midCtx = {
+      ...ctx,
+      signal: midAc.signal,
+      usageManager: {
+        ...ctx.usageManager,
+        getAnnualReport: async (opts) => {
+          midAc.abort();
+          return ctx.usageManager.getAnnualReport(opts);
+        },
+      },
+    };
+    assert.equal(
+      (
+        await runHandler(
+          handleInsightsReadCommand,
+          'insights_poster_svg',
+          { kind: 'annual_slide', year: 2026 },
+          midCtx,
+        )
+      ).replyPayload.error,
+      'aborted',
+    );
+  }
+  assert.match(
     (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { kind: 'card', cardId: 'bad' }, ctx))
       .replyPayload.error,
     /INVALID_CARD_ID/,

@@ -372,6 +372,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
         return response;
       }
       if (redirectMode === 'error') {
+        await response.body?.cancel?.().catch(() => {});
         throw new TypeError('Failed to fetch: unexpected redirect');
       }
 
@@ -379,6 +380,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       if (!location) {
         return response;
       }
+      await response.body?.cancel?.().catch(() => {});
       if (hop >= MAX_REDIRECT_HOPS) {
         throw new Error(`Too many redirects (exceeded ${MAX_REDIRECT_HOPS} hops)`);
       }
@@ -387,11 +389,17 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
         throw new TypeError(`Unsupported redirect protocol: ${nextUrl.protocol}`);
       }
+      if (currentUrl.protocol === 'https:' && nextUrl.protocol !== 'https:') {
+        throw new TypeError(`Blocked HTTPS to ${nextUrl.protocol} redirect downgrade`);
+      }
       const nextHostUnbracketed = unbracketHost(nextUrl.hostname.toLowerCase());
       if (!initialIsLoopback && isMandatoryLoopbackHost(nextHostUnbracketed)) {
         throw new TypeError(`Blocked redirect to loopback host: ${nextUrl.hostname}`);
       }
       if (nextUrl.origin !== currentUrl.origin) {
+        if ((response.status === 307 || response.status === 308) && currentBody !== null) {
+          throw new TypeError('Blocked cross-origin 307/308 redirect with request body');
+        }
         deleteHeaderCaseInsensitive(currentHeaders, 'authorization');
         deleteHeaderCaseInsensitive(currentHeaders, 'cookie');
         deleteHeaderCaseInsensitive(currentHeaders, 'proxy-authorization');

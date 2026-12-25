@@ -1,18 +1,18 @@
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { readdir, readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
 import { evaluateManualAcceptanceEvidence, fileSha256 } from './release-integrity.mjs';
 import { normalizeRecordedValidationScope } from './release-scope.mjs';
-import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
 
 /**
  * 验收摘要生成/更新工具。
  * 数据来源（全部只读）：.cache/gate/verified-release.json、.cache/gate/reports/<version>/*.log、
  * 成品/GravityBox-<version>-<arch>.dmg 实际 sha256、已安装/暂存 build-info、codesign 签名状态、现有摘要。
- * 只写 `文档/当前版本验收摘要.json`（或用 --out 指定），绝不触碰词典/账号/成品等用户数据。
+ * 只写 `文档/当前版本验收摘要.json`（或用 --out 指定），绝不触碰账号/成品等用户数据。
  * `--dry-run` 只打印差异，不落盘。
  */
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -26,14 +26,33 @@ export function isoLocal(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`;
 }
 
-async function readJson(path) { try { return JSON.parse(await readFile(path, 'utf8')); } catch { return null; } }
-async function readText(path) { try { return await readFile(path, 'utf8'); } catch { return null; } }
+async function readJson(path) {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+async function readText(path) {
+  try {
+    return await readFile(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
 export async function countFiles(dir) {
   let total = 0;
   async function walk(current) {
     let entries;
-    try { entries = await readdir(current, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) { if (entry.isDirectory()) await walk(join(current, entry.name)); else if (entry.isFile()) total += 1; }
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) await walk(join(current, entry.name));
+      else if (entry.isFile()) total += 1;
+    }
   }
   await walk(dir);
   return total;
@@ -41,7 +60,10 @@ export async function countFiles(dir) {
 
 /** 解析 node --test TAP 输出里的计数（单元与集成.log）。 */
 export function parseTestCounts(text) {
-  const number = (label) => { const match = new RegExp(`^# ${label} (\\d+)$`, 'm').exec(text); return match ? Number(match[1]) : null; };
+  const number = (label) => {
+    const match = new RegExp(`^# ${label} (\\d+)$`, 'm').exec(text);
+    return match ? Number(match[1]) : null;
+  };
   const planned = /^1\.\.(\d+)$/m.exec(text);
   const duration = /^# duration_ms ([\d.]+)$/m.exec(text);
   return {
@@ -64,7 +86,7 @@ export function parseBrowserLog(text) {
   };
 }
 
-/** 解析词典门禁日志里的最终 pass 字段。 */
+/** 解析门禁日志里的最终 pass 字段（保留供历史日志与回归单测兼容）。 */
 export function parseGateLog(text) {
   const matches = [...text.matchAll(/"pass":\s*(true|false)/g)];
   const last = matches.at(-1);
@@ -91,7 +113,12 @@ export async function probeSignature(appPath, runner = run) {
     identity = parseCodesignIdentity(String(error?.stderr ?? ''));
   }
   let strictVerified = false;
-  try { await runner('/usr/bin/codesign', ['--verify', '--strict', '--verbose=2', appPath], { maxBuffer: 2e6 }); strictVerified = true; } catch { strictVerified = false; }
+  try {
+    await runner('/usr/bin/codesign', ['--verify', '--strict', '--verbose=2', appPath], { maxBuffer: 2e6 });
+    strictVerified = true;
+  } catch {
+    strictVerified = false;
+  }
   return { available: true, strictVerified, identity };
 }
 
@@ -101,9 +128,8 @@ const AUTOMATED_OWNED_KEYS = [
   'unitIntegrationFailed',
   'unitIntegrationSkipped',
   'browserPassed',
-  'dictionaryGates',
-  'dictionaryGateFailed',
 ];
+const RETIRED_AUTOMATED_KEYS = ['dictionaryGates', 'dictionaryGateFailed'];
 
 /** 采集验收事实（只读）；任何缺失都记录到 warnings，不抛错。 */
 export async function collectAcceptance({
@@ -130,13 +156,6 @@ export async function collectAcceptance({
   const browserText = await readText(join(reportDir, '浏览器回归.log'));
   const browser = browserText === null ? null : parseBrowserLog(browserText);
   if (browser === null) warnings.push(`缺少 .cache/gate/reports/${version}/浏览器回归.log`);
-  const gateNames = existsSync(reportDir) ? (await readdir(reportDir)).filter(name => /^词典门禁-.+\.log$/.test(name)).sort() : [];
-  const gates = [];
-  for (const name of gateNames) {
-    const ledgerVersion = name.replace(/^词典门禁-/, '').replace(/\.log$/, '');
-    const parsed = parseGateLog((await readText(join(reportDir, name))) ?? '');
-    gates.push({ version: ledgerVersion, pass: parsed.pass });
-  }
 
   const dmg = join(root, '成品', releaseDmgName(version));
   let dmgSHA256 = null;
@@ -147,7 +166,10 @@ export async function collectAcceptance({
   if (existsSync(installedApp)) installedFilesVerified = await countFiles(installedApp);
   else warnings.push(`未找到已安装应用：${installedApp}`);
 
-  const signatures = { GravityBox: await signatureProbe(installedApp), Antigravity: await signatureProbe('/Applications/Antigravity.app') };
+  const signatures = {
+    GravityBox: await signatureProbe(installedApp),
+    Antigravity: await signatureProbe('/Applications/Antigravity.app'),
+  };
   let validationScope = { mode: 'full', targetAppVersions: [], historicalUnverified: [] };
   if (verified) {
     const parsedScope = normalizeRecordedValidationScope(verified, { allowLegacyOmitted: true });
@@ -179,8 +201,6 @@ export async function collectAcceptance({
       unitIntegrationFailed: unit?.fail ?? null,
       unitIntegrationSkipped: unit?.skipped ?? null,
       browserPassed: browser?.passed ?? null,
-      dictionaryGates: gates.filter(gate => gate.pass === true).map(gate => gate.version),
-      dictionaryGateFailed: gates.filter(gate => gate.pass !== true).map(gate => gate.version),
     },
     signatures,
     buildInfo: { installed: installedInfo, staging: stagingInfo },
@@ -194,7 +214,7 @@ export function buildSummary(existing, collected) {
   const preservedExtraAutomated = {};
   if (base.automated && typeof base.automated === 'object' && !Array.isArray(base.automated)) {
     for (const [key, value] of Object.entries(base.automated)) {
-      if (!AUTOMATED_OWNED_KEYS.includes(key)) {
+      if (!AUTOMATED_OWNED_KEYS.includes(key) && !RETIRED_AUTOMATED_KEYS.includes(key)) {
         preservedExtraAutomated[key] = value;
       }
     }
@@ -206,7 +226,8 @@ export function buildSummary(existing, collected) {
   const automated = { ...preservedExtraAutomated, ...freshAutomated };
   const manualEvidence = evaluateManualAcceptanceEvidence(base);
   const priorManualDmgHash =
-    base.manualAcceptanceDmgSHA256 ?? (manualEvidence.hasEvidence || manualEvidence.failed ? (base.dmgSHA256 ?? null) : null);
+    base.manualAcceptanceDmgSHA256 ??
+    (manualEvidence.hasEvidence || manualEvidence.failed ? (base.dmgSHA256 ?? null) : null);
   const nextDmgHash = collected.dmgSHA256 ?? null;
   const priorStatus = typeof base.manualAcceptanceStatus === 'string' ? base.manualAcceptanceStatus : null;
   let manualAcceptanceFields = {};
@@ -223,7 +244,7 @@ export function buildSummary(existing, collected) {
       };
     } else if (nextDmgHash) {
       // 自动采集只维持或降级状态，绝不把 pending / 未确认的人工记录自动提升为 verified
-      const nextStatus = priorStatus === 'verified' ? 'verified' : (priorStatus === 'stale' ? 'stale' : 'pending');
+      const nextStatus = priorStatus === 'verified' ? 'verified' : priorStatus === 'stale' ? 'stale' : 'pending';
       manualAcceptanceFields = {
         manualAcceptanceDmgSHA256: priorManualDmgHash,
         manualAcceptanceStatus: nextStatus,
@@ -273,11 +294,12 @@ export function buildSummary(existing, collected) {
 /** 递归 diff（叶子比较；对象缺失记为 (不存在)），返回 [{path, from, to}]。 */
 export function diffObjects(before, after, prefix = '') {
   const changes = [];
-  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
   for (const key of [...keys].sort()) {
     const path = prefix ? `${prefix}.${key}` : key;
-    const left = before?.[key], right = after?.[key];
+    const left = before?.[key],
+      right = after?.[key];
     if (isObject(left) && isObject(right)) changes.push(...diffObjects(left, right, path));
     else if (isObject(left) !== isObject(right)) changes.push({ path, from: left, to: right });
     else if (JSON.stringify(left) !== JSON.stringify(right)) changes.push({ path, from: left, to: right });
@@ -292,16 +314,32 @@ function formatValue(value) {
 }
 
 export function formatDiff(changes) {
-  return changes.map(change => `~ ${change.path}: ${formatValue(change.from)} => ${formatValue(change.to)}`);
+  return changes.map((change) => `~ ${change.path}: ${formatValue(change.from)} => ${formatValue(change.to)}`);
 }
 
 /** 生成并（非 dry-run 时）原子写入摘要。 */
-export async function updateAcceptance({ root = repoRoot, out = join(root, '文档/当前版本验收摘要.json'), dryRun = false, now = new Date(), signatureProbe = probeSignature, installedApp, stagingApp } = {}) {
+export async function updateAcceptance({
+  root = repoRoot,
+  out = join(root, '文档/当前版本验收摘要.json'),
+  dryRun = false,
+  now = new Date(),
+  signatureProbe = probeSignature,
+  installedApp,
+  stagingApp,
+} = {}) {
   const existing = await readJson(out);
-  const collected = await collectAcceptance({ root, now, signatureProbe, ...(installedApp ? { installedApp } : {}), ...(stagingApp ? { stagingApp } : {}) });
+  const collected = await collectAcceptance({
+    root,
+    now,
+    signatureProbe,
+    ...(installedApp ? { installedApp } : {}),
+    ...(stagingApp ? { stagingApp } : {}),
+  });
   const summary = buildSummary(existing, collected);
   if (summary.manualAcceptanceStatus === 'stale') {
-    collected.warnings.push(`人工验收记录（${String(summary.manualAcceptanceDmgSHA256 ?? '').slice(0, 12)}…）对应旧 DMG，与当前 DMG（${String(summary.dmgSHA256 ?? '').slice(0, 12)}…）不一致，已标记 manualAcceptanceStatus="stale"`);
+    collected.warnings.push(
+      `人工验收记录（${String(summary.manualAcceptanceDmgSHA256 ?? '').slice(0, 12)}…）对应旧 DMG，与当前 DMG（${String(summary.dmgSHA256 ?? '').slice(0, 12)}…）不一致，已标记 manualAcceptanceStatus="stale"`,
+    );
   }
   const changes = diffObjects(existing ?? {}, summary);
   if (!dryRun) {

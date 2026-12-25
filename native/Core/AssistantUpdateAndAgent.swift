@@ -224,6 +224,7 @@ extension Assistant {
             if case .installing = updateManager.state { return true }
             return false
         }()
+        let isMaintenanceBusy = cachePage?.busy == true
         var safetyCounter = 0
         while let rootSheet = window.activeSheetWindow, safetyCounter < 8 {
             safetyCounter += 1
@@ -233,9 +234,14 @@ extension Assistant {
                 leaf = child
                 depth += 1
             }
-            // 8-03: 安装期间通用收起流程必须尊重安装 Sheet 不可关闭契约，仅退出更新专用路径允许强制收尾。
-            if !forceForUpdateQuit && isInstallingUpdate && leaf === updateSheetController?.sheet {
-                break
+            // 8-03 / MAC-03: 安装或活跃缓存维护期间通用收起流程必须尊重不可关闭契约，仅退出更新专用路径允许强制收尾。
+            if !forceForUpdateQuit {
+                if isInstallingUpdate && leaf === updateSheetController?.sheet {
+                    break
+                }
+                if isMaintenanceBusy && leaf === preferencesController?.maintenanceSheet?.sheet {
+                    break
+                }
             }
             let parent = leaf.sheetParent ?? window
             parent.endSheet(leaf)
@@ -330,8 +336,8 @@ extension Assistant {
             configSaveWorkItem = nil
             try? configuration?.save()
         }
-        dismissAllSheetsAndPopovers()
         guard bridge != nil else {
+            dismissAllSheetsAndPopovers()
             finishTerminate(allow: true)
             return
         }
@@ -340,8 +346,10 @@ extension Assistant {
             bridge.send(["command": "stop"]) { [weak self] result in
                 guard let self else { return }
                 if case .success = result {
+                    self.dismissAllSheetsAndPopovers(forceForUpdateQuit: true)
                     self.finishTerminate(allow: true)
                 } else if !self.bridge.isOwnedProcessRunning {
+                    self.dismissAllSheetsAndPopovers(forceForUpdateQuit: true)
                     self.finishTerminate(allow: true)
                 } else {
                     self.backendStopCompleted = false
@@ -357,6 +365,7 @@ extension Assistant {
             }
             return
         }
+        dismissAllSheetsAndPopovers()
         bridge.forceStop(timeout: 2.5) { [weak self] in
             self?.finishTerminate(allow: true)
         }

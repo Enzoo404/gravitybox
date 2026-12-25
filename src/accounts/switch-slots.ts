@@ -11,12 +11,13 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { bt } from '../i18n.js';
 import {
   defaultGravityBoxStateDir,
   isOwnedByCurrentUser,
+  isPathUnder,
   pathsEqual,
   unlinkWithRetry,
 } from '../platform/index.js';
@@ -75,7 +76,22 @@ export function getAllowedUnifiedFlagPaths(ctx: SwitchGeminiDirSource): string[]
 }
 
 export function isAllowedUnifiedFlagPath(ctx: SwitchGeminiDirSource, candidatePath: string): boolean {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
   return getAllowedUnifiedFlagPaths(ctx).some(allowed => pathsEqual(allowed, candidatePath));
+}
+
+/**
+ * Shared rollback managed-file allowlist: restricts journal file restores to `<stateDir>/accounts.json`
+ * and `<stateDir>/accounts/<id>.json` across both `rollback()` and `reconcileRollbackTransaction()`.
+ */
+export function isAllowedRollbackFile(stateDir: string, filePath: string): boolean {
+  if (typeof filePath !== 'string' || !filePath.trim()) return false;
+  const accountsIndexPath = join(stateDir, 'accounts.json');
+  if (pathsEqual(filePath, accountsIndexPath)) return true;
+  const accountsDirPath = join(stateDir, 'accounts');
+  if (!isPathUnder(filePath, accountsDirPath)) return false;
+  const name = basename(filePath.replaceAll('\\', '/'));
+  return /^[a-zA-Z0-9_-]+\.json$/.test(name) && pathsEqual(filePath, join(accountsDirPath, name));
 }
 
 async function inspectOptionalRegularOwnedFlag(filePath: string): Promise<boolean> {
@@ -120,8 +136,16 @@ async function removeUnifiedFlagFile(filePath: string): Promise<void> {
 export async function applyUnifiedFlagSnapshots(
   snapshots: UnifiedFlagSnapshot[] | undefined,
   targetDirection: 'before' | 'after',
+  allowedCtx?: SwitchGeminiDirSource,
 ): Promise<void> {
   if (!snapshots || snapshots.length === 0) return;
+  if (allowedCtx) {
+    for (const snap of snapshots) {
+      if (!snap || typeof snap.path !== 'string' || !isAllowedUnifiedFlagPath(allowedCtx, snap.path)) {
+        throw new Error(bt('switch.err.rollback_identity'));
+      }
+    }
+  }
   let firstError: unknown = null;
   for (const snap of snapshots) {
     const shouldExist = targetDirection === 'after' ? snap.existsAfter : snap.existedBefore;

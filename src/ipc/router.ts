@@ -136,6 +136,15 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'release_update_download_cancel',
 ]);
 
+export const FAST_LANE_READ_COMMANDS = new Set<string>([
+  'status',
+  'account_list',
+]);
+
+export function isFastLaneReadCommand(command: string): boolean {
+  return FAST_LANE_READ_COMMANDS.has(command);
+}
+
 export function isConcurrentReadCommand(command: string, parsed: IpcCommandPayload): boolean {
   return CONCURRENT_ASYNC_READ_COMMANDS.has(command) || (command === 'auto_switch_best' && parsed?.execute !== true);
 }

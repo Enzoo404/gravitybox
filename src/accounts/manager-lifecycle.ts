@@ -402,7 +402,7 @@ export async function addAccountWithRefreshTokenFlow(
   const outboundFetch = resolveOutboundFetch(fetchImpl);
   const makeTimeoutSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000));
   const tokenReply = await outboundFetch('https://oauth2.googleapis.com/token', {
-    method: 'POST', signal: makeTimeoutSignal(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    method: 'POST', redirect: 'error', signal: makeTimeoutSignal(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }).toString(),
   }).catch((err) => {
     if (signal?.aborted) throw err;
@@ -416,7 +416,7 @@ export async function addAccountWithRefreshTokenFlow(
     throw new CodedAccountError('token_no_access', bt('accounts.err.token_no_access'));
   }
   const identityReply = await outboundFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-    headers: { Authorization: `Bearer ${token.access_token}` }, signal: makeTimeoutSignal(),
+    redirect: 'error', headers: { Authorization: `Bearer ${token.access_token}` }, signal: makeTimeoutSignal(),
   }).catch((err) => {
     if (signal?.aborted) throw err;
     throw new CodedAccountError('identity_verify_failed', bt('accounts.err.identity_verify_failed'));
@@ -456,7 +456,7 @@ export async function addAccountFromOAuthFlow(
 ): Promise<void> {
   const outboundFetch = resolveOutboundFetch(fetchImpl);
   const reply = await outboundFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-    headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    redirect: 'error', headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
   if (!reply.ok) throw new CodedAccountError('oauth_verify_failed', bt('accounts.err.oauth_verify_failed'));
   const identity = (await reply.json()) as GoogleUserInfoResponse | null;

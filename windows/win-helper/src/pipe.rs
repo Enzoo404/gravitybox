@@ -1,3 +1,5 @@
+pub(crate) mod policy;
+
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -13,16 +15,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, OpenProcess, ResetEvent, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, OpenProcess, ResetEvent, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
 use crate::error::HelperError;
 use crate::process::query_process_exe_path;
 use crate::util::{
-    exe_matches_filter, process_has_compatible_integrity, process_has_same_user_sid, read_stdin_bounded,
-    to_wide_null, zeroize_bytes, OwnedHandle, TokenUserBuffer,
+    exe_matches_filter, process_integrity_rid, read_stdin_bounded, to_wide_null, zeroize_bytes, OwnedHandle,
+    TokenUserBuffer,
 };
+use policy::{evaluate_pipe_server_identity, PipeIdentityFailure, PipePeerIdentityInput};
 
 const REQUIRED_PIPE_PREFIX: &str = r"\\.\pipe\gravitybox-";
 const MAX_PIPE_SUFFIX_LEN: usize = 128;
@@ -179,84 +183,53 @@ pub fn verify_pipe_server(
     let self_user = TokenUserBuffer::from_current_process()
         .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
     let self_sid = self_user
-        .sid_ptr()
+        .sid_bytes()
         .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
+    let self_il = process_integrity_rid(unsafe { GetCurrentProcess() });
 
-    let (exe_path, same_user_sid, compatible_integrity) = match server_proc {
+    let (exe_path, server_user_buf, server_il) = match server_proc {
         Some(proc_handle) => {
             let exe = query_process_exe_path(proc_handle.as_raw()).unwrap_or_default();
-            let same_sid = process_has_same_user_sid(proc_handle.as_raw(), self_sid);
-            let compat_il = if same_sid {
-                process_has_compatible_integrity(proc_handle.as_raw())
-            } else {
-                false
-            };
-            (exe, same_sid, compat_il)
+            let user_buf = TokenUserBuffer::from_process(proc_handle.as_raw()).ok();
+            let il = process_integrity_rid(proc_handle.as_raw());
+            (exe, user_buf, il)
         }
-        None => (String::new(), false, false),
+        None => (String::new(), None, None),
+    };
+    let server_sid = server_user_buf.as_ref().and_then(TokenUserBuffer::sid_bytes);
+    let exe_matches = match expected_exe {
+        Some(exp_exe) => exe_matches_filter(&exe_path, exp_exe),
+        None => true,
     };
 
-    if !same_user_sid {
-        return Ok(VerifyPipeServerResponse {
+    match evaluate_pipe_server_identity(&PipePeerIdentityInput {
+        self_user_sid: Some(self_sid),
+        server_user_sid: server_sid,
+        self_integrity_rid: self_il,
+        server_integrity_rid: server_il,
+        server_pid,
+        expected_pid,
+        exe_matches,
+    }) {
+        Ok(()) => Ok(VerifyPipeServerResponse {
             ok: true,
-            verified: false,
-            pipe_name: pipe_name.to_string(),
-            server_pid: Some(server_pid),
-            same_user_sid: false,
-            exe_path,
-            reason: Some("sid_mismatch".to_string()),
-        });
-    }
-
-    if !compatible_integrity {
-        return Ok(VerifyPipeServerResponse {
-            ok: true,
-            verified: false,
+            verified: true,
             pipe_name: pipe_name.to_string(),
             server_pid: Some(server_pid),
             same_user_sid: true,
             exe_path,
-            reason: Some("integrity_mismatch".to_string()),
-        });
+            reason: None,
+        }),
+        Err(failure) => Ok(VerifyPipeServerResponse {
+            ok: true,
+            verified: false,
+            pipe_name: pipe_name.to_string(),
+            server_pid: Some(server_pid),
+            same_user_sid: failure != PipeIdentityFailure::Sid,
+            exe_path,
+            reason: Some(failure.reason_code().to_string()),
+        }),
     }
-
-    if let Some(exp_pid) = expected_pid {
-        if server_pid != exp_pid {
-            return Ok(VerifyPipeServerResponse {
-                ok: true,
-                verified: false,
-                pipe_name: pipe_name.to_string(),
-                server_pid: Some(server_pid),
-                same_user_sid: true,
-                exe_path,
-                reason: Some("pid_mismatch".to_string()),
-            });
-        }
-    }
-
-    if let Some(exp_exe) = expected_exe {
-        if !exe_matches_filter(&exe_path, exp_exe) {
-            return Ok(VerifyPipeServerResponse {
-                ok: true,
-                verified: false,
-                pipe_name: pipe_name.to_string(),
-                server_pid: Some(server_pid),
-                same_user_sid: true,
-                exe_path,
-                reason: Some("exe_mismatch".to_string()),
-            });
-        }
-    }
-
-    Ok(VerifyPipeServerResponse {
-        ok: true,
-        verified: true,
-        pipe_name: pipe_name.to_string(),
-        server_pid: Some(server_pid),
-        same_user_sid: true,
-        exe_path,
-        reason: None,
-    })
 }
 
 /// Sensitive stdin payload for `pipe-request`: intentionally omits `Debug` and zeroizes `request_line` on Drop.
@@ -401,34 +374,41 @@ fn open_duplex_pipe_verified(
     let self_user = TokenUserBuffer::from_current_process()
         .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
     let self_sid = self_user
-        .sid_ptr()
+        .sid_bytes()
         .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
+    let self_il = process_integrity_rid(unsafe { GetCurrentProcess() });
+    let server_user = TokenUserBuffer::from_process(server_proc.as_raw()).ok();
+    let server_sid = server_user.as_ref().and_then(TokenUserBuffer::sid_bytes);
+    let server_il = process_integrity_rid(server_proc.as_raw());
+    let exe_matches = match expected_exe {
+        Some(exp_exe) => match query_process_exe_path(server_proc.as_raw()) {
+            Some(exe_path) => exe_matches_filter(&exe_path, exp_exe),
+            None => {
+                return Err(HelperError::new(
+                    "PIPE_IDENTITY_MISMATCH",
+                    "failed to resolve named pipe server executable path",
+                ));
+            }
+        },
+        None => true,
+    };
 
-    if !process_has_same_user_sid(server_proc.as_raw(), self_sid) {
-        return Err(HelperError::new(
-            "PIPE_IDENTITY_MISMATCH",
-            "named pipe server SID mismatch",
-        ));
-    }
-    if !process_has_compatible_integrity(server_proc.as_raw()) {
-        return Err(HelperError::new(
-            "PIPE_IDENTITY_MISMATCH",
-            "named pipe server integrity level mismatch",
-        ));
-    }
-    if let Some(exp_exe) = expected_exe {
-        let Some(exe_path) = query_process_exe_path(server_proc.as_raw()) else {
-            return Err(HelperError::new(
-                "PIPE_IDENTITY_MISMATCH",
-                "failed to resolve named pipe server executable path",
-            ));
+    if let Err(failure) = evaluate_pipe_server_identity(&PipePeerIdentityInput {
+        self_user_sid: Some(self_sid),
+        server_user_sid: server_sid,
+        self_integrity_rid: self_il,
+        server_integrity_rid: server_il,
+        server_pid,
+        expected_pid: Some(expected_pid),
+        exe_matches,
+    }) {
+        let msg = match failure {
+            PipeIdentityFailure::Sid => "named pipe server SID mismatch",
+            PipeIdentityFailure::Integrity => "named pipe server integrity level mismatch",
+            PipeIdentityFailure::Pid => "named pipe server PID did not match expected session PID",
+            PipeIdentityFailure::Exe => "named pipe server executable mismatch",
         };
-        if !exe_matches_filter(&exe_path, exp_exe) {
-            return Err(HelperError::new(
-                "PIPE_IDENTITY_MISMATCH",
-                "named pipe server executable mismatch",
-            ));
-        }
+        return Err(HelperError::new("PIPE_IDENTITY_MISMATCH", msg));
     }
 
     Ok(pipe_handle)

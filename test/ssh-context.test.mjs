@@ -314,13 +314,26 @@ test('verifyRemotePageWindow 完整覆盖版本、上下文隔离、pending、�
       cdp: sshCdp,
       browserContextId: 'ctx-ssh-1',
       localBrowserContextIds: new Set(['ctx-local']),
-      deps: { execFile: mockPs, logPath },
+      deps: { execFile: mockPs, logPath, mainLogSinceMs: Date.parse('2026-11-20T13:45:00') },
     });
     assert.equal(okRes.status, 'verified');
     assert.equal(okRes.identity.kind, 'remote');
     assert.equal(okRes.identity.hostLabel, 'demo-host');
     assert.equal(okRes.identity.origin, 'https://127.0.0.1:44139');
     assert.equal(okRes.identity.verifiedBy, 'process+log');
+
+    // Without mainLogSinceMs (and unable to resolve process start time), must degrade to 'process'
+    const degradedRes = await verifyRemotePageWindow({
+      appVersion: '2.33.0',
+      antigravityPid: 100,
+      url: 'https://127.0.0.1:44139/c/1234',
+      cdp: sshCdp,
+      browserContextId: 'ctx-ssh-1',
+      localBrowserContextIds: new Set(['ctx-local']),
+      deps: { execFile: mockPs, logPath },
+    });
+    assert.equal(degradedRes.status, 'verified');
+    assert.equal(degradedRes.identity.verifiedBy, 'process');
 
     // Antigravity 2.40.0+ loopback HTTP origin compatibility
     const httpLogPath = join(dir, 'main-http.log');
@@ -332,7 +345,7 @@ test('verifyRemotePageWindow 完整覆盖版本、上下文隔离、pending、�
       cdp: sshCdp,
       browserContextId: 'ctx-ssh-2',
       localBrowserContextIds: new Set(['ctx-local']),
-      deps: { execFile: mockPs, logPath: httpLogPath },
+      deps: { execFile: mockPs, logPath: httpLogPath, mainLogSinceMs: Date.parse('2026-12-12T08:45:00') },
     });
     assert.equal(okHttpRes.status, 'verified');
     assert.equal(okHttpRes.identity.origin, 'http://127.0.0.1:50213');

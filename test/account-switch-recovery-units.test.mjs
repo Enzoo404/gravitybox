@@ -1265,4 +1265,59 @@ test('switch-cli-and-reconcile: 补充覆盖 CLI 非常规文件/幂等/缺失�
   );
   // 即使 keychain 报错，文件补偿仍然成功落盘
   assert.equal(await readFile(accountsIndexPath, 'utf8'), origIdx);
+
+  // 7) restoreManagedFilesAndKeychain 带 pathGuardCtx 严检托管文件与 unifiedFlagSnapshots 路径边界
+  const guardCtx = { stateDir, geminiDir };
+  await assert.rejects(
+    () =>
+      restoreManagedFilesAndKeychain(
+        kc,
+        [{ path: join(root, 'outside.json'), before: '{}', after: '{}' }],
+        null,
+        null,
+        undefined,
+        undefined,
+        guardCtx,
+      ),
+    (err) => err?.message === bt('switch.err.rollback_identity'),
+  );
+  await assert.rejects(
+    () =>
+      restoreManagedFilesAndKeychain(
+        kc,
+        [{ path: accountsIndexPath, before: origIdx, after: nextIdx }],
+        null,
+        null,
+        undefined,
+        {
+          unifiedKeychainBefore: null,
+          unifiedKeychainAfter: null,
+          unifiedFlagSnapshots: [{ path: join(root, 'outside-flag'), existedBefore: false, existsAfter: true }],
+        },
+        guardCtx,
+      ),
+    (err) => err?.message === bt('switch.err.rollback_identity'),
+  );
+  // 合法路径 + 合法 unifiedFlagSnapshots 通过 pathGuardCtx 校验并正常恢复
+  const [legalFlagPath] = getAllowedUnifiedFlagPaths(guardCtx);
+  await mkdir(geminiDir, { recursive: true });
+  await writeFile(legalFlagPath, '1', 'utf8');
+  await writeFile(accountsIndexPath, nextIdx, 'utf8');
+  kc.store.set(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY}`, 'kc-after');
+  kc.store.set(`${ANTIGRAVITY_KEYCHAIN_SERVICE}/${ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED}`, 'ukc-after');
+  await restoreManagedFilesAndKeychain(
+    kc,
+    [{ path: accountsIndexPath, before: origIdx, after: nextIdx }],
+    'kc-before',
+    'kc-after',
+    undefined,
+    {
+      unifiedKeychainBefore: 'ukc-before',
+      unifiedKeychainAfter: 'ukc-after',
+      unifiedFlagSnapshots: [{ path: legalFlagPath, existedBefore: false, existsAfter: true }],
+    },
+    guardCtx,
+  );
+  assert.equal(await readFile(accountsIndexPath, 'utf8'), origIdx);
+  assert.equal(await exists(legalFlagPath), false);
 });

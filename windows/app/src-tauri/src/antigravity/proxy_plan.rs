@@ -470,7 +470,7 @@ where
 }
 
 #[cfg(windows)]
-pub(super) fn read_windows_system_proxy_plan() -> Option<LaunchProxyPlan> {
+pub(crate) fn read_windows_system_proxy_plan() -> Option<LaunchProxyPlan> {
     if let Some((http_url, https_url, no_proxy)) = read_windows_system_proxy_env() {
         return Some(LaunchProxyPlan {
             http_url,
@@ -482,7 +482,7 @@ pub(super) fn read_windows_system_proxy_plan() -> Option<LaunchProxyPlan> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn read_windows_system_proxy_plan() -> Option<LaunchProxyPlan> {
+pub(crate) fn read_windows_system_proxy_plan() -> Option<LaunchProxyPlan> {
     None
 }
 

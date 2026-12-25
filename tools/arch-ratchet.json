@@ -37,8 +37,6 @@
     ".win"
   ],
   "i18nAllowedKeys": [
-    "account_cloud.warn.argon_disabled",
-    "update.sheet.star_cta",
     "usage.quota_est.badge.rough",
     "usage.quota_est.rough_cue"
   ],

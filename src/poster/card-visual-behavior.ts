@@ -235,13 +235,14 @@ export function buildTokenVelocityVisual(
     const freshMint = isDark ? '#36D3BA' : '#12A594';
     const rose = isDark ? '#F47B97' : '#D95B7A';
     const scatterPalette = [blue, indigo, emerald, freshMint, orange, purple, rose, mutedGray];
+    const isPositiveFinite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
     const scatterPts = data.by_model
       .slice(0, 8)
-      .filter(m => m.avg_tps !== null && m.median_ttft_sec !== null && m.avg_tps > 0 && m.median_ttft_sec > 0)
+      .filter(m => isPositiveFinite(m.avg_tps) && isPositiveFinite(m.median_ttft_sec))
       .map((m, idx) => ({
         label: m.short_name || m.display_name,
-        tps: m.avg_tps!,
-        ttft: m.median_ttft_sec!,
+        tps: m.avg_tps as number,
+        ttft: m.median_ttft_sec as number,
         samples: Math.max(1, m.sample_count || 1),
         color: scatterPalette[idx % scatterPalette.length]!,
       }));
@@ -339,15 +340,18 @@ export function buildTokenVelocityVisual(
         chartSvg: parts.join(''),
       };
     }
-    const maxTps = Math.max(1, ...data.by_model.map(m => m.avg_tps ?? 0));
+    const validModels = data.by_model.slice(0, 5).filter(
+      (m): m is typeof m & { avg_tps: number } => typeof m.avg_tps === 'number' && Number.isFinite(m.avg_tps) && m.avg_tps > 0,
+    );
+    const maxTps = Math.max(1, ...validModels.map(m => m.avg_tps));
     const orangeAlphas = [1.0, 0.76, 0.58, 0.44, 0.34];
-    const items = data.by_model.slice(0, 5).filter(m => m.avg_tps !== null).map((m, idx) => {
+    const items = validModels.map((m, idx) => {
       const a = orangeAlphas[idx] ?? 0.34;
       const barColor = isDark ? `rgba(240,169,75,${a})` : `rgba(192,115,24,${a})`;
       return {
         label: m.display_name,
-        sharePct: ((m.avg_tps ?? 0) / maxTps) * 100,
-        rightText: `${m.avg_tps!.toFixed(1)} tok/s`,
+        sharePct: (m.avg_tps / maxTps) * 100,
+        rightText: `${m.avg_tps.toFixed(1)} tok/s`,
         color: barColor,
       };
     });
@@ -361,11 +365,14 @@ export function buildTokenVelocityVisual(
       chartSvg: renderHorizontalRows(layout, items),
     };
   }
+  const isPositiveMetric = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
   const pts = data.buckets
-    .filter(b => (isTtft ? b.median_ttft_sec !== null : b.avg_tps !== null))
-    .map(b => ({ label: b.label, value: (isTtft ? b.median_ttft_sec : b.avg_tps)! }));
+    .filter(b => isPositiveMetric(isTtft ? b.median_ttft_sec : b.avg_tps))
+    .map(b => ({ label: b.label, value: (isTtft ? b.median_ttft_sec : b.avg_tps) as number }));
+  const hasValidTtft = isPositiveMetric(data.median_ttft_sec);
+  const hasValidTps = isPositiveMetric(data.avg_tps);
   return {
-    heroValue: isTtft && data.median_ttft_sec !== null ? `${data.median_ttft_sec.toFixed(2)}s` : (card.headline_value || '—'),
+    heroValue: isTtft && hasValidTtft ? `${data.median_ttft_sec!.toFixed(2)}s` : (card.headline_value || '—'),
     heroPill: isTtft ? (isEn ? 'Median TTFT' : '中位首字延迟') : (card.headline_unit || ''),
     heroTint: orange,
     heroPillBg: pillBg(orange),
@@ -384,8 +391,8 @@ export function buildTokenVelocityVisual(
       areaGradId: isTtft ? `gb-area-amber-${uid}` : `gb-area-blue-${uid}`,
       valueFormatter: v => isTtft ? `${v.toFixed(1)}s` : `${Math.round(v)}`,
       referenceLine: isTtft
-        ? (data.median_ttft_sec !== null ? { value: data.median_ttft_sec, label: `${isEn ? 'Median' : '中位'} ${data.median_ttft_sec.toFixed(2)}s` } : undefined)
-        : (data.avg_tps !== null ? { value: data.avg_tps, label: `${isEn ? 'Avg' : '均值'} ${data.avg_tps.toFixed(1)}` } : undefined),
+        ? (hasValidTtft ? { value: data.median_ttft_sec!, label: `${isEn ? 'Median' : '中位'} ${data.median_ttft_sec!.toFixed(2)}s` } : undefined)
+        : (hasValidTps ? { value: data.avg_tps!, label: `${isEn ? 'Avg' : '均值'} ${data.avg_tps!.toFixed(1)}` } : undefined),
     }),
   };
 }

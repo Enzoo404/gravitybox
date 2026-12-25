@@ -305,7 +305,7 @@ test('08: automated fields never inherit prior pass results on failed/missing re
   assert.equal(updated.written, true);
   assert.equal(updated.summary.automated.unitIntegrationPassed, null, 'must not inherit prior unitIntegrationPassed');
   assert.equal(updated.summary.automated.browserPassed, null, 'must not inherit prior browserPassed');
-  assert.deepEqual(updated.summary.automated.dictionaryGates, [], 'must not inherit prior dictionaryGates');
+  assert.equal(updated.summary.automated.dictionaryGates, undefined, 'must not inherit prior dictionaryGates');
   assert.equal(updated.summary.automated.nativePageLayouts, 36, 'non-auto manual layout metric preserved');
   assert.equal(updated.summary.dmgSHA256, dmgSha);
   assert.deepEqual(updated.summary.liveAcceptance, existing.liveAcceptance, 'old manual evidence preserved for audit');

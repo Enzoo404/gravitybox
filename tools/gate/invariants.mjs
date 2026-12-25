@@ -6,16 +6,26 @@ import { isDirectEntry } from '../lib/common.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-const AUDITED_RUNTIME_INNER_HTML_ALLOWLIST = new Set([
-  'runtime/hud-instance-events.js',
-  'runtime/hud-templates.js',
-  'runtime/hud-instance.js',
+const AUDITED_RUNTIME_INNER_HTML_PATTERNS = new Map([
+  ['runtime/hud-templates.js', [/^listEl\.innerHTML\s*=\s*htmlParts\.join\((?:''|"")\)$/]],
+  [
+    'runtime/hud-instance-events.js',
+    [/^inst\.shadow\.innerHTML\s*=\s*`<style>\$\{stylesCss\}<\/style>\$\{inst\.buildHudHtml\(\)\}`$/],
+  ],
+]);
+
+const ALLOWED_TAURI_PERMISSIONS = new Set([
+  'core:default',
+  'core:event:default',
+  'core:window:allow-start-dragging',
+  'dialog:allow-open',
+  'dialog:allow-save',
 ]);
 
 const BANNED_DOMAIN_PATTERNS = [
   {
     ruleId: 'invariants/no-retired-cloud-quota',
-    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|fetch\s*\([^)]*cloudcode-pa\.googleapis\.com|https?:\/\/[^\s'"]*cloudcode-pa\.googleapis\.com\/v1/g,
+    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|(?:fetch|https?\.get|https?\.request|axios\.\w+|reqwest::\w+)\s*\([^)\n]*cloudcode-pa\.googleapis\.com|https?:\/\/[^\s'"`]*cloudcode-pa\.googleapis\.com\/[^\s'"`]+/gi,
     message: '禁止回流已退役的云端配额直连 RPC（cloudcode-pa / v1internal:*）',
   },
   {
@@ -25,7 +35,7 @@ const BANNED_DOMAIN_PATTERNS = [
   },
   {
     ruleId: 'invariants/no-external-ssh-spawn',
-    re: /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"`](?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?(?:\s|['"`])|Command::new\(\s*"(?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?"\s*\)/g,
+    re: /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"`](?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?(?:\s|['"`])|\b(?:exec|execSync)\s*\(\s*['"`][^'"`\n]*\b(?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?\b|\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"`](?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)['"`]\s*,\s*\[[^\]\n]*['"`][^'"`\n]*\b(?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?\b|Command::new\(\s*"(?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?"\s*\)|URL\(\s*fileURLWithPath:\s*"(?:\/usr\/bin\/|\/bin\/)?(?:ssh|scp|sftp)"\s*\)|\.launchPath\s*=\s*"(?:\/usr\/bin\/|\/bin\/)?(?:ssh|scp|sftp)"/g,
     message: '禁止拉起外部 ssh/scp/sftp 子进程（须走内置/受控通道）',
   },
   {
@@ -127,7 +137,9 @@ export function extractClientIpcInvocations(rootDir) {
     if (file.rel.endsWith('/tests.rs')) continue;
     const text = readFileSync(file.abs, 'utf8');
     // 扫描 Rust 宿主发往 Node 后端的 request(...) / send_session_ndjson_request(...) 中的 "command": "..."
-    for (const m of text.matchAll(/(?:\.request|send_session_ndjson_request)\s*\([\s\S]{0,160}?"command"\s*:\s*"([a-z0-9_]+)"/g)) {
+    for (const m of text.matchAll(
+      /(?:\.request|send_session_ndjson_request)\s*\([\s\S]{0,160}?"command"\s*:\s*"([a-z0-9_]+)"/g,
+    )) {
       calls.push({ client: 'windows-tauri-rust', file: file.rel, line: lineNumberAt(text, m.index), command: m[1] });
     }
   }
@@ -191,13 +203,19 @@ export function auditTauriSecurityConfig(rootDir) {
     }
     const csp = String(conf?.app?.security?.csp ?? '');
     const scriptDirective = /(?:^|;)\s*script-src\s+([^;]+)/i.exec(csp)?.[1] ?? '';
-    if (!csp || /unsafe-eval|\*/.test(csp) || /unsafe-inline/i.test(scriptDirective) || !/object-src\s+'none'/i.test(csp)) {
+    if (
+      !csp ||
+      /unsafe-eval|\*/.test(csp) ||
+      /unsafe-inline/i.test(scriptDirective) ||
+      !/object-src\s+'none'/i.test(csp)
+    ) {
       findings.push({
         ruleId: 'invariants/tauri-csp',
         file: 'windows/app/src-tauri/tauri.conf.json',
         line: 1,
         level: 'error',
-        message: "tauri.conf.json CSP 缺失、包含禁止的 unsafe-eval / script unsafe-inline / 通配符 * 或缺少 object-src 'none'",
+        message:
+          "tauri.conf.json CSP 缺失、包含禁止的 unsafe-eval / script unsafe-inline / 通配符 * 或缺少 object-src 'none'",
       });
     }
     const mainWin = (conf?.app?.windows ?? []).find((w) => w.label === 'main');
@@ -212,32 +230,84 @@ export function auditTauriSecurityConfig(rootDir) {
     }
   }
 
-  const capDir = join(rootDir, 'windows/app/src-tauri/capabilities');
+  const capRelDir = 'windows/app/src-tauri/capabilities';
+  const capDir = join(rootDir, capRelDir);
   if (existsSync(capDir)) {
-    const forbiddenPerms = [
-      /shell:allow-execute/,
-      /shell:allow-spawn/,
-      /shell:default/,
-      /fs:allow-write/,
-      /fs:allow-remove/,
-      /fs:default/,
-      /http:default/,
-      /\*/,
-    ];
-    for (const entry of readdirSync(capDir)) {
-      if (!entry.endsWith('.json')) continue;
-      const rel = `windows/app/src-tauri/capabilities/${entry}`;
-      const cap = JSON.parse(readFileSync(join(capDir, entry), 'utf8'));
-      for (const perm of cap?.permissions ?? []) {
-        const permStr = typeof perm === 'string' ? perm : JSON.stringify(perm);
-        if (forbiddenPerms.some((re) => re.test(permStr))) {
+    const capFiles = walkFiles(rootDir, capRelDir, ['.json', '.toml']);
+    for (const file of capFiles) {
+      const raw = readFileSync(file.abs, 'utf8');
+      if (file.rel.endsWith('.json')) {
+        let cap;
+        try {
+          cap = JSON.parse(raw);
+        } catch (err) {
           findings.push({
             ruleId: 'invariants/tauri-least-privilege',
-            file: rel,
+            file: file.rel,
             line: 1,
             level: 'error',
-            message: `Tauri capability 包含高危越权权限：${permStr}`,
+            message: `Tauri capability JSON 解析失败：${err instanceof Error ? err.message : String(err)}`,
           });
+          continue;
+        }
+        const perms = Array.isArray(cap?.permissions) ? cap.permissions : [];
+        for (const perm of perms) {
+          if (typeof perm !== 'string' || !ALLOWED_TAURI_PERMISSIONS.has(perm)) {
+            const permStr = typeof perm === 'string' ? perm : JSON.stringify(perm);
+            findings.push({
+              ruleId: 'invariants/tauri-least-privilege',
+              file: file.rel,
+              line: 1,
+              level: 'error',
+              message: `Tauri capability 包含未在最小权限白名单登记的权限：${permStr}`,
+            });
+          }
+        }
+      } else if (file.rel.endsWith('.toml')) {
+        const permBlockMatch = /(?:^|\n)\s*permissions\s*=\s*\[([\s\S]*?)\]/.exec(raw);
+        const inlineTables = raw.match(/\[\[\s*permissions\s*\]\]/g);
+        if (inlineTables) {
+          findings.push({
+            ruleId: 'invariants/tauri-least-privilege',
+            file: file.rel,
+            line: 1,
+            level: 'error',
+            message: 'Tauri TOML capability 禁止声明未白名单的对象权限表 [[permissions]]',
+          });
+        }
+        if (!permBlockMatch) {
+          findings.push({
+            ruleId: 'invariants/tauri-least-privilege',
+            file: file.rel,
+            line: 1,
+            level: 'error',
+            message: 'Tauri TOML capability 缺少可解析的 permissions = [...] 白名单数组',
+          });
+          continue;
+        }
+        const body = permBlockMatch[1];
+        const blockStartLine = lineNumberAt(raw, permBlockMatch.index);
+        if (body.includes('{')) {
+          findings.push({
+            ruleId: 'invariants/tauri-least-privilege',
+            file: file.rel,
+            line: blockStartLine,
+            level: 'error',
+            message: 'Tauri TOML capability 包含未白名单的对象权限项',
+          });
+        }
+        const stringEntries = [...body.matchAll(/(?:"([^"\r\n]*)"|'([^'\r\n]*)')/g)];
+        for (const m of stringEntries) {
+          const perm = m[1] ?? m[2] ?? '';
+          if (!ALLOWED_TAURI_PERMISSIONS.has(perm)) {
+            findings.push({
+              ruleId: 'invariants/tauri-least-privilege',
+              file: file.rel,
+              line: blockStartLine,
+              level: 'error',
+              message: `Tauri TOML capability 包含未在最小权限白名单登记的权限：${perm}`,
+            });
+          }
         }
       }
     }
@@ -246,12 +316,31 @@ export function auditTauriSecurityConfig(rootDir) {
   return findings;
 }
 
+function attributeDerivesDebug(attrText) {
+  if (!attrText.startsWith('#[')) return false;
+  for (const m of attrText.matchAll(/\bderive\s*\(([^)]*)\)/g)) {
+    const traits = m[1].split(',').map((t) => t.trim());
+    if (traits.some((t) => /(?:^|::)Debug$/.test(t))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * 从 `struct` 声明所在行向上线性回溯紧邻的属性块（`#[...]`）与注释行，返回其中派生了 `Debug` 的行号。
- * 采用逐行线性扫描避免嵌套量词正则的指数回溯（ReDoS）。
+ * 从 `struct`/`enum` 声明所在行（含同行前置属性）向上线性回溯紧邻的属性块（`#[...]`）与注释行，
+ * 返回其中派生了 `Debug` 的行号。采用逐行线性扫描避免嵌套量词正则的指数回溯（ReDoS）。
  */
-function findAdjacentDeriveDebugLine(lines, structLineIdx) {
-  let i = structLineIdx - 1;
+function findAdjacentDeriveDebugLine(lines, declLineIdx, inlinePrefix = '') {
+  if (inlinePrefix.includes('#[')) {
+    for (const m of inlinePrefix.matchAll(/#\[[^\]]*(?:\[[^\]]*\][^\]]*)*\]/g)) {
+      if (attributeDerivesDebug(m[0])) {
+        return declLineIdx + 1;
+      }
+    }
+  }
+
+  let i = declLineIdx - 1;
   let inBlockComment = false;
   while (i >= 0) {
     const trimmed = lines[i].trim();
@@ -274,7 +363,7 @@ function findAdjacentDeriveDebugLine(lines, structLineIdx) {
       continue;
     }
     if (trimmed.startsWith('#[') && trimmed.endsWith(']')) {
-      if (/^#\[(?:cfg_attr\([^,]+,\s*)?derive\([^)]*\bDebug\b[^)]*\)\)?\]$/.test(trimmed)) {
+      if (attributeDerivesDebug(trimmed)) {
         return i + 1;
       }
       i -= 1;
@@ -296,7 +385,7 @@ function findAdjacentDeriveDebugLine(lines, structLineIdx) {
       }
       if (foundStart) {
         const joined = parts.join(' ');
-        if (/^#\[(?:cfg_attr\([^,]+,\s*)?derive\([^)]*\bDebug\b[^)]*\)\)?\]$/.test(joined)) {
+        if (attributeDerivesDebug(joined)) {
           return j + 1;
         }
         i = j - 1;
@@ -308,8 +397,22 @@ function findAdjacentDeriveDebugLine(lines, structLineIdx) {
   return null;
 }
 
+function extractBalancedBraces(text, openBraceIdx) {
+  let depth = 0;
+  for (let i = openBraceIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(openBraceIdx + 1, i);
+    }
+  }
+  return null;
+}
+
 /**
- * 校验 Rust 凭据结构体严禁派生 Debug，防止日志/panic 意外打印明文凭据。
+ * 校验 Rust 凭据结构体/枚举（含元组 struct、泛型、Zeroizing<...> 及嵌套 cfg_attr）严禁派生 Debug，
+ * 防止日志/panic 意外打印明文凭据。
  */
 export function auditRustCredentialStructs(rootDir) {
   const findings = [];
@@ -317,34 +420,63 @@ export function auditRustCredentialStructs(rootDir) {
     ...walkFiles(rootDir, 'windows/win-helper/src', ['.rs']),
     ...walkFiles(rootDir, 'windows/app/src-tauri/src', ['.rs']),
   ];
-  const structDeclRe = /(?:^|\n)\s*(?:pub(?:\([^)\n]*\))?\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g;
+  const SECRET_VALUE_TYPE_RE =
+    /(?:(?:Option|Arc|Box|Vec|Zeroizing|Secret|Cow)\s*<\s*(?:'[a-z_]+\s*,\s*)?)*\b(?:String|Zeroizing|ZeroizingString|SecretString|str|u8)\b/;
+  const STRONG_SECRET_FIELD_RE = new RegExp(
+    `\\b(?:secret|password|passwd|credential|access_token|refresh_token|oauth_token|auth_token|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,
+  );
+  const FILE_SCOPED_SECRET_FIELD_RE = new RegExp(
+    `\\b(?:value|token|http_url|https_url)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,
+  );
+  const SENSITIVE_TYPE_NAME_RE = /(?:secret|password|passwd|credential|cred|token|api_?key|cookie)/i;
+
+  const declRe = /(?:^|\n)([^\n]*?)\b(?:pub(?:\([^)\n]*\))?\s+)?(struct|enum)\s+([A-Za-z0-9_]+)(?:\s*<[^>{;]*>)?/g;
 
   for (const file of rustFiles) {
     if (file.rel.endsWith('/tests.rs')) continue;
     const text = readFileSync(file.abs, 'utf8');
     const lines = text.split('\n');
-    for (const m of text.matchAll(structDeclRe)) {
-      const structName = m[1];
-      const body = m[2];
-      const isCredFile = /(?:cred|secret|token|auth|proxy)/i.test(file.rel);
-      const hasStrongSecretField =
-        /\b(?:secret|password|credential|access_token|refresh_token|oauth_token|auth_token|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\s*:\s*(?:Option<)?String\b/.test(
-          body,
-        );
-      const hasFileScopedSecretField =
-        isCredFile && /\b(?:value|token|http_url|https_url)\s*:\s*(?:Option<)?String\b/.test(body);
-      if (!hasStrongSecretField && !hasFileScopedSecretField) continue;
+    const isCredFile = /(?:cred|secret|token|auth|proxy)/i.test(file.rel);
+
+    for (const m of text.matchAll(declRe)) {
+      const inlinePrefix = m[1];
+      if (/^\s*\/\//.test(inlinePrefix)) continue;
+      const kind = m[2];
+      const typeName = m[3];
+      const afterDeclIdx = m.index + m[0].length;
+      const rest = text.slice(afterDeclIdx);
+
+      let isSensitive = false;
+      if (kind === 'struct' && /^\s*\(/.test(rest)) {
+        // Tuple struct: struct Foo(pub String);
+        const tupleMatch = /^\s*\(([^)]*)\)\s*;/.exec(rest);
+        if (!tupleMatch) continue;
+        const tupleBody = tupleMatch[1];
+        const hasSecretPayload = SECRET_VALUE_TYPE_RE.test(tupleBody);
+        isSensitive = hasSecretPayload && (SENSITIVE_TYPE_NAME_RE.test(typeName) || isCredFile);
+      } else {
+        const headerMatch = /^([^{;]*)\{/.exec(rest);
+        if (!headerMatch) continue;
+        const openBraceIdx = afterDeclIdx + headerMatch[0].length - 1;
+        const body = extractBalancedBraces(text, openBraceIdx);
+        if (body === null) continue;
+        const hasStrongSecretField = STRONG_SECRET_FIELD_RE.test(body);
+        const hasFileScopedSecretField = isCredFile && FILE_SCOPED_SECRET_FIELD_RE.test(body);
+        isSensitive = hasStrongSecretField || hasFileScopedSecretField;
+      }
+
+      if (!isSensitive) continue;
 
       const matchStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
-      const structLineIdx = lineNumberAt(text, matchStart) - 1;
-      const deriveDebugLine = findAdjacentDeriveDebugLine(lines, structLineIdx);
+      const declLineIdx = lineNumberAt(text, matchStart) - 1;
+      const deriveDebugLine = findAdjacentDeriveDebugLine(lines, declLineIdx, inlinePrefix);
       if (deriveDebugLine !== null) {
         findings.push({
           ruleId: 'invariants/rust-credential-no-debug',
           file: file.rel,
           line: deriveDebugLine,
           level: 'error',
-          message: `Rust 凭据结构体 ${structName} 严禁派生 Debug（防止敏感值泄漏）`,
+          message: `Rust 凭据类型 ${kind} ${typeName} 严禁派生 Debug（防止敏感值泄漏）`,
         });
       }
     }
@@ -352,44 +484,143 @@ export function auditRustCredentialStructs(rootDir) {
   return findings;
 }
 
+function isStringLikeArg(node) {
+  return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
+}
+
+function isEmptyStringLiteral(node) {
+  return (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === '';
+}
+
+function getCalleeName(expr) {
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  return null;
+}
+
 /**
- * 校验 `runtime/*.js` CDP 隔离注入安全红线（禁 eval / new Function / 动态外链脚本 / 非白名单 innerHTML）。
+ * 校验 `runtime/*.js` CDP 隔离注入安全红线（基于 TS AST：禁 eval / Function / setTimeout 字符串首参 /
+ * 动态脚本 / createContextualFragment / 非精确白名单 innerHTML & innerHTML +=）。
  */
 export function auditRuntimeCdpSafety(rootDir) {
   const findings = [];
   for (const file of walkFiles(rootDir, 'runtime', ['.js'])) {
     const text = readFileSync(file.abs, 'utf8');
-    for (const m of text.matchAll(/\beval\s*\(|\bnew\s+Function\s*\(/g)) {
-      findings.push({
-        ruleId: 'invariants/runtime-no-eval',
-        file: file.rel,
-        line: lineNumberAt(text, m.index),
-        level: 'error',
-        message: `CDP 运行时 ${file.rel} 禁止使用 eval / new Function`,
-      });
-    }
-    for (const m of text.matchAll(/\bcreateElement\s*\(\s*['"]script['"]\s*\)|\.insertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\(/g)) {
-      findings.push({
-        ruleId: 'invariants/runtime-no-script-injection',
-        file: file.rel,
-        line: lineNumberAt(text, m.index),
-        level: 'error',
-        message: `CDP 运行时 ${file.rel} 禁止动态脚本或危险 HTML 注入（${m[0]}）`,
-      });
-    }
-    for (const m of text.matchAll(/\.(?:innerHTML|outerHTML)\s*=\s*([^\n;]+)/g)) {
-      const rhs = m[1].trim();
-      if (rhs === "''" || rhs === '""') continue;
-      if (!AUDITED_RUNTIME_INNER_HTML_ALLOWLIST.has(file.rel)) {
-        findings.push({
-          ruleId: 'invariants/runtime-innerhtml-sink',
-          file: file.rel,
-          line: lineNumberAt(text, m.index),
-          level: 'error',
-          message: `CDP 运行时 ${file.rel} 出现未在安全白名单登记的 innerHTML/outerHTML 写入`,
-        });
+    const sf = ts.createSourceFile(file.rel, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+    const lineOf = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+    const visit = (node) => {
+      if (ts.isNewExpression(node)) {
+        const callee = getCalleeName(node.expression);
+        if (callee === 'Function') {
+          findings.push({
+            ruleId: 'invariants/runtime-no-eval',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止使用 new Function`,
+          });
+        }
+      } else if (ts.isCallExpression(node)) {
+        const callee = getCalleeName(node.expression);
+        if (callee === 'eval' || callee === 'Function') {
+          findings.push({
+            ruleId: 'invariants/runtime-no-eval',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止使用 ${callee}()`,
+          });
+        } else if (
+          (callee === 'setTimeout' || callee === 'setInterval') &&
+          node.arguments.length >= 1 &&
+          isStringLikeArg(node.arguments[0])
+        ) {
+          findings.push({
+            ruleId: 'invariants/runtime-no-eval',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止向 ${callee}() 传入字符串代码首参`,
+          });
+        } else if (
+          callee === 'createElement' &&
+          node.arguments.length >= 1 &&
+          ts.isStringLiteral(node.arguments[0]) &&
+          node.arguments[0].text.toLowerCase() === 'script'
+        ) {
+          findings.push({
+            ruleId: 'invariants/runtime-no-script-injection',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止动态创建 script 元素`,
+          });
+        } else if (
+          callee === 'createElementNS' &&
+          node.arguments.length >= 2 &&
+          ts.isStringLiteral(node.arguments[1]) &&
+          node.arguments[1].text.toLowerCase() === 'script'
+        ) {
+          findings.push({
+            ruleId: 'invariants/runtime-no-script-injection',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止动态创建 script 元素（createElementNS）`,
+          });
+        } else if (callee === 'insertAdjacentHTML' || callee === 'createContextualFragment') {
+          findings.push({
+            ruleId: 'invariants/runtime-no-script-injection',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止危险 HTML 注入调用（${callee}）`,
+          });
+        } else if (
+          ts.isPropertyAccessExpression(node.expression) &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === 'document' &&
+          (callee === 'write' || callee === 'writeln')
+        ) {
+          findings.push({
+            ruleId: 'invariants/runtime-no-script-injection',
+            file: file.rel,
+            line: lineOf(node),
+            level: 'error',
+            message: `CDP 运行时 ${file.rel} 禁止调用 document.${callee}()`,
+          });
+        }
+      } else if (
+        ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+          node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) &&
+        ts.isPropertyAccessExpression(node.left) &&
+        (node.left.name.text === 'innerHTML' || node.left.name.text === 'outerHTML')
+      ) {
+        const isReset = node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isEmptyStringLiteral(node.right);
+        if (!isReset) {
+          const exprText = node.getText(sf).trim();
+          const patterns = AUDITED_RUNTIME_INNER_HTML_PATTERNS.get(file.rel);
+          const isAuditedSite =
+            node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            Array.isArray(patterns) &&
+            patterns.some((re) => re.test(exprText));
+          if (!isAuditedSite) {
+            findings.push({
+              ruleId: 'invariants/runtime-innerhtml-sink',
+              file: file.rel,
+              line: lineOf(node),
+              level: 'error',
+              message: `CDP 运行时 ${file.rel} 出现未在精确审计白名单登记的 ${node.left.name.text} 写入`,
+            });
+          }
+        }
       }
-    }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(sf);
   }
   return findings;
 }

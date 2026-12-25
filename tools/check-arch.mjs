@@ -202,7 +202,12 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
       totalExplicitAny += info.explicitAnyCount;
     }
     for (const spec of info.allSpecifiers) {
-      if (spec.resolved.startsWith('windows/') || spec.resolved.startsWith('tools/')) {
+      if (
+        spec.resolved.startsWith('windows/') ||
+        spec.resolved.startsWith('tools/') ||
+        spec.resolved.startsWith('runtime/') ||
+        spec.resolved.startsWith('native/')
+      ) {
         crossLayerViolations.push({
           file: file.rel,
           line: spec.line,
@@ -221,6 +226,20 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
     if (info.explicitAnyCount > 0) {
       explicitAnyByFile[file.rel] = info.explicitAnyCount;
       totalExplicitAny += info.explicitAnyCount;
+    }
+    for (const spec of info.allSpecifiers) {
+      if (
+        spec.resolved.startsWith('src/') ||
+        spec.resolved.startsWith('tools/') ||
+        spec.resolved.startsWith('native/') ||
+        spec.resolved.startsWith('runtime/')
+      ) {
+        crossLayerViolations.push({
+          file: file.rel,
+          line: spec.line,
+          message: `跨层违规：Windows 前端 ${file.rel} 禁止导入 ${spec.specifier}（解析为 ${spec.resolved}）`,
+        });
+      }
     }
   }
 
@@ -251,8 +270,8 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
     fileLineCounts[file.rel] = countLines(content);
   }
 
-  const sccs = [...findStronglyConnectedComponents(graph), ...findStronglyConnectedComponents(winAppGraph)].sort((a, b) =>
-    a[0].localeCompare(b[0]),
+  const sccs = [...findStronglyConnectedComponents(graph), ...findStronglyConnectedComponents(winAppGraph)].sort(
+    (a, b) => a[0].localeCompare(b[0]),
   );
   const i18nParity = checkI18nParity(rootDir);
 
@@ -375,7 +394,12 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
   const readIntLimit = (field, raw, fallback) => {
     if (raw === undefined) return fallback;
     if (isNonNegativeInt(raw)) return raw;
-    addError('arch/invalid-ratchet', DEFAULT_RATCHET_REL, 1, `棘轮配置 ${field} 非法（须为非负整数）：${JSON.stringify(raw)}`);
+    addError(
+      'arch/invalid-ratchet',
+      DEFAULT_RATCHET_REL,
+      1,
+      `棘轮配置 ${field} 非法（须为非负整数）：${JSON.stringify(raw)}`,
+    );
     return 0;
   };
   const readIntLimitMap = (field, rawMap) => {
@@ -388,7 +412,12 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
     for (const [rel, val] of Object.entries(rawMap)) {
       if (isNonNegativeInt(val)) valid[rel] = val;
       else {
-        addError('arch/invalid-ratchet', rel, 1, `棘轮配置 ${field}[${rel}] 非法（须为非负整数）：${JSON.stringify(val)}`);
+        addError(
+          'arch/invalid-ratchet',
+          rel,
+          1,
+          `棘轮配置 ${field}[${rel}] 非法（须为非负整数）：${JSON.stringify(val)}`,
+        );
         valid[rel] = 0;
       }
     }
@@ -403,7 +432,9 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
       metrics.sccs.map((scc) => `  - [${scc.length}] ${scc.join(' <-> ')}`).join('\n');
     addError('arch/circular-dependency', metrics.sccs[0]?.[0] ?? 'src', 1, detail);
   } else if (metrics.sccs.length < maxCycles) {
-    tightenHints.push(`循环依赖已降至 ${metrics.sccs.length}（当前棘轮上限 ${maxCycles}），可运行 --tighten-ratchet 收紧`);
+    tightenHints.push(
+      `循环依赖已降至 ${metrics.sccs.length}（当前棘轮上限 ${maxCycles}），可运行 --tighten-ratchet 收紧`,
+    );
   }
 
   // 2. 单文件行数棘轮（含 tools/）
@@ -413,9 +444,19 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
     const allowed = Object.prototype.hasOwnProperty.call(lineLimits, rel) ? lineLimits[rel] : maxFileLines;
     if (lines > allowed) {
       if (Object.prototype.hasOwnProperty.call(lineLimits, rel)) {
-        addError('arch/file-line-limit', rel, 1, `白名单大文件行数反弹：${rel} 当前 ${lines} 行 > 棘轮上限 ${allowed} 行`);
+        addError(
+          'arch/file-line-limit',
+          rel,
+          1,
+          `白名单大文件行数反弹：${rel} 当前 ${lines} 行 > 棘轮上限 ${allowed} 行`,
+        );
       } else {
-        addError('arch/file-line-limit', rel, 1, `文件超过行数上限：${rel} 当前 ${lines} 行 > 上限 ${maxFileLines} 行（请拆分模块）`);
+        addError(
+          'arch/file-line-limit',
+          rel,
+          1,
+          `文件超过行数上限：${rel} 当前 ${lines} 行 > 上限 ${maxFileLines} 行（请拆分模块）`,
+        );
       }
     }
   }
@@ -447,7 +488,12 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
   for (const [rel, count] of Object.entries(metrics.explicitAnyByFile)) {
     const allowed = Object.prototype.hasOwnProperty.call(anyLimits, rel) ? anyLimits[rel] : 0;
     if (count > allowed) {
-      addError('arch/no-explicit-any', rel, 1, `文件 explicit any 超限：${rel} 当前 ${count} 处 > 棘轮上限 ${allowed} 处`);
+      addError(
+        'arch/no-explicit-any',
+        rel,
+        1,
+        `文件 explicit any 超限：${rel} 当前 ${count} 处 > 棘轮上限 ${allowed} 处`,
+      );
     }
   }
 

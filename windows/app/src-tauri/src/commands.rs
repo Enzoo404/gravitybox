@@ -1,7 +1,7 @@
 use crate::antigravity::{
     get_antigravity_info, inspect_running_antigravity_proxy, is_antigravity_running, launch_antigravity,
-    quit_antigravity_detailed, resolve_launch_proxy_plan, safe_relaunch_antigravity, AntigravityInfo,
-    GracefulCloseOutcome, RunningProxyInspection, SafeRelaunchResult,
+    quit_antigravity_detailed, read_windows_system_proxy_plan, safe_relaunch_antigravity, AntigravityInfo,
+    GracefulCloseOutcome, LaunchProxyPlan, RunningProxyInspection, SafeRelaunchResult,
 };
 use crate::autostart;
 use crate::backend::BackendManager;
@@ -82,15 +82,10 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
             | "set_application_channel"
             | "pricing_sync_set"
             | "pricing_sync_check"
-            | "api_pricing_revalue"
-            | "api_pricing_revalue_rollback"
-            | "usage_revalue"
-            | "usage_revalue_rollback"
     ) || cmd.starts_with("config_")
         || cmd.starts_with("language_")
         || cmd.starts_with("hud_")
-        || (cmd.starts_with("pricing_sync_") && cmd != "pricing_sync_status")
-        || (cmd.starts_with("usage_revalue") && !cmd.ends_with("_preview"));
+        || (cmd.starts_with("pricing_sync_") && cmd != "pricing_sync_status");
 
     if is_mutating {
         Some(cmd)
@@ -99,8 +94,14 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
     }
 }
 
-fn enrich_proxy_reply_with<F>(reply: &mut Value, state_dir: &Path, inspect_fn: F)
+fn should_emit_backend_data_changed(reply: &Value) -> bool {
+    reply.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        || reply.get("partial").and_then(|v| v.as_bool()) == Some(true)
+}
+
+fn enrich_proxy_reply_with_plan<F, P>(reply: &mut Value, read_system_plan: P, inspect_fn: F)
 where
+    P: FnOnce() -> Option<LaunchProxyPlan>,
     F: FnOnce(&str, &str) -> RunningProxyInspection,
 {
     if reply.get("ok").and_then(|v| v.as_bool()) == Some(false) {
@@ -128,11 +129,10 @@ where
         return;
     };
 
-    // Prefer separate HTTP/HTTPS endpoints from Windows registry/env when system mode matches,
-    // otherwise use the authoritative `effectiveUrl` returned by `proxy_get`/`proxy_set`
-    // (critical right after `proxy_set` before `config.json` is patched by the UI).
+    // Directly read live Windows system proxy plan (registry + env) when `mode == "system"`,
+    // never reading stale `config.json` (which still holds the previous mode before UI persists it).
     let (expected_http, expected_https) = if mode == "system" {
-        if let Some(plan) = resolve_launch_proxy_plan(Some(state_dir)) {
+        if let Some(plan) = read_system_plan() {
             (plan.http_url, plan.https_url)
         } else {
             (effective_url.clone(), effective_url.clone())
@@ -153,8 +153,15 @@ where
     }
 }
 
-fn enrich_proxy_reply_with_running_state(reply: &mut Value, resource_dir: Option<&Path>, state_dir: &Path) {
-    enrich_proxy_reply_with(reply, state_dir, |expected_http, expected_https| {
+fn enrich_proxy_reply_with<F>(reply: &mut Value, inspect_fn: F)
+where
+    F: FnOnce(&str, &str) -> RunningProxyInspection,
+{
+    enrich_proxy_reply_with_plan(reply, read_windows_system_proxy_plan, inspect_fn);
+}
+
+fn enrich_proxy_reply_with_running_state(reply: &mut Value, resource_dir: Option<&Path>) {
+    enrich_proxy_reply_with(reply, |expected_http, expected_https| {
         inspect_running_antigravity_proxy(resource_dir, expected_http, expected_https)
     });
 }
@@ -174,14 +181,14 @@ pub async fn backend_request(
     let res = tokio::task::spawn_blocking(move || {
         let mut reply = mgr.request(payload)?;
         if matches!(cmd_name.as_deref(), Some("proxy_get" | "proxy_set")) {
-            enrich_proxy_reply_with_running_state(&mut reply, mgr.resource_dir(), mgr.state_dir.as_path());
+            enrich_proxy_reply_with_running_state(&mut reply, mgr.resource_dir());
         }
         Ok::<Value, String>(reply)
     })
     .await
     .map_err(|e| crate::i18n::tr_err("后台任务调度失败", "Background task scheduling failed", e))??;
     if let Some(cmd) = mutating_cmd {
-        if res.get("ok").and_then(|v| v.as_bool()) != Some(false) {
+        if should_emit_backend_data_changed(&res) {
             let _ = app.emit("backend-data-changed", serde_json::json!({ "command": cmd }));
         }
     }
@@ -253,6 +260,21 @@ pub async fn install_windows_update(
         let dl_reply = mgr
             .request(serde_json::json!({ "command": "release_update_download_status" }))
             .map_err(|e| crate::i18n::tr_err("无法核验下载状态与预期摘要", "Unable to verify download status and expected digest", e))?;
+        if dl_reply.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            let err_msg = dl_reply
+                .get("error")
+                .and_then(|v| v.as_str())
+                .or_else(|| dl_reply.get("message").and_then(|v| v.as_str()))
+                .unwrap_or(crate::i18n::tr(
+                    "下载状态核验失败",
+                    "Failed to verify download status",
+                ));
+            return Err(crate::i18n::tr_err(
+                "无法核验下载状态与预期摘要",
+                "Unable to verify download status and expected digest",
+                err_msg,
+            ));
+        }
         let state_obj = dl_reply
             .get("state")
             .and_then(|v| v.as_object())
@@ -329,6 +351,7 @@ pub async fn install_windows_update(
 
     let _ = (installer_path, install_dir);
     cleanup_all_export_streams();
+    cleanup_all_png_batches();
     app.exit(0);
     Ok(())
 }
@@ -412,9 +435,12 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
             "Invalid URL format or illegal characters",
         ));
     }
-    let rest = raw
-        .strip_prefix("https://")
-        .ok_or_else(|| "仅允许打开白名单内的 https:// 链接".to_string())?;
+    let rest = raw.strip_prefix("https://").ok_or_else(|| {
+        crate::i18n::tr_s(
+            "仅允许打开白名单内的 https:// 链接",
+            "Only allowlisted https:// URLs are allowed",
+        )
+    })?;
     if rest.is_empty() {
         return Err(crate::i18n::tr_s("链接格式无效", "Invalid URL format"));
     }
@@ -694,6 +720,8 @@ pub async fn export_stream_abort(session_id: String) -> Result<(), String> {
 pub fn quit_app(app: AppHandle, backend: State<'_, Arc<BackendManager>>) {
     let mgr = Arc::clone(backend.inner());
     std::thread::spawn(move || {
+        cleanup_all_export_streams();
+        cleanup_all_png_batches();
         mgr.graceful_stop();
         app.exit(0);
     });

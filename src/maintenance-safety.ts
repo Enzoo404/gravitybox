@@ -2,6 +2,13 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { JournalMove, MaintenanceManifest } from './maintenance-journal.js';
 import {
+  BROWSER_PROFILE_SAFE_SUBDIRS,
+  BROWSER_TOP_SAFE_SUBDIRS,
+  CACHE_NAMES,
+  EXTENDED_CACHE_NAMES,
+  PARTITION_SAFE_SUBDIRS,
+  STATEFUL_CACHE_NAMES,
+  UUID_REGEX,
   hasAntigravityCommand,
   hasBrowserProfileCommand,
   isStrictSubpath,
@@ -74,6 +81,131 @@ export function hasForbiddenRelativeSegment(ownerRoot: string, candidatePath: st
     return true;
   }
   return rel.split(/[\\/]+/).some(seg => FORBIDDEN_MAINTENANCE_SEGMENTS_LOWER.has(seg.toLowerCase()));
+}
+
+const SINGLE_PROFILE_ENTRY_SET = new Set<string>([
+  ...CACHE_NAMES,
+  ...EXTENDED_CACHE_NAMES,
+  ...STATEFUL_CACHE_NAMES,
+]);
+const PARTITION_SAFE_SUBDIR_SET = new Set<string>(PARTITION_SAFE_SUBDIRS);
+const BROWSER_TOP_SAFE_SUBDIR_SET = new Set<string>(BROWSER_TOP_SAFE_SUBDIRS);
+const BROWSER_PROFILE_SAFE_SUBDIR_SET = new Set<string>(
+  BROWSER_PROFILE_SAFE_SUBDIRS.map(sub => sub.replaceAll('\\', '/')),
+);
+const TASK_STEP_REL_SET = new Set<string>([
+  '.system_generated/tasks',
+  '.system_generated/steps',
+  'scratch',
+]);
+const VERBOSE_TRANSCRIPT_REL_SET = new Set<string>([
+  '.system_generated/logs/chunks',
+  '.system_generated/logs/transcript_full.jsonl',
+]);
+
+function isAllowedBrowserProfileDirName(name: string): boolean {
+  return (
+    name === 'Default' ||
+    name === 'Guest Profile' ||
+    name === 'System Profile' ||
+    /^Profile \d+$/.test(name)
+  );
+}
+
+/**
+ * Exact relative-path allowlist per logical `entryName` (defense-in-depth beyond the forbidden-segment denylist).
+ * Prevents forged Schema v2 manifests from targeting sensitive files such as `Local State` or main conversation DBs
+ * under an unrelated `entryName`.
+ */
+export function isAllowedMaintenanceEntryPath(
+  entryName: string,
+  ownerRoot: string,
+  candidatePath: string,
+  roots: { profile: string; agentDir?: string },
+): boolean {
+  if (!entryName || hasForbiddenRelativeSegment(ownerRoot, candidatePath)) {
+    return false;
+  }
+  const resolvedOwner = resolve(ownerRoot);
+  const resolvedCandidate = resolve(candidatePath);
+  const rel = relative(resolvedOwner, resolvedCandidate);
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('../') || isAbsolute(rel)) {
+    return false;
+  }
+  const segments = rel.split(/[\\/]+/);
+  if (segments.length === 0 || segments.some(seg => !seg || seg === '.' || seg === '..')) {
+    return false;
+  }
+
+  const isProfileRoot = pathsEqual(resolvedOwner, resolve(roots.profile));
+  const isAgentRoot = Boolean(roots.agentDir && pathsEqual(resolvedOwner, resolve(roots.agentDir)));
+
+  if (SINGLE_PROFILE_ENTRY_SET.has(entryName)) {
+    return isProfileRoot && segments.length === 1 && segments[0] === entryName;
+  }
+  if (entryName === 'PartitionsCache') {
+    return (
+      isProfileRoot &&
+      segments.length === 3 &&
+      segments[0] === 'Partitions' &&
+      Boolean(segments[1]) &&
+      PARTITION_SAFE_SUBDIR_SET.has(segments[2]!)
+    );
+  }
+  if (entryName === 'AgentBrowserCache') {
+    if (!isAgentRoot || segments[0] !== 'browser_profile') return false;
+    if (segments.length === 2) {
+      return BROWSER_TOP_SAFE_SUBDIR_SET.has(segments[1]!);
+    }
+    if (segments.length === 3 || segments.length === 4) {
+      return (
+        isAllowedBrowserProfileDirName(segments[1]!) &&
+        BROWSER_PROFILE_SAFE_SUBDIR_SET.has(segments.slice(2).join('/'))
+      );
+    }
+    return false;
+  }
+  if (entryName === 'OrphanAgentData') {
+    if (!isAgentRoot) return false;
+    if (segments.length === 2 && segments[0] === 'crashes') {
+      return Boolean(segments[1]);
+    }
+    if (segments.length === 3 && segments[0] === 'brain' && segments[1] === 'tempmediaStorage') {
+      return Boolean(segments[2]);
+    }
+    if (segments.length === 3 && segments[0] === 'brain' && UUID_REGEX.test(segments[1]!) && segments[2] === '.tempmediaStorage') {
+      return true;
+    }
+    return false;
+  }
+  if (entryName === 'AgentTaskStepLogs') {
+    return (
+      isAgentRoot &&
+      segments.length >= 3 &&
+      segments[0] === 'brain' &&
+      UUID_REGEX.test(segments[1]!) &&
+      TASK_STEP_REL_SET.has(segments.slice(2).join('/'))
+    );
+  }
+  if (entryName === 'AgentVerboseTranscripts') {
+    return (
+      isAgentRoot &&
+      segments.length >= 4 &&
+      segments[0] === 'brain' &&
+      UUID_REGEX.test(segments[1]!) &&
+      VERBOSE_TRANSCRIPT_REL_SET.has(segments.slice(2).join('/'))
+    );
+  }
+  if (entryName === 'AgentSubagentDatabases') {
+    return (
+      isAgentRoot &&
+      segments.length === 2 &&
+      segments[0] === 'conversations' &&
+      segments[1]!.toLowerCase().endsWith('.db') &&
+      UUID_REGEX.test(segments[1]!.slice(0, -3))
+    );
+  }
+  return false;
 }
 
 export function isTrashPermissionError(error: unknown): boolean {

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { lstat, open } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { DEFAULT_API_PRICES, computeActivePricingWindowSignature } from '../pricing.js';
 import type { UsageManagerHost } from './manager-types.js';
+import { loadRawPricingTable } from './pricing-local.js';
 
 /** Maximum window for zero-worker disk-fingerprint reuse (kept strictly below the 600s SQLite snapshot_pins TTL). */
 export const SUMMARY_DISK_REUSE_WINDOW_MS = 480_000;
@@ -73,20 +76,34 @@ export async function computeSummaryDiskFingerprint(
   host: UsageManagerHost,
   dbPaths: readonly string[],
   mappingEpoch: number,
+  nowSec = Math.floor(Date.now() / 1000),
 ): Promise<string> {
   const sortedPaths = [...dbPaths].sort();
-  const [ledgerStat, ledgerWalStat, archivedStat, rateLocksStat] = await Promise.all([
-    statToken(host.ledger.path),
-    walStatToken(`${host.ledger.path}-wal`),
-    statToken(host.archivedEventsPath),
-    statToken(host.rateLocksPath),
-  ]);
+  const fallbackStateDir = dirname(host.ledger.path);
+  const remotePricingPath = host.remotePricingCachePath || join(fallbackStateDir, 'remote_pricing.json');
+  const customPricingPath = host.pricingCachePath || join(fallbackStateDir, 'pricing.json');
+  const [ledgerStat, ledgerWalStat, archivedStat, rateLocksStat, remotePricingStat, customPricingStat, rawPricingResult] =
+    await Promise.all([
+      statToken(host.ledger.path),
+      walStatToken(`${host.ledger.path}-wal`),
+      statToken(host.archivedEventsPath),
+      statToken(host.rateLocksPath),
+      statToken(remotePricingPath),
+      statToken(customPricingPath),
+      loadRawPricingTable(remotePricingPath, customPricingPath).catch(() => null),
+    ]);
+  const pricingWindowSig = computeActivePricingWindowSignature(
+    rawPricingResult?.billingPrices ?? DEFAULT_API_PRICES,
+    nowSec,
+  );
 
   const hash = createHash('sha256');
   hash.update(`cal=${host.calendarKey()}|ep=${mappingEpoch}|rem=${host.remoteSyncRevision}`);
-  hash.update(`|prc=${host.getPricingRevision()}|rl=${host.rateLocksRevision}|env=${host.onlineRemoteEnvSig}`);
+  hash.update(`|prc=${host.getPricingRevision()}|pwin=${pricingWindowSig}|rl=${host.rateLocksRevision}|env=${host.onlineRemoteEnvSig}`);
   hash.update(`|discErr=${host.discoveryErrors.length}|archUnavail=${host.archivedUnavailable ? 1 : 0}`);
-  hash.update(`|ledger=${ledgerStat}|wal=${ledgerWalStat}|arch=${archivedStat}|locks=${rateLocksStat}`);
+  hash.update(
+    `|ledger=${ledgerStat}|wal=${ledgerWalStat}|arch=${archivedStat}|locks=${rateLocksStat}|rprc=${remotePricingStat}|cprc=${customPricingStat}`,
+  );
   const knownAccSig = host.knownAccounts
     .map((a) => `${a.id}:${a.email.toLowerCase()}:${a.name ?? ''}`)
     .sort()

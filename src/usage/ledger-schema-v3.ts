@@ -94,85 +94,24 @@ export const V3_INDEXES_AND_TRIGGERS_SQL: readonly string[] = [
   'CREATE TRIGGER IF NOT EXISTS v3_events_superseded_on_event_insert AFTER INSERT ON events WHEN NEW.is_superseded = 0 AND EXISTS(SELECT 1 FROM event_aliases WHERE legacy_key = NEW.event_key AND legacy_key <> event_key) BEGIN UPDATE events SET is_superseded = 1 WHERE event_key = NEW.event_key; END;',
 ];
 
-export const V3_EVENTS_COLUMNS_SQL = [
-  'event_key',
-  'timestamp',
-  'timestamp_kind',
-  'source_id',
-  'source_observed_at',
-  'generation_index',
-  'legacy_event_key',
-  'account_id',
-  'account_email',
-  'account_email_lower',
-  'account_confidence',
-  'account_type',
-  'project_id',
-  'env_kind',
-  'env_id',
-  'env_label',
-  'trajectory_id',
-  'execution',
-  'model',
-  'thinking_effort',
-  'input_tokens',
-  'output_tokens',
-  'cached_tokens',
-  'cache_write_tokens',
-  'total_tokens',
-  'streaming_duration_seconds',
-  'ttft_seconds',
-  'turn_index',
-  'turn_active_seconds',
-  'turn_tool_calls',
-  'db_file',
-  'ingested_at',
-  'observed_at',
-  'created_seq',
-  'updated_seq',
-  'is_synthetic',
-  'is_superseded',
-  'extra_json',
-].join(',');
+const V3_EVENT_COLUMN_NAMES = [
+  'event_key', 'timestamp', 'timestamp_kind', 'source_id', 'source_observed_at', 'generation_index',
+  'legacy_event_key', 'account_id', 'account_email', 'account_email_lower', 'account_confidence',
+  'account_type', 'project_id', 'env_kind', 'env_id', 'env_label', 'trajectory_id', 'execution',
+  'model', 'thinking_effort', 'input_tokens', 'output_tokens', 'cached_tokens', 'cache_write_tokens',
+  'total_tokens', 'streaming_duration_seconds', 'ttft_seconds', 'turn_index', 'turn_active_seconds',
+  'turn_tool_calls', 'db_file', 'ingested_at', 'observed_at', 'created_seq', 'updated_seq',
+  'is_synthetic', 'is_superseded', 'extra_json',
+] as const;
+
+export const V3_EVENTS_COLUMNS_SQL = V3_EVENT_COLUMN_NAMES.join(',');
+
+const V3_SELECT_EVENT_COL_NAMES = V3_EVENT_COLUMN_NAMES.filter(
+  (col) => col !== 'account_email_lower' && col !== 'is_synthetic' && col !== 'is_superseded',
+);
 
 export const V3_EVENTS_SELECT_EVENT_COLS = (alias: string): string =>
-  [
-    `${alias}.event_key`,
-    `${alias}.timestamp`,
-    `${alias}.timestamp_kind`,
-    `${alias}.source_id`,
-    `${alias}.source_observed_at`,
-    `${alias}.generation_index`,
-    `${alias}.legacy_event_key`,
-    `${alias}.account_id`,
-    `${alias}.account_email`,
-    `${alias}.account_confidence`,
-    `${alias}.account_type`,
-    `${alias}.project_id`,
-    `${alias}.env_kind`,
-    `${alias}.env_id`,
-    `${alias}.env_label`,
-    `${alias}.trajectory_id`,
-    `${alias}.execution`,
-    `${alias}.model`,
-    `${alias}.thinking_effort`,
-    `${alias}.input_tokens`,
-    `${alias}.output_tokens`,
-    `${alias}.cached_tokens`,
-    `${alias}.cache_write_tokens`,
-    `${alias}.total_tokens`,
-    `${alias}.streaming_duration_seconds`,
-    `${alias}.ttft_seconds`,
-    `${alias}.turn_index`,
-    `${alias}.turn_active_seconds`,
-    `${alias}.turn_tool_calls`,
-    `${alias}.db_file`,
-    `${alias}.ingested_at`,
-    `${alias}.observed_at`,
-    `${alias}.created_seq`,
-    `${alias}.updated_seq`,
-    `${alias}.extra_json`,
-  ].join(', ');
+  V3_SELECT_EVENT_COL_NAMES.map((col) => `${alias}.${col}`).join(', ');
 
 export const V3_UPSERT_EVENT_SQL = `INSERT INTO events(${V3_EVENTS_COLUMNS_SQL})
 VALUES(${new Array(38).fill('?').join(',')})
@@ -354,6 +293,53 @@ export type V3EventBindParams = [
 
 const FORBIDDEN_EXTRA_JSON_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
+const V2_NON_NEG_TOKEN_FIELDS = [
+  'input_tokens',
+  'output_tokens',
+  'cached_tokens',
+  'cache_write_tokens',
+  'total_tokens',
+] as const;
+
+function parseV2TokenCount(
+  value: unknown,
+  field: string,
+  eventKey: string,
+  options?: { clampNegativeToZero?: boolean },
+): number {
+  if (value === undefined || value === null) return 0;
+  let parsed: number | null = null;
+  if (typeof value === 'number') {
+    parsed = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed) parsed = Number(trimmed);
+  }
+  if (parsed !== null && Number.isFinite(parsed)) {
+    if (parsed >= 0) return parsed;
+    if (options?.clampNegativeToZero) return 0;
+  }
+  throw new Error(
+    `Invalid v2 ledger event token field "${field}" for key=${eventKey || '(empty)'}: expected finite non-negative number`,
+  );
+}
+
+export function validateV2EventPayloadNumbers(
+  record: Record<string, unknown>,
+  rowTimestamp: unknown,
+  eventKey: string,
+): void {
+  for (const field of V2_NON_NEG_TOKEN_FIELDS) {
+    parseV2TokenCount(record[field], field, eventKey, {
+      clampNegativeToZero: field === 'cache_write_tokens',
+    });
+  }
+  const resolvedTs = Number(rowTimestamp ?? record.timestamp_seconds ?? 0);
+  if (!Number.isFinite(resolvedTs)) {
+    throw new Error(`Invalid v2 ledger event timestamp for key=${eventKey || '(empty)'}: expected finite number`);
+  }
+}
+
 /**
  * 唯一真源：将 v2 `events` 表的原始行（含 JSON `payload`）归一化为待写入 v3 的标准 `LedgerEvent`。
  * 同时供迁移拷贝（`copyEventsTable`）与跨版本业务摘要（`computeLedgerBusinessDigest`）复用，
@@ -371,12 +357,20 @@ export function normalizeV2EventRowForV3(row: Record<string, unknown>): LedgerEv
     parsedRaw = null;
   }
   const base: Partial<LedgerEvent> = parsedRaw ?? {};
-  const inputTokens = Number(base.input_tokens ?? 0);
-  const outputTokens = Number(base.output_tokens ?? 0);
-  const cachedTokens = Number(base.cached_tokens ?? 0);
-  const rawCacheWrite = Number(base.cache_write_tokens ?? 0);
-  const cacheWriteTokens = Number.isFinite(rawCacheWrite) && rawCacheWrite > 0 ? rawCacheWrite : 0;
-  const totalTokens = Number(base.total_tokens ?? inputTokens + outputTokens + cachedTokens + cacheWriteTokens);
+  const inputTokens = parseV2TokenCount(base.input_tokens, 'input_tokens', eventKey);
+  const outputTokens = parseV2TokenCount(base.output_tokens, 'output_tokens', eventKey);
+  const cachedTokens = parseV2TokenCount(base.cached_tokens, 'cached_tokens', eventKey);
+  const cacheWriteTokens = parseV2TokenCount(base.cache_write_tokens, 'cache_write_tokens', eventKey, {
+    clampNegativeToZero: true,
+  });
+  const totalTokens =
+    base.total_tokens === undefined || base.total_tokens === null
+      ? inputTokens + outputTokens + cachedTokens + cacheWriteTokens
+      : parseV2TokenCount(base.total_tokens, 'total_tokens', eventKey);
+  const resolvedTimestamp = Number(row.timestamp ?? base.timestamp_seconds ?? 0);
+  if (!Number.isFinite(resolvedTimestamp)) {
+    throw new Error(`Invalid v2 ledger event timestamp for key=${eventKey || '(empty)'}: expected finite number`);
+  }
   const resolvedAccountId =
     typeof base.account_id === 'string'
       ? base.account_id
@@ -386,7 +380,7 @@ export function normalizeV2EventRowForV3(row: Record<string, unknown>): LedgerEv
   return {
     ...(base as LedgerEvent),
     event_key: eventKey,
-    timestamp_seconds: Number(row.timestamp ?? base.timestamp_seconds ?? 0),
+    timestamp_seconds: resolvedTimestamp,
     model: typeof base.model === 'string' && base.model.length > 0 ? base.model : String(row.model ?? ''),
     account_id: resolvedAccountId,
     input_tokens: inputTokens,

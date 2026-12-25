@@ -13,6 +13,7 @@
 /build/
 /.build/
 /.cache/
+/.wrangler/
 .cache/test-chrome*
 /reports/
 /质检报告/

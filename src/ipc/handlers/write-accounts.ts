@@ -1,11 +1,31 @@
-import type { Account } from '../../accounts.js';
+import { cleanAndLocalizeRefreshError, type Account } from '../../accounts.js';
 import { validateAccountPolicy } from '../../account-policy.js';
 import { bt } from '../../i18n.js';
 import { registerObservedModelsFromSource } from '../../pricing-catalog-runtime.js';
-import { fuseAccountQuotaAcrossEnvironments } from '../../ipc-projections.js';
+import { fuseAccountQuotaAcrossEnvironments, normalizeSubscriptionTier } from '../../ipc-projections.js';
 import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
 import { optRecord, optString, optStringArray, type IpcCommandPayload } from '../protocol.js';
 export type { WriteCommandOutcome };
+
+function syncLocalAccountSnapshotForActiveAccount(
+  ctx: IpcHandlerContext,
+  account: Account | null | undefined,
+  nowMs = Date.now(),
+): void {
+  if (!account) {
+    ctx.setCachedLocalAccountSnapshot?.(null);
+    return;
+  }
+  const overview = ctx.accountsManager.getAccountQuotaOverview(account, { nowMs });
+  ctx.setCachedLocalAccountSnapshot?.({
+    email: account.email,
+    name: account.name ?? '',
+    tier: normalizeSubscriptionTier(overview.subscriptionTier),
+    quota: account.quota ?? null,
+    observedAtSec: account.quota?.last_updated ?? null,
+    lastError: cleanAndLocalizeRefreshError(account.quota_refresh_error) ?? '',
+  });
+}
 
 export async function handleAccountsWriteCommand(
   command: string,
@@ -18,6 +38,7 @@ export async function handleAccountsWriteCommand(
       homeDir: ctx.homeDir,
       appSupportDir: ctx.appSupportDir,
     });
+    syncLocalAccountSnapshotForActiveAccount(ctx, acc);
     reply({
       ok: true,
       account: ctx.projectAccountForIpcNormalized(acc, {
@@ -30,6 +51,7 @@ export async function handleAccountsWriteCommand(
 
   if (command === 'account_import_json') {
     const res = await ctx.accountsManager.importAccountsFromJson(parsed.paths ?? parsed.files);
+    ctx.setCachedLocalAccountSnapshot?.(null);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     reply({
       ok: true,
@@ -51,6 +73,7 @@ export async function handleAccountsWriteCommand(
       ...(scanToken !== undefined ? { scanToken } : {}),
     });
     if (!dryRun && res.imported + res.updated > 0) {
+      ctx.setCachedLocalAccountSnapshot?.(null);
       await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     }
     reply({
@@ -93,6 +116,9 @@ export async function handleAccountsWriteCommand(
     const acc = await ctx.accountsManager.upsertAccount(payload);
     const identity = await ctx.resolveActiveIdentityForIpc();
     const isActive = ctx.isIdentityActiveAccount(identity, acc);
+    if (isActive) {
+      syncLocalAccountSnapshotForActiveAccount(ctx, acc);
+    }
     reply({
       ok: true,
       account: ctx.projectAccountForIpcNormalized(acc, {
@@ -110,6 +136,9 @@ export async function handleAccountsWriteCommand(
     const acc = await ctx.accountsManager.renameAccount(String(parsed.id ?? ''), parsed.name);
     const identity = await ctx.resolveActiveIdentityForIpc();
     const isActive = ctx.isIdentityActiveAccount(identity, acc);
+    if (isActive) {
+      syncLocalAccountSnapshotForActiveAccount(ctx, acc);
+    }
     reply({
       ok: true,
       account: ctx.projectAccountForIpcNormalized(acc, {
@@ -134,12 +163,19 @@ export async function handleAccountsWriteCommand(
       : undefined;
     const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
     const switchService = await ctx.getSwitchService();
-    // H-34: Ensure any pending rollback referencing this account is safely converged (or block deletion).
-    await switchService.guardAccountDeletion(deleteId);
-    // 03: Persist recovery-purge intent durably BEFORE deleting the account so a crash immediately
-    // after deletion still replays cleanup on restart; abort deletion if intent cannot be persisted.
-    await switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
-    await ctx.accountsManager.deleteAccount(deleteId);
+    const runExclusiveDelete = async () => {
+      // H-34 & BD-08: Guard pending rollback, persist recovery-purge intent, and delete account
+      // inside one shared exclusive lock scope to close cross-process TOCTOU windows.
+      await switchService.guardAccountDeletion(deleteId);
+      await switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
+      await ctx.accountsManager.deleteAccount(deleteId);
+    };
+    if (typeof switchService.runAccountDeletionExclusive === 'function') {
+      await switchService.runAccountDeletionExclusive(runExclusiveDelete);
+    } else {
+      await runExclusiveDelete();
+    }
+    ctx.setCachedLocalAccountSnapshot?.(null);
     const purgeResult = await switchService
       .purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail })
       .catch(() => ({ cleared: false, pending: true, reason: 'write_failed' as const }));
@@ -204,6 +240,7 @@ export async function handleAccountsWriteCommand(
     await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
     const switchTarget = optString(parsed.target) || 'all';
     const result = await switchService.switchAccount(targetId, switchTarget);
+    ctx.setCachedLocalAccountSnapshot?.(null);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();
     reply({ ok: true, ...result });
@@ -220,6 +257,7 @@ export async function handleAccountsWriteCommand(
   if (command === 'account_switch_rollback') {
     const switchService = await ctx.getSwitchService();
     const result = await switchService.rollback();
+    ctx.setCachedLocalAccountSnapshot?.(null);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();
     reply({ ok: true, ...result });
@@ -306,6 +344,7 @@ export async function handleAccountsWriteCommand(
       const switchService = await ctx.getSwitchService();
       await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
       const result = await switchService.switchAccount(best.bestCandidate.id, 'all');
+      ctx.setCachedLocalAccountSnapshot?.(null);
       await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
       ctx.usageManager.invalidateCache();
       reply({
@@ -345,8 +384,10 @@ export async function handleAccountsWriteCommand(
     const hasLocalOAuthClient = ctx.hasLocalOAuthClientConfigured();
     const allNowMs = Date.now();
     const remoteCandidates = ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot(allNowMs));
+    let activeRefreshedAccount: Account | null = null;
     const accounts = result.accounts.map(account => {
       const isActive = ctx.isIdentityActiveAccount(identity, account);
+      if (isActive) activeRefreshedAccount = account;
       const fused = fuseAccountQuotaAcrossEnvironments({
         email: account.email,
         savedQuota: account.quota,
@@ -363,6 +404,7 @@ export async function handleAccountsWriteCommand(
         activeRemoteEnvIds: fused.activeRemoteEnvIds,
       });
     });
+    syncLocalAccountSnapshotForActiveAccount(ctx, activeRefreshedAccount, allNowMs);
     reply({
       ok: result.failures.length === 0,
       accounts,

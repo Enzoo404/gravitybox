@@ -24,11 +24,11 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 
 ## 2. Core Engineering Boundaries
 
-1. **Zero Telemetry & Opt-In Outbound Only**: No analytics or unsolicited traffic. Only default-off, read-only outbound syncs are allowed (GitHub Releases, model pricing, pure-data dictionaries—never download/run remote code). Cloud quota polling (`src/account-cloud.ts`) is permanently retired; no `cloudcode-pa`, ACP bridges, or CLI `-p` keep-alive. **Manual Only** quota mode performs zero background polling.
+1. **Zero Telemetry & Opt-In Outbound Only**: No analytics or unsolicited traffic. Only default-off, read-only outbound syncs are allowed (GitHub Releases and model pricing—never download/run remote code). Cloud quota polling (`src/account-cloud.ts`) is permanently retired; no `cloudcode-pa`, ACP bridges, or CLI `-p` keep-alive. **Manual Only** quota mode performs zero background polling.
 2. **Credential Isolation & Atomic Rollback**: Restrict local credentials/temp files to current user (`0600` on macOS; Windows Credential Manager scoped to official login sync). Redact archived switch histories; account deletion scrubs matching recovery snapshots and legacy `accounts-removed/` records. Never hard-delete user files—use 4-phase atomic rollback and OS Trash / Recycle Bin (`IFileOperation`).
-3. **Copyright Isolation & Zero-Patch Attachment**: Never commit upstream binaries (`vendor/`, `app.asar`). `ui-strings/` holds extracted keys/SHA-256 fingerprints; `dict/` holds layered dictionaries. Runtime HUD/UI attach strictly via `127.0.0.1` CDP isolated worlds—never patch, unpack, or re-sign official Antigravity bundles.
+3. **Copyright Isolation & Zero-Patch Attachment**: Never commit upstream binaries (`vendor/`, `app.asar`). Runtime HUD/UI attach strictly via `127.0.0.1` CDP isolated worlds—never patch, unpack, or re-sign official Antigravity bundles.
 4. **Process Safety & Zero External `ssh`**: Never force-kill Antigravity in the background; refuse cache cleanup on `unknown` state. SSH remote support uses loopback CDP + same-origin RPC only—never spawn external `ssh`.
-5. **Cross-Platform Co-Location**: Keep shared abstractions in `src/platform/` and Windows code strictly in `windows/` (zero intrusion into `native/`, `runtime/`, `dict/`, `ui-strings/`, `assets/`; excluded from macOS `sourceDigest`). No third desktop stack; split large cross-platform PRs into focused stages.
+5. **Cross-Platform Co-Location**: Keep shared abstractions in `src/platform/` and Windows code strictly in `windows/` (zero intrusion into `native/`, `runtime/`, `assets/`; excluded from macOS `sourceDigest`). No third desktop stack; split large cross-platform PRs into focused stages.
 
 ## 3. Testing, Hooks & Commands
 
@@ -39,7 +39,7 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 | `npm run gate` (`pr`) | Full PR gate with `.cache/gate/` content-addressed cache: privacy v2 (high-entropy), Biome, arch-ratchet v2, three-stack IPC & security invariants, workflow & dependency audits, docs/contracts, LPT unit tests, SQLite persistence migration, core coverage ratchet, headless browser E2E, poster visual audit, incremental native Swift tests |
 | `npm run gate -- release` | Zero-cache (`--no-cache`) full release gate + Swift `-O -whole-module-optimization` + strict consistency check + `.cache/gate/verified-release.json` stamp (single version via `--target-app-version <x.y.z>`) |
 | `npm run gate -- --explain` / `--fix` / `--failed-first` / `--sarif` | Dry-run DAG & cache preview / auto-fix formats & ratchets / prioritize last-failed suites / export SARIF 2.1.0 |
-| `npm run dev:mac` | Incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`/`dict/`/`assets/`, sandbox `.cache/dev-mac-state`) |
+| `npm run dev:mac` | Incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`/`assets/`, sandbox `.cache/dev-mac-state`) |
 | `npm run lint` / `format` | Biome static lint (correctness, security, React 19 hooks) & formatting |
 | `npm run test:unit` / `test:fast` / `test:native` | Full unit+native, non-native fast, or lightweight native tests (historical-timing LPT-scheduled in `tools/run-tests.mjs`) |
 | `npm run test:native-ui` | 6 parallel AppKit UI suites (`test/native-ui/*.swift`); single suite via `GRAVITYBOX_UI_SUITE=<core\|accounts\|ssh-usage\|ssh-privacy\|usage-quota\|insights-annual>` |
@@ -52,13 +52,13 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 | `npm run release:bump -- <X.Y.Z> [--seal] [--dry-run]` | Atomically sync all dual-platform manifests & own Rust crates (untouched third-party `Cargo.lock`) |
 | `npm run clean:artifacts` | Preview cleanable local build/DMG/Rust caches (pass `-- --apply` to delete) |
 
-**Git Hooks & CI**: `.githooks/pre-commit` runs `gate commit`; `pre-push` runs `gate push` on topic branches and `gate release` on `main`/`release/*`/tags. Both `.github/workflows/ci.yml` and `.github/workflows/ci-windows.yml` share the single routing source of truth `tools/gate/scope.mjs --ci`, running static/security/SARIF gates, `unit-and-dict`, `browser-e2e` (+ `poster-audit`), `native-swift` (+ core coverage ratchet), and Windows `fmt`/`clippy -D warnings`/Tauri checks. Weekly security & dependency audits run via `.github/workflows/security-audit.yml`; `release.yml` attests SLSA Build Provenance for macOS DMG and Windows ZIP/EXE artifacts.
+**Git Hooks & CI**: `.githooks/pre-commit` runs `gate commit`; `pre-push` runs `gate push` on topic branches and `gate release` on `main`/`release/*`/tags. Both `.github/workflows/ci.yml` and `.github/workflows/ci-windows.yml` share the single routing source of truth `tools/gate/scope.mjs --ci`, running static/security/SARIF gates, unit tests, `browser-e2e` (+ `poster-audit`), `native-swift` (+ core coverage ratchet), and Windows `fmt`/`clippy -D warnings`/Tauri checks. Weekly security & dependency audits run via `.github/workflows/security-audit.yml`; `release.yml` attests SLSA Build Provenance for macOS DMG and Windows ZIP/EXE artifacts.
 
 ## 4. Branching, Commits & PR Workflow
 
 - **Trunk-Based**: `main` is the sole releasable branch (`CI Gate` required). Use short-lived topic branches (`feat/`, `fix/`, `docs/`, `chore/`); unfinished work stays off `main`. CI triggers on PRs and `main`/`release/**` pushes (open a draft PR for early CI). Cut releases from `main`; create temporary `release/x.y.x` only to patch older releases while `main` has unreleased commits.
 - **Conventional Commits**: `feat(scope): ...`, `fix(scope): ...`, `style(native-ui): ...`, `refactor(scope): ...`, `test(scope): ...`, `docs(scope): ...`.
-- **PR Steps**: Fork (or branch from `main`) → implement with tests → run `npm run gate -- push` (or `npm run gate -- pr` for runtime, dict, native, or release changes; `npm run test:win` on Windows for `src/platform/` or `windows/`) → open PR against `Enzoo404/gravitybox:main`.
+- **PR Steps**: Fork (or branch from `main`) → implement with tests → run `npm run gate -- push` (or `npm run gate -- pr` for runtime, native, or release changes; `npm run test:win` on Windows for `src/platform/` or `windows/`) → open PR against `Enzoo404/gravitybox:main`.
 
 ## 5. Maintenance & Release Process
 

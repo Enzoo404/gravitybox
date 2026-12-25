@@ -14,7 +14,7 @@ const SECURITY_HEADERS = {
   "Cross-Origin-Resource-Policy": "same-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Content-Security-Policy":
-    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
 function withSecurityHeaders(response, extraHeaders = {}) {
@@ -121,7 +121,14 @@ export default {
 
     // 1. Legacy /donate redirects to /#support (preserving ?lang / ?theme query params)
     if (pathname === "/donate" || pathname === "/donate.html") {
-      return Response.redirect(`${url.origin}/${search}#support`, 301);
+      return withSecurityHeaders(
+        new Response(null, {
+          status: 301,
+          headers: {
+            Location: `${url.origin}/${search}#support`,
+          },
+        }),
+      );
     }
 
     // 2. Edge-cached GitHub latest public release metadata
@@ -149,13 +156,15 @@ export default {
       const latest = await resolveLatestRelease(ctx);
       const key = DOWNLOAD_MAP[pathname];
       const target = (latest && latest.assets && latest.assets[key]) || RELEASES_LATEST_PAGE;
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: target,
-          "Cache-Control": "no-store",
-        },
-      });
+      return withSecurityHeaders(
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: target,
+            "Cache-Control": "no-store",
+          },
+        }),
+      );
     }
 
     // 4. Serve static Pages assets with full security headers

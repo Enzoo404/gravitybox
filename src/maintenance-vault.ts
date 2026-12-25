@@ -33,6 +33,7 @@ import {
   formatClearedBytesLabel,
   hasAllExpectedSidecarsPresent,
   hasForbiddenRelativeSegment,
+  isAllowedMaintenanceEntryPath,
   isSqliteSidecarTarget,
   isTrashPermissionError,
   type ManifestMovedRecord,
@@ -44,6 +45,7 @@ export interface MaintenanceVaultHost {
   readonly trash: string;
   readonly useSystemTrash: boolean;
   readonly options: CacheMaintenanceOptions;
+  officialAgentDir?(): string | undefined;
   fallbackTrashDir(): string;
   candidateTrashDirs(): string[];
   resolveAllowedOwnerRoot(candidatePath: string): string | undefined;
@@ -131,7 +133,16 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
         if (toPath && !manifest.restoredAt) {
           const expectedSidecars = extractExpectedSidecars(manifest, m);
           const sidecarOutOfBounds = expectedSidecars.some(sc => !isStrictSubpath(dir, sc.to));
-          if (!isStrictSubpath(dir, toPath) || sidecarOutOfBounds) {
+          const agentDir = host.officialAgentDir?.() ?? (host.options.geminiDir ? join(host.options.geminiDir, 'antigravity') : undefined);
+          const ownerRoot = fromPath ? host.resolveAllowedOwnerRoot(fromPath) : undefined;
+          const schemaV2PathInvalid =
+            manifest.schema === 2 &&
+            (!ownerRoot ||
+              !isAllowedMaintenanceEntryPath(logicalName, ownerRoot, fromPath, {
+                profile: host.profile,
+                agentDir,
+              }));
+          if (!isStrictSubpath(dir, toPath) || sidecarOutOfBounds || schemaV2PathInvalid) {
             hasOutOfBoundsTarget = true;
             continue;
           }
@@ -301,7 +312,14 @@ export async function commitActiveRowsToVaultForHost(
     for (const sub of row.subTargets) {
       const ownerRoot = host.resolveAllowedOwnerRoot(sub.path);
       if (!ownerRoot) throw Error(bt('maintenance.err.clear_out_of_bounds'));
-      if (hasForbiddenRelativeSegment(ownerRoot, sub.path)) {
+      const agentDir = host.officialAgentDir?.() ?? (host.options.geminiDir ? join(host.options.geminiDir, 'antigravity') : undefined);
+      if (
+        hasForbiddenRelativeSegment(ownerRoot, sub.path) ||
+        !isAllowedMaintenanceEntryPath(row.name, ownerRoot, sub.path, {
+          profile: host.profile,
+          agentDir,
+        })
+      ) {
         throw Error(bt('maintenance.err.protected_path_hit'));
       }
       const to = row.isSingleLegacyRoot
@@ -536,7 +554,14 @@ export async function restoreSnapshotFromVaultForHost(
         throw Error(bt('maintenance.err.snapshot_out_of_bounds'));
       }
       const normFrom = resolve(fromPath);
-      if (hasForbiddenRelativeSegment(ownerRoot, normFrom)) {
+      const agentDir = host.officialAgentDir?.() ?? (host.options.geminiDir ? join(host.options.geminiDir, 'antigravity') : undefined);
+      if (
+        hasForbiddenRelativeSegment(ownerRoot, normFrom) ||
+        !isAllowedMaintenanceEntryPath(entryName, ownerRoot, normFrom, {
+          profile: host.profile,
+          agentDir,
+        })
+      ) {
         throw Error(bt('maintenance.err.protected_path_hit'));
       }
       const normTo = resolve(toPath);

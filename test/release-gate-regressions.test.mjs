@@ -792,8 +792,14 @@ test('01/08/09 contracts: Node proxy Keychain authRef loader, NSIS post-lock re-
 
   // 09: Windows backendRequest strictly requires ok === true (rejects malformed/missing ok).
   const tauriTs = await readFile(join(repoRoot, 'windows', 'app', 'src', 'lib', 'tauri.ts'), 'utf8');
-  assert.match(tauriTs, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
-  assert.match(tauriTs, /if \(rec\.ok !== true\)/);
+  const backendResponseTs = await readFile(
+    join(repoRoot, 'windows', 'app', 'src', 'lib', 'backend-response.ts'),
+    'utf8',
+  );
+  assert.match(tauriTs, /export\s*\{[^}]*\bBackendRequestError\b[^}]*\}/);
+  assert.match(tauriTs, /return unwrapBackendResponse<T>\(res\)/);
+  assert.match(backendResponseTs, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
+  assert.match(backendResponseTs, /if \(rec\.ok !== true\)/);
 });
 
 test('TR2: release-integrity & release-scope fail-closed branches (sidecar, manual evidence, summary, consistency, PE headers, scope)', async (t) => {

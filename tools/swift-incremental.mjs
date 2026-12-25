@@ -1,24 +1,16 @@
-import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { collectNativeSwiftSources } from './native-build.mjs';
+import { collectNativeSwiftSources, NATIVE_FRAMEWORKS } from './native-build.mjs';
 import { nativeTargetTriple } from './native-target.mjs';
 
-const run = promisify(execFile);
+export { NATIVE_FRAMEWORKS };
 
-export const NATIVE_FRAMEWORKS = [
-  'Cocoa',
-  'ServiceManagement',
-  'Security',
-  'ApplicationServices',
-  'CFNetwork',
-  'WebKit',
-  'CryptoKit',
-];
+const run = promisify(execFile);
 
 const CORE_MODULE_NAME = 'GravityBoxCore';
 
@@ -64,6 +56,11 @@ async function computeCoreSourcesDigest(root, coreSources, { uiTest, optimize })
     hash.update(`swiftc:${stdout.trim()}\n`);
   } catch {
     hash.update('swiftc:unknown\n');
+  }
+  for (const relTool of ['tools/native-build.mjs', 'tools/native-target.mjs', 'tools/swift-incremental.mjs']) {
+    if (existsSync(join(root, relTool))) {
+      hash.update(`${relTool}\0`).update(await readFile(join(root, relTool)));
+    }
   }
   for (const item of coreSources) {
     hash.update(`native/${item.rel}\0`).update(await readFile(item.abs));
@@ -144,15 +141,20 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
       '-enable-testing',
       '-parse-as-library',
       '-warnings-as-errors',
-      '-module-name', CORE_MODULE_NAME,
+      '-module-name',
+      CORE_MODULE_NAME,
       optimize ? '-O' : '-Onone',
-      '-j', threads,
+      '-j',
+      threads,
       ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
-      '-target', nativeTargetTriple(),
-      '-output-file-map', mapPath,
+      '-target',
+      nativeTargetTriple(),
+      '-output-file-map',
+      mapPath,
       '-emit-object',
       '-emit-module',
-      '-emit-module-path', modulePath,
+      '-emit-module-path',
+      modulePath,
       ...coreSources.map((item) => item.abs),
     ];
 
@@ -165,7 +167,11 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
 
     await writeFile(
       metaPath,
-      JSON.stringify({ digest, target: nativeTargetTriple(), fileCount: coreSources.length, at: new Date().toISOString() }, null, 2) + '\n',
+      JSON.stringify(
+        { digest, target: nativeTargetTriple(), fileCount: coreSources.length, at: new Date().toISOString() },
+        null,
+        2,
+      ) + '\n',
       'utf8',
     );
 
@@ -187,15 +193,7 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
  */
 export async function compileAgainstSwiftCore(
   root,
-  {
-    sources,
-    output,
-    uiTest = true,
-    optimize = false,
-    typecheck = false,
-    extraFrameworks = [],
-    timeout = 180_000,
-  },
+  { sources, output, uiTest = true, optimize = false, typecheck = false, extraFrameworks = [], timeout = 180_000 },
 ) {
   const core = await ensureSwiftCoreModule(root, { uiTest, optimize });
   const frameworks = [...new Set([...NATIVE_FRAMEWORKS, ...extraFrameworks])];
@@ -204,16 +202,12 @@ export async function compileAgainstSwiftCore(
     '-warnings-as-errors',
     '-parse-as-library',
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
-    '-target', nativeTargetTriple(),
-    '-I', core.moduleDir,
+    '-target',
+    nativeTargetTriple(),
+    '-I',
+    core.moduleDir,
     ...sources,
-    ...(typecheck
-      ? []
-      : [
-          core.archivePath,
-          ...frameworks.flatMap((name) => ['-framework', name]),
-          '-o', output,
-        ]),
+    ...(typecheck ? [] : [core.archivePath, ...frameworks.flatMap((name) => ['-framework', name]), '-o', output]),
   ];
 
   const started = performance.now();

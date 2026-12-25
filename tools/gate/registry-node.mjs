@@ -8,6 +8,8 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 function collectCoverageGateInputFiles(root = REPO_ROOT) {
   const seeds = new Set([
+    'tsconfig.json',
+    'package-lock.json',
     'tools/coverage-ratchet.json',
     'tools/gate/coverage-gate.mjs',
     'src/usage-ledger-worker.ts',
@@ -29,7 +31,7 @@ function collectCoverageGateInputFiles(root = REPO_ROOT) {
 }
 
 /**
- * Node / TypeScript 构建、单测、词典、浏览器与覆盖率门禁。
+ * Node / TypeScript 构建、单测、浏览器与覆盖率门禁。
  */
 export function buildNodeGates({ isMac, isWin }) {
   return [
@@ -114,6 +116,8 @@ export function buildNodeGates({ isMac, isWin }) {
         expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
           dirs: ['src/sqlite', 'src/usage'],
           files: [
+            'tsconfig.json',
+            'package-lock.json',
             'src/usage-ledger.ts',
             'src/usage-ledger-worker.ts',
             'src/usage-ledger-protocol.ts',
@@ -156,6 +160,8 @@ export function buildNodeGates({ isMac, isWin }) {
           dirs: ['runtime', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
           files: [
             'package.json',
+            'package-lock.json',
+            'tsconfig.json',
             'test/browser.mjs',
             'test/fixture.html',
             'src/cdp.ts',
@@ -194,6 +200,8 @@ export function buildNodeGates({ isMac, isWin }) {
         expandTransitiveGateInputs(ctx?.root ?? REPO_ROOT, {
           dirs: ['src/poster', 'src/insights', 'assets/i18n'],
           files: [
+            'tsconfig.json',
+            'package-lock.json',
             'src/annual-report.ts',
             'src/usage-insights.ts',
             'tools/poster-void-audit.mjs',

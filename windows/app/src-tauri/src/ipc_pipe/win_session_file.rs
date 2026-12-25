@@ -1,0 +1,299 @@
+use super::win_impl::{process_integrity_rid, OwnedHandle, TokenUserBuffer, MAX_TOKEN_USER_BYTES};
+use super::{zeroize_bytes, PipeError};
+use std::ffi::c_void;
+use std::fs;
+use std::io::Read;
+use std::mem::size_of;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use windows_sys::Win32::Security::{
+    EqualSid, GetKernelObjectSecurity, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation,
+    IsValidSid, TokenOwner, OWNER_SECURITY_INFORMATION, TOKEN_OWNER, TOKEN_QUERY,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+const MAX_SECURITY_DESCRIPTOR_BYTES: usize = 64 * 1024;
+const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
+
+struct TokenOwnerBuffer {
+    buf: Vec<usize>,
+    byte_len: usize,
+}
+
+impl TokenOwnerBuffer {
+    fn from_process(process_handle: HANDLE) -> Result<Self, u32> {
+        let mut token_raw: HANDLE = null_mut();
+        let ok = unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) };
+        if ok == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let token = OwnedHandle::new(token_raw).ok_or(0u32)?;
+
+        let mut needed: u32 = 0;
+        let probe_ok = unsafe { GetTokenInformation(token.0, TokenOwner, null_mut(), 0, &mut needed) };
+        if probe_ok != 0 {
+            return Err(0);
+        }
+        let err = unsafe { GetLastError() };
+        if err != ERROR_INSUFFICIENT_BUFFER {
+            return Err(err);
+        }
+        let needed_usize = needed as usize;
+        if needed_usize < size_of::<TOKEN_OWNER>() || needed_usize > MAX_TOKEN_USER_BYTES {
+            return Err(ERROR_INSUFFICIENT_BUFFER);
+        }
+
+        let words = needed_usize.div_ceil(size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let alloc_bytes = buf.len() * size_of::<usize>();
+        let mut actual: u32 = 0;
+        let read_ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenOwner,
+                buf.as_mut_ptr() as *mut c_void,
+                alloc_bytes as u32,
+                &mut actual,
+            )
+        };
+        if read_ok == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let actual_usize = actual as usize;
+        if actual_usize < size_of::<TOKEN_OWNER>() || actual_usize > alloc_bytes {
+            return Err(ERROR_INSUFFICIENT_BUFFER);
+        }
+        Ok(Self {
+            buf,
+            byte_len: actual_usize,
+        })
+    }
+
+    fn sid_ptr(&self) -> Option<*mut c_void> {
+        if self.byte_len < size_of::<TOKEN_OWNER>() {
+            return None;
+        }
+        let to = unsafe { &*(self.buf.as_ptr() as *const TOKEN_OWNER) };
+        let sid = to.Owner;
+        if sid.is_null() {
+            return None;
+        }
+        let base = self.buf.as_ptr() as usize;
+        let end = base.checked_add(self.byte_len)?;
+        let p = sid as usize;
+        if p < base || p.checked_add(8)? > end {
+            return None;
+        }
+        if unsafe { IsValidSid(sid) } == 0 {
+            return None;
+        }
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        if sid_len < 8 || p.checked_add(sid_len)? > end {
+            return None;
+        }
+        Some(sid)
+    }
+}
+
+fn verify_file_handle_owned_by_current_user(handle: HANDLE) -> Result<bool, PipeError> {
+    let mut needed: u32 = 0;
+    let probe_ok =
+        unsafe { GetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION, null_mut(), 0, &mut needed) };
+    if probe_ok != 0 {
+        return Ok(false);
+    }
+    let probe_err = unsafe { GetLastError() };
+    if probe_err != ERROR_INSUFFICIENT_BUFFER {
+        if probe_err == ERROR_ACCESS_DENIED {
+            return Ok(false);
+        }
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "无法验证本机服务会话文件属主，已拒绝连接",
+                "Unable to verify local service session file owner; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    let needed_usize = needed as usize;
+    if needed_usize == 0 || needed_usize > MAX_SECURITY_DESCRIPTOR_BYTES {
+        return Ok(false);
+    }
+
+    let words = needed_usize.div_ceil(size_of::<usize>());
+    let mut sd_buf = vec![0usize; words];
+    let alloc_bytes = sd_buf.len() * size_of::<usize>();
+    let mut actual: u32 = 0;
+    let read_ok = unsafe {
+        GetKernelObjectSecurity(
+            handle,
+            OWNER_SECURITY_INFORMATION,
+            sd_buf.as_mut_ptr() as *mut c_void,
+            alloc_bytes as u32,
+            &mut actual,
+        )
+    };
+    if read_ok == 0 {
+        return Ok(false);
+    }
+
+    let mut owner_sid: *mut c_void = null_mut();
+    let mut owner_defaulted: i32 = 0;
+    let owner_ok = unsafe {
+        GetSecurityDescriptorOwner(
+            sd_buf.as_mut_ptr() as *mut c_void,
+            &mut owner_sid,
+            &mut owner_defaulted,
+        )
+    };
+    if owner_ok == 0 || owner_sid.is_null() || unsafe { IsValidSid(owner_sid) } == 0 {
+        return Ok(false);
+    }
+
+    let self_proc = unsafe { GetCurrentProcess() };
+    let self_user = TokenUserBuffer::from_process(self_proc).map_err(|_| PipeError {
+        message: crate::i18n::tr_s(
+            "无法验证当前用户身份，已拒绝连接",
+            "Unable to verify current user identity; connection rejected",
+        ),
+        retryable: false,
+    })?;
+    let Some(self_sid) = self_user.sid_ptr() else {
+        return Ok(false);
+    };
+    if unsafe { EqualSid(self_sid, owner_sid) != 0 } {
+        return Ok(true);
+    }
+
+    // Under elevated Windows sessions (High-IL / UAC admin), files created by the current process
+    // receive the token's default `TokenOwner` SID (commonly BUILTIN\Administrators).
+    if process_integrity_rid(self_proc).is_some_and(|rid| rid >= SECURITY_MANDATORY_HIGH_RID) {
+        if let Ok(self_owner) = TokenOwnerBuffer::from_process(self_proc) {
+            if let Some(token_owner_sid) = self_owner.sid_ptr() {
+                if unsafe { EqualSid(token_owner_sid, owner_sid) != 0 } {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Single-handle defense-in-depth read for `<stateDir>/ipc-session.json` on Windows:
+/// opens with `FILE_FLAG_OPEN_REPARSE_POINT`, rejects reparse points / non-disk handles /
+/// oversized files / foreign NTFS Owner SIDs, and reads bounded bytes from the same handle.
+pub(super) fn read_session_file_checked(
+    session_path: &Path,
+    max_bytes: u64,
+) -> Result<Option<String>, PipeError> {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(session_path)
+    {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(PipeError {
+                message: crate::i18n::tr_s(
+                    "本机服务会话文件权限异常，已拒绝连接",
+                    "Local service session file permission error; connection rejected",
+                ),
+                retryable: false,
+            });
+        }
+        Err(_) => {
+            return Err(PipeError {
+                message: crate::i18n::tr_s(
+                    "无法读取本机服务会话文件",
+                    "Unable to read local service session file",
+                ),
+                retryable: true,
+            });
+        }
+    };
+
+    let raw_handle = file.as_raw_handle() as HANDLE;
+    if unsafe { GetFileType(raw_handle) } != FILE_TYPE_DISK {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件异常，已拒绝连接",
+                "Invalid local service session file; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+
+    let meta = file.metadata().map_err(|_| PipeError {
+        message: crate::i18n::tr_s(
+            "无法读取本机服务会话文件",
+            "Unable to read local service session file",
+        ),
+        retryable: true,
+    })?;
+    if !meta.is_file() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件异常，已拒绝连接",
+                "Invalid local service session file; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    if meta.len() > max_bytes {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件超出大小限制，已拒绝连接",
+                "Local service session file exceeds size limit; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+
+    if !verify_file_handle_owned_by_current_user(raw_handle)? {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件属主校验失败，已拒绝连接",
+                "Local service session file owner verification failed; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    if file
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        zeroize_bytes(&mut bytes);
+        return Ok(None);
+    }
+    if bytes.len() as u64 > max_bytes {
+        zeroize_bytes(&mut bytes);
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "本机服务会话文件超出大小限制，已拒绝连接",
+                "Local service session file exceeds size limit; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(Some(s)),
+        Err(err) => {
+            let mut bad = err.into_bytes();
+            zeroize_bytes(&mut bad);
+            Ok(None)
+        }
+    }
+}

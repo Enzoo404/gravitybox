@@ -454,14 +454,14 @@ mod proxy_plan;
 pub use proxy_inspect::inspect_running_antigravity_proxy;
 #[cfg(test)]
 use proxy_inspect::{classify_running_proxy_processes, redact_proxy_url_for_compare};
-pub(crate) use proxy_plan::resolve_launch_proxy_plan;
 pub use proxy_plan::RunningProxyInspection;
 use proxy_plan::{build_chromium_proxy_args, proxy_plan_to_env_pairs};
 #[cfg(test)]
 use proxy_plan::{
     normalize_and_validate_http_proxy_url, parse_env_proxy_from, parse_windows_proxy_server_value,
-    InspectedProxyProcess, LaunchProxyPlan,
+    InspectedProxyProcess,
 };
+pub(crate) use proxy_plan::{read_windows_system_proxy_plan, resolve_launch_proxy_plan, LaunchProxyPlan};
 
 pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
     let exe = resolve_antigravity_exe();

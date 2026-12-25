@@ -89,7 +89,8 @@ jobs:
             "GravityBox-${VER}-win-x64-setup.exe"; do
             gh attestation verify "$RELEASE_DOWNLOAD_DIR/$asset" \
               --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref "refs/tags/${RELEASE_TAG}"
           done
 
       - name: Verify Accepted Hash & Publish Without Rebuilding

@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
-const MAX_TOKEN_USER_BYTES: usize = 64 * 1024;
+pub(super) const MAX_TOKEN_USER_BYTES: usize = 64 * 1024;
 
 pub(super) struct OwnedHandle(pub(super) HANDLE);
 
@@ -47,13 +47,13 @@ impl Drop for OwnedHandle {
     }
 }
 
-struct TokenUserBuffer {
+pub(super) struct TokenUserBuffer {
     buf: Vec<usize>,
     byte_len: usize,
 }
 
 impl TokenUserBuffer {
-    fn from_process(process_handle: HANDLE) -> Result<Self, u32> {
+    pub(super) fn from_process(process_handle: HANDLE) -> Result<Self, u32> {
         let mut token_raw: HANDLE = null_mut();
         let ok = unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) };
         if ok == 0 {
@@ -101,7 +101,7 @@ impl TokenUserBuffer {
         })
     }
 
-    fn sid_ptr(&self) -> Option<*mut c_void> {
+    pub(super) fn sid_ptr(&self) -> Option<*mut c_void> {
         if self.byte_len < size_of::<TOKEN_USER>() {
             return None;
         }
@@ -127,7 +127,7 @@ impl TokenUserBuffer {
     }
 }
 
-fn process_integrity_rid(process_handle: HANDLE) -> Option<u32> {
+pub(super) fn process_integrity_rid(process_handle: HANDLE) -> Option<u32> {
     let mut token_raw: HANDLE = null_mut();
     let ok = unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) };
     if ok == 0 {
@@ -740,34 +740,12 @@ pub(super) fn send_authenticated_request_with_exe(
 
     let mut raw = read_line_overlapped(&pipe, &event, deadline)?;
 
-    let line = match raw.iter().position(|&b| b == b'\n') {
-        Some(pos) => &raw[..pos],
-        None => raw.as_slice(),
-    };
-    let parsed = serde_json::from_slice::<Value>(line);
+    // Preserve structured `{ "ok": false, ... }` JSON replies verbatim (`errorCode`, `retryAt`,
+    // `partial`, `failures`, etc.) so `tauri.ts` (`backendRequest` / `backendRequestRaw`) and
+    // internal Rust callers can handle structured errors without losing metadata.
+    let parsed = parse_ndjson_reply_line(&raw);
     zeroize_bytes(&mut raw);
-    let value: Value = parsed.map_err(|_| PipeError {
-        message: crate::i18n::tr_s(
-            "后台响应无效或连接已中断",
-            "Invalid backend reply or connection lost",
-        ),
-        retryable: false,
-    })?;
-
-    if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        let msg = value
-            .get("error")
-            .and_then(|v| v.as_str())
-            .or_else(|| value.get("message").and_then(|v| v.as_str()))
-            .unwrap_or(crate::i18n::tr("操作未完成", "Action incomplete"))
-            .to_string();
-        return Err(PipeError {
-            message: msg,
-            retryable: false,
-        });
-    }
-
-    Ok(value)
+    parsed
 }
 
 pub fn send_authenticated_request(

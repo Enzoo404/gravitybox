@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sourceDigest, windowsSourceDigest, vendorEvidence, includeSourceDigestPath, collectReleaseArtifacts, assertReleaseArtifacts } from "../tools/release-integrity.mjs";
 import {
+  assertKnownVersions,
   buildInfoPayload,
   describeValidationScope,
   parseTargetAppVersionArg,
@@ -17,6 +18,7 @@ import {
   VALIDATION_SCOPE_ALL,
   VALIDATION_SCOPE_TARGETED,
 } from "../tools/release-scope.mjs";
+import { SUPPORTED_APP_VERSIONS } from "../tools/lib/supported-versions.mjs";
 import { checkDocs } from "../tools/check-docs.mjs";
 import { includePackagedAssetPath, escapeXml, computeMacBuildNumber, validateLocalizations } from "../tools/package-mac.mjs";
 import {
@@ -376,7 +378,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
   test('checkDocs --source-only 校验 AGENTS.md 版本上限与 Windows 清单版本一致性', async t => {
     const d = await makeFixture(t);
     for (const dirName of [
-      'src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings',
+      'src', 'runtime', 'native', 'tools/lib', 'test', 'dict', 'ui-strings',
       'assets/screenshots', 'licenses', 'windows/app/src-tauri', 'windows/win-helper',
     ]) {
       await mkdir(join(d, dirName), { recursive: true });
@@ -385,7 +387,10 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
       await writeFile(join(d, fileName), 'fixture');
     }
     await writeFile(join(d, 'package.json'), JSON.stringify({ version: '1.3.0' }));
-    await writeFile(join(d, 'src/bundle.ts'), "export const SUPPORTED_BUNDLES = new Map([['2.36.0', 'abc']]);\n");
+    await writeFile(
+      join(d, 'tools/lib/supported-versions.mjs'),
+      "export const SUPPORTED_APP_VERSIONS = Object.freeze(['2.23.0', '2.36.0']);\n",
+    );
     await writeFile(join(d, 'README.md'), '<h1>GravityBox</h1>\n(`GravityBox v1.3.0`)\n2.23.0–2.36.0\n');
     await writeFile(join(d, 'AGENTS.md'), '# GravityBox (`v1.3.0`)\n2.23.0–2.35.2\n');
 
@@ -566,7 +571,9 @@ describeContractGroup("发行范围与文档对齐 · release-scope & docs", { c
     assert.throws(() => parseTargetAppVersionArg(['--target-app-version', '--strict']), /需要一个明确的应用版本/);
     assert.throws(() => parseTargetAppVersionArg(['--target-app-version', '2.24.0', '--target-app-version=2.24.0']), /只能指定一次/);
     assert.throws(() => parseTargetAppVersionArg(['--target-app-version', 'v2.24']), /版本格式无效/);
-    assert.throws(() => resolveValidationScope([], []), /受支持应用版本清单|受支持版本清单/);
+    assert.throws(() => assertKnownVersions([]), /受支持应用版本清单|受支持版本清单/);
+    assert.deepEqual(resolveValidationScope([], []).targetAppVersions, [...SUPPORTED_APP_VERSIONS]);
+    assert.deepEqual(resolveValidationScope([]).targetAppVersions, [...SUPPORTED_APP_VERSIONS]);
   });
 
   test('release scope：verified-release 范围读取（full/targeted/legacy/损坏）', () => {

@@ -233,17 +233,27 @@ export function createCoreDataServices(deps: {
   async function syncActiveAccountToUsageManager(forceSync = false): Promise<void> {
     const now = Date.now();
     if (!forceSync && now - accountSyncedAt < 4500) return;
-    if (accountSyncInFlight) return accountSyncInFlight;
-    accountSyncInFlight = (async () => {
+    if (accountSyncInFlight) {
+      if (!forceSync) return accountSyncInFlight;
+      // Wait for any stale in-flight sync(s) to settle before running a fresh forced pass
+      // so account switch/rollback/import never returns with pre-mutation identity state.
+      while (accountSyncInFlight) {
+        await accountSyncInFlight.catch(() => {});
+      }
+    }
+    const run = (async () => {
       try {
         const live = await probeLiveCached().catch(() => null);
         const listRes = await accountsManager.listAccounts({ liveEmailHint: live?.email ?? null }).catch(() => null);
         applyAccountSnapshotToUsageManager(live?.email, listRes?.accounts ?? []);
       } catch {}
     })().finally(() => {
-      accountSyncInFlight = null;
+      if (accountSyncInFlight === run) {
+        accountSyncInFlight = null;
+      }
     });
-    return accountSyncInFlight;
+    accountSyncInFlight = run;
+    return run;
   }
 
   const buildPricingCatalogPayload = () =>

@@ -302,17 +302,7 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
         None::<&str>,
     )?;
 
-    Menu::with_items(
-        app,
-        &[
-            &open_main,
-            &sep1,
-            &open_ag,
-            &safe_relaunch,
-            &sep2,
-            &quit,
-        ],
-    )
+    Menu::with_items(app, &[&open_main, &sep1, &open_ag, &safe_relaunch, &sep2, &quit])
 }
 
 pub fn update_tray_menu_language(app: &AppHandle, is_english: bool) {

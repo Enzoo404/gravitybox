@@ -223,6 +223,34 @@ function normalizeGitHubRepoUrl(url) {
     .toLowerCase();
 }
 
+export function matchesGitHubRepoDependencyUri(uri, repository) {
+  const raw = String(uri ?? '').trim();
+  const repo = String(repository ?? '').trim();
+  if (!raw || !repo) return false;
+  const normalized = raw.toLowerCase();
+  const repoLower = repo.toLowerCase();
+  const prefixes = [`git+https://github.com/${repoLower}`, `https://github.com/${repoLower}`];
+  for (const prefix of prefixes) {
+    if (!normalized.startsWith(prefix)) continue;
+    const rest = normalized.slice(prefix.length);
+    if (
+      rest === '' ||
+      rest.startsWith('@') ||
+      rest.startsWith('/') ||
+      rest.startsWith('?') ||
+      rest.startsWith('#') ||
+      rest === '.git' ||
+      rest.startsWith('.git@') ||
+      rest.startsWith('.git/') ||
+      rest.startsWith('.git?') ||
+      rest.startsWith('.git#')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function evaluateProvenanceRecord(record, { name, sha256, repository, workflowPath, tag, commit }) {
   const decoded = decodeAttestationStatement(record);
   if (decoded.error) return { ok: false, reason: decoded.error };
@@ -266,9 +294,8 @@ function evaluateProvenanceRecord(record, { name, sha256, repository, workflowPa
   const matchedCommit =
     workflowCommit === commitLower ||
     deps.some((dep) => {
-      const uri = String(dep?.uri ?? '').toLowerCase();
       const depCommit = String(dep?.digest?.gitCommit ?? dep?.digest?.sha1 ?? '').toLowerCase();
-      return uri.includes(`github.com/${repository.toLowerCase()}`) && depCommit === commitLower;
+      return matchesGitHubRepoDependencyUri(dep?.uri, repository) && depCommit === commitLower;
     });
   if (!matchedCommit) {
     return { ok: false, reason: `签发提交与标签提交 ${commit.slice(0, 12)} 不匹配` };

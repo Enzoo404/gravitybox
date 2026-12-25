@@ -1,4 +1,5 @@
 import Cocoa
+import Darwin
 
 extension Assistant {
     static let uiBootstrapCacheSchemaVersion = 2
@@ -270,6 +271,49 @@ extension Assistant {
         }
     }
 
+    /// 使用 0o600 独占临时文件（O_CREAT|O_EXCL|O_NOFOLLOW）写入并 POSIX rename 原子替换，消除先落盘再 chmod 的权限窗口。
+    static func writePrivateFileAtomically(_ bytes: Data, to targetURL: URL) throws {
+        let dirURL = targetURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let tmpURL = dirURL.appendingPathComponent(".\(targetURL.lastPathComponent).tmp-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
+        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var closed = false
+        func closeIfNeeded() {
+            if !closed {
+                _ = close(fd)
+                closed = true
+            }
+        }
+        do {
+            try bytes.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var written = 0
+                while written < bytes.count {
+                    let n = Darwin.write(fd, base.advanced(by: written), bytes.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    written += n
+                }
+            }
+            if fchmod(fd, mode_t(0o600)) != 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            closeIfNeeded()
+            if Darwin.rename(tmpURL.path, targetURL.path) != 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            closeIfNeeded()
+            _ = unlink(tmpURL.path)
+            throw error
+        }
+    }
+
     func scheduleUIBootstrapSave(clearInsightsOnDisk: Bool = false) {
         let currentPersisted = readPersistedInsightsInvalidation()
         var targetInsightsEpoch = currentPersisted.minValidEpoch
@@ -344,8 +388,7 @@ extension Assistant {
             guard JSONSerialization.isValidJSONObject(doc),
                   let bytes = try? JSONSerialization.data(withJSONObject: doc) else { return }
             do {
-                try bytes.write(to: targetURL, options: .atomic)
-                chmod(targetURL.path, 0o600)
+                try Self.writePrivateFileAtomically(bytes, to: targetURL)
                 if shouldClearInsightsOnDisk {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.insightsDiskClearGeneration == clearGeneration else { return }

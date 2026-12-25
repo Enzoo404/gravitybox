@@ -107,8 +107,8 @@ function safeSliceUtf16(str: string, maxUnits: number): string {
  */
 export function truncateReleaseChangelog(rawChangelog: string, maxChars = MAX_RELEASE_CHANGELOG_CHARS): string {
   if (!rawChangelog || rawChangelog.length <= maxChars) return rawChangelog;
-  const enMatch = /<!--\s*app-update-en\r?\n[\s\S]*?-->/i.exec(rawChangelog);
-  const zhMatch = /<!--\s*app-update-zh\r?\n[\s\S]*?-->/i.exec(rawChangelog);
+  const enMatch = [...rawChangelog.matchAll(/<!--\s*app-update-en[ \t]*\r?\n[\s\S]*?-->/gi)].at(-1);
+  const zhMatch = [...rawChangelog.matchAll(/<!--\s*app-update-zh[ \t]*\r?\n[\s\S]*?-->/gi)].at(-1);
   const preservedBlocks: string[] = [];
   if (enMatch?.[0]) preservedBlocks.push(enMatch[0]);
   if (zhMatch?.[0]) preservedBlocks.push(zhMatch[0]);

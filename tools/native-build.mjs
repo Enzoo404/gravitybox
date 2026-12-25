@@ -1,14 +1,24 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
 import { cpus } from 'node:os';
-import { promisify } from 'node:util';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { nativeTargetTriple } from './native-target.mjs';
 
 const run = promisify(execFile);
+
+export const NATIVE_FRAMEWORKS = [
+  'Cocoa',
+  'ServiceManagement',
+  'Security',
+  'ApplicationServices',
+  'CFNetwork',
+  'WebKit',
+  'CryptoKit',
+];
 
 /** 递归收集 `native/` 下全部 `.swift` 源文件（按相对 POSIX 路径确定性排序）。 */
 export async function collectNativeSwiftSources(root) {
@@ -49,20 +59,22 @@ export async function collectNativeUiTestSources(root) {
 
 /** Release builds use -O -whole-module-optimization; UI harness defaults to -Onone for fast iteration. */
 export async function nativeBuildArgs(root, output, { uiTest = false, typecheck = false, optimize = !uiTest } = {}) {
-  const sources = (await collectNativeSwiftSources(root)).map(item => item.abs);
-  const uiSources = uiTest ? (await collectNativeUiTestSources(root)).map(item => item.abs) : [];
+  const sources = (await collectNativeSwiftSources(root)).map((item) => item.abs);
+  const uiSources = uiTest ? (await collectNativeUiTestSources(root)).map((item) => item.abs) : [];
   const threads = String(Math.max(2, Math.min(16, cpus().length || 4)));
   const modeFlags = typecheck
     ? ['-typecheck']
-    : (optimize
+    : optimize
       ? ['-O', '-whole-module-optimization', '-num-threads', threads]
-      : ['-Onone', '-num-threads', threads]);
+      : ['-Onone', '-num-threads', threads];
   return [
     ...modeFlags,
     '-warnings-as-errors',
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
-    '-parse-as-library', '-target', nativeTargetTriple(),
-    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit'].flatMap(name => ['-framework', name]),
+    '-parse-as-library',
+    '-target',
+    nativeTargetTriple(),
+    ...NATIVE_FRAMEWORKS.flatMap((name) => ['-framework', name]),
     ...sources,
     ...uiSources,
     ...(typecheck || !output ? [] : ['-o', output]),
@@ -78,8 +90,10 @@ async function hashCommonSwiftInputs(hash, root) {
   } catch {
     hash.update('swiftc:unknown\n');
   }
-  const buildScript = await readFile(join(root, 'tools/native-build.mjs'));
-  hash.update('tools/native-build.mjs\0').update(buildScript);
+  for (const relTool of ['tools/native-build.mjs', 'tools/native-target.mjs', 'tools/swift-incremental.mjs']) {
+    const toolContent = await readFile(join(root, relTool));
+    hash.update(`${relTool}\0`).update(toolContent);
+  }
   const sources = await collectNativeSwiftSources(root);
   for (const item of sources) {
     hash.update(`native/${item.rel}\0`).update(await readFile(item.abs));
@@ -116,12 +130,16 @@ async function runCli() {
   const started = performance.now();
   const cacheDir = join(root, '.cache');
   const cacheFile = join(cacheDir, uiTest ? 'swift-typecheck-uitest.meta.json' : 'swift-typecheck.meta.json');
-  const digest = uiTest ? await computeUiTestSwiftInputsDigest(root, { optimize: false }) : await computeSwiftInputsDigest(root);
+  const digest = uiTest
+    ? await computeUiTestSwiftInputsDigest(root, { optimize: false })
+    : await computeSwiftInputsDigest(root);
   if (!force && existsSync(cacheFile)) {
     try {
       const meta = JSON.parse(await readFile(cacheFile, 'utf8'));
       if (meta?.digest === digest) {
-        console.log(`Swift 类型检查通过（源码未变更，复用缓存，${((performance.now() - started) / 1000).toFixed(2)} 秒）`);
+        console.log(
+          `Swift 类型检查通过（源码未变更，复用缓存，${((performance.now() - started) / 1000).toFixed(2)} 秒）`,
+        );
         return;
       }
     } catch {}

@@ -6,7 +6,7 @@
 
 - [ ] 🐛 Bug fix (`fix`)
 - [ ] ✨ New feature (`feat`)
-- [ ] 🌐 Localization / string catalog (`dict/` / `ui-strings/`)
+- [ ] 🌐 Internationalization / UI copy (`assets/i18n/`)
 - [ ] 🎨 UI & UX polish (`style` / `native/` / `windows/`)
 - [ ] ♻️ Refactoring (`refactor`)
 - [ ] 🧪 Tests (`test`)

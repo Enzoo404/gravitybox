@@ -3,7 +3,7 @@
  */
 
 import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bt } from '../i18n.js';
 import { atomicJson, atomicText, sanitizeError } from '../files.js';
@@ -14,7 +14,6 @@ import {
   classifyWindowsProcesses,
   defaultAntigravityInstallDirs,
   isOwnedByCurrentUser,
-  isPathUnder,
   isWindows,
   pathsEqual,
   unlinkWithRetry,
@@ -53,10 +52,12 @@ import {
   applyUnifiedFlagSnapshots,
   digestSecretValue,
   hasRecordedUnifiedSlotState,
+  isAllowedRollbackFile,
   isAllowedUnifiedFlagPath,
   matchesRecordedKeychainValue,
   resolveSwitchGeminiDir,
   verifySecretDigest,
+  type SwitchGeminiDirSource,
   type UnifiedKeychainRestoreSpec,
 } from './switch-slots.js';
 
@@ -430,14 +431,6 @@ export async function reconcileRollbackTransaction(
     throw error;
   }
   const dbPath = join(ctx.getProfile(), 'User', 'globalStorage', 'state.vscdb');
-  const accountsIndexPath = join(ctx.stateDir, 'accounts.json');
-  const accountsDirPath = join(ctx.stateDir, 'accounts');
-  const isAllowedRollbackFile = (filePath: string): boolean => {
-    if (pathsEqual(filePath, accountsIndexPath)) return true;
-    if (!isPathUnder(filePath, accountsDirPath)) return false;
-    const name = basename(filePath.replaceAll('\\', '/'));
-    return /^[a-zA-Z0-9_-]+\.json$/.test(name) && pathsEqual(filePath, join(accountsDirPath, name));
-  };
   const hasInvalidUnifiedFlags = Boolean(
     record.unifiedFlagSnapshots !== undefined && (
       !Array.isArray(record.unifiedFlagSnapshots) ||
@@ -459,7 +452,7 @@ export async function reconcileRollbackTransaction(
     !['prepared', 'committed'].includes(record.phase) ||
     !pathsEqual(record.databasePath, dbPath) ||
     !Array.isArray(record.files) ||
-    record.files.some(f => !isAllowedRollbackFile(f.path)) ||
+    record.files.some(f => !f || typeof f.path !== 'string' || !isAllowedRollbackFile(ctx.stateDir, f.path)) ||
     hasInvalidUnifiedFlags ||
     hasInvalidCliSnapshots(record.cliSnapshots) ||
     hasInvalidCliSnapshots(record.originalJournal?.cliSnapshots)
@@ -580,7 +573,7 @@ export async function reconcileRollbackTransaction(
         }
       }
       // committed=true 表示回滚已提交（恢复切号前 before 状态），committed=false 表示保留切号后 after 状态。
-      await applyUnifiedFlagSnapshots(record.unifiedFlagSnapshots, committed ? 'before' : 'after');
+      await applyUnifiedFlagSnapshots(record.unifiedFlagSnapshots, committed ? 'before' : 'after', ctx);
     }
     // No database rewrite: its observed committed state selected which file/keychain state to keep.
     await tx?.finish(false);
@@ -706,7 +699,23 @@ export async function restoreManagedFilesAndKeychain(
   keychainAfter: string,
   keychainAfterDigest?: string,
   unifiedSpec?: UnifiedKeychainRestoreSpec,
+  pathGuardCtx?: SwitchGeminiDirSource,
 ): Promise<void> {
+  if (pathGuardCtx) {
+    if (!Array.isArray(files) || files.some(f => !f || typeof f.path !== 'string' || !isAllowedRollbackFile(pathGuardCtx.stateDir, f.path))) {
+      throw new Error(bt('switch.err.rollback_identity'));
+    }
+    if (
+      unifiedSpec?.unifiedFlagSnapshots !== undefined && (
+        !Array.isArray(unifiedSpec.unifiedFlagSnapshots) ||
+        unifiedSpec.unifiedFlagSnapshots.some(flag =>
+          !flag || typeof flag.path !== 'string' || !isAllowedUnifiedFlagPath(pathGuardCtx, flag.path)
+        )
+      )
+    ) {
+      throw new Error(bt('switch.err.rollback_identity'));
+    }
+  }
   const resolvedTargets: Array<{ path: string; current: string; target: string }> = [];
   for (const file of files) {
     const value = await readFile(file.path, 'utf8');
@@ -769,7 +778,7 @@ export async function restoreManagedFilesAndKeychain(
       }
     }
     try {
-      await applyUnifiedFlagSnapshots(unifiedSpec?.unifiedFlagSnapshots, 'before');
+      await applyUnifiedFlagSnapshots(unifiedSpec?.unifiedFlagSnapshots, 'before', pathGuardCtx);
     } catch (error) {
       if (firstError === null) firstError = error;
     }

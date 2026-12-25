@@ -1010,6 +1010,9 @@
         .actions {
           gap: 9px;
         }
+        .app-tabs {
+          border-radius: 18px;
+        }
       }
       @media (max-width: 550px) {
         #hero {
@@ -1041,8 +1044,9 @@
           padding: 16px 12px 18px;
         }
         .app-tabs {
-          gap: 2px;
-          padding: 3px;
+          border-radius: 16px;
+          gap: 4px;
+          padding: 4px;
         }
         .app-tabs button {
           padding: 6px 10px;
@@ -1057,10 +1061,17 @@
         }
         .stage-hint {
           opacity: 0.9;
-          width: 30px;
-          height: 30px;
-          top: 10px;
+          width: 28px;
+          height: 28px;
+          top: auto;
+          bottom: 10px;
           right: 10px;
+        }
+        #appShell .stage-hint {
+          bottom: 8px;
+          left: 0;
+          right: 0;
+          margin-inline: auto;
         }
         #thumbnails button {
           padding: 7px 10px;
@@ -1320,6 +1331,9 @@
             </div>
             <button class="stage-btn" data-stage="0" data-current-shot="hud-context">
               <img alt="" loading="lazy" />
+              <span class="stage-hint" aria-hidden="true"
+                ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
+              ></span>
             </button>
           </article>
 
@@ -1351,6 +1365,9 @@
             </div>
             <button class="stage-btn" data-stage="1" data-current-shot="menubar-quota">
               <img alt="" loading="lazy" />
+              <span class="stage-hint" aria-hidden="true"
+                ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
+              ></span>
             </button>
           </article>
         </div>

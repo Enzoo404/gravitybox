@@ -312,30 +312,73 @@ export async function hasActiveAntigravitySshTunnel(
 
 const LOG_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d{3})?)/;
 
+const processStartMsCache = new Map<number, { checkedAt: number; startMs?: number }>();
+
+/**
+ * 查询指定 PID 的进程启动时间戳（毫秒），用于限定 `main.log` 校验窗口。
+ * 无法安全获取时返回 `undefined`，调用方须降级为 `'process'`，绝不信任无界历史日志。
+ */
+export async function resolveProcessStartTimeMs(
+  pid: number,
+  deps?: { execFile?: ExecFileFn }
+): Promise<number | undefined> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  if (!deps?.execFile) {
+    const cached = processStartMsCache.get(pid);
+    if (cached && Date.now() - cached.checkedAt < 60_000) {
+      return cached.startMs;
+    }
+  }
+  if (isWindows() && !deps?.execFile) {
+    return undefined;
+  }
+  const exec = deps?.execFile ?? defaultExecFile;
+  try {
+    const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+      timeout: 1500,
+      maxBuffer: 64 * 1024,
+    });
+    const firstLine = stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? '';
+    const parsedMs = firstLine ? Date.parse(firstLine) : Number.NaN;
+    const result = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : undefined;
+    if (!deps?.execFile) {
+      processStartMsCache.set(pid, { checkedAt: Date.now(), startMs: result });
+      if (processStartMsCache.size > 32) {
+        const oldest = processStartMsCache.keys().next().value;
+        if (oldest !== undefined) processStartMsCache.delete(oldest);
+      }
+    }
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 可选只读增强校验：读取 Antigravity main.log 末尾 256KB，确认当前进程周期内的连接端口记录。
- * 日志轮转或延迟刷盘时安全返回 false，不作为硬阻断。
+ * 要求必须提供真实 `hostLabel`（禁止 `'SSH Host'` 通用回退）；调用方（`verifyRemotePageWindow`）
+ * 须传入当前主进程启动时间 `sinceMs`，无法获取时降级 `'process'`。
  */
 export async function matchMainLogRemotePort(
   originPort: string,
   hostLabel: string,
   options?: { logPath?: string; sinceMs?: number }
 ): Promise<boolean> {
-  if (!originPort || !hostLabel) return false;
+  if (!originPort || !hostLabel || hostLabel === 'SSH Host') return false;
+  if (
+    options?.sinceMs !== undefined &&
+    (typeof options.sinceMs !== 'number' || !Number.isFinite(options.sinceMs) || options.sinceMs <= 0)
+  ) {
+    return false;
+  }
   const defaultLogPath = isWindows()
     ? join(defaultAntigravityProfileDir(), 'logs', 'main.log')
     : join(homedir(), 'Library', 'Logs', 'Antigravity', 'main.log');
   const logPath = options?.logPath ?? defaultLogPath;
-  const isGenericHostFallback = hostLabel === 'SSH Host';
-  const needles = isGenericHostFallback
-    ? [
-        ` at https://127.0.0.1:${originPort}/`,
-        ` at http://127.0.0.1:${originPort}/`,
-      ]
-    : [
-        `[SSH] Connected to ${hostLabel} at https://127.0.0.1:${originPort}/`,
-        `[SSH] Connected to ${hostLabel} at http://127.0.0.1:${originPort}/`,
-      ];
+  const needles = [
+    `[SSH] Connected to ${hostLabel} at https://127.0.0.1:${originPort}/`,
+    `[SSH] Connected to ${hostLabel} at http://127.0.0.1:${originPort}/`,
+  ];
   try {
     const st = await stat(logPath);
     if (!st.isFile() || st.size <= 0) return false;
@@ -350,15 +393,13 @@ export async function matchMainLogRemotePort(
       const lines = text.split('\n');
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]!;
-        if (isGenericHostFallback && !line.includes('[SSH] Connected to ')) continue;
         if (!needles.some(needle => line.includes(needle))) continue;
         if (options?.sinceMs !== undefined) {
           const tsMatch = line.match(LOG_TIMESTAMP_RE);
-          if (tsMatch) {
-            const parsedMs = Date.parse(tsMatch[1]!.replace(' ', 'T'));
-            if (Number.isFinite(parsedMs) && parsedMs < options.sinceMs - 10_000) {
-              continue;
-            }
+          if (!tsMatch) continue;
+          const parsedMs = Date.parse(tsMatch[1]!.replace(' ', 'T'));
+          if (!Number.isFinite(parsedMs) || parsedMs < options.sinceMs - 10_000) {
+            continue;
           }
         }
         return true;
@@ -431,12 +472,22 @@ export async function verifyRemotePageWindow(params: {
     return { status: 'rejected', reason: 'no_active_ssh_tunnel' };
   }
 
-  const hostLabel = cleanHostLabel(probe.currentHost) || 'SSH Host';
+  const cleanedHost = cleanHostLabel(probe.currentHost);
+  const hostLabel = cleanedHost || 'SSH Host';
   const origin = parsedUrl.origin;
-  const logMatched = await matchMainLogRemotePort(parsedUrl.port, hostLabel, {
-    logPath: params.deps?.logPath,
-    sinceMs: params.deps?.mainLogSinceMs,
-  });
+  const effectiveSinceMs =
+    typeof params.deps?.mainLogSinceMs === 'number' &&
+    Number.isFinite(params.deps.mainLogSinceMs) &&
+    params.deps.mainLogSinceMs > 0
+      ? params.deps.mainLogSinceMs
+      : await resolveProcessStartTimeMs(params.antigravityPid, params.deps);
+  const logMatched =
+    Boolean(cleanedHost) && effectiveSinceMs !== undefined
+      ? await matchMainLogRemotePort(parsedUrl.port, cleanedHost, {
+          logPath: params.deps?.logPath,
+          sinceMs: effectiveSinceMs,
+        })
+      : false;
 
   return {
     status: 'verified',

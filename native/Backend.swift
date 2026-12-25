@@ -238,6 +238,24 @@ final class BackendBridge {
         try? pipe?.fileHandleForWriting.close()
     }
 
+    /// 当 `GRAVITYBOX_STATE_DIR` 覆盖或状态目录偏离默认 `~/Library/Application Support/GravityBox` 时，
+    /// 将 `backend.log` 隔离写入 `state/logs/backend.log`，避免沙盒/开发态污染宿主用户日志目录。
+    static func resolveLogDirectory(
+        state: URL,
+        fileManager: FileManager = .default,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        let defaultState = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/GravityBox", isDirectory: true)
+            .standardizedFileURL.path
+        let normalizedState = state.standardizedFileURL.path
+        let envOverride = environment["GRAVITYBOX_STATE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !envOverride.isEmpty || normalizedState != defaultState {
+            return state.appendingPathComponent("logs", isDirectory: true)
+        }
+        return fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/GravityBox", isDirectory: true)
+    }
+
     private func startChildProcess() throws {
         if child?.isRunning == true { return }
         let node = resources.appendingPathComponent("runtime/node")
@@ -250,7 +268,7 @@ final class BackendBridge {
         let fm = FileManager.default
         try fm.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         cleanupStaleBackendIfNeeded()
-        let logDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/GravityBox")
+        let logDir = Self.resolveLogDirectory(state: state, fileManager: fm)
         try fm.createDirectory(at: logDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let log = logDir.appendingPathComponent("backend.log")
         if let size = try? fm.attributesOfItem(atPath: log.path)[.size] as? NSNumber, size.intValue > 1_048_576 {
@@ -328,8 +346,8 @@ final class BackendBridge {
     ]
     static let readOnlyCommands: Set<String> = [
         "dashboard_summary",
-        "maintenance_preflight",
         "maintenance_scan", "maintenance_history", "usage_summary", "usage_events",
+        "usage_conversations",
         "usage_snapshot_release", "usage_ledger_review",
         "insights_summary", "annual_report", "insights_poster_svg",
         "quota_refresh", "quota_refresh_start", "remote_quota_refresh"

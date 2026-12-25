@@ -101,6 +101,10 @@ export class RemoteEnvCoordinator {
     this.cachedLocalAccountSnapshot = snapshot;
   }
 
+  invalidateCachedLocalAccountSnapshot(): void {
+    this.cachedLocalAccountSnapshot = null;
+  }
+
   setCachedAvailableEnvironments(envs: AvailableEnvironmentUsageOption[]): void {
     this.cachedAvailableEnvironments = envs;
   }

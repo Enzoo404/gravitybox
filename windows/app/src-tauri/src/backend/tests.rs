@@ -148,3 +148,19 @@ fn restart_and_graceful_stop_never_deadlock_pe07() {
     drop(mgr);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ping_reply_requires_explicit_ok_true() {
+    assert!(BackendManager::is_ping_reply_ok(&Ok(
+        json!({ "ok": true, "pid": 123 })
+    )));
+    assert!(!BackendManager::is_ping_reply_ok(&Ok(json!({
+        "ok": false,
+        "error": "unauthorized"
+    }))));
+    assert!(!BackendManager::is_ping_reply_ok(&Ok(json!({}))));
+    assert!(!BackendManager::is_ping_reply_ok(&Err(PipeError {
+        message: "pipe not found".to_string(),
+        retryable: true,
+    })));
+}

@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -109,21 +109,13 @@ export async function auditPackagedArtifact(
   }
 
   const strictArtifactRequested = Boolean(
-    expectedVersion ||
-      expectedSourceDigest ||
-      expectedWindowsSourceDigest ||
-      expectedArch ||
-      expectedPlatform,
+    expectedVersion || expectedSourceDigest || expectedWindowsSourceDigest || expectedArch || expectedPlatform,
   );
   const inferredPlatform = inferArtifactPlatform(absDir, fileMap, { expectedPlatform, expectedArch });
 
   if (strictArtifactRequested || inferredPlatform === 'darwin' || inferredPlatform === 'win32') {
     const requiredFiles =
-      inferredPlatform === 'darwin'
-        ? REQUIRED_MACOS_FILES
-        : inferredPlatform === 'win32'
-          ? REQUIRED_WINDOWS_FILES
-          : [];
+      inferredPlatform === 'darwin' ? REQUIRED_MACOS_FILES : inferredPlatform === 'win32' ? REQUIRED_WINDOWS_FILES : [];
     for (const rel of requiredFiles) {
       const size = fileMap.get(rel);
       if (size === undefined) {
@@ -176,8 +168,12 @@ export async function auditPackagedArtifact(
       if (expectedWindowsSourceDigest && info.windowsSourceDigest !== expectedWindowsSourceDigest) {
         errors.push('build-info.json windowsSourceDigest 与当前 Windows 源码不一致');
       }
-      if (expectedArch && info.arch && info.arch !== expectedArch) {
-        errors.push(`build-info.json 架构不匹配：期望 ${expectedArch}，实际 ${info.arch}`);
+      if (expectedArch) {
+        if (typeof info.arch !== 'string' || !info.arch.trim()) {
+          errors.push(`build-info.json 缺少必需架构字段 arch（期望 ${expectedArch}）`);
+        } else if (info.arch !== expectedArch) {
+          errors.push(`build-info.json 架构不匹配：期望 ${expectedArch}，实际 ${info.arch}`);
+        }
       }
       if (info.scriptManifest && typeof info.scriptManifest === 'object' && !Array.isArray(info.scriptManifest)) {
         const distPrefix =
@@ -206,8 +202,8 @@ export async function auditPackagedArtifact(
             }
           }
           for (const f of files) {
-            if (f.rel.startsWith(distPrefix) && f.rel.endsWith('.js') && !expectedDistFiles.has(f.rel)) {
-              errors.push(`产物 dist 存在未登记于 scriptManifest 的多余脚本：${f.rel}`);
+            if (f.rel.startsWith(distPrefix) && !expectedDistFiles.has(f.rel)) {
+              errors.push(`产物 dist 存在未登记于 scriptManifest 的多余文件：${f.rel}`);
             }
           }
         }
@@ -217,18 +213,30 @@ export async function auditPackagedArtifact(
     }
   }
 
-  const macBin = join(absDir, 'Contents', 'MacOS', 'GravityBox');
   if (inferredPlatform === 'darwin' && expectedArch) {
-    if (!existsSync(macBin)) {
-      errors.push(`缺少 macOS 主程序二进制，无法核验架构 ${expectedArch}`);
-    } else if (process.platform === 'darwin') {
-      try {
-        const lipoOut = execFileSync('/usr/bin/lipo', ['-info', macBin], { encoding: 'utf8' });
-        if (!lipoOut.includes(expectedArch)) {
-          errors.push(`macOS 原生二进制架构不匹配：期望 ${expectedArch}，实际 ${lipoOut.trim()}`);
+    const macMachoTargets = [
+      { rel: 'Contents/MacOS/GravityBox', label: 'macOS 主程序二进制' },
+      { rel: 'Contents/Resources/runtime/node', label: 'macOS 内置 Node 运行时' },
+    ];
+    for (const target of macMachoTargets) {
+      const binAbs = join(absDir, target.rel);
+      if (!existsSync(binAbs)) {
+        errors.push(`缺少 ${target.label}（${target.rel}），无法核验架构 ${expectedArch}`);
+      } else if (process.platform === 'darwin') {
+        try {
+          const lipoOut = execFileSync('/usr/bin/lipo', ['-archs', binAbs], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          const archs = lipoOut.trim().split(/\s+/).filter(Boolean);
+          if (archs.length !== 1 || archs[0] !== expectedArch) {
+            errors.push(
+              `${target.label}（${target.rel}）架构不匹配：期望单一 ${expectedArch}，实际 ${archs.join(', ') || '<empty>'}`,
+            );
+          }
+        } catch (e) {
+          errors.push(`${target.label}（${target.rel}）lipo 架构检查失败：${e.message}`);
         }
-      } catch (e) {
-        errors.push(`lipo 架构检查失败：${e.message}`);
       }
     }
   } else if (inferredPlatform === 'win32' && expectedArch === 'x64') {

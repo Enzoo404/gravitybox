@@ -82,6 +82,17 @@ jobs:
       - name: Check Development Environment
         run: npm run doctor
 
+      - name: Install & Verify Pinned External Security CLIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Strict External Security Gates
+        run: node tools/gate.mjs pr --only workflow-sec,dep-audit --no-cache --strict --require-external
+
       - name: Setup Pinned Test Browser
         run: node tools/setup-test-browser.mjs
 
@@ -89,7 +100,7 @@ jobs:
         env:
           GRAVITYBOX_CI_HEADLESS: '1'
         run: |
-          node tools/gate.mjs release --no-vendor
+          node tools/gate.mjs release --no-vendor --require-external
           node tools/package-mac.mjs
           VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
           DIGEST="$(node --input-type=module -e "import { sourceDigest } from './tools/release-integrity.mjs'; console.log(await sourceDigest(process.cwd()));")"

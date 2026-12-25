@@ -383,27 +383,78 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
           var prevEl = slides[prevIdx];
           var nextEl = slides[nextIdx];
           if (!nextEl) return;
+          var seq = (window.__gbSlideTransitionSeq || 0) + 1;
+          window.__gbSlideTransitionSeq = seq;
+          if (window.__gbSlideTransitionCleanup) {
+            try { window.__gbSlideTransitionCleanup(); } catch (_) {}
+            window.__gbSlideTransitionCleanup = null;
+          }
           if (nextEl.classList.contains('slide-scroll')) { nextEl.scrollTop = 0; }
+          function resetInactive(keepA, keepB) {
+            slides.forEach(function(el) {
+              if (el === keepA || el === keepB) return;
+              el.className = baseClass(el);
+              el.style.transform = '';
+              el.style.opacity = '';
+            });
+          }
           if (reduceMotion || !prevEl) {
             slides.forEach(function(el, i){
-              el.className = baseClass(el) + (i === nextIdx ? ' anim-fade active' : ' anim-fade');
-              el.style.transform = 'translate3d(0,0,0)';
+              el.className = baseClass(el) + (i === nextIdx ? ' active' : '');
+              el.style.transform = '';
               el.style.opacity = '';
             });
             return;
           }
+          resetInactive(prevEl, nextEl);
           var enterX = dir < 0 ? '-6%' : '6%';
           var exitX = dir < 0 ? '4%' : '-4%';
           nextEl.className = baseClass(nextEl);
           nextEl.style.transform = 'translate3d(' + enterX + ',0,0) scale(0.99)';
           nextEl.style.opacity = '0';
-          void nextEl.offsetWidth;
-          prevEl.className = baseClass(prevEl) + ' anim';
-          prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
-          prevEl.style.opacity = '0';
-          nextEl.className = baseClass(nextEl) + ' anim active';
-          nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
-          nextEl.style.opacity = '1';
+          prevEl.className = baseClass(prevEl) + ' active';
+          prevEl.style.transform = 'translate3d(0,0,0) scale(1)';
+          prevEl.style.opacity = '1';
+          var rafId = 0;
+          var timerId = 0;
+          var finished = false;
+          function settle() {
+            if (finished) return;
+            finished = true;
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            if (timerId) { clearTimeout(timerId); timerId = 0; }
+            nextEl.removeEventListener('transitionend', onTransitionEnd);
+            if (window.__gbSlideTransitionSeq !== seq) return;
+            window.__gbSlideTransitionCleanup = null;
+            prevEl.className = baseClass(prevEl);
+            prevEl.style.transform = '';
+            prevEl.style.opacity = '';
+            nextEl.className = baseClass(nextEl) + ' active';
+            nextEl.style.transform = '';
+            nextEl.style.opacity = '';
+          }
+          function onTransitionEnd(ev) {
+            if (ev.target !== nextEl) return;
+            if (ev.propertyName !== 'transform' && ev.propertyName !== 'opacity') return;
+            settle();
+          }
+          window.__gbSlideTransitionCleanup = function() {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            if (timerId) { clearTimeout(timerId); timerId = 0; }
+            nextEl.removeEventListener('transitionend', onTransitionEnd);
+          };
+          rafId = requestAnimationFrame(function() {
+            rafId = 0;
+            if (window.__gbSlideTransitionSeq !== seq) return;
+            nextEl.addEventListener('transitionend', onTransitionEnd);
+            prevEl.className = baseClass(prevEl) + ' anim';
+            prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
+            prevEl.style.opacity = '0';
+            nextEl.className = baseClass(nextEl) + ' anim active';
+            nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
+            nextEl.style.opacity = '1';
+            timerId = setTimeout(settle, 340);
+          });
         })(\(prevIdx), \(index), \(dir), \(reduceMotion ? "true" : "false"));
         """
         webView.evaluateJavaScript(script, completionHandler: nil)
