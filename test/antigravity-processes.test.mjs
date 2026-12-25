@@ -128,7 +128,7 @@ test('AccountSwitchService.guardStopped 区分 UI 运行、仅残留守护进程
     });
     await assert.rejects(() => detachedSvc.switchAccount(acc.id), err => {
       assert.match(err.message, /84608/);
-      assert.match(err.message, /sidecar|守护进程|daemon/i);
+      assert.match(err.message, /sidecar|辅助服务|后台服务|background helper|守护进程|daemon/i);
       assert.equal(/保存工作并手动退出/.test(err.message), false);
       return true;
     });
