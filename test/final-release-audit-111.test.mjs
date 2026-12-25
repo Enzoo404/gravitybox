@@ -379,8 +379,8 @@ test('OPT-03: 价格自动巡检识别 >200k 长上下文阶梯价变动，且�
     reportPath,
     geminiApiKey: 'fake-key',
     fetchImpl: async (url) => {
-      const u = String(url);
-      if (u.includes('platform.claude.com')) {
+      const host = new URL(String(url)).hostname;
+      if (host === 'platform.claude.com') {
         return new Response(
           '<html><body><h1>Claude API Pricing</h1><p>' +
             'Standard API million tokens pricing table. '.repeat(10) +
@@ -389,7 +389,7 @@ test('OPT-03: 价格自动巡检识别 >200k 长上下文阶梯价变动，且�
           { status: 200 }
         );
       }
-      if (u.includes('generativelanguage.googleapis.com')) {
+      if (host === 'generativelanguage.googleapis.com') {
         return Response.json({
           candidates: [
             {

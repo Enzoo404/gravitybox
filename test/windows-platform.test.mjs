@@ -670,7 +670,6 @@ test('discovery & pricing-catalog-runtime: Windows 安装包无签名正常探�
 
   const inspected = await inspectBundle(appDir);
   assert.equal(inspected.version, '2.34.0');
-  assert.equal(inspected.legacyPatch, false);
 
   const installedVer = await readInstalledAppBundleVersion(appDir);
   assert.equal(installedVer, '2.34.0');

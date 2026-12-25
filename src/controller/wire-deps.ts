@@ -4,6 +4,7 @@ import type { RemoteWindowVerification } from '../ssh-context.js';
 import type { AssistantStatus, PageSession, TranslateFn } from './types.js';
 import { PreflightProbe } from './preflight-probe.js';
 import { HudCoordinator } from './hud-coordinator.js';
+import { isValidExecutionContextId } from '../cdp.js';
 import { CdpSessionManager } from './cdp-session-manager.js';
 import { RemoteBundleVerifier } from './remote-bundle-verify.js';
 
@@ -77,6 +78,19 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
         } catch {}
       }
       return origins;
+    },
+    getLocalCdpSessions: () => {
+      const list: Array<{ origin: string; cdp: Pick<import('../cdp.js').CDP, 'evaluate'>; contextId: number }> = [];
+      for (const page of sessions.pages.values()) {
+        if (page.sourceKind === 'remote' || page.detaching || !isValidExecutionContextId(page.contextId)) continue;
+        try {
+          const origin = new URL(page.url).origin;
+          if (origin && origin !== 'null') {
+            list.push({ origin, cdp: page.cdp, contextId: page.contextId });
+          }
+        } catch {}
+      }
+      return list;
     },
     getCachedLocalBundleSha: () => host.getStatus().bundleSha256,
     setCachedLocalBundleSha: sha => {

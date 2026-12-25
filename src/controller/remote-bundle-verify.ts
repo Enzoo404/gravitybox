@@ -37,7 +37,6 @@ export async function fetchLocalBundleSha256(origin: string, timeoutMs = 8_000):
       url,
       {
         timeout: timeoutMs,
-        ...(url.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -105,6 +104,7 @@ export async function fetchRemoteBundleHashViaCdp(
 
 export interface RemoteBundleVerifierDeps {
   getLocalOrigins: () => string[];
+  getLocalCdpSessions?: () => Array<{ origin: string; cdp: Pick<CDP, 'evaluate'>; contextId: number }>;
   getCachedLocalBundleSha?: () => string | undefined;
   setCachedLocalBundleSha?: (sha: string) => void;
   knownBundleHashes?: ReadonlySet<string>;
@@ -133,7 +133,17 @@ export class RemoteBundleVerifier {
       let task = this.inflightLocalSha.get(origin);
       if (!task) {
         const fetcher = this.deps.fetchLocalSha ?? fetchLocalBundleSha256;
+        const cdpFetcher = this.deps.fetchRemoteHash ?? fetchRemoteBundleHashViaCdp;
+        const localCdpMatch = this.deps.getLocalCdpSessions?.().find((s) => s.origin === origin);
         task = fetcher(origin)
+          .catch(async (err) => {
+            // 兼容 2.33–2.39 自签回环 HTTPS：不放宽 Node TLS 校验，直接经本机已验证窗口的 CDP 隔离世界同源计算哈希
+            if (localCdpMatch && isValidExecutionContextId(localCdpMatch.contextId)) {
+              const res = await cdpFetcher(localCdpMatch.cdp, localCdpMatch.contextId);
+              return res.hash;
+            }
+            throw err;
+          })
           .then((sha) => {
             const normalized = sha.toLowerCase();
             if (SHA256_HEX_RE.test(normalized)) {

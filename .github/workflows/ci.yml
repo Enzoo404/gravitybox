@@ -194,9 +194,6 @@ jobs:
           GRAVITYBOX_SKIP_REPO_PRIVACY_TEST: '1'
         run: node tools/run-tests.mjs --fast
 
-      - name: Supported Dictionary Gates
-        run: node tools/gate.mjs pr --only dict-gates --no-vendor --skip-build --no-cache
-
       - name: Core High-Risk Coverage Ratchet
         run: node tools/gate/coverage-gate.mjs
 

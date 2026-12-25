@@ -389,8 +389,10 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
     store1.complete('small-k', { ok: true, id: 'ok-1' }, resSmall.token, { persist: true });
     assert.equal(await fileExists(cachePath), true);
     const raw = await readFile(cachePath, 'utf8');
+    const persisted = JSON.parse(raw);
     assert.match(raw, /ok-1/);
-    assert.equal(raw.includes('accounts.google.com'), false);
+    assert.equal('sensitive-k' in persisted, false);
+    assert.equal(Object.values(persisted).some(entry => Boolean(entry?.response?.authUrl)), false);
   });
 
   test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', async () => {

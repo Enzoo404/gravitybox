@@ -66,7 +66,7 @@ export function validateMacBuildInfo(buildInfo, { expectedVersion, expectedSourc
 /** Render a concise Markdown summary table for GitHub Step Summary. */
 export function renderMacSmokeSummaryMarkdown(report) {
   const steps = Array.isArray(report?.steps) ? report.steps : [];
-  const escapeCell = value => String(value ?? '').replace(/\|/g, '\\|');
+  const escapeCell = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const lines = [
     `## ${report?.ok ? '✅' : '❌'} macOS 打包产物实运行冒烟测试 (v${report?.version ?? 'unknown'})`,
     '',
