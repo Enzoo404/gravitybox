@@ -138,7 +138,7 @@ test('collectAcceptance 汇总日志/DMG/build-info/签名，缺文件只警告�
     assert.equal(collected.dmgSHA256, dmgSHA256);
     assert.equal(collected.automated.unitIntegrationPassed, 12);
     assert.equal(collected.automated.browserPassed, 5);
-    assert.deepEqual(collected.automated.dictionaryGates, ['2.24.0']);
+    assert.equal('dictionaryGates' in collected.automated, false);
     assert.equal(collected.installedFilesVerified, 3);
     assert.equal(collected.signatures.GravityBox.strictVerified, true);
 
