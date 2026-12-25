@@ -954,7 +954,7 @@ test('3-02: SSH 分页回执的 incomplete 标记在 SQLite 写入与读回后�
     }
     await ledger.close();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -1061,7 +1061,8 @@ test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）�
   });
 
   const dbPath = join(dir, 'usage-ledger-v2.sqlite');
-  const nowSec = Math.floor(Date.now() / 1000) - 3600;
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
+  const nowSec = Math.floor(anchorNoon.getTime() / 1000) - 3600;
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA user_version = 2;
@@ -1164,9 +1165,13 @@ test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）�
   // 2) 冷只读 Insights 与 Annual Report 查询不报 no such column，且主库文件字节不被改写
   const bytesBefore = await readFile(dbPath);
   roLedger = new UsageLedger(dir);
-  const insights = await roLedger.queryInsights({ range: '30d', locale: 'en' });
+  const insights = await roLedger.queryInsights({ range: '30d', locale: 'en', nowMs: anchorNoon.getTime() });
   assert.equal(insights.meta.total_requests, 1, '混合结构冷读 Insights 应安全回退成功');
-  const annual = await roLedger.queryAnnualReport({ year: new Date(nowSec * 1000).getFullYear(), locale: 'en' });
+  const annual = await roLedger.queryAnnualReport({
+    year: anchorNoon.getFullYear(),
+    locale: 'en',
+    nowMs: anchorNoon.getTime(),
+  });
   assert.equal(annual.totals.total_requests, 1, '混合结构冷读 Annual Report 应安全回退成功');
   await roLedger.close(2000);
   const bytesAfter = await readFile(dbPath);
@@ -1983,15 +1988,28 @@ test('P1-02 R2, P1-04 R2, P1-05 R2, P1-07 R2 & P1-12 R2: same-sec quota MIN, per
   t.after(async () => { await mgr.shutdown?.(2000); });
   let collectCalls = 0;
   let releaseNormal = null;
+  let resolveNormalEntered = null;
+  const normalEntered = new Promise((resolve) => {
+    resolveNormalEntered = resolve;
+  });
   mgr.collectUsage = async () => {
     collectCalls += 1;
     if (collectCalls === 1) {
-      await new Promise(resolve => { releaseNormal = resolve; });
+      await new Promise((resolve) => {
+        releaseNormal = resolve;
+        resolveNormalEntered?.();
+      });
     }
     return { snapshot_id: 'snap-1', all_time: { totals: { request_count: 0, total_tokens: 0 } } };
   };
   const pNormal = mgr.getUsageSummary(false);
-  while (!releaseNormal) await new Promise(r => setTimeout(r, 5));
+  await Promise.race([
+    normalEntered,
+    new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for collectUsage to start')), 5000);
+      timer.unref?.();
+    }),
+  ]);
   const forceAc = new AbortController();
   const pForce = mgr.getUsageSummary(true, undefined, undefined, undefined, forceAc.signal);
   forceAc.abort();

@@ -103,7 +103,7 @@ function makeLiveStatus(email, pct = 82) {
 
 test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合并，并保留缺失元信息', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-save-merge-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const nowSec = Math.floor(Date.now() / 1000);
   const stateDir = join(root, 'state');
@@ -151,7 +151,7 @@ test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合�
 
   // 反向：Keychain 较新而 state.vscdb 已过期时保留 Keychain 的有效 token，并从 state.vscdb 补全 enterpriseProjectId
   const rootReverse = await mkdtemp(join(tmpdir(), 'gb-save-reverse-'));
-  t.after(() => rm(rootReverse, { recursive: true, force: true }));
+  t.after(() => rm(rootReverse, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const revAppSupport = join(rootReverse, 'AppSupport');
   const revVscdb = join(revAppSupport, 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
   const revKeychain = new MockKeychainAdapter();
@@ -187,7 +187,7 @@ test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合�
 
   // S05: 邮箱与 refresh_token 均不匹配且无实时进程消歧时，拒绝静默保存旧账号，避免误存错号
   const rootMismatch = await mkdtemp(join(tmpdir(), 'gb-save-mismatch-'));
-  t.after(() => rm(rootMismatch, { recursive: true, force: true }));
+  t.after(() => rm(rootMismatch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const mismatchAppSupport = join(rootMismatch, 'AppSupport');
   const mismatchVscdb = join(mismatchAppSupport, 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
   const mismatchKeychain = new MockKeychainAdapter();
@@ -221,7 +221,7 @@ test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合�
 
 test('upsertAccount: 同 refresh_token 下保留更鲜活的有效 access_token，且不误清 missing_oauth_client 错误', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-upsert-fresh-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const prevCid = process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;
   const prevSec = process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
@@ -294,7 +294,7 @@ test('upsertAccount: 同 refresh_token 下保留更鲜活的有效 access_token�
 
   // 4. saveCurrentAccount 在 Keychain 与 state.vscdb 均为同一已过期 token 时保留错误不假清除；在 state.vscdb 具备新鲜 token 时清除错误
   const loopRoot = await mkdtemp(join(tmpdir(), 'gb-save-noloop-'));
-  t.after(() => rm(loopRoot, { recursive: true, force: true }));
+  t.after(() => rm(loopRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const loopAppSupport = join(loopRoot, 'AppSupport');
   const loopVscdb = join(loopAppSupport, 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
   const loopKeychain = new MockKeychainAdapter();
@@ -353,7 +353,7 @@ test('upsertAccount: 同 refresh_token 下保留更鲜活的有效 access_token�
 
 test('probeLiveLanguageServer: 不缓存 null 结果（5 秒窗口内可立即重探并命中有效结果）', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-probe-nocache-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const prevProbeEnv = process.env.GRAVITYBOX_PROBE_LS;
   delete process.env.GRAVITYBOX_PROBE_LS;
@@ -398,7 +398,7 @@ test('probeLiveLanguageServer: 不缓存 null 结果（5 秒窗口内可立即�
 
 test('refreshQuota: 当前桌面账号缺失 OAuth client 且 LS 不可用时抛出 missing_oauth_client_active_live 并保留 needs_refresh 就绪度', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-active-live-err-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const prevCid = process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;
   const prevSec = process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
@@ -484,7 +484,7 @@ test('refreshQuota: 当前桌面账号缺失 OAuth client 且 LS 不可用时抛
 
 test('saveCurrentAccount: Antigravity 2.40.0 Unified 槽位激活时优先读取 antigravity-unified 并持久化 unified=true', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-save-unified-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const nowSec = Math.floor(Date.now() / 1000);
   const stateDir = join(root, 'state');
@@ -540,7 +540,7 @@ test('saveCurrentAccount: Antigravity 2.40.0 Unified 槽位激活时优先读取
 
   // 文件回退模式（jetski-standalone-oauth-token-unified-session + jetski-standalone-oauth-token-unified）
   const rootFile = await mkdtemp(join(tmpdir(), 'gb-save-unified-file-'));
-  t.after(() => rm(rootFile, { recursive: true, force: true }));
+  t.after(() => rm(rootFile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const fileGeminiDir = join(rootFile, '.gemini');
   await mkdir(fileGeminiDir, { recursive: true });
   await writeFile(join(fileGeminiDir, 'jetski-standalone-oauth-token-unified-session'), '', { mode: 0o600 });

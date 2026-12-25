@@ -27,6 +27,7 @@ import {
   diffParityFingerprints,
   hasPendingAppUpdateTransaction,
   isValidParityFingerprint,
+  validateV2SourceForMigration,
 } from '../dist/usage/ledger-migrate-v3-verify.js';
 import { createV3BaseTables, normalizeV2EventRowForV3 } from '../dist/usage/ledger-schema-v3.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
@@ -2359,4 +2360,138 @@ test('copyV2DataIntoV3Stage: covers legacy schema omissions, alias created_seq, 
     badSrc.close();
     badStage.close();
   }
+});
+
+test('ledger-migrate-v3-verify: 非法类型/JSON payload、旧表缺失分支、指纹校验与更新事务门禁覆盖', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-v3-verify-branches-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  // 1) validateV2SourceForMigration: 非 string events.payload (BLOB/INTEGER) 拒绝；非 string / array event_revisions 记诊断
+  {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, model TEXT NOT NULL, payload BLOB)');
+      db.prepare('INSERT INTO events VALUES(?, ?, ?, ?)').run('k-blob', 100, 'm', Buffer.from('raw'));
+      assert.throws(() => validateV2SourceForMigration(db), /Unsupported v2 ledger event payload type/);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, model TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload BLOB);
+      `);
+      db.prepare('INSERT INTO events VALUES(?, ?, ?, ?)').run(
+        'k-ok',
+        100,
+        'gemini-3.1-pro',
+        JSON.stringify({ model: 'gemini-3.1-pro', input_tokens: 1, output_tokens: 1, cached_tokens: 0, total_tokens: 2, timestamp_seconds: 100 }),
+      );
+      db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES(?, ?, ?)').run('k-ok', 100, Buffer.from('not-text'));
+      db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES(?, ?, ?)').run('k-ok', 101, '[1,2,3]');
+      db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES(?, ?, ?)').run('k-ok', 102, '{bad-json');
+      const diags = validateV2SourceForMigration(db);
+      assert.equal(diags.length, 1);
+      assert.match(diags[0], /3 non-JSON-object/);
+    } finally {
+      db.close();
+    }
+  }
+
+  // 2) 极简旧 v2（缺 event_aliases / rate_locks / event_revisions / observed_at / seq 列 / payload.total_tokens）与迁移后 v3 指纹 100% 一致
+  {
+    const src = new DatabaseSync(':memory:');
+    const stage = new DatabaseSync(':memory:');
+    try {
+      src.exec('CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL)');
+      src
+        .prepare('INSERT INTO events VALUES(?, ?, ?, ?, ?)')
+        .run(
+          shaKey('min-no-total'),
+          1_760_000_000,
+          null,
+          'gemini-3.1-pro',
+          JSON.stringify({ input_tokens: 10, output_tokens: 5, cached_tokens: 2, cache_write_tokens: 3, timestamp_seconds: 1_760_000_000 }),
+        );
+      const fpBefore = captureParityFingerprint(src);
+      assert.equal(fpBefore.snapshot.totalTokens, 20);
+      assert.equal(fpBefore.snapshot.activeLockedCount, 0);
+      assert.equal(fpBefore.snapshot.maxSeq, 0);
+      assert.equal(isValidParityFingerprint(fpBefore), true);
+
+      createV3BaseTables(stage);
+      copyV2DataIntoV3Stage(src, stage);
+      const fpAfter = captureParityFingerprint(stage);
+      assert.deepEqual(diffParityFingerprints(fpBefore, fpAfter), []);
+
+      // isValidParityFingerprint 各类非法输入覆盖
+      assert.equal(isValidParityFingerprint(null), false);
+      assert.equal(isValidParityFingerprint([]), false);
+      assert.equal(isValidParityFingerprint({ ...fpBefore, businessDigest: 'not-hex' }), false);
+      assert.equal(isValidParityFingerprint({ ...fpBefore, snapshot: null }), false);
+      assert.equal(isValidParityFingerprint({ ...fpBefore, tableCounts: null }), false);
+      assert.equal(isValidParityFingerprint({ ...fpBefore, snapshot: { ...fpBefore.snapshot, totalEventsRows: '1' } }), false);
+
+      // diffParityFingerprints 覆盖 instanceId / snapshot exact / usd / tableCounts 差异
+      const tampered = {
+        ...fpAfter,
+        instanceId: 'other-inst',
+        snapshot: { ...fpAfter.snapshot, activeEventCount: 99, activeLockedUsd: 1.5 },
+        tableCounts: { ...fpAfter.tableCounts, rate_locks: 4 },
+      };
+      const diffs = diffParityFingerprints({ ...fpBefore, instanceId: 'orig-inst' }, tampered);
+      assert.ok(diffs.some((d) => d.startsWith('instanceId:')));
+      assert.ok(diffs.some((d) => d.startsWith('activeEventCount:')));
+      assert.ok(diffs.some((d) => d.startsWith('activeLockedUsd:')));
+      assert.ok(diffs.some((d) => d.startsWith('table[rate_locks]:')));
+    } finally {
+      src.close();
+      stage.close();
+    }
+  }
+
+  // 3) hasPendingAppUpdateTransaction 全状态分支：空/不存在目录、过期/活跃 update-pending、staged_relaunch、macOS transactions
+  assert.equal(hasPendingAppUpdateTransaction(''), false);
+  assert.equal(hasPendingAppUpdateTransaction(join(dir, 'missing')), false);
+
+  const txDir = join(dir, 'tx-state');
+  mkdirSync(txDir, { recursive: true });
+  assert.equal(hasPendingAppUpdateTransaction(txDir), false);
+
+  // Windows update-pending.json 过期 -> false；当前 -> true
+  const pendingPath = join(txDir, 'update-pending.json');
+  writeFileSync(pendingPath, '{}');
+  const nowMs = Date.now();
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), true);
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs + 25 * 3600 * 1000), false);
+  rmSync(pendingPath);
+
+  // Windows update-last-result.json: staged_relaunch 活跃 -> true；非 staged_relaunch 或损坏 JSON -> false
+  const lastResPath = join(txDir, 'update-last-result.json');
+  writeFileSync(lastResPath, JSON.stringify({ status: 'staged_relaunch' }));
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), true);
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs + 25 * 3600 * 1000), false);
+  writeFileSync(lastResPath, JSON.stringify({ status: 'confirmed' }));
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), false);
+  writeFileSync(lastResPath, '{corrupt');
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), false);
+  rmSync(lastResPath);
+
+  // macOS updates/transactions/install-*/install-receipt.json
+  const macTxRoot = join(txDir, 'updates', 'transactions');
+  mkdirSync(join(macTxRoot, 'ignore-dir'), { recursive: true });
+  mkdirSync(join(macTxRoot, 'install-no-receipt'), { recursive: true });
+  mkdirSync(join(macTxRoot, 'install-bad-json'), { recursive: true });
+  writeFileSync(join(macTxRoot, 'install-bad-json', 'install-receipt.json'), '{bad');
+  mkdirSync(join(macTxRoot, 'install-confirmed'), { recursive: true });
+  writeFileSync(join(macTxRoot, 'install-confirmed', 'install-receipt.json'), JSON.stringify({ phase: 'confirmed' }));
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), false);
+
+  mkdirSync(join(macTxRoot, 'install-staged'), { recursive: true });
+  writeFileSync(join(macTxRoot, 'install-staged', 'install-receipt.json'), JSON.stringify({ phase: 'installing' }));
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), true);
+  assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs + 25 * 3600 * 1000), false);
 });

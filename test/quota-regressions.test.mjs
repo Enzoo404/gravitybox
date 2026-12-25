@@ -1196,7 +1196,7 @@ test('3-01: probeLiveLanguageServer 在 identityOnly=true 时跳过配额 RPC，
     assert.equal(calls[2].identityOnly, false);
     assert.equal(calls[2].forceRefresh, true);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

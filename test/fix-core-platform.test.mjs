@@ -957,7 +957,10 @@ test('1A-21 ~ 1A-26: P3 平台哈希、CDP 握手提前关闭、discovery 端口
 });
 
 test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁、stop 先释锁、account_rename/account_delete、usage_events snapshotId）', async t => {
-  if (process.platform === 'win32') return;
+  if (process.platform === 'win32') {
+    t.skip('仅在非 Windows 平台执行 Unix socket 集成测试');
+    return;
+  }
   const root = await mkdtemp(join(tmpdir(), 'gb-main-e2e-'));
   let child1 = null;
   let child2 = null;

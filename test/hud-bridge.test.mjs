@@ -872,8 +872,11 @@ test('P2-05: CdpHudBridge 排除带空格 SSH Host 并在驱逐后分配唯一�
   assert.equal(seen.size, 135);
 });
 
-test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续挂载单文件监听（非 Windows）', async () => {
-  if (process.platform === 'win32') return;
+test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续挂载单文件监听（非 Windows）', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('仅在非 Windows 平台执行目录监听降级测试');
+    return;
+  }
   const { EventEmitter } = await import('node:events');
   const { HudFsWatchController } = await import('../dist/hud/hud-bridge-fs-watch.js');
 

@@ -528,12 +528,13 @@ test('P1-1: 首次聚合不阻塞全量建索引，分批可中断可续跑补�
   const ledger = new UsageLedger(dir);
   t.after(() => ledger.close());
 
-  const now = Math.floor(Date.now() / 1000);
-  const todayMidnight = (() => {
-    const d = new Date(now * 1000);
-    d.setHours(0, 0, 0, 0);
-    return Math.floor(d.getTime() / 1000);
-  })();
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
+  const now = Math.floor(anchorNoon.getTime() / 1000);
+  const dayLocalSec = (dayOffset, hour, second = 0) =>
+    Math.floor(
+      new Date(anchorNoon.getFullYear(), anchorNoon.getMonth(), anchorNoon.getDate() - dayOffset, hour, 0, second, 0).getTime() /
+        1000,
+    );
 
   const events = [];
   for (let i = 0; i < 650; i++) {
@@ -546,7 +547,7 @@ test('P1-1: 首次聚合不阻塞全量建索引，分批可中断可续跑补�
       output_tokens: 40 + (i % 20),
       cached_tokens: 20,
       total_tokens: 160 + (i % 50) + (i % 20),
-      timestamp_seconds: todayMidnight - dayOffset * 86400 + 3600 + (i % 600),
+      timestamp_seconds: dayLocalSec(dayOffset, 6, i % 600),
       account_id: i % 2 === 0 ? 'acc-1' : 'acc-2',
       account_email: i % 2 === 0 ? 'u1@example.invalid' : 'u2@example.invalid',
       account_confidence: 'observed',
@@ -569,7 +570,7 @@ test('P1-1: 首次聚合不阻塞全量建索引，分批可中断可续跑补�
   const coldAll = aggregateLedger(db, { prices, accountId: 'all', accounts: [], now, cacheKey: 'bf-test' });
   assert.equal(coldAll.all_time.totals.request_count, 650);
 
-  const customRange = parseLocalDateRange(fmtLocalDay(todayMidnight - 10 * 86400), fmtLocalDay(todayMidnight - 3 * 86400));
+  const customRange = parseLocalDateRange(fmtLocalDay(dayLocalSec(10, 12)), fmtLocalDay(dayLocalSec(3, 12)));
   const compatCustom = aggregateLedger(db, { prices, accountId: 'all', accounts: [], now, customRange, cacheKey: 'bf-test' });
 
   const step1 = stepEventIndexBackfill(db, rev, { batchSize: 200, timeBudgetMs: 0 });
@@ -1805,7 +1806,7 @@ test('deleting the ledger directory after backfill checks the file never recreat
     const stat = fs.lstatSync;
     fs.lstatSync = (path, ...rest) => {
       const result = stat(path, ...rest);
-      if (path === workerData.path) fs.rmSync(workerData.dir, { recursive: true, force: true });
+      if (path === workerData.path) fs.rmSync(workerData.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       return result;
     };
     require('node:module').syncBuiltinESMExports();

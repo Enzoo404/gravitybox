@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,7 @@ async function exchange(directory, chunks, { timeout = 5000 } = {}) {
       error ? reject(error) : resolve(value);
     };
     const timer = setTimeout(() => finish(new Error('IPC 超时')), timeout);
+    timer.unref?.();
     socket.on('connect', async () => {
       for (const chunk of wireChunks) {
         if (socket.destroyed || settled) return;
@@ -105,6 +106,7 @@ async function exchangeUntilClose(endpointOrDir, chunks, { timeout = 5000, rawEn
       }
     };
     const timer = setTimeout(() => done(new Error('IPC EOF 超时')), timeout);
+    timer.unref?.();
     socket.on('connect', async () => {
       for (const chunk of wireChunks) {
         socket.write(chunk);
@@ -137,7 +139,7 @@ async function startBackend() {
     errors: () => errors,
     cleanup: async () => {
       await stopBackendChild(child);
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }
@@ -172,7 +174,7 @@ test('IPC：半包分片等待服务端正常结束后仍严格只有一条回�
   let dupServer = null;
   t.after(async () => {
     if (dupServer) await new Promise(resolve => dupServer.close(() => resolve()));
-    await rm(tmpSockDir, { recursive: true, force: true });
+    await rm(tmpSockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const dupEndpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\gb-dup-test-${process.pid}-${Date.now()}`
@@ -313,9 +315,10 @@ test('幂等键绑定业务账号，传输 requestId 不参与业务指纹，且
     const accountJsonFiles = (await readdir(accountsDir)).filter(f => f.endsWith('.json') && f !== 'index.json');
     assert.equal(accountJsonFiles.length, 1);
     const accountFilePath = join(accountsDir, accountJsonFiles[0]);
+    const backdated = new Date(Date.now() - 2000);
+    await utimes(accountFilePath, backdated, backdated);
     const statBeforeReplay = await stat(accountFilePath, { bigint: true });
 
-    await sleep(30);
     const replayReply = JSON.parse(
       (await exchange(backend.directory, [JSON.stringify({ ...payload, requestId: 'three' }) + '\n'])).split('\n')[0],
     );
@@ -326,7 +329,6 @@ test('幂等键绑定业务账号，传输 requestId 不参与业务指纹，且
     assert.equal(statAfterReplay.mtimeNs, statBeforeReplay.mtimeNs, 'B07-06: 同幂等键重放不得改写账号文件 mtime');
 
     // 对照：不带幂等键的同载荷请求会真实重写账号文件
-    await sleep(30);
     const nonIdemPayload = { ...payload };
     delete nonIdemPayload.idempotencyKey;
     const nonIdemReply = JSON.parse(
@@ -447,11 +449,18 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
     const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'absent') });
     sandbox.register(async () => { await mgr.shutdown?.(2000); });
     let release = null;
+    let resolveEntered = null;
+    const entered = new Promise((resolve) => {
+      resolveEntered = resolve;
+    });
     let workerSignal = null;
     mgr.ledger = {
       queryInsights: async (_opts, control) => {
         workerSignal = control?.signal ?? null;
-        await new Promise(resolve => { release = resolve; });
+        await new Promise((resolve) => {
+          release = resolve;
+          resolveEntered?.();
+        });
         return computeInsightsReport([], [], { range: '30d', locale: 'en' });
       },
       close: async () => {},
@@ -460,7 +469,13 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
     const c2 = new AbortController();
     const p1 = mgr.getInsightsSummary({ range: '30d', locale: 'en', signal: c1.signal });
     const p2 = mgr.getInsightsSummary({ range: '30d', locale: 'en', signal: c2.signal });
-    while (!release) await new Promise(r => setTimeout(r, 5));
+    await Promise.race([
+      entered,
+      new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for shared queryInsights to start')), 5000);
+        timer.unref?.();
+      }),
+    ]);
     c1.abort();
     await assert.rejects(() => p1, err => err.name === 'AbortError');
     assert.equal(workerSignal?.aborted, false, 'shared worker request must remain active while caller 2 waits');

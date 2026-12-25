@@ -627,7 +627,7 @@ test('main.ts IPC loads proxy config from config.json and handles proxy_get / pr
       '--app-support-dir', directory,
       '--gemini-dir', join(directory, 'gemini'),
     ],
-    { stdio: ['ignore', 'ignore', 'pipe'], env }
+    { stdio: 'ignore', env }
   );
   const closed = new Promise(resolve => child.once('close', resolve));
 

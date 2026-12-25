@@ -26,7 +26,9 @@ test('N07: 微量费用高精度保留与 IPC 透传 priced 状态（杜绝 1 To
 
 });
 
-test('N08: 趋势日期采用本地时区、连续 30 天自然日补齐并与 KPI 严格对账', async () => {
+test('N08: 趋势日期采用本地时区、连续 30 天自然日补齐并与 KPI 严格对账', async (t) => {
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: anchorNoon.getTime() });
   const sandbox = await mkdtemp(join(tmpdir(), 'gb-test-p4-usage-'));
   const geminiDir = join(sandbox, 'gemini');
   const convDir = join(geminiDir, 'antigravity', 'conversations');
@@ -40,10 +42,10 @@ test('N08: 趋势日期采用本地时区、连续 30 天自然日补齐并与 K
        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);`,
     );
 
-    const now = new Date();
-    const todaySec = Math.floor(now.getTime() / 1000);
+    const now = new Date(anchorNoon.getTime());
+    const todaySec = Math.floor(now.getTime() / 1000) - 60;
     const daysAgoLocalNoonSec = (days) =>
-      Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, 12, 0, 0).getTime() / 1000);
+      Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, 12, 0, 0, 0).getTime() / 1000);
 
     // 构造测试事件：包含今日、3天前、8天前（按本地自然日正午锚定，免疫 DST 23h/25h 偏移）
     function buildEventBlob(tokens, timestampSec, model = 'gemini-3.8-flash') {

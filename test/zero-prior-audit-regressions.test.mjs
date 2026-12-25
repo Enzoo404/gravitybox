@@ -96,7 +96,7 @@ test('P0-02 & P1-25: invariants 拦截 Windows Rust 宿主调用未注册 IPC �
       '应拦截非 cred 文件名且被注释/属性隔断的 Rust 凭据 Debug 派生',
     );
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -216,7 +216,7 @@ test('P1-06: guardAccountDeletionWithRollback 拦截 pending 态无 .rollback.js
       /回滚|未完成|unfinished|rollback/i,
     );
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

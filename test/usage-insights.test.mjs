@@ -774,6 +774,7 @@ test('coding_rhythm, session_depth, and token_velocity P0/P1 regressions', () =>
   const deepEff = tv.by_effort.find(e => e.group === 'deep');
   assert.ok(stdEff && stdEff.speed_sample_count === 4 && deepEff && deepEff.speed_sample_count === 3);
   assert.ok(tv.high_effort_ttft_delta_sec !== null && tv.high_effort_ttft_delta_sec > 1.5);
+  assert.ok(velRep.cards.token_velocity.sparkline.length > 0, 'sparkline must contain non-empty buckets');
   assert.ok(velRep.cards.token_velocity.sparkline.every(v => v > 0), 'sparkline must drop null buckets instead of plotting 0 cliffs');
 
   // High-volume workhorse models (e.g. Neon) must never be crowded out of token_velocity.by_model by tiny-sample faster variants
@@ -919,7 +920,7 @@ test('SQLite data foundation: event_index v2 columns keeping user_version=2, laz
     assert.equal(report.cards.token_velocity.data.avg_tps, 80);
   } finally {
     await ledger.close(1000);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -967,8 +968,8 @@ test('UsageStatsManager.getInsightsSummary resolves account filters and invalida
     assert.equal(res2.cards.quota_value.data.total_snapshot_count, 1);
   } finally {
     await manager.shutdown(1000);
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(geminiDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    rmSync(geminiDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

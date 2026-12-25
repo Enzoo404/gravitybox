@@ -50,6 +50,7 @@ test('P0-01/P1-31：Controller 状态与错误不含未解析 backend 前缀，�
       c.setLocale('en', 'en'),
     ]);
     assert.equal(c.status.locale, 'en');
+    assert.ok(published.length > 0, 'status snapshots must be published');
     assert.equal(published.every((s) => !s.message.includes('backend.status.')), true);
   } finally {
     await c.stop();
@@ -276,6 +277,7 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
     } finally {
       await ctrl?.stop();
       await mockServer.close();
+      httpsServer.closeAllConnections?.();
       await new Promise((resolve) => httpsServer.close(() => resolve()));
       await rm(profileDir, { recursive: true, force: true });
     }
@@ -412,9 +414,19 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
     };
     ctrl.pages.set('ssh-race-1', remoteSession);
 
+    const waitForProbeCalls = async (expectedCount, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (probeCalls.length < expectedCount) {
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for probeCalls >= ${expectedCount} (actual=${probeCalls.length})`);
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+
     try {
       const p1 = ctrl.probeRemoteSessions({ includeQuota: false, force: true });
-      while (probeCalls.length < 1) await new Promise((r) => setTimeout(r, 5));
+      await waitForProbeCalls(1);
 
       const p2 = ctrl.probeRemoteSessions({ includeQuota: true });
       const p3 = ctrl.probeRemoteSessions({ includeQuota: true });
@@ -423,7 +435,7 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
 
       resolveFirstProbe();
       await p1;
-      while (probeCalls.length < 2) await new Promise((r) => setTimeout(r, 5));
+      await waitForProbeCalls(2);
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(probeCalls.length, 2, '多个等待 includeQuota:true 的并发调用必须复用同一轮升级探测，禁止重复 RPC');
       assert.equal(probeCalls[1].includeQuota, true);
