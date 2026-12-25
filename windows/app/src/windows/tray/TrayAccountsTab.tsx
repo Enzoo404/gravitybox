@@ -251,7 +251,7 @@ export function TrayAccountsTab({
                               {singleRefreshing && <RotateCw size={10.5} className="gb-spin" />}
                               <span>{t('common.refresh_quota')}</span>
                             </button>
-                          ) : (
+                          ) : !acc.disabled && !acc.validation_blocked ? (
                             <button
                               type="button"
                               className="gb-btn gb-btn-primary gb-btn-sm"
@@ -262,7 +262,7 @@ export function TrayAccountsTab({
                             >
                               {t('menu_panel.account_card.switch_btn')}
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </>
                     )}

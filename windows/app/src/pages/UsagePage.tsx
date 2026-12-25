@@ -218,7 +218,7 @@ export function UsagePage() {
     [environmentId, normalizedSshHosts],
   );
   const summary = report?.summary ?? {};
-  const isInitialLoading = !report && !readError && (loading || !reachable);
+  const isInitialLoading = reachable && !report && !readError && loading;
   const isDbUnavailable = summary.availability === 'unavailable';
   const isUnavailable = isDbUnavailable || (!report && Boolean(readError));
 

@@ -276,6 +276,7 @@ export function AnnualReportGallery({
     setPreviewFailed(false);
     setPreviewReadyKey('');
     if (!sameScopeBase) {
+      setReport(null);
       setPreviewPages([]);
     }
     setReportReadyKey('');
@@ -327,9 +328,9 @@ export function AnnualReportGallery({
     [report],
   );
   const hasData =
-    report === null
-      ? loadingReport && !reportLoadFailed
-      : report.has_data !== false && slides.length > 0 && !previewFailed;
+    !reportLoadFailed &&
+    !previewFailed &&
+    (report === null ? loadingReport : report.has_data !== false && slides.length > 0);
 
   // Step 2: Progressive WYSIWYG preview hydration — render active slide immediately, then hydrate full 6+1 deck in background
   useEffect(() => {

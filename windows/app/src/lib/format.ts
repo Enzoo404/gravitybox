@@ -289,6 +289,46 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export function maskUserPathsInText(text: string | undefined | null): string {
+  const raw = text ?? '';
+  if (!raw) return raw;
+  return raw
+    .replace(/([A-Za-z]:\\Users\\)([^\\/\s"'<>()[\]{},;:]+)/gi, '$1***')
+    .replace(/(\/(?:Users|home)\/)([^/\s"'<>()[\]{},;:]+)/g, '$1***');
+}
+
+export function maskKnownHostsInText(
+  text: string | undefined | null,
+  hostReplacements: Array<{ token: string; replacement: string }> = [],
+  masked = true,
+): string {
+  const raw = text ?? '';
+  if (!masked || !raw || hostReplacements.length === 0) return raw;
+  const seen = new Set<string>();
+  const unique = hostReplacements
+    .map((item) => ({ token: item.token.trim(), replacement: item.replacement }))
+    .filter((item) => {
+      if (item.token.length < 2) return false;
+      const lower = item.token.toLowerCase();
+      if (lower === 'local' || lower === 'ssh' || lower.startsWith('ssh 环境 ') || lower.startsWith('ssh host ')) {
+        return false;
+      }
+      if (seen.has(lower)) return false;
+      seen.add(lower);
+      return true;
+    })
+    .sort((a, b) => b.token.length - a.token.length);
+  let output = raw;
+  for (const item of unique) {
+    const escaped = escapeRegExp(item.token);
+    output = output.replace(
+      new RegExp(`(?<![A-Za-z0-9._-])${escaped}(?![A-Za-z0-9._-])`, 'gi'),
+      item.replacement,
+    );
+  }
+  return output;
+}
+
 export function maskEmailsInText(
   text: string | undefined | null,
   knownEmails: Array<string | undefined | null> = [],
@@ -303,7 +343,8 @@ export function maskEmailsInText(
   for (const email of uniqueKnown) {
     output = output.replace(new RegExp(escapeRegExp(email), 'gi'), maskEmail(email));
   }
-  return output.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, (m) => maskEmail(m));
+  const emailMasked = output.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, (m) => maskEmail(m));
+  return maskUserPathsInText(emailMasked);
 }
 
 export function normalizeTier(raw: string | undefined | null, locale: ResolvedLocale): string {
