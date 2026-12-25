@@ -628,7 +628,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 fallback: "目标代理：\(displayUrl) · 暂无法读取 Antigravity 进程代理状态，可点击安全重启确保生效"
             )
             proxySubtitleLabel.textColor = accessibleWarningColor()
-            proxyRelaunchBtn.isHidden = false
+            proxyRelaunchBtn.isHidden = true
         }
     }
 }

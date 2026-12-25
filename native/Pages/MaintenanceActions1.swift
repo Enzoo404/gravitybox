@@ -475,50 +475,58 @@ extension CachePage {
                         if self.appRunning {
                             self.quitAntigravityAndSmartClear(scopes: scopesToClear)
                         } else {
-                            let inspection = Assistant.inspectLiveAntigravityProcesses()
-                            if inspection.hasUiProcesses {
-                                self.quitAntigravityAndSmartClear(scopes: scopesToClear)
-                            } else if !inspection.detachedDaemons.isEmpty {
-                                self.cleanupDetachedDaemonsThenRun(
-                                    statusText: L10n.t("maintenance.simple.status_cleaning"),
-                                    uiStillRunningKey: "maintenance.error.quit_first_clear"
-                                ) { [weak self] in
-                                    self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
+                            self.setBusy(true)
+                            Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+                                guard let self else { return }
+                                self.setBusy(false)
+                                if inspection.hasUiProcesses {
+                                    self.quitAntigravityAndSmartClear(scopes: scopesToClear)
+                                } else if !inspection.detachedDaemons.isEmpty {
+                                    self.cleanupDetachedDaemonsThenRun(
+                                        statusText: L10n.t("maintenance.simple.status_cleaning"),
+                                        uiStillRunningKey: "maintenance.error.quit_first_clear"
+                                    ) { [weak self] in
+                                        self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
+                                    }
+                                } else {
+                                    self.performSmartClear(scopes: scopesToClear, restartAfter: false)
                                 }
-                            } else {
-                                self.performSmartClear(scopes: scopesToClear, restartAfter: false)
                             }
                         }
                     }
                 }
             }
         } else {
-            let inspection = Assistant.inspectLiveAntigravityProcesses()
-            if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
-                let confirm = NSAlert()
-                confirm.alertStyle = .informational
-                confirm.messageText = L10n.t("maintenance.detached.confirm_clear_title", ["size": formatBytes(targetBytes)])
-                confirm.informativeText = L10n.t("maintenance.detached.confirm_clear_body", [
-                    "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
-                    "count": inspection.detachedDaemons.count
-                ])
-                let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
-                confirmBtn.hasDestructiveAction = true
-                confirmBtn.keyEquivalent = ""
-                let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
-                cancelBtn.keyEquivalent = "\u{1b}"
-                presentConfirmationAlert(confirm) { [weak self] response in
-                    guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
-                    self.cleanupDetachedDaemonsThenRun(
-                        statusText: L10n.t("maintenance.simple.status_cleaning"),
-                        uiStillRunningKey: "maintenance.error.quit_first_clear"
-                    ) { [weak self] in
-                        self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
+            setBusy(true)
+            Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+                guard let self else { return }
+                self.setBusy(false)
+                if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
+                    let confirm = NSAlert()
+                    confirm.alertStyle = .informational
+                    confirm.messageText = L10n.t("maintenance.detached.confirm_clear_title", ["size": self.formatBytes(targetBytes)])
+                    confirm.informativeText = L10n.t("maintenance.detached.confirm_clear_body", [
+                        "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
+                        "count": inspection.detachedDaemons.count
+                    ])
+                    let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
+                    confirmBtn.hasDestructiveAction = true
+                    confirmBtn.keyEquivalent = ""
+                    let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
+                    cancelBtn.keyEquivalent = "\u{1b}"
+                    self.presentConfirmationAlert(confirm) { [weak self] response in
+                        guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
+                        self.cleanupDetachedDaemonsThenRun(
+                            statusText: L10n.t("maintenance.simple.status_cleaning"),
+                            uiStillRunningKey: "maintenance.error.quit_first_clear"
+                        ) { [weak self] in
+                            self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
+                        }
                     }
+                    return
                 }
-                return
+                self.performSmartClear(scopes: scopesToClear, restartAfter: false)
             }
-            performSmartClear(scopes: scopesToClear, restartAfter: false)
         }
         #endif
     }
@@ -647,18 +655,22 @@ extension CachePage {
                         if self.appRunning {
                             self.quitAntigravityAndRestore(snapshotId: snapshotId)
                         } else {
-                            let inspection = Assistant.inspectLiveAntigravityProcesses()
-                            if inspection.hasUiProcesses {
-                                self.quitAntigravityAndRestore(snapshotId: snapshotId)
-                            } else if !inspection.detachedDaemons.isEmpty {
-                                self.cleanupDetachedDaemonsThenRun(
-                                    statusText: L10n.t("maintenance.simple.status_undoing"),
-                                    uiStillRunningKey: "maintenance.restore.quit_body"
-                                ) { [weak self] in
-                                    self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+                            self.setBusy(true)
+                            Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+                                guard let self else { return }
+                                self.setBusy(false)
+                                if inspection.hasUiProcesses {
+                                    self.quitAntigravityAndRestore(snapshotId: snapshotId)
+                                } else if !inspection.detachedDaemons.isEmpty {
+                                    self.cleanupDetachedDaemonsThenRun(
+                                        statusText: L10n.t("maintenance.simple.status_undoing"),
+                                        uiStillRunningKey: "maintenance.restore.quit_body"
+                                    ) { [weak self] in
+                                        self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+                                    }
+                                } else {
+                                    self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
                                 }
-                            } else {
-                                self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
                             }
                         }
                     }
@@ -666,32 +678,36 @@ extension CachePage {
             }
             return
         }
-        let inspection = Assistant.inspectLiveAntigravityProcesses()
-        if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = L10n.t("maintenance.detached.confirm_restore_title")
-            alert.informativeText = L10n.t("maintenance.detached.confirm_restore_body", [
-                "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
-                "count": inspection.detachedDaemons.count
-            ])
-            let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
-            confirmBtn.hasDestructiveAction = true
-            confirmBtn.keyEquivalent = ""
-            let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
-            cancelBtn.keyEquivalent = "\u{1b}"
-            presentConfirmationAlert(alert) { [weak self] resp in
-                guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
-                self.cleanupDetachedDaemonsThenRun(
-                    statusText: L10n.t("maintenance.simple.status_undoing"),
-                    uiStillRunningKey: "maintenance.restore.quit_body"
-                ) { [weak self] in
-                    self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+        setBusy(true)
+        Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+            guard let self else { return }
+            self.setBusy(false)
+            if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("maintenance.detached.confirm_restore_title")
+                alert.informativeText = L10n.t("maintenance.detached.confirm_restore_body", [
+                    "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
+                    "count": inspection.detachedDaemons.count
+                ])
+                let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.detached.confirm_action"))
+                confirmBtn.hasDestructiveAction = true
+                confirmBtn.keyEquivalent = ""
+                let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+                cancelBtn.keyEquivalent = "\u{1b}"
+                self.presentConfirmationAlert(alert) { [weak self] resp in
+                    guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
+                    self.cleanupDetachedDaemonsThenRun(
+                        statusText: L10n.t("maintenance.simple.status_undoing"),
+                        uiStillRunningKey: "maintenance.restore.quit_body"
+                    ) { [weak self] in
+                        self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+                    }
                 }
+                return
             }
-            return
+            self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
         }
-        executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
         #endif
     }
 }

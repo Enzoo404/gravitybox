@@ -219,8 +219,9 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
 
     static func isForbiddenDestination(_ url: URL, stateDir: URL?) -> Bool {
         guard let stateDir else { return false }
-        let targetPath = canonicalPath(url)
-        let forbiddenPath = canonicalPath(stateDir)
+        let targetPath = canonicalPath(url).lowercased()
+        let forbiddenPath = canonicalPath(stateDir).lowercased()
+        if forbiddenPath == "/" { return true }
         return targetPath == forbiddenPath || targetPath.hasPrefix(forbiddenPath + "/")
     }
 

@@ -2,10 +2,27 @@ import Cocoa
 import UniformTypeIdentifiers
 
 
+private final class UsageSearchFocusBox: DesignCardBox {
+    weak var searchField: NSSearchField?
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let searchField else { return }
+        let focused = searchField.currentEditor() != nil || window?.firstResponder === searchField
+        guard focused else { return }
+        let ringRect = bounds.insetBy(dx: 1, dy: 1)
+        let ring = NSBezierPath(roundedRect: ringRect, xRadius: max(2, cornerRadius - 0.5), yRadius: max(2, cornerRadius - 0.5))
+        Design.blue.setStroke()
+        ring.lineWidth = 2
+        ring.stroke()
+    }
+}
+
 final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSTextFieldDelegate {
     weak var app: Assistant?
     let sheet = SheetWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
     let search: NSSearchField = BorderlessSearchField()
+    private let searchBox = UsageSearchFocusBox()
     let searchSpinner = NSProgressIndicator()
     let table = NSTableView()
     let listHost = NSView()
@@ -201,7 +218,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         search.focusRingType = .none
         search.font = .systemFont(ofSize: 12)
         search.translatesAutoresizingMaskIntoConstraints = false
-        let searchBox = DesignCardBox()
+        searchBox.searchField = search
         searchBox.boxType = .custom
         searchBox.cornerRadius = Design.Radius.control
         searchBox.borderWidth = 0.5
@@ -308,6 +325,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         let surface = SheetVisualEffectView(); sheet.isOpaque = false; sheet.backgroundColor = .clear; sheet.contentView = surface
         sheet.onCancelOperation = { [weak self] in self?.closeSheet() }
         let content = fixedPage(root); surface.addSubview(content); pin(content, to: surface); Design.applyControls(surface)
+        (pageNumber.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
         rebuildSortPopupMenu()
         syncFilterControls()
         languageObserver = NotificationCenter.default.addObserver(
@@ -602,11 +620,17 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         searchDebounce = work; DispatchQueue.main.asyncAfter(deadline:.now()+0.18,execute:work)
     }
     func controlTextDidBeginEditing(_ obj: Notification) {
-        if obj.object as? NSTextField === pageNumber {
+        if obj.object as? NSSearchField === search {
+            searchBox.needsDisplay = true
+        } else if obj.object as? NSTextField === pageNumber {
             pageNumber.needsDisplay = true
         }
     }
     func controlTextDidEndEditing(_ obj: Notification) {
+        if obj.object as? NSSearchField === search {
+            searchBox.needsDisplay = true
+            return
+        }
         guard !handlingJumpToPage, !loading, !exporting, obj.object as? NSTextField === pageNumber else { return }
         pageNumber.needsDisplay = true
         let pageSize = currentPageSize

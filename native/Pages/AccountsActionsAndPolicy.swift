@@ -420,78 +420,90 @@ extension AccountsPage {
     }
 
     @objc func rollbackSwitch() {
-        guard let window = app.window, window.activeSheetWindow == nil else { return }
-        #if !NATIVE_UI_TEST
-        let inspection = Assistant.isAntigravityRunning()
-            ? AntigravityProcessInspection(uiRoles: ["registered-app"], detachedDaemons: [])
-            : Assistant.inspectLiveAntigravityProcesses()
-        #else
-        let inspection = AntigravityProcessInspection(uiRoles: [], detachedDaemons: [])
-        #endif
-        let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = L10n.t("accounts.rollback.confirm_title")
-        let confirmButton: NSButton
-        if hasDetachedOnly {
-            alert.informativeText = L10n.t("accounts.rollback.detached_confirm_body", [
-                "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
-                "count": inspection.detachedDaemons.count
-            ])
-            confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.detached_confirm_action"))
-        } else {
-            alert.informativeText = L10n.t("accounts.rollback.confirm_body")
-            confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.confirm_action"))
-        }
-        confirmButton.hasDestructiveAction = true
-        confirmButton.keyEquivalent = ""
-        let cancelButton = alert.addButton(withTitle: L10n.t("common.cancel"))
-        cancelButton.keyEquivalent = "\u{1b}"
-        let sendRollback = { [weak self] in
-            guard let self else { return }
-            self.app.bridge.send(["command": "account_switch_rollback"]) { [weak self] response in
-                guard let self else { return }
-                self.rollbackButton.isEnabled = true
-                switch response {
-                case .success(let value):
-                    let isPartial = (value["partial"] as? Bool == true) || ((value["cliPending"] as? Int ?? 0) > 0) || ((value["cliExternalConflicts"] as? Int ?? 0) > 0)
-                    self.app.showMessage(value["message"] as? String ?? L10n.t("accounts.rollback.restored"), error: isPartial)
-                    self.fetch()
-                    self.app.refresh()
-                case .failure(let error):
-                    self.app.showMessage(error.localizedDescription, error: true)
-                    self.fetch()
-                    self.app.refresh()
-                }
+        guard let window = app.window, window.activeSheetWindow == nil, rollbackButton.isEnabled else { return }
+        let presentRollbackConfirm: (AntigravityProcessInspection) -> Void = { [weak self] inspection in
+            guard let self, let window = self.app.window, window.activeSheetWindow == nil else {
+                self?.rollbackButton.isEnabled = true
+                return
             }
-        }
-        app.presentSheetAlert(alert) { [weak self] result in
-            guard let self, result == .alertFirstButtonReturn else { return }
-            self.rollbackButton.isEnabled = false
+            self.rollbackButton.isEnabled = true
+            let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L10n.t("accounts.rollback.confirm_title")
+            let confirmButton: NSButton
             if hasDetachedOnly {
-                self.app.terminateDetachedDaemonsGracefully { [weak self] quitResult in
+                alert.informativeText = L10n.t("accounts.rollback.detached_confirm_body", [
+                    "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
+                    "count": inspection.detachedDaemons.count
+                ])
+                confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.detached_confirm_action"))
+            } else {
+                alert.informativeText = L10n.t("accounts.rollback.confirm_body")
+                confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.confirm_action"))
+            }
+            confirmButton.hasDestructiveAction = true
+            confirmButton.keyEquivalent = ""
+            let cancelButton = alert.addButton(withTitle: L10n.t("common.cancel"))
+            cancelButton.keyEquivalent = "\u{1b}"
+            let sendRollback = { [weak self] in
+                guard let self else { return }
+                self.app.bridge.send(["command": "account_switch_rollback"]) { [weak self] response in
                     guard let self else { return }
-                    switch quitResult {
-                    case .exited:
-                        sendRollback()
-                    case .uiStillRunning:
-                        self.rollbackButton.isEnabled = true
-                        self.app.showMessage(L10n.t("assistant_account.quit_first"), error: true)
-                    case .detachedDaemonsRemaining(let kinds, let pids):
-                        self.rollbackButton.isEnabled = true
-                        self.app.showMessage(
-                            L10n.t("assistant_account.detached_daemons_remaining", [
-                                "kinds": Assistant.formatDetachedDaemonKinds(kinds),
-                                "pids": Assistant.formatDetachedDaemonPids(pids)
-                            ]),
-                            error: true
-                        )
+                    self.rollbackButton.isEnabled = true
+                    switch response {
+                    case .success(let value):
+                        let isPartial = (value["partial"] as? Bool == true) || ((value["cliPending"] as? Int ?? 0) > 0) || ((value["cliExternalConflicts"] as? Int ?? 0) > 0)
+                        self.app.showMessage(value["message"] as? String ?? L10n.t("accounts.rollback.restored"), error: isPartial)
+                        self.fetch()
+                        self.app.refresh()
+                    case .failure(let error):
+                        self.app.showMessage(error.localizedDescription, error: true)
+                        self.fetch()
+                        self.app.refresh()
                     }
                 }
-            } else {
-                sendRollback()
+            }
+            self.app.presentSheetAlert(alert) { [weak self] result in
+                guard let self, result == .alertFirstButtonReturn else { return }
+                self.rollbackButton.isEnabled = false
+                if hasDetachedOnly {
+                    self.app.terminateDetachedDaemonsGracefully { [weak self] quitResult in
+                        guard let self else { return }
+                        switch quitResult {
+                        case .exited:
+                            sendRollback()
+                        case .uiStillRunning:
+                            self.rollbackButton.isEnabled = true
+                            self.app.showMessage(L10n.t("assistant_account.quit_first"), error: true)
+                        case .detachedDaemonsRemaining(let kinds, let pids):
+                            self.rollbackButton.isEnabled = true
+                            self.app.showMessage(
+                                L10n.t("assistant_account.detached_daemons_remaining", [
+                                    "kinds": Assistant.formatDetachedDaemonKinds(kinds),
+                                    "pids": Assistant.formatDetachedDaemonPids(pids)
+                                ]),
+                                error: true
+                            )
+                        }
+                    }
+                } else {
+                    sendRollback()
+                }
             }
         }
+        #if !NATIVE_UI_TEST
+        if Assistant.isAntigravityRunning() {
+            presentRollbackConfirm(AntigravityProcessInspection(uiRoles: ["registered-app"], detachedDaemons: []))
+        } else {
+            rollbackButton.isEnabled = false
+            Assistant.inspectLiveAntigravityProcessesAsync { inspection in
+                presentRollbackConfirm(inspection)
+            }
+        }
+        #else
+        presentRollbackConfirm(AntigravityProcessInspection(uiRoles: [], detachedDaemons: []))
+        #endif
     }
 
     @objc func switchCardAccountById(_ sender: NSButton) {
@@ -562,6 +574,7 @@ extension AccountsPage {
         field.font = .systemFont(ofSize: 12.5)
         field.setAccessibilityLabel(L10n.t("accounts.rename.a11y"))
         Design.applyControls(field)
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
 
         final class RenameSheetHandler: NSObject {
             let sheet: NSWindow

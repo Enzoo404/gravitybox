@@ -1310,9 +1310,15 @@ extension FixtureContext {
             updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after HIG verification")
         }
 
+        // MAC-04: 已发现新版本后下载/校验失败时不误报「检查更新未完成」并保留重试更新入口；无可用版本时仍显示检查更新重试。
         assistant.updateManager.simulateFailed("本地校验异常")
         aboutPage.refreshUpdateState()
-        check(aboutPage.checkUpdateBtn.isHidden == false && aboutPage.updateMetaLabel.stringValue == "可重试" && aboutPage.releaseNotesBtn.isHidden, "About page failed state must show checkUpdateBtn, 可重试 and hide releaseNotesBtn")
+        check(!aboutPage.updateStatusLabel.stringValue.contains("检查更新未完成") && aboutPage.updateStatusLabel.stringValue == "本地校验异常" && !aboutPage.installNowBtn.isHidden && aboutPage.installNowBtn.title == "重试更新" && aboutPage.checkUpdateBtn.isHidden && aboutPage.updateMetaLabel.stringValue == "可重试" && aboutPage.releaseNotesBtn.isHidden, "MAC-04: About page failed state with availableRelease must show 重试更新 without misreporting check failure")
+
+        assistant.updateManager.availableRelease = nil
+        assistant.updateManager.simulateFailed("本地校验异常")
+        aboutPage.refreshUpdateState()
+        check(aboutPage.checkUpdateBtn.isHidden == false && aboutPage.installNowBtn.isHidden && aboutPage.updateStatusLabel.stringValue.contains("检查更新未完成") && aboutPage.updateMetaLabel.stringValue == "可重试" && aboutPage.releaseNotesBtn.isHidden, "About page check-failed state without availableRelease must show checkUpdateBtn, 可重试 and hide releaseNotesBtn")
 
         // GitHub 限流：Hero 右侧仅「前往下载页」一个按钮，短文案不套前缀、不裸露 HTTP 403
         assistant.updateManager.simulateCheckFailure("GitHub 访问受限，15:53 后可重试", kind: .rateLimited, rateLimitedUntil: Date().addingTimeInterval(1500))

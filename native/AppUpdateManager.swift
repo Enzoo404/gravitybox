@@ -503,32 +503,44 @@ final class AppUpdateManager {
     }
 
     func applyDiscoveredRelease(_ ctx: CheckContext, _ info: AppReleaseInfo) {
-        defer { checkInFlight = false }
         rateLimitedUntil = nil
         availableRelease = info
+        let finishAsAvailable: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.checkInFlight = false
+            let cached = self.cachedDMGPath(for: info.version)
+            self.downloadedDMGURL = nil
+            self.transition(.updateAvailable(info))
+            if FileManager.default.fileExists(atPath: cached.path) || self.app.configuration.value.autoUpdateEnabled {
+                self.preDownloadRelease(info, silent: true)
+            }
+            if !ctx.silent {
+                self.app.presentUpdateSheet()
+            }
+        }
         if let (prevRel, dmg) = ctx.preservedReady,
            info.version == prevRel.version,
            info.tagName == prevRel.tagName,
            info.dmgURL == prevRel.dmgURL,
            info.sha256URL == prevRel.sha256URL,
            FileManager.default.fileExists(atPath: dmg.path),
-           matchesVerifiedCacheRecord(for: info, file: dmg) {
-            downloadedDMGURL = dmg
-            transition(.readyToInstall(info, dmg))
-            if !ctx.silent {
-                app.presentUpdateSheet()
+           matchesVerifiedCacheMetadata(for: info, file: dmg) {
+            matchesVerifiedCacheRecordAsync(for: info, file: dmg) { [weak self] matched in
+                guard let self, self.isCurrentCheck(ctx) else { return }
+                if matched {
+                    self.checkInFlight = false
+                    self.downloadedDMGURL = dmg
+                    self.transition(.readyToInstall(info, dmg))
+                    if !ctx.silent {
+                        self.app.presentUpdateSheet()
+                    }
+                } else {
+                    finishAsAvailable()
+                }
             }
             return
         }
-        let cached = cachedDMGPath(for: info.version)
-        downloadedDMGURL = nil
-        transition(.updateAvailable(info))
-        if FileManager.default.fileExists(atPath: cached.path) || app.configuration.value.autoUpdateEnabled {
-            preDownloadRelease(info, silent: true)
-        }
-        if !ctx.silent {
-            app.presentUpdateSheet()
-        }
+        finishAsAvailable()
     }
 
     static let latestReleaseWebURL = URL(string: "https://github.com/Enzoo404/gravitybox/releases/latest")!

@@ -1646,6 +1646,96 @@ extension FixtureContext {
             qeHost.configuration.value.privacyMaskAccounts = false
             AccountIdentity.isPrivacyMaskEnabled = false
 
+            // MAC-02: 重命名弹窗修改输入后失焦或点击取消绝不得触发 account_rename 保存
+            do {
+                let savedFixtureReply = qeHost.bridge.fixtureReply
+                var renameCommandCalls = 0
+                qeHost.bridge.fixtureReply = { payload in
+                    if (payload["command"] as? String) == "account_rename" {
+                        renameCommandCalls += 1
+                    }
+                    return savedFixtureReply?(payload) ?? ["ok": true]
+                }
+                defer { qeHost.bridge.fixtureReply = savedFixtureReply }
+
+                a11yAccounts.renameAccount(renameMenuItem)
+                pump(0.05)
+                if let renameSheet = qeWin.activeSheetWindow, let renameRoot = renameSheet.contentView {
+                    func findEditableField(_ view: NSView) -> NSTextField? {
+                        if let tf = view as? NSTextField, tf.isEditable { return tf }
+                        for sub in view.subviews {
+                            if let hit = findEditableField(sub) { return hit }
+                        }
+                        return nil
+                    }
+                    func findButton(in view: NSView, title: String) -> NSButton? {
+                        if let btn = view as? NSButton, btn.title == title { return btn }
+                        for sub in view.subviews {
+                            if let hit = findButton(in: sub, title: title) { return hit }
+                        }
+                        return nil
+                    }
+                    if let field = findEditableField(renameRoot),
+                       let cancelBtn = findButton(in: renameRoot, title: L10n.t("common.cancel")) {
+                        check((field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing == false, "MAC-02: rename text field must set sendsActionOnEndEditing = false")
+                        _ = renameSheet.makeFirstResponder(field)
+                        field.stringValue = "Edited Then Cancelled"
+                        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                        // 模拟失焦（endEditing）后再点击取消，均不得触发保存提交
+                        _ = renameSheet.makeFirstResponder(nil)
+                        renameSheet.endEditing(for: nil)
+                        pump(0.02)
+                        check(renameCommandCalls == 0 && qeWin.activeSheetWindow === renameSheet, "MAC-02: blurring rename text field must not auto-submit save")
+                        cancelBtn.performClick(nil)
+                        waitForSheetDetach(on: qeWin, description: "MAC-02 rename sheet cancel detach")
+                        pump(0.03)
+                        check(renameCommandCalls == 0, "MAC-02: clicking Cancel after editing rename field must never send account_rename (got \(renameCommandCalls))")
+                    } else {
+                        qeWin.endSheet(renameSheet, returnCode: .cancel)
+                        waitForSheetDetach(on: qeWin, description: "MAC-02 fallback detach")
+                        check(false, "MAC-02: rename sheet must contain editable field and cancel button")
+                    }
+                } else {
+                    check(false, "MAC-02: renameAccount failed to present sheet")
+                }
+            }
+
+            // XPLAT-05 / MAC-04 / MAC-05 / MAC-08 回归断言
+            check(BackendBridge.readOnlyCommands.contains("usage_conversations"), "XPLAT-05: usage_conversations must be in BackendBridge.readOnlyCommands")
+            check(!BackendBridge.readOnlyCommands.contains("maintenance_preflight"), "XPLAT-05: maintenance_preflight must be serialized write (not in readOnlyCommands)")
+            do {
+                let customDir = URL(fileURLWithPath: "/tmp/gb-sandbox-log-test", isDirectory: true)
+                let resolvedCustom = BackendBridge.resolveLogDirectory(state: customDir, environment: ["GRAVITYBOX_STATE_DIR": customDir.path])
+                check(resolvedCustom.standardizedFileURL.path == customDir.appendingPathComponent("logs", isDirectory: true).standardizedFileURL.path, "MAC-05: custom GRAVITYBOX_STATE_DIR must isolate backend.log into state/logs (got \(resolvedCustom.path))")
+                let privTmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("gb-priv-atomic-\(UUID().uuidString).json")
+                defer { try? FileManager.default.removeItem(at: privTmp) }
+                try Assistant.writePrivateFileAtomically(Data("{\"ok\":true}".utf8), to: privTmp)
+                let perms = (try? FileManager.default.attributesOfItem(atPath: privTmp.path)[.posixPermissions] as? NSNumber)?.intValue
+                check(perms == 0o600, "MAC-08: writePrivateFileAtomically must create target file with 0o600 permissions (got \(String(describing: perms)))")
+            }
+            do {
+                let rel = AppReleaseInfo(
+                    version: "9.9.9",
+                    tagName: "v9.9.9",
+                    title: "GravityBox v9.9.9",
+                    changelog: "• Test",
+                    publishedDate: "2026-12-25",
+                    htmlURL: URL(string: "https://github.com/Enzoo404/gravitybox/releases/tag/v9.9.9")!,
+                    dmgURL: nil,
+                    sha256URL: nil
+                )
+                let prevState = qeHost.updateManager.state
+                let prevRel = qeHost.updateManager.availableRelease
+                qeHost.updateManager.availableRelease = rel
+                qeHost.updateManager.state = .failed("校验失败测试")
+                a11yAbout.refreshUpdateState()
+                check(!a11yAbout.updateStatusLabel.stringValue.contains("检查更新未完成"), "MAC-04: failed download/install with availableRelease must not misreport check failure (got '\(a11yAbout.updateStatusLabel.stringValue)')")
+                check(!a11yAbout.installNowBtn.isHidden && a11yAbout.installNowBtn.isEnabled, "MAC-04: failed download/install with availableRelease must keep retry/view update button visible")
+                qeHost.updateManager.availableRelease = prevRel
+                qeHost.updateManager.state = prevState
+                a11yAbout.refreshUpdateState()
+            }
+
             // #3: 总览刷新配额失败时，前端 singleAccountRefreshErrors 立即呈现在总览状态行
             let ovPage = DashboardPage(app: qeHost)
             qeHost.overview = ovPage
@@ -1669,6 +1759,10 @@ extension FixtureContext {
 
             // #5: 维护弹层打开明细后，按一次 Escape 仅关明细不关维护窗口
             let maintSheet = MaintenanceSheetController(app: qeHost)
+            let prevPrefs = qeHost.preferencesController
+            let maintPrefs = PreferencesController(app: qeHost)
+            maintPrefs.maintenanceSheet = maintSheet
+            qeHost.preferencesController = maintPrefs
             maintSheet.show(in: qeWin)
             pump(0.04)
             maintSheet.cachePage.openDetailPopover(.runtime, relativeTo: maintSheet.cachePage.view)
@@ -1676,8 +1770,15 @@ extension FixtureContext {
             maintSheet.sheet.onCancelOperation?()
             pump(0.02)
             check(maintSheet.cachePage.activePopoverKind == nil && maintSheet.sheet.sheetParent === qeWin, "AppAudit#5: first Escape must dismiss detail popover while keeping Maintenance sheet open")
+            // MAC-03: 缓存清理进行中（busy == true）时，dismissAllSheetsAndPopovers 绝不得强毁维护进度 Sheet
+            maintSheet.cachePage.busy = true
+            qeHost.dismissAllSheetsAndPopovers()
+            pump(0.02)
+            check(maintSheet.sheet.sheetParent === qeWin && qeWin.activeSheetWindow === maintSheet.sheet, "MAC-03: busy Maintenance sheet must remain attached across dismissAllSheetsAndPopovers")
+            maintSheet.cachePage.busy = false
             maintSheet.sheet.onCancelOperation?()
             waitForSheetDetach(on: qeWin, description: "maintenance sheet detach on second Escape")
+            qeHost.preferencesController = prevPrefs
 
             // v1.3.1 final audit regressions (P1-1, P1-3, P1-8, P2-3)
             let syncResetIso = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))

@@ -433,4 +433,16 @@ final class BorderlessSearchField: NSSearchField {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
     }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { superview?.needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { superview?.needsDisplay = true }
+        return ok
+    }
 }

@@ -245,6 +245,21 @@ extension AppUpdateManager {
         }
     }
 
+    func matchesVerifiedCacheMetadata(for release: AppReleaseInfo, file: URL) -> Bool {
+        guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
+            return release.dmgURL == nil && release.sha256URL == nil
+        }
+        guard let record = verifiedCacheRecord,
+              record.version == release.version,
+              record.tagName == release.tagName,
+              record.dmgURL == dmgURL.absoluteString,
+              record.sha256URL == shaURL.absoluteString,
+              record.filePath == file.path else {
+            return false
+        }
+        return true
+    }
+
     func matchesVerifiedCacheRecord(for release: AppReleaseInfo, file: URL) -> Bool {
         guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
             return release.dmgURL == nil && release.sha256URL == nil
@@ -258,6 +273,34 @@ extension AppUpdateManager {
             return false
         }
         return (try? UpdatePackageIntegrity.fileHash(file)) == record.expectedHash
+    }
+
+    /// 将整包 DMG SHA-256 校验移出主线程，避免主线程同步读取大文件造成 UI 卡顿。
+    func matchesVerifiedCacheRecordAsync(
+        for release: AppReleaseInfo,
+        file: URL,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
+            completion(release.dmgURL == nil && release.sha256URL == nil)
+            return
+        }
+        guard let record = verifiedCacheRecord,
+              record.version == release.version,
+              record.tagName == release.tagName,
+              record.dmgURL == dmgURL.absoluteString,
+              record.sha256URL == shaURL.absoluteString,
+              record.filePath == file.path else {
+            completion(false)
+            return
+        }
+        let expectedHash = record.expectedHash
+        DispatchQueue.global(qos: .utility).async {
+            let matched = (try? UpdatePackageIntegrity.fileHash(file)) == expectedHash
+            DispatchQueue.main.async {
+                completion(matched)
+            }
+        }
     }
 
     func cancelDownload() {
@@ -304,40 +347,53 @@ extension AppUpdateManager {
             transition(.downloading(release))
             return
         }
+        let startDownloadAndInstall: () -> Void = { [weak self] in
+            guard let self else { return }
+            // The cached path must pass the same validation as a newly downloaded package.
+            // 下载期间保持 installationInFlight = false（仅标记 pendingInstallAfterDownload），避免阻塞交互与状态失同步。
+            self.pendingInstallAfterDownload = true
+            self.preDownloadRelease(release, silent: false) { [weak self] result in
+                switch result {
+                case .success(let file):
+                    guard let self else { return }
+                    guard self.pendingInstallAfterDownload, !self.installationInFlight else { return }
+                    self.pendingInstallAfterDownload = false
+                    self.installationInFlight = true
+                    let confirmedHash = self.verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
+                        for: file,
+                        expectedVersion: release.version,
+                        expectedTagName: release.tagName
+                    )
+                    self.executeInstall(release: release, dmgFile: file, expectedHash: confirmedHash)
+                case .failure:
+                    self?.pendingInstallAfterDownload = false
+                    self?.installationInFlight = false
+                }
+            }
+        }
         let cached = cachedDMGPath(for: release.version)
         if FileManager.default.fileExists(atPath: cached.path),
            FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path),
-           matchesVerifiedCacheRecord(for: release, file: cached) {
+           matchesVerifiedCacheMetadata(for: release, file: cached) {
             installationInFlight = true
-            let confirmedHash = verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
-                for: cached,
-                expectedVersion: release.version,
-                expectedTagName: release.tagName
-            )
-            executeInstall(release: release, dmgFile: cached, expectedHash: confirmedHash)
+            let cachedExpectedHash = verifiedCacheRecord?.expectedHash
+            matchesVerifiedCacheRecordAsync(for: release, file: cached) { [weak self] matched in
+                guard let self else { return }
+                if matched {
+                    let confirmedHash = cachedExpectedHash ?? Self.readVerifiedMetadataHash(
+                        for: cached,
+                        expectedVersion: release.version,
+                        expectedTagName: release.tagName
+                    )
+                    self.executeInstall(release: release, dmgFile: cached, expectedHash: confirmedHash)
+                } else {
+                    self.installationInFlight = false
+                    startDownloadAndInstall()
+                }
+            }
             return
         }
-        // The cached path must pass the same validation as a newly downloaded package.
-        // 下载期间保持 installationInFlight = false（仅标记 pendingInstallAfterDownload），避免阻塞交互与状态失同步。
-        pendingInstallAfterDownload = true
-        preDownloadRelease(release, silent: false) { [weak self] result in
-            switch result {
-            case .success(let file):
-                guard let self else { return }
-                guard self.pendingInstallAfterDownload, !self.installationInFlight else { return }
-                self.pendingInstallAfterDownload = false
-                self.installationInFlight = true
-                let confirmedHash = self.verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
-                    for: file,
-                    expectedVersion: release.version,
-                    expectedTagName: release.tagName
-                )
-                self.executeInstall(release: release, dmgFile: file, expectedHash: confirmedHash)
-            case .failure:
-                self?.pendingInstallAfterDownload = false
-                self?.installationInFlight = false
-            }
-        }
+        startDownloadAndInstall()
     }
 
     static func resolveInstallTargetAppPath(bundleURL: URL = Bundle.main.bundleURL) -> String {

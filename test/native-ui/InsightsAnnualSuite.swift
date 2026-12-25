@@ -907,12 +907,14 @@ extension FixtureContext {
                     annualSheet.sheet.sendEvent(leftEv); pump()
                 }
                 check(annualSheet.currentSlideIndex == 0, "R-02: Left arrow with .numericPad|.function must step back to slide 0, got \(annualSheet.currentSlideIndex)")
+                // MAC-07: 等待滑页过渡及 transitionend / 兜底清理彻底完成，确保内联 transform 已归零居中。
+                pump(0.45)
             }
             func captureAnnualWithStageSnapshot(appearanceName: NSAppearance.Name, filename: String) throws {
                 annualSheet.sheet.appearance = NSAppearance(named: appearanceName)
                 guard let content = annualSheet.sheet.contentView else { return }
                 content.layoutSubtreeIfNeeded()
-                pump(0.08)
+                pump(0.12)
                 var stageImg: NSImage?
                 var done = false
                 annualSheet.captureStageSnapshot { img in
@@ -939,6 +941,30 @@ extension FixtureContext {
                         }
                     }
                     check(distinctColors.count >= 3, "Annual stage snapshot \(filename) must render non-blank poster pixels (distinct colors: \(distinctColors.count))")
+                    // MAC-07: 验证 3:4 海报在舞台内水平居中对称，绝无右侧 ~64px 空白条或偏移残留。
+                    let sampleRows = [rep.pixelsHigh / 3, rep.pixelsHigh / 2, (rep.pixelsHigh * 2) / 3]
+                    var maxAsymmetry = 0
+                    var maxRightGap = 0
+                    for rowY in sampleRows {
+                        var leftEdge = rep.pixelsWide
+                        var rightEdge = -1
+                        for x in 0..<rep.pixelsWide {
+                            if let c = rep.colorAt(x: x, y: rowY)?.usingColorSpace(.sRGB), c.alphaComponent > 0.25 {
+                                if x < leftEdge { leftEdge = x }
+                                rightEdge = x
+                            }
+                        }
+                        check(leftEdge < rightEdge, "MAC-07: poster row \(rowY) in \(filename) must have visible opaque pixels")
+                        let leftGap = leftEdge
+                        let rightGap = (rep.pixelsWide - 1) - rightEdge
+                        maxAsymmetry = max(maxAsymmetry, abs(leftGap - rightGap))
+                        maxRightGap = max(maxRightGap, rightGap)
+                    }
+                    let maxAllowedGap = max(6, rep.pixelsWide / 40)
+                    check(
+                        maxAsymmetry <= maxAllowedGap && maxRightGap <= maxAllowedGap,
+                        "MAC-07: 3:4 annual poster \(filename) must be centered without right-side gap (width=\(rep.pixelsWide), maxAsymmetry=\(maxAsymmetry)px, maxRightGap=\(maxRightGap)px, limit=\(maxAllowedGap)px)"
+                    )
                     let stage = annualSheet.stageContainerForSnapshot
                     let iv = NSImageView(frame: stage.bounds)
                     iv.image = img
@@ -992,6 +1018,7 @@ extension FixtureContext {
             check(PosterExportRenderer.isForbiddenDestination(privateTmpStateDir.appendingPathComponent("uncreated.png"), stateDir: tmpStateDir), "F07: /private/tmp uncreated file must be blocked against /tmp stateDir")
             check(PosterExportRenderer.isForbiddenDestination(tmpStateDir.appendingPathComponent("nested/uncreated.png"), stateDir: privateTmpStateDir), "F07: /tmp nested uncreated file must be blocked against /private/tmp stateDir")
             check(PosterExportRenderer.isForbiddenDestination(existingTarget, stateDir: tmpStateDir), "F07: existing file inside /private/tmp must be blocked against /tmp stateDir")
+            check(PosterExportRenderer.isForbiddenDestination(URL(fileURLWithPath: "/PRIVATE/TMP/\(tmpGuardDirName.uppercased())/case-variant.png"), stateDir: tmpStateDir), "MAC-08: case-variant path inside stateDir must be blocked on case-insensitive macOS volumes")
             check(!PosterExportRenderer.isForbiddenDestination(URL(fileURLWithPath: "/tmp/\(tmpGuardDirName)-outside.png"), stateDir: privateTmpStateDir), "F07: sibling prefix outside stateDir must remain allowed")
             let offscreenHost = PosterExportRenderer.makeOffscreenHostWindow(size: NSSize(width: 1200, height: 760))
             check(offscreenHost.styleMask.contains(.nonactivatingPanel), "PosterExportRenderer offscreen host must be a non-activating panel")
