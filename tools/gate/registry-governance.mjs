@@ -14,6 +14,21 @@ import { expandTransitiveGateInputs } from './scope.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+const DOCS_SOURCE_PUSH_TRIGGER_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'tools/check-docs.mjs',
+  'tools/lib/supported-versions.mjs',
+  'windows/app/package.json',
+  'windows/app/package-lock.json',
+  'windows/app/vite.config.ts',
+  'windows/app/src-tauri/tauri.conf.json',
+  'windows/app/src-tauri/Cargo.toml',
+  'windows/app/src-tauri/Cargo.lock',
+  'windows/win-helper/Cargo.toml',
+  'windows/win-helper/Cargo.lock',
+]);
+
 /**
  * 静态治理、安全审计与发布契约门禁。
  */
@@ -164,10 +179,7 @@ export function buildGovernanceGates() {
             'windows/app/src-tauri/capabilities',
             'windows/win-helper/src',
           ],
-          files: [
-            'windows/app/src-tauri/tauri.conf.json',
-            'tools/gate/invariants.mjs',
-          ],
+          files: ['windows/app/src-tauri/tauri.conf.json', 'tools/gate/invariants.mjs'],
         }),
       run: async (ctx) => {
         const { evaluateSecurityInvariants } = await import('./invariants.mjs');
@@ -192,7 +204,9 @@ export function buildGovernanceGates() {
       priority: 20,
       cacheable: true,
       when: (ctx) =>
-        ctx.profile === 'push' && !ctx.scope.docs && !ctx.changedFiles.includes('package.json')
+        ctx.profile === 'push' &&
+        !ctx.scope.docs &&
+        !ctx.changedFiles.some((f) => DOCS_SOURCE_PUSH_TRIGGER_FILES.has(f))
           ? { run: false, reason: '未涉及文档或版本清单' }
           : true,
       inputs: async (ctx) =>
@@ -219,8 +233,11 @@ export function buildGovernanceGates() {
             'windows/app/src/pages/AboutPage.tsx',
             'windows/app/src-tauri/tauri.conf.json',
             'windows/app/src-tauri/Cargo.toml',
+            'windows/app/src-tauri/Cargo.lock',
             'windows/win-helper/Cargo.toml',
+            'windows/win-helper/Cargo.lock',
             'tools/check-docs.mjs',
+            'tools/lib/supported-versions.mjs',
             'tools/release-integrity.mjs',
             'tools/native-target.mjs',
             'tools/update-acceptance.mjs',
@@ -297,13 +314,18 @@ export function buildGovernanceGates() {
         }),
       run: async (ctx) => {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
+        const online = Boolean(ctx.options?.online || process.env.CI === 'true');
+        const strict = Boolean(ctx.options?.strict);
+        const requireExternal = Boolean(ctx.options?.requireExternal);
+        const requireNpmComplete = ctx.profile === 'release' && online;
         const res = runDependencyAudit(ctx.root, {
-          online: Boolean(ctx.options?.online || process.env.CI === 'true'),
-          strict: ctx.options?.strict,
-          requireExternal: Boolean(ctx.options?.requireExternal),
+          online,
+          strict,
+          requireExternal,
+          requireNpmComplete,
         });
         const sarifRun = { toolName: 'GravityBox Dependency Audit', findings: res.findings };
-        if (!res.ok || (ctx.options?.strict && !res.complete)) {
+        if (!res.ok || ((strict || requireExternal) && !res.complete) || (requireNpmComplete && !res.npmComplete)) {
           const reason = !res.ok
             ? `依赖安全审计未通过（${res.findings.length} 项）`
             : `严格依赖安全审计未完整执行（跳过：${res.skippedChecks.join(', ')}）`;

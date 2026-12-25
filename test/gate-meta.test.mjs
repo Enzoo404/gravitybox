@@ -9,11 +9,7 @@ import { buildRatchetFromMetrics, evaluateArchitectureGate, scanArchitectureMetr
 import { scanContentForPrivacy, shannonEntropy } from '../tools/check-privacy.mjs';
 import { auditPackagedArtifact } from '../tools/gate/artifact-forensics.mjs';
 import { computeGateInputHash, readGateCache, writeGateCache } from '../tools/gate/cache.mjs';
-import {
-  buildRatchetPayload,
-  evaluateCoverageRatchet,
-  tightenRatchetPayload,
-} from '../tools/gate/coverage-gate.mjs';
+import { buildRatchetPayload, evaluateCoverageRatchet, tightenRatchetPayload } from '../tools/gate/coverage-gate.mjs';
 import { validateSecurityAllowlist } from '../tools/gate/dep-audit.mjs';
 import { evaluateSecurityInvariants } from '../tools/gate/invariants.mjs';
 import { buildSarifLog } from '../tools/gate/reporter.mjs';
@@ -37,11 +33,19 @@ test('gate-meta [1-4]: 架构棘轮 v2 故障注入拦截 windows/app any、跨�
   await writeFile(join(dir, 'windows/app/src/Ok.tsx'), 'export const Ok = () => null;\n');
   await writeFile(
     join(dir, 'assets/i18n/en.json'),
-    JSON.stringify({ meta: { locale: 'en' }, app: { greeting: { hello: 'Hi {name} (%.1f%%)' } }, backend: { ok: 'OK' } }),
+    JSON.stringify({
+      meta: { locale: 'en' },
+      app: { greeting: { hello: 'Hi {name} (%.1f%%)' } },
+      backend: { ok: 'OK' },
+    }),
   );
   await writeFile(
     join(dir, 'assets/i18n/zh-Hans.json'),
-    JSON.stringify({ meta: { locale: 'zh-Hans', fallback: ['en'] }, app: { greeting: { hello: '你好 {name} (%.1f%%)' } }, backend: { ok: '正常' } }),
+    JSON.stringify({
+      meta: { locale: 'zh-Hans', fallback: ['en'] },
+      app: { greeting: { hello: '你好 {name} (%.1f%%)' } },
+      backend: { ok: '正常' },
+    }),
   );
 
   const baseMetrics = scanArchitectureMetrics(dir);
@@ -366,7 +370,9 @@ test('gate-meta [16]: 零先验加固分支覆盖 — Rust 宿主 IPC/凭据、T
   await writeFile(join(dir, 'windows/app/src/pages/Page.tsx'), "export const bad = () => invoke('ghost_page_cmd');\n");
   await writeFile(
     join(dir, 'windows/app/src-tauri/tauri.conf.json'),
-    JSON.stringify({ app: { withGlobalTauri: false, security: { csp: "default-src 'self'; script-src 'self' 'unsafe-inline'" } } }),
+    JSON.stringify({
+      app: { withGlobalTauri: false, security: { csp: "default-src 'self'; script-src 'self' 'unsafe-inline'" } },
+    }),
   );
   await writeFile(
     join(dir, 'windows/app/src-tauri/capabilities/default.json'),
@@ -474,17 +480,22 @@ test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audi
     // F07: strict 模式下即使未显式传 requireExternal，缺少 cargo-deny 也必须失败关闭
     await assert.rejects(
       () => depGate.run({ root: dir, options: { strict: true, requireExternal: false } }),
-      (err) => err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
+      (err) =>
+        err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
     );
 
     // 启用 requireExternal 时，缺少外部 CLI 必须失败关闭
     await assert.rejects(
       () => wfGate.run({ root: dir, options: { requireExternal: true } }),
-      (err) => err instanceof Error && /Workflow 安全审计未通过/.test(err.message) && /actionlint-missing/.test(err.detail ?? ''),
+      (err) =>
+        err instanceof Error &&
+        /Workflow 安全审计未通过/.test(err.message) &&
+        /actionlint-missing/.test(err.detail ?? ''),
     );
     await assert.rejects(
       () => depGate.run({ root: dir, options: { strict: true, requireExternal: true } }),
-      (err) => err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
+      (err) =>
+        err instanceof Error && /依赖安全审计未通过/.test(err.message) && /cargo-deny-missing/.test(err.detail ?? ''),
     );
   } finally {
     process.env.PATH = prevPath;
@@ -581,12 +592,7 @@ test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 
   );
   await writeFile(
     join(dir, 'windows/win-helper/src/non_attr_bracket.rs'),
-    [
-      'const ARR: [u8; 1] = [0]',
-      'pub struct NonAttrBracket {',
-      '  pub api_key: String,',
-      '}',
-    ].join('\n'),
+    ['const ARR: [u8; 1] = [0]', 'pub struct NonAttrBracket {', '  pub api_key: String,', '}'].join('\n'),
   );
   await writeFile(
     join(dir, 'windows/win-helper/src/tests.rs'),
@@ -597,15 +603,17 @@ test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 
   assert.equal(rustFindings[0].ruleId, 'invariants/rust-credential-no-debug');
   assert.equal(rustFindings[0].line, 1);
 
-  // Runtime CDP safety: empty innerHTML resets allowed; allowlisted file allowed
-  await writeFile(join(dir, 'runtime/reset-only.js'), "el.innerHTML = '';\nother.outerHTML = \"\";\n");
-  await writeFile(join(dir, 'runtime/hud-templates.js'), 'el.innerHTML = renderedHtml;\n');
+  // Runtime CDP safety: empty innerHTML resets allowed; only exact audited innerHTML sites allowed
+  await writeFile(join(dir, 'runtime/reset-only.js'), 'el.innerHTML = \'\';\nother.outerHTML = "";\n');
+  await writeFile(join(dir, 'runtime/hud-templates.js'), "listEl.innerHTML = htmlParts.join('');\n");
   assert.deepEqual(auditRuntimeCdpSafety(dir), []);
 
   // Full evaluateSecurityInvariants picks up windows-react IPC drift
   const fullInv = evaluateSecurityInvariants(dir);
   assert.equal(fullInv.ok, false);
-  assert.ok(fullInv.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('windows-react')));
+  assert.ok(
+    fullInv.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('windows-react')),
+  );
 });
 
 test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分支收紧提示', () => {

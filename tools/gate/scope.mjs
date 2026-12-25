@@ -28,6 +28,9 @@ const DOC_ONLY_RE =
 const WINDOWS_ONLY_RE =
   /^(?:windows\/|tools\/(?:package-win\.mjs|gravitybox-win\.nsi|dev-win\.mjs|smoke-test-win-package\.mjs|lib\/win-smoke-contracts\.mjs|install-win\.ps1|scoop\/|update-scoop-manifest\.mjs)|test\/windows-platform\.test\.mjs|\.github\/workflows\/(?:ci-windows\.yml|package-windows\.yml|sync-scoop-bucket\.yml)$)/;
 
+const WINDOWS_CROSS_PLATFORM_JS_RE =
+  /^(?:tools\/(?:package-win\.mjs|dev-win\.mjs|smoke-test-win-package\.mjs|lib\/win-smoke-contracts\.mjs|update-scoop-manifest\.mjs)|test\/windows-platform\.test\.mjs)$/;
+
 const MAC_ONLY_FOR_WINDOWS_RE =
   /^(?:native\/|tools\/(?:package-mac\.mjs|native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|capture-hud-screenshots\.mjs|poster-void-(?:audit|geometry)\.mjs|generate-screenshots\.swift|smoke-test-mac-package\.mjs|homebrew\/|update-homebrew-cask\.mjs)|test\/native-.*\.test\.mjs$|test\/native-ui(?:\.|\/)|test\/browser(?:\.mjs$|\/)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml|pricing-watch\.yml)$)/;
 
@@ -37,12 +40,12 @@ const SKIP_BROWSER_E2E_RE =
   /^(?:native\/|test\/native-.*\.test\.mjs$|test\/native-ui(?:\/|\.)|tools\/(?:native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|generate-screenshots\.swift|package-mac\.mjs|smoke-test-mac-package\.mjs|release-control\.mjs|release-bump\.mjs|homebrew\/|update-homebrew-cask\.mjs)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml)$)/;
 
 const SKIP_NATIVE_SWIFT_RE =
-  /^(?:runtime\/|src\/(?:poster|insights|pricing|model-catalog|hud|usage)\/|tools\/(?:privacy\/|setup-test-browser\.mjs|check-docs\.mjs|check-privacy\.mjs|check-arch\.mjs|release-bump\.mjs|release-prepare\.mjs|release-control\.mjs|sync-pricing-feed\.mjs|clean-artifacts\.mjs|benchmark-.*|poster-void-(?:audit|geometry)\.mjs|capture-hud-screenshots\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|poster|usage|pricing|insights|release-bump|change-scope|quota|turn-task)-.*\.test\.mjs$|\.github\/(?:dependabot\.yml|security-allowlist\.json)$)/;
+  /^(?:runtime\/|src\/(?:poster|hud)\/|tools\/(?:privacy\/|setup-test-browser\.mjs|check-docs\.mjs|check-privacy\.mjs|check-arch\.mjs|release-bump\.mjs|release-prepare\.mjs|release-control\.mjs|sync-pricing-feed\.mjs|clean-artifacts\.mjs|benchmark-.*|poster-void-(?:audit|geometry)\.mjs|capture-hud-screenshots\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|poster|usage|pricing|insights|release-bump|change-scope|quota|turn-task)-.*\.test\.mjs$|\.github\/(?:dependabot\.yml|security-allowlist\.json)$)/;
 
 const NATIVE_RELEASE_OPT_RE = /^(?:native\/|tools\/(?:native-build\.mjs|native-target\.mjs|swift-incremental\.mjs)$)/;
 
 const POSTER_AUDIT_RE =
-  /^(?:src\/(?:poster|insights)\/|src\/usage-insights\.ts$|src\/annual-report\.ts$|tools\/poster-.*\.mjs$|test\/poster-.*\.test\.mjs$)/;
+  /^(?:src\/(?:poster|insights)\/|src\/usage-insights\.ts$|src\/annual-report\.ts$|src\/metric-format\.ts$|assets\/i18n\/|tools\/poster-.*\.mjs$|test\/poster-.*\.test\.mjs$)/;
 
 const WORKFLOW_SEC_RE =
   /^(?:\.github\/(?:workflows\/|dependabot\.yml$|security-allowlist\.json$)|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|workflow-audit\.mjs)$)/;
@@ -51,7 +54,7 @@ const DEP_AUDIT_RE =
   /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|dep-audit\.mjs))$/;
 
 const BROAD_FOUNDATION_RE =
-  /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|assets\/|tools\/(?:privacy\/|gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
+  /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|assets\/|tools\/(?:privacy\/|gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/|ipc\/router\.ts$)|test\/helpers\/)/;
 
 const MAX_TARGETED_TESTS = 30;
 
@@ -62,7 +65,7 @@ export function classifyChangedFiles(files) {
     runtime: false,
     native: false,
     windows: false,
-    dict: false,
+    winJsTools: false,
     toolsOrTests: false,
     workflows: false,
     deps: false,
@@ -107,6 +110,9 @@ export function classifyChangedFiles(files) {
     if (WINDOWS_ONLY_RE.test(file)) {
       scope.windows = true;
       scope.ci.windows = true;
+      if (WINDOWS_CROSS_PLATFORM_JS_RE.test(file)) {
+        scope.winJsTools = true;
+      }
       continue;
     }
     if (CI_IGNORED_AUX_WORKFLOWS_RE.test(file)) {
@@ -118,8 +124,6 @@ export function classifyChangedFiles(files) {
       scope.native = true;
     } else if (file.startsWith('runtime/')) {
       scope.runtime = true;
-    } else if (file.startsWith('dict/') || file.startsWith('ui-strings/')) {
-      scope.dict = true;
     } else if (
       file.startsWith('src/') ||
       file === 'tsconfig.json' ||
@@ -188,8 +192,7 @@ function extractRelativeSpecifiersAst(relPath, content) {
     if (!expr) return null;
     if (ts.isStringLiteral(expr)) return expr.text;
     // 支持 new URL('../dist/foo.js', import.meta.url) 或 new URL(...).href
-    const unwrapped =
-      ts.isPropertyAccessExpression(expr) && expr.name.text === 'href' ? expr.expression : expr;
+    const unwrapped = ts.isPropertyAccessExpression(expr) && expr.name.text === 'href' ? expr.expression : expr;
     if (
       ts.isNewExpression(unwrapped) &&
       ts.isIdentifier(unwrapped.expression) &&
@@ -206,10 +209,18 @@ function extractRelativeSpecifiersAst(relPath, content) {
         return extractDynamicSpecifier(unwrapped.arguments[0]);
       }
       if ((fn === 'join' || fn === 'resolve') && unwrapped.arguments.length >= 2) {
-        const parts = unwrapped.arguments.slice(1).filter(ts.isStringLiteral).map((a) => a.text);
+        const parts = unwrapped.arguments
+          .slice(1)
+          .filter(ts.isStringLiteral)
+          .map((a) => a.text);
         if (parts.length > 0 && parts.length === unwrapped.arguments.length - 1) {
           const joined = parts.join('/').replaceAll('\\', '/').replace(/^\/+/, '');
-          if (joined.startsWith('dist/') || joined.startsWith('src/') || joined.startsWith('tools/') || joined.startsWith('runtime/')) {
+          if (
+            joined.startsWith('dist/') ||
+            joined.startsWith('src/') ||
+            joined.startsWith('tools/') ||
+            joined.startsWith('runtime/')
+          ) {
             const depth = relPath.split('/').length - 1;
             const prefix = depth > 0 ? '../'.repeat(depth) : './';
             return `${prefix}${joined}`;
@@ -305,7 +316,7 @@ export function resolveImpactedTestFiles(root, changedFiles) {
       (f) =>
         f &&
         !DOC_ONLY_RE.test(f) &&
-        !WINDOWS_ONLY_RE.test(f) &&
+        (!WINDOWS_ONLY_RE.test(f) || WINDOWS_CROSS_PLATFORM_JS_RE.test(f)) &&
         !f.startsWith('native/') &&
         !f.startsWith('test/native-'),
     );
@@ -406,9 +417,7 @@ export function collectTransitiveDependencies(root = DEFAULT_ROOT, entryFiles = 
       .replace(/^\.\//, '');
     if (!clean || clean.startsWith('..')) continue;
     const mapped =
-      clean.startsWith('dist/') && clean.endsWith('.js')
-        ? `src/${clean.slice('dist/'.length, -3)}.ts`
-        : clean;
+      clean.startsWith('dist/') && clean.endsWith('.js') ? `src/${clean.slice('dist/'.length, -3)}.ts` : clean;
     if (isExistingFile(join(root, mapped))) {
       queue.push(mapped);
     } else if (isExistingFile(join(root, clean))) {
@@ -518,8 +527,12 @@ export function detectAddedManagedFiles(root = DEFAULT_ROOT, { stagedOnly = fals
 const ZERO_SHA = '0000000000000000000000000000000000000000';
 
 function isCiEnvironment(env = process.env) {
-  const ci = String(env?.CI ?? '').trim().toLowerCase();
-  const gha = String(env?.GITHUB_ACTIONS ?? '').trim().toLowerCase();
+  const ci = String(env?.CI ?? '')
+    .trim()
+    .toLowerCase();
+  const gha = String(env?.GITHUB_ACTIONS ?? '')
+    .trim()
+    .toLowerCase();
   return (ci !== '' && ci !== '0' && ci !== 'false') || gha === 'true' || gha === '1';
 }
 

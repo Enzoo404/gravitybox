@@ -58,8 +58,39 @@ permissions:
   contents: read
 
 jobs:
+  security-gates:
+    name: Strict External Security Gates (Workflow & Dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install & Verify Pinned External Security CLIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Strict Workflow & Dependency Security Gates
+        run: node tools/gate.mjs pr --only workflow-sec,dep-audit --no-cache --strict --require-external
+
   package:
     name: Verify & Package Windows x64 Artifacts
+    needs: [security-gates]
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -119,14 +150,37 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
 
-      - name: Build Win32 helper release binary
-        working-directory: windows/win-helper
-        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Build Windows release binaries and record build metadata
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location windows/win-helper
+          try {
+            cargo build --release --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'win-helper release build failed' }
+          } finally {
+            Pop-Location
+          }
+          npm --prefix windows/app run build
+          if ($LASTEXITCODE -ne 0) { throw 'Windows desktop frontend build failed' }
+          Push-Location windows/app/src-tauri
+          try {
+            cargo build --release --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'gravitybox-desktop release build failed' }
+          } finally {
+            Pop-Location
+          }
+          node --input-type=module -e "import { join } from 'node:path'; import { windowsSourceDigest } from './tools/release-integrity.mjs'; import { WINDOWS_CARGO_TARGET, writeWinReleaseBuildMeta } from './tools/package-win.mjs'; const root = process.cwd(); const windowsDigest = await windowsSourceDigest(root); const meta = await writeWinReleaseBuildMeta({ projectRoot: root, windowsDigest, winHelperBin: join(root, 'windows', 'win-helper', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-win-helper.exe'), winDesktopBin: join(root, 'windows', 'app', 'src-tauri', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-desktop.exe') }); console.log('Recorded win-release-build.meta.json:', JSON.stringify(meta));"
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to write .cache/win-release-build.meta.json' }
 
       - name: Run full Windows verification gate
-        run: npm run gate -- release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run gate -- release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release gate failed' }
+          node --input-type=module -e "import { readFileSync } from 'node:fs'; const v = JSON.parse(readFileSync('.cache/gate/verified-release.json', 'utf8')); if (!/^[0-9a-f]{64}$/.test(String(v.winHelperSha256 || '')) || !/^[0-9a-f]{64}$/.test(String(v.desktopBinarySha256 || ''))) { throw new Error('verified-release.json missing non-null winHelperSha256/desktopBinarySha256'); } console.log('Verified Windows binary hashes stamped:', v.winHelperSha256.slice(0, 12), v.desktopBinarySha256.slice(0, 12));"
+          if ($LASTEXITCODE -ne 0) { throw 'verified-release.json binary hash verification failed' }
 
-      - name: Ensure NSIS compiler is available
+      - name: Install and verify SHA-256 pinned NSIS compiler
         env:
           INCLUDE_INSTALLER: ${{ inputs.include_installer }}
         run: |
@@ -135,40 +189,32 @@ jobs:
             Write-Host 'Skipping NSIS setup (include_installer=false).'
             exit 0
           }
-          $makensis = @(
-            'C:\Program Files (x86)\NSIS\makensis.exe',
-            'C:\Program Files\NSIS\makensis.exe',
-            (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $makensis) {
-            $nsisVersion = '3.11'
-            $nsisUrl = "https://github.com/tauri-apps/binary-releases/releases/download/nsis-$nsisVersion/nsis-$nsisVersion.zip"
-            $expectedSha256 = 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1'
-            $nsisZip = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion.zip"
-            $nsisStage = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion-extract"
-            Write-Host "Preinstalled NSIS not found; downloading SHA-256 pinned NSIS $nsisVersion..."
-            & curl.exe -fsSL --retry 3 --retry-delay 2 --max-time 120 -o $nsisZip $nsisUrl
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $nsisZip)) {
-              throw "Failed to download pinned NSIS $nsisVersion from $nsisUrl (exit $LASTEXITCODE)"
-            }
-            $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $nsisZip).Hash.ToLowerInvariant()
-            if ($actualSha256 -ne $expectedSha256) {
-              Remove-Item -LiteralPath $nsisZip -Force -ErrorAction SilentlyContinue
-              throw "NSIS $nsisVersion SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
-            }
-            if (Test-Path $nsisStage) { Remove-Item -LiteralPath $nsisStage -Recurse -Force }
-            Expand-Archive -LiteralPath $nsisZip -DestinationPath $nsisStage -Force
-            Remove-Item -LiteralPath $nsisZip -Force -ErrorAction SilentlyContinue
-            $nsisDir = Join-Path $nsisStage "nsis-$nsisVersion"
-            $makensis = Join-Path $nsisDir 'makensis.exe'
-            if (-not (Test-Path $makensis)) {
-              throw "Pinned NSIS archive extracted without expected makensis.exe at $makensis"
-            }
-            "MAKENSIS_PATH=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $nsisVersion = '3.11'
+          $nsisUrl = "https://github.com/tauri-apps/binary-releases/releases/download/nsis-$nsisVersion/nsis-$nsisVersion.zip"
+          $expectedSha256 = 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1'
+          $nsisZip = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion.zip"
+          $nsisStage = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion-extract"
+          Write-Host "Downloading SHA-256 pinned NSIS $nsisVersion (never trusting preinstalled runner makensis.exe)..."
+          & curl.exe -fsSL --retry 3 --retry-delay 2 --max-time 120 -o $nsisZip $nsisUrl
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $nsisZip)) {
+            throw "Failed to download pinned NSIS $nsisVersion from $nsisUrl (exit $LASTEXITCODE)"
           }
-          if (-not $makensis) { throw 'makensis.exe not found after ensuring pinned NSIS' }
-          Write-Host "Using NSIS: $makensis ($(& $makensis /VERSION))"
+          $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $nsisZip).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            Remove-Item -LiteralPath $nsisZip -Force -ErrorAction SilentlyContinue
+            throw "NSIS $nsisVersion SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          if (Test-Path $nsisStage) { Remove-Item -LiteralPath $nsisStage -Recurse -Force }
+          Expand-Archive -LiteralPath $nsisZip -DestinationPath $nsisStage -Force
+          Remove-Item -LiteralPath $nsisZip -Force -ErrorAction SilentlyContinue
+          $nsisDir = Join-Path $nsisStage "nsis-$nsisVersion"
+          $makensis = Join-Path $nsisDir 'makensis.exe'
+          if (-not (Test-Path $makensis)) {
+            throw "Pinned NSIS archive extracted without expected makensis.exe at $makensis"
+          }
+          "MAKENSIS_PATH=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Using pinned verified NSIS: $makensis ($(& $makensis /VERSION))"
 
       - name: Build self-contained Windows packages
         env:
@@ -176,9 +222,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:INCLUDE_INSTALLER -eq 'true') {
-            node tools/package-win.mjs --installer
+            node tools/package-win.mjs --skip-build --installer
           } else {
-            node tools/package-win.mjs
+            node tools/package-win.mjs --skip-build
           }
           $ver = node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version"
           $winStage = node --input-type=module -e "import { resolveWindowsPackagePaths } from './tools/package-win.mjs'; console.log(resolveWindowsPackagePaths({ version: process.argv[1], arch: 'x64' }).appDir);" $ver

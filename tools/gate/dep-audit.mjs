@@ -150,9 +150,7 @@ function isAdvisoryExempt(pkgName, identifiers, activeEntries) {
     return false;
   }
   const normalizedIds = new Set([...identifiers].map((x) => x.toLowerCase()));
-  return activeEntries.some(
-    (entry) => entry.package === pkgName && normalizedIds.has(entry.id.toLowerCase())
-  );
+  return activeEntries.some((entry) => entry.package === pkgName && normalizedIds.has(entry.id.toLowerCase()));
 }
 
 /**
@@ -242,20 +240,25 @@ export function runNpmAuditForDir(
     return makeIncomplete('missing or invalid metadata.vulnerabilities summary');
   }
   const numericCountsValid = ['high', 'critical'].every(
-    (k) => typeof metaVulns[k] === 'number' && Number.isFinite(metaVulns[k]) && metaVulns[k] >= 0
+    (k) => typeof metaVulns[k] === 'number' && Number.isFinite(metaVulns[k]) && metaVulns[k] >= 0,
   );
   if (!numericCountsValid) {
     return makeIncomplete('metadata.vulnerabilities missing finite high/critical counts');
   }
 
   // 解析完整合法报告中的逐条高危/严重公告（豁免按包名+公告ID逐条匹配）
-  for (const [pkgName, info] of Object.entries(parsed.vulnerabilities)) {
+  const vulnEntries = Object.entries(parsed.vulnerabilities);
+  let exemptedHighCritAdvisories = 0;
+  let exemptedHighCritPackages = 0;
+  for (const [pkgName, info] of vulnEntries) {
     if (!isPlainObject(info)) {
       return makeIncomplete(`malformed vulnerability entry for package "${pkgName}"`);
     }
     const pkgSev = String(info.severity ?? '').toLowerCase();
     const via = Array.isArray(info.via) ? info.via : [];
     const directAdvisories = via.filter((v) => isPlainObject(v));
+    let pkgHadExemptedHighCrit = false;
+    let pkgHadUnexemptedHighCrit = false;
 
     if (directAdvisories.length > 0) {
       for (const adv of directAdvisories) {
@@ -263,8 +266,11 @@ export function runNpmAuditForDir(
         if (advSev !== 'high' && advSev !== 'critical') continue;
         const identifiers = extractAdvisoryIdentifiers(adv);
         if (isAdvisoryExempt(pkgName, identifiers, activeAllowlistEntries)) {
+          exemptedHighCritAdvisories += 1;
+          pkgHadExemptedHighCrit = true;
           continue;
         }
+        pkgHadUnexemptedHighCrit = true;
         const label = [...identifiers].slice(0, 2).join(', ') || String(adv.title ?? 'see npm audit');
         findings.push({
           ruleId: `dep-audit/npm-${advSev}`,
@@ -278,8 +284,13 @@ export function runNpmAuditForDir(
       // Transitive-only vulnerability entry (via contains only dependency names):
       // report unless every referenced advisory chain is explicitly exempted for this package.
       const refs = new Set(via.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()));
-      const exempt = refs.size > 0 && [...refs].every((ref) => isAdvisoryExempt(pkgName, new Set([ref]), activeAllowlistEntries));
-      if (!exempt) {
+      const exempt =
+        refs.size > 0 && [...refs].every((ref) => isAdvisoryExempt(pkgName, new Set([ref]), activeAllowlistEntries));
+      if (exempt) {
+        exemptedHighCritAdvisories += 1;
+        pkgHadExemptedHighCrit = true;
+      } else {
+        pkgHadUnexemptedHighCrit = true;
         findings.push({
           ruleId: `dep-audit/npm-${pkgSev}`,
           file: relManifest,
@@ -289,15 +300,25 @@ export function runNpmAuditForDir(
         });
       }
     }
+    if (pkgHadExemptedHighCrit && !pkgHadUnexemptedHighCrit) {
+      exemptedHighCritPackages += 1;
+    }
   }
 
-  // 若进程返回非零退出码、metadata 标明有 high/critical 但解析未产出任何 finding 且没有任何有效豁免，
-  // 说明报告可能自相矛盾或截断，视为不完整而非静默通过。
+  // 若进程返回非零退出码或 metadata 标明存在 high/critical 但未产出任何 finding，
+  // 仅当 vulnerabilities 非空且实际匹配到的显式豁免高危计数精确覆盖 reportedHighCrit 时才允许 completed_clean；
+  // 空 vulnerabilities + 非零退出或计数不匹配一律视为报告不完整/被截断，绝不放行。
   const reportedHighCrit = Number(metaVulns.high) + Number(metaVulns.critical);
-  if (proc.status !== 0 && findings.length === 0) {
-    const hasActiveAllowlist = Array.isArray(activeAllowlistEntries) && activeAllowlistEntries.length > 0;
-    if (reportedHighCrit === 0 || !hasActiveAllowlist) {
-      return makeIncomplete(`npm exited with ${proc.status} without matching high/critical findings in report`);
+  if (findings.length === 0 && (proc.status !== 0 || reportedHighCrit > 0)) {
+    const exactExemptionCoverage =
+      vulnEntries.length > 0 &&
+      reportedHighCrit > 0 &&
+      exemptedHighCritAdvisories > 0 &&
+      (exemptedHighCritAdvisories === reportedHighCrit || exemptedHighCritPackages === reportedHighCrit);
+    if (!exactExemptionCoverage) {
+      return makeIncomplete(
+        `npm exited with ${proc.status ?? 0} without matching high/critical findings in report (reported=${reportedHighCrit}, entries=${vulnEntries.length}, exempted=${exemptedHighCritAdvisories}/${exemptedHighCritPackages})`,
+      );
     }
   }
 
@@ -356,13 +377,15 @@ function runCargoDenyForCrate(crateDir, crateRel, denyConfig, version, { spawnIm
   const out = `${proc.stdout ?? ''}${proc.stderr ?? ''}`.trim();
   const summarizeDenyOutput = (raw) => {
     const lines = raw.split(/\r?\n/);
-    const highlights = lines.filter((line) => /^\s*(?:error\[|RUSTSEC-\d{4}-\d+|advisories |licenses |bans |sources )/.test(line));
+    const highlights = lines.filter((line) =>
+      /^\s*(?:error\[|RUSTSEC-\d{4}-\d+|advisories |licenses |bans |sources )/.test(line),
+    );
     const focused = highlights.length > 0 ? highlights.join('\n') : raw;
     return focused.slice(0, 600);
   };
   const isToolOrDbError =
     /unexpected argument|unrecognized subcommand|unsupported CVSS|failed to parse|failed to fetch|unable to load advisory/i.test(
-      out
+      out,
     ) && !/RUSTSEC-\d{4}-\d+|error\[A\d+\]|advisories FAILED|licenses FAILED|bans FAILED|sources FAILED/i.test(out);
 
   return {
@@ -385,7 +408,7 @@ function runCargoDenyForCrate(crateDir, crateRel, denyConfig, version, { spawnIm
 
 export function runDependencyAudit(
   rootDir = DEFAULT_ROOT,
-  { online = false, strict = false, requireExternal = false, spawnImpl = spawnSync } = {},
+  { online = false, strict = false, requireExternal = false, requireNpmComplete = false, spawnImpl = spawnSync } = {},
 ) {
   const allow = validateSecurityAllowlist(rootDir);
   const findings = [...allow.findings];
@@ -435,7 +458,7 @@ export function runDependencyAudit(
     }
     if (online) {
       const res = runNpmAuditForDir(target.dir, target.manifest, allow.activeEntries, {
-        requireComplete: strict || requireExternal,
+        requireComplete: strict || requireExternal || requireNpmComplete,
         spawnImpl,
       });
       if (res.status === 'incomplete') {

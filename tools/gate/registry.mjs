@@ -28,11 +28,15 @@ export function buildPushContext(root, changedFiles, { addedFiles = [], checkDif
     !scope.runtime &&
     !scope.native &&
     !scope.windows &&
-    !scope.dict &&
     !scope.toolsOrTests &&
     !scope.unknown;
   const needsBackendTests = Boolean(
-    scope.coreTs || scope.runtime || scope.dict || scope.toolsOrTests || scope.unknown || changedFiles.length === 0,
+    scope.coreTs ||
+      scope.runtime ||
+      scope.toolsOrTests ||
+      scope.winJsTools ||
+      scope.unknown ||
+      changedFiles.length === 0,
   );
   const changedManagedJs = changedFiles.filter((f) => MANAGED_JS_RE.test(f) && existsSync(join(root, f)));
   const addedManagedJs = addedFiles.filter((f) => MANAGED_JS_RE.test(f) && existsSync(join(root, f)));

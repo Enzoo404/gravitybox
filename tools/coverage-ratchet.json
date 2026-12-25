@@ -15,6 +15,34 @@
         }
       }
     },
+    "account-switch-core": {
+      "label": "切号服务、SQLite 切号状态与凭据钥匙串核心域",
+      "minLinePct": 55,
+      "minBranchPct": 72,
+      "minFuncPct": 62,
+      "files": {
+        "dist/account-keychain.js": {
+          "minLinePct": 34,
+          "minBranchPct": 65,
+          "minFuncPct": 58
+        },
+        "dist/account-switch.js": {
+          "minLinePct": 95,
+          "minBranchPct": 95,
+          "minFuncPct": 95
+        },
+        "dist/accounts/switch-db.js": {
+          "minLinePct": 52,
+          "minBranchPct": 78,
+          "minFuncPct": 75
+        },
+        "dist/accounts/switch-service.js": {
+          "minLinePct": 65,
+          "minBranchPct": 72,
+          "minFuncPct": 58
+        }
+      }
+    },
     "account-switch-recovery": {
       "label": "切号双槽位、日志脱敏与回滚恢复",
       "minLinePct": 91,
@@ -39,11 +67,16 @@
       }
     },
     "controller-orchestration": {
-      "label": "Controller 本地化诊断、HUD 与生命周期编排",
-      "minLinePct": 92,
-      "minBranchPct": 81,
+      "label": "Controller HUD、远端防伪与生命周期编排",
+      "minLinePct": 90,
+      "minBranchPct": 80,
       "minFuncPct": 73,
       "files": {
+        "dist/controller/cdp-remote-verify.js": {
+          "minLinePct": 85,
+          "minBranchPct": 75,
+          "minFuncPct": 85
+        },
         "dist/controller/hud-coordinator.js": {
           "minLinePct": 92,
           "minBranchPct": 83,
@@ -109,6 +142,19 @@
           "minLinePct": 98,
           "minBranchPct": 86,
           "minFuncPct": 98
+        }
+      }
+    },
+    "ipc-router": {
+      "label": "IPC 路由分发、权限通道与并发控制",
+      "minLinePct": 85,
+      "minBranchPct": 80,
+      "minFuncPct": 75,
+      "files": {
+        "dist/ipc/router.js": {
+          "minLinePct": 85,
+          "minBranchPct": 80,
+          "minFuncPct": 75
         }
       }
     },

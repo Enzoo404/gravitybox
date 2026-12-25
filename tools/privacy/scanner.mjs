@@ -7,29 +7,31 @@ import {
   BANNED_TOKEN_HASHES,
   CJK_RUN_RE,
   EMAIL_RE,
+  isBundledDictionaryPath,
+  isExcludedPrivacyPath,
+  isHighEntropyUnknownSecret,
+  isSafeSshHostValue,
+  isSafeSshKeyPath,
+  isSafeUrlCredential,
+  isSyntheticPrivateIpContext,
+  isSyntheticSecretLiteral,
   LOCAL_HOME_PATH_PATTERNS,
+  lineNumberAt,
   PRIVATE_IPV4_RE,
   QUOTED_LITERAL_RE,
   RETINA_ASSET_RE,
+  redactLocalPart,
+  redactPrivateIp,
   SECRET_ASSIGNMENT_RE,
   SECRET_PATTERNS,
   SSH_HOSTNAME_DIRECTIVE_RE,
   SSH_HOSTNAME_STOPWORDS,
   SSH_IDENTITY_FILE_DIRECTIVE_RE,
   SSH_KEY_PATH_RE,
-  TIMESTAMP_CONTEXT_BEFORE_RE,
-  VERSION_CONTEXT_BEFORE_RE,
-  isBundledDictionaryPath,
-  isExcludedPrivacyPath,
-  isHighEntropyUnknownSecret,
-  isSafeSshHostValue,
-  isSafeSshKeyPath,
-  isSyntheticPrivateIpContext,
-  isSyntheticSecretLiteral,
-  lineNumberAt,
-  redactLocalPart,
-  redactPrivateIp,
   shannonEntropy,
+  TIMESTAMP_CONTEXT_BEFORE_RE,
+  URL_CREDENTIAL_RE,
+  VERSION_CONTEXT_BEFORE_RE,
 } from './rules.mjs';
 
 const MAX_SAFE_CACHE_SIZE = 250_000;
@@ -120,6 +122,20 @@ export function createPrivacyContentScanner(hashHex) {
           file: rel,
           line: lineNumberAt(content, match.index ?? 0),
           detail: `发现疑似明文 ${name} 凭据（请改用环境变量或显式测试占位串）`,
+        });
+      }
+    }
+
+    if (content.includes('://') && content.includes('@')) {
+      URL_CREDENTIAL_RE.lastIndex = 0;
+      for (const match of content.matchAll(URL_CREDENTIAL_RE)) {
+        const [, user, password, host] = match;
+        if (isSafeUrlCredential(user, password, host)) continue;
+        issues.push({
+          code: 'DISALLOWED_SECRET_LITERAL',
+          file: rel,
+          line: lineNumberAt(content, match.index ?? 0),
+          detail: '发现疑似带明文账号密码的 URL 凭据（请改用环境变量、占位主机或 [REDACTED]）',
         });
       }
     }

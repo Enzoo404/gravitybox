@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
@@ -56,6 +56,16 @@ function defaultVerifyVersion(binPath, versionArgs, expectedVersion) {
   return output.split(/\r?\n/)[0] || output;
 }
 
+function moveFileAcrossFs(src, dest, renameImpl = renameSync) {
+  try {
+    renameImpl(src, dest);
+  } catch (err) {
+    if (err?.code !== 'EXDEV') throw err;
+    copyFileSync(src, dest);
+    rmSync(src, { force: true });
+  }
+}
+
 export async function installSecurityClis({
   manifestPath = DEFAULT_MANIFEST,
   destDir,
@@ -65,6 +75,7 @@ export async function installSecurityClis({
   fetchImpl = fetch,
   extractImpl = defaultExtractTarGz,
   verifyVersionImpl = defaultVerifyVersion,
+  renameImpl = renameSync,
 } = {}) {
   if (!destDir) {
     throw new Error('destDir is required');
@@ -93,7 +104,7 @@ export async function installSecurityClis({
       throw new Error(`Invalid pinned sha256 for ${name} (${platformKey})`);
     }
 
-    const workDir = mkdtempSync(join(tmpdir(), `gb-seccli-${name}-`));
+    const workDir = mkdtempSync(join(destDir, `.gb-seccli-${name}-`));
     try {
       const resp = await fetchImpl(artifact.url, {
         headers: { 'User-Agent': 'GravityBox-Security-Audit' },
@@ -125,7 +136,7 @@ export async function installSecurityClis({
       if (existsSync(finalBin)) {
         rmSync(finalBin, { force: true });
       }
-      renameSync(extractedBin, finalBin);
+      moveFileAcrossFs(extractedBin, finalBin, renameImpl);
       if (process.platform !== 'win32') {
         chmodSync(finalBin, 0o755);
       }

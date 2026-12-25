@@ -72,33 +72,22 @@ const BINARY_EXTENSIONS = new Set([
   '.lib',
 ]);
 
-const SKIPPED_DIRS = new Set([
-  '.git',
-  '.agents',
-  'node_modules',
-  'dist',
-  'build',
-  'target',
-  '.cache',
-  'vendor',
-  '质检报告',
-  '成品',
-  'reports',
-  'artifacts',
-]);
+const ANY_DEPTH_SKIPPED_DIRS = new Set(['.git', '.agents', 'node_modules', 'target', '.cache']);
 
-const PACKAGE_SKIPPED_DIRS = new Set([
-  '.git',
-  '.agents',
-  'node_modules',
-  'target',
-  '.cache',
-  'vendor',
-  '质检报告',
-  '成品',
-  'reports',
-  'artifacts',
-]);
+const ROOT_SKIPPED_PREFIXES = [
+  'dist/',
+  'build/',
+  'windows/app/dist/',
+  'windows/app/build/',
+  'vendor/',
+  '质检报告/',
+  '成品/',
+  'reports/',
+  'artifacts/',
+  'licenses/',
+];
+
+const PACKAGE_ROOT_SKIPPED_PREFIXES = ['vendor/', '质检报告/', '成品/', 'reports/', 'artifacts/', 'licenses/'];
 
 export const EMAIL_RE = /([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
 export const RETINA_ASSET_RE = /^(?:1|2|3)x\.(?:png|jpe?g|webp|gif|svg)$/i;
@@ -136,7 +125,27 @@ const PRIVATE_IP_EXEMPT_WORDS = new Set([
 const PRIVATE_IP_EXEMPT_CONTEXT_RE = /(?:示例|样例|演示|\brfc\s*1918\b)/i;
 
 export const SECRET_ASSIGNMENT_RE =
-  /(?:^|[\s,({;])(?:[A-Za-z0-9_]*?(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|password|passwd))["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,2048})["'`]/gi;
+  /(?:^|[\s,({;])(?:[A-Za-z0-9_]*?(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|password|passwd))["'`]?\s*[:=]\s*["'`]([^\s"'`\\]{24,2048})["'`]/gi;
+
+export const URL_CREDENTIAL_RE =
+  /\b(?:https?|socks5h?|socks4a?|ftp|ftps|ws|wss|postgresql|postgres|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/([^/\s:@?#"'`<>]{1,128}):([^/\s@?#"'`<>]{2,256})@([A-Za-z0-9._:\[\]-]+)/gi;
+
+const URL_CRED_PLACEHOLDER_PASSWORDS = new Set([
+  'pass',
+  'password',
+  'passwd',
+  'secret',
+  'token',
+  'pw',
+  'synth_secret',
+  '[redacted]',
+  '%5bredacted%5d',
+  '***',
+  '<pass>',
+  '<password>',
+]);
+
+const URL_CRED_PLACEHOLDER_USERS = new Set([...ALLOWED_HOME_USERS, 'user', 'u', 'u1', 'u2', 'proxyuser', 'shelluser']);
 
 export function shannonEntropy(str) {
   if (!str) return 0;
@@ -161,7 +170,9 @@ export function isHighEntropyUnknownSecret(candidate) {
   const hasUpper = /[A-Z]/.test(candidate);
   const hasLower = /[a-z]/.test(candidate);
   const hasDigit = /\d/.test(candidate);
-  if (!((hasUpper && hasLower) || (hasDigit && (hasUpper || hasLower)))) return false;
+  const hasSpecial = /[^A-Za-z0-9]/.test(candidate);
+  const classCount = Number(hasUpper) + Number(hasLower) + Number(hasDigit) + Number(hasSpecial);
+  if (classCount < 2) return false;
   return shannonEntropy(candidate) >= 4.2;
 }
 
@@ -174,7 +185,50 @@ function extractPrivacyIdentifierWords(text) {
     .map((w) => w.toLowerCase());
 }
 
+function extractSecretPayloadCore(raw) {
+  const trimmed = String(raw || '').trim();
+  // JWT: inspect signature segment specifically so a synthetic header/payload (e.g. "test") cannot mask a real signature
+  if (trimmed.startsWith('eyJ')) {
+    const parts = trimmed.split('.');
+    if (parts.length === 3) return parts[2];
+  }
+  // SSH public keys: strip algorithm prefix and standard fixed key-type header prefix
+  const sshMatch =
+    /^(?:ssh-rsa|ssh-ed25519|ssh-ecdsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+(?:AAAAC3NzaC1lZDI1NTE5AAAAI|AAAAB3NzaC1yc2EAAAADAQAB|AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAI)?(.*)$/.exec(
+      trimmed,
+    );
+  if (sshMatch) return sshMatch[1];
+  // Known token prefixes
+  const prefixMatch =
+    /^(?:Bearer\s+|github_pat_|gh[pousr]_|AIza|ya29\.|1\/\/0|GOCSPX-|sk-proj-|sk-ant-|sk-live-|xox[baprs]-|AKIA)(.*)$/.exec(
+      trimmed,
+    );
+  if (prefixMatch) return prefixMatch[1];
+  return trimmed;
+}
+
+function hasHighEntropyRandomRemainder(raw) {
+  const core = extractSecretPayloadCore(raw);
+  const stripped = core
+    .replace(
+      /(?:exampleplaceholder|placeholder|example|fixture|sample|dummy|fake|secret|test|abcdefghijklmnopqrstuvwxyz|0123456789|1234567890|abcdef)/gi,
+      '',
+    )
+    .replace(/[^A-Za-z0-9]+/g, '');
+  if (stripped.length < 16) return false;
+  const hasUpper = /[A-Z]/.test(stripped);
+  const hasLower = /[a-z]/.test(stripped);
+  const hasDigit = /\d/.test(stripped);
+  if (!((hasUpper && hasLower) || (hasDigit && (hasUpper || hasLower)))) return false;
+  return shannonEntropy(stripped) >= 4.0;
+}
+
 export function isSyntheticSecretLiteral(raw) {
+  if (/exampleplaceholder/i.test(raw)) return true;
+  // 真实高熵凭据（如 ghp_/eyJ 等）禁止仅因偶然包含 abcdef 或 test 分段就被合成白名单豁免
+  if (hasHighEntropyRandomRemainder(raw)) {
+    return false;
+  }
   if (SECRET_SYNTHETIC_COMPOUND_RE.test(raw)) return true;
   // 1) 显式分隔符（- _ . /）切出的词直接匹配占位词
   const delimWords = raw
@@ -192,6 +246,32 @@ export function isSyntheticSecretLiteral(raw) {
   if (shannonEntropy(raw) < 4.3) {
     const camelWords = extractPrivacyIdentifierWords(raw);
     return camelWords.some((w) => w.length >= 5 && SECRET_SYNTHETIC_EXEMPT_WORDS.has(w));
+  }
+  return false;
+}
+
+export function isSafeUrlCredential(user, password, rawHost) {
+  const pwLower = String(password || '')
+    .trim()
+    .toLowerCase();
+  if (!pwLower || URL_CRED_PLACEHOLDER_PASSWORDS.has(pwLower)) return true;
+  if (isHighEntropyUnknownSecret(password)) return false;
+
+  const hostOnly = String(rawHost || '')
+    .trim()
+    .replace(/^\[([^\]]+)\](?::\d*)?$/, '$1')
+    .replace(/:\d*$/, '')
+    .toLowerCase();
+  if (isSafeSshHostValue(hostOnly)) return true;
+  if (
+    !hostOnly.includes('.') &&
+    URL_CRED_PLACEHOLDER_USERS.has(
+      String(user || '')
+        .trim()
+        .toLowerCase(),
+    )
+  ) {
+    return true;
   }
   return false;
 }
@@ -324,10 +404,12 @@ export const QUOTED_LITERAL_RE = /(["'`])([^"'`\r\n]{1,64})\1/g;
 export function isExcludedPrivacyPath(filePath, { includeBuildOutputs = false } = {}) {
   const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');
   if (!rel) return true;
-  if (rel.startsWith('licenses/')) return true;
-  const skippedDirs = includeBuildOutputs ? PACKAGE_SKIPPED_DIRS : SKIPPED_DIRS;
+  const rootPrefixes = includeBuildOutputs ? PACKAGE_ROOT_SKIPPED_PREFIXES : ROOT_SKIPPED_PREFIXES;
+  if (rootPrefixes.some((prefix) => rel.startsWith(prefix) || rel === prefix.slice(0, -1))) {
+    return true;
+  }
   const segments = rel.split('/');
-  if (segments.some((seg) => skippedDirs.has(seg))) return true;
+  if (segments.some((seg) => ANY_DEPTH_SKIPPED_DIRS.has(seg))) return true;
   if (BINARY_EXTENSIONS.has(extname(rel).toLowerCase())) return true;
   return false;
 }
@@ -372,12 +454,7 @@ export function redactPrivateIp(ip) {
   return `${parts[0]}.${parts[1]}.*.*`;
 }
 
+/** 兼容保留的旧词典路径判断（仅 `dict/` 供历史单测夹具兼容；已清理退役打包词典路径）。 */
 export function isBundledDictionaryPath(rel) {
-  return (
-    rel.startsWith('dict/') ||
-    rel.startsWith('ui-strings/') ||
-    rel.startsWith('Resources/core/dict/') ||
-    rel.startsWith('Contents/Resources/core/dict/') ||
-    rel.startsWith('resources/core/dict/')
-  );
+  return rel.startsWith('dict/');
 }

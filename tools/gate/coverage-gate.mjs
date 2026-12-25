@@ -33,7 +33,12 @@ export const CORE_COVERAGE_SUITES = [
       'tools/gate/dep-audit.mjs',
       'tools/check-arch.mjs',
     ],
-    tests: ['test/gate-meta.test.mjs', 'test/audit-batch3-supply-chain.test.mjs', 'test/arch-gate.test.mjs'],
+    tests: [
+      'test/gate-meta.test.mjs',
+      'test/gate-hardening.test.mjs',
+      'test/audit-batch3-supply-chain.test.mjs',
+      'test/arch-gate.test.mjs',
+    ],
   },
   {
     id: 'usage-ledger',
@@ -92,6 +97,17 @@ export const CORE_COVERAGE_SUITES = [
     tests: ['test/ipc-client.test.mjs', 'test/ssh-remote-rpc.test.mjs'],
   },
   {
+    id: 'ipc-router',
+    label: 'IPC 路由分发、权限通道与并发控制',
+    include: ['dist/ipc/router.js'],
+    tests: [
+      'test/ipc-hardening.test.mjs',
+      'test/ipc-contracts.test.mjs',
+      'test/ipc-handlers-unit.test.mjs',
+      'test/ipc-server.test.mjs',
+    ],
+  },
+  {
     id: 'ipc-command-handlers',
     label: 'IPC 命令分发处理与安全守卫',
     include: [
@@ -132,11 +148,16 @@ export const CORE_COVERAGE_SUITES = [
     id: 'controller-orchestration',
     label: 'Controller HUD、远端防伪与生命周期编排',
     include: [
+      'dist/controller/cdp-remote-verify.js',
       'dist/controller/hud-coordinator.js',
       'dist/controller/lifecycle-actions.js',
       'dist/controller/remote-bundle-verify.js',
     ],
-    tests: ['test/controller-contracts.test.mjs', 'test/controller-orchestration-branches.test.mjs', 'test/cdp-remote-verify.test.mjs'],
+    tests: [
+      'test/controller-contracts.test.mjs',
+      'test/controller-orchestration-branches.test.mjs',
+      'test/cdp-remote-verify.test.mjs',
+    ],
   },
   {
     id: 'platform-and-bootstrap',
@@ -146,6 +167,23 @@ export const CORE_COVERAGE_SUITES = [
       'test/win32-helper-bridge.test.mjs',
       'test/bootstrap-cli-config.test.mjs',
       'test/fix-core-platform.test.mjs',
+    ],
+  },
+  {
+    id: 'account-switch-core',
+    label: '切号服务、SQLite 切号状态与凭据钥匙串核心域',
+    include: [
+      'dist/account-switch.js',
+      'dist/accounts/switch-service.js',
+      'dist/accounts/switch-db.js',
+      'dist/account-keychain.js',
+    ],
+    tests: [
+      'test/account-switch-security.test.mjs',
+      'test/account-switch-recovery-units.test.mjs',
+      'test/accounts-reconcile.test.mjs',
+      'test/accounts-race.test.mjs',
+      'test/rollback-recovery.test.mjs',
     ],
   },
   {
@@ -161,13 +199,8 @@ export const CORE_COVERAGE_SUITES = [
   {
     id: 'usage-revalue',
     label: '账本历史重估收尾日志结算与费率锁镜像校验',
-    include: [
-      'dist/usage/revalue-apply.js',
-      'dist/usage/revalue-mirror.js',
-    ],
-    tests: [
-      'test/usage-revalue-branches.test.mjs',
-    ],
+    include: ['dist/usage/revalue-apply.js', 'dist/usage/revalue-mirror.js'],
+    tests: ['test/usage-revalue-branches.test.mjs'],
   },
   {
     id: 'release-updater',
@@ -227,7 +260,9 @@ function isValidPct(value) {
 }
 
 function normalizeRelPath(p) {
-  return String(p ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+  return String(p ?? '')
+    .replaceAll('\\', '/')
+    .replace(/^\.\//, '');
 }
 
 export function parseTapTestCounts(outputText) {
@@ -363,17 +398,23 @@ export function measureCoreCoverage(rootDir = DEFAULT_ROOT, suites = CORE_COVERA
     }
     const tapCounts = parseTapTestCounts(stdout);
     if (tapCounts && (tapCounts.total <= 0 || tapCounts.pass <= 0)) {
-      throw new Error(`核心域 [${suite.id}] 未执行任何有效通过测试（total=${tapCounts.total}, pass=${tapCounts.pass}, skipped=${tapCounts.skipped}）`);
+      throw new Error(
+        `核心域 [${suite.id}] 未执行任何有效通过测试（total=${tapCounts.total}, pass=${tapCounts.pass}, skipped=${tapCounts.skipped}）`,
+      );
     }
     const report = parseNodeCoverageReport(stdout);
     if (!report) {
       throw new Error(`无法解析 Node 22 覆盖率报告输出 (${suite.id})`);
     }
     if (!report.tests || report.tests.total <= 0 || report.tests.pass <= 0) {
-      throw new Error(`核心域 [${suite.id}] 未执行任何有效通过测试（total=${report.tests?.total ?? 0}, pass=${report.tests?.pass ?? 0}）`);
+      throw new Error(
+        `核心域 [${suite.id}] 未执行任何有效通过测试（total=${report.tests?.total ?? 0}, pass=${report.tests?.pass ?? 0}）`,
+      );
     }
     if (report.tests.fail > 0 || report.tests.cancelled > 0) {
-      throw new Error(`核心域 [${suite.id}] 存在失败或取消测试（fail=${report.tests.fail}, cancelled=${report.tests.cancelled}）`);
+      throw new Error(
+        `核心域 [${suite.id}] 存在失败或取消测试（fail=${report.tests.fail}, cancelled=${report.tests.cancelled}）`,
+      );
     }
     for (const inc of suite.include) {
       const norm = normalizeRelPath(inc);
@@ -461,8 +502,14 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
     const floor = domains[id];
     if (!actual || !floor) continue;
 
-    if (!isValidPct(actual.linePct) || !isValidPct(actual.branchPct) || (actual.funcPct !== undefined && !isValidPct(actual.funcPct))) {
-      errors.push(`核心域 [${id}] 覆盖率数值无效或越界（line=${actual.linePct}, branch=${actual.branchPct}, func=${actual.funcPct}）`);
+    if (
+      !isValidPct(actual.linePct) ||
+      !isValidPct(actual.branchPct) ||
+      (actual.funcPct !== undefined && !isValidPct(actual.funcPct))
+    ) {
+      errors.push(
+        `核心域 [${id}] 覆盖率数值无效或越界（line=${actual.linePct}, branch=${actual.branchPct}, func=${actual.funcPct}）`,
+      );
       continue;
     }
 
@@ -594,7 +641,9 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
       tightenHints.push(`[${id}] 行覆盖率已升至 ${actual.linePct.toFixed(1)}%（基线 ${floor.minLinePct}%），可收紧`);
     }
     if (actual.branchPct >= minBranch + 2) {
-      tightenHints.push(`[${id}] 分支覆盖率已升至 ${actual.branchPct.toFixed(1)}%（基线 ${floor.minBranchPct}%），可收紧`);
+      tightenHints.push(
+        `[${id}] 分支覆盖率已升至 ${actual.branchPct.toFixed(1)}%（基线 ${floor.minBranchPct}%），可收紧`,
+      );
     }
   }
 
