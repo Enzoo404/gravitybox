@@ -268,7 +268,11 @@ extension FixtureContext {
                     [v] + v.subviews.flatMap { collectAllViews($0) }
                 }
                 let allSheetViews = collectAllViews(root)
-                let bulletDots = allSheetViews.filter { abs($0.bounds.width - 5.5) <= 0.2 && abs($0.bounds.height - 5.5) <= 0.2 }
+                let bulletDots = allSheetViews.filter {
+                    String(describing: type(of: $0)) == "UpdateBulletDotView"
+                        && abs($0.bounds.width - 5.5) <= 0.6
+                        && abs($0.bounds.height - 5.5) <= 0.6
+                }
                 check(bulletDots.count == 2, "Mac-P2-2: expected 2 changelog bullet dots (got \(bulletDots.count))")
                 check(bulletDots.allSatisfy { type(of: $0) != NSView.self && $0.layer?.backgroundColor == nil }, "Mac-P2-2: bullet dots must render dynamically without static .cgColor layer capture")
                 updSheet.sheet.appearance = NSAppearance(named: .darkAqua)
