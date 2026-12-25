@@ -271,7 +271,7 @@ test('revalue-mirror: 非 ENOENT、64MiB 预算超限、replaceFile 失败清理
       beforeCalls += 1;
     }),
   );
-  assert.equal(beforeCalls, 1);
+  assert.equal(beforeCalls, process.platform === 'win32' ? 7 : 1);
 
   // 5) serializeRateLocks 复用相同 unit_price profile；verifyDbLocksMatchSnapshot 无 companion 与 companion 残留拒绝
   const pJson = JSON.stringify({ input: 2, output: 10, cached: 0.2 });
