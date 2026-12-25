@@ -16,6 +16,8 @@ export interface OverviewUsageBentoRowProps {
   isDark: boolean;
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
   setActivePage: (page: PageKey) => void;
+  hideMetrics?: boolean;
+  loadingMetrics?: boolean;
   todayTokens: number;
   totalTokens: number;
   todayCost: number;
@@ -35,6 +37,8 @@ export function OverviewUsageBentoRow({
   isDark,
   t,
   setActivePage,
+  hideMetrics = false,
+  loadingMetrics = false,
   todayTokens,
   totalTokens,
   todayCost,
@@ -75,12 +79,16 @@ export function OverviewUsageBentoRow({
             <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
-            {formatCompactTokens(todayTokens, locale, true)}
+            {hideMetrics ? '—' : formatCompactTokens(todayTokens, locale, true)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {totalTokens > 0
-              ? t('overview.metric.total_tokens', { tokens: formatCompactTokens(totalTokens, locale) })
-              : t('overview.metric.total_tokens_placeholder')}
+            {hideMetrics
+              ? loadingMetrics
+                ? t('usage_log.loading')
+                : '—'
+              : totalTokens > 0
+                ? t('overview.metric.total_tokens', { tokens: formatCompactTokens(totalTokens, locale) })
+                : t('overview.metric.total_tokens_placeholder')}
           </div>
         </button>
 
@@ -107,12 +115,16 @@ export function OverviewUsageBentoRow({
             <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
-            {formatUsd(todayCost)}
+            {hideMetrics ? '—' : formatUsd(todayCost)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {totalCost > 0
-              ? t('overview.metric.total_cost', { cost: formatUsd(totalCost) })
-              : t('overview.metric.total_cost_placeholder')}
+            {hideMetrics
+              ? loadingMetrics
+                ? t('usage_log.loading')
+                : '—'
+              : totalCost > 0
+                ? t('overview.metric.total_cost', { cost: formatUsd(totalCost) })
+                : t('overview.metric.total_cost_placeholder')}
           </div>
         </button>
 
@@ -139,12 +151,16 @@ export function OverviewUsageBentoRow({
             <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} aria-hidden="true" />
           </div>
           <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
-            {formatInteger(todayReqs, locale)}
+            {hideMetrics ? '—' : formatInteger(todayReqs, locale)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {totalReqs > 0
-              ? t('overview.metric.total_requests', { count: formatInteger(totalReqs, locale) })
-              : t('overview.metric.total_requests_placeholder')}
+            {hideMetrics
+              ? loadingMetrics
+                ? t('usage_log.loading')
+                : '—'
+              : totalReqs > 0
+                ? t('overview.metric.total_requests', { count: formatInteger(totalReqs, locale) })
+                : t('overview.metric.total_requests_placeholder')}
           </div>
         </button>
       </div>

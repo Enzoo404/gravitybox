@@ -64,6 +64,7 @@ export function TrayWindow() {
     quotaRefreshing,
     refreshingAccountIds,
     relaunching,
+    reconnecting,
     switchingAccount,
     maskText,
     fetchUsage,
@@ -74,6 +75,7 @@ export function TrayWindow() {
     openAntigravity,
     triggerSafeRelaunch,
     interactiveSwitchAccount,
+    reconnectBackend,
     toast,
     clearToast,
     confirmDialog,
@@ -126,6 +128,20 @@ export function TrayWindow() {
       setQuotaEnvId('local');
     }
   }, [normalizedSshHosts, quotaEnvId]);
+
+  useEffect(() => {
+    if (
+      environmentId !== 'all' &&
+      (normalizedSshHosts.length === 0 ||
+        (environmentId !== 'local' && !normalizedSshHosts.some((h) => h.id === environmentId)))
+    ) {
+      setEnvironmentId('all');
+      setScopedUsage(null);
+      setScopedKey('');
+      setScopedFailedKey('');
+      void updateConfig({ menuUsageEnvironmentId: 'all' });
+    }
+  }, [environmentId, normalizedSshHosts, updateConfig]);
 
   useEffect(() => {
     setTab(config.menuSelectedTab ?? 0);
@@ -280,8 +296,9 @@ export function TrayWindow() {
   const usageSummary = usageReport?.summary ?? {};
   const usageUnavailable = usageSummary.availability === 'unavailable';
   const usageReadFailedNoData = !usageReport && Boolean(usageReadError);
-  const usageInitialLoading = !usageReport && !usageReadError && (Boolean(usageLoading[period]) || !reachable);
-  const usageHideMetrics = usageUnavailable || usageReadFailedNoData || usageInitialLoading;
+  const usageOfflineNoData = !reachable && !usageReport;
+  const usageInitialLoading = reachable && !usageReport && !usageReadError && Boolean(usageLoading[period]);
+  const usageHideMetrics = usageUnavailable || usageReadFailedNoData || usageInitialLoading || usageOfflineNoData;
   const totalTokens = usageSummary.totalTokens ?? 0;
   const reqCount = usageSummary.requestCount ?? 0;
   const estUsd = usageSummary.estimatedUsd ?? 0;
@@ -619,6 +636,8 @@ export function TrayWindow() {
             hasUsageReport={Boolean(usageReport)}
             isRefreshing={isRefreshing}
             reachable={reachable}
+            reconnecting={reconnecting}
+            onReconnect={() => void reconnectBackend()}
             onRetry={handleRefresh}
             maskText={maskText}
             totalTokens={totalTokens}
