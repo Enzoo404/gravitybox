@@ -45,6 +45,7 @@ test('hardening [P1/GATE-09]: engine.mjs 保留 run-tests 写入的 testFiles，
     gates: [failingUnit],
     context: { root: dir },
     failedFirst: false,
+    quiet: true,
   });
   assert.equal(failRes.ok, false);
   const afterFail = await readLastFailed(dir);
@@ -64,6 +65,7 @@ test('hardening [P1/GATE-09]: engine.mjs 保留 run-tests 写入的 testFiles，
     gates: [unrelatedPass],
     context: { root: dir },
     failedFirst: false,
+    quiet: true,
   });
   assert.equal(partialRes.ok, true);
   assert.deepEqual((await readLastFailed(dir)).testFiles, ['test/real-failure.test.mjs']);
@@ -81,6 +83,7 @@ test('hardening [P1/GATE-09]: engine.mjs 保留 run-tests 写入的 testFiles，
     gates: [passingUnit],
     context: { root: dir },
     failedFirst: false,
+    quiet: true,
   });
   assert.equal(passRes.ok, true);
   assert.deepEqual((await readLastFailed(dir)).testFiles, []);
