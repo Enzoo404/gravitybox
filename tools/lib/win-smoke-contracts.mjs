@@ -15,7 +15,6 @@ export const REQUIRED_WIN_PORTABLE_FILES = [
   'resources/runtime/LICENSE',
   'resources/core/dist/main.js',
   'resources/core/package.json',
-  'resources/core/dict/base.json',
   'resources/model-catalog.json',
   'resources/i18n/zh-Hans.json',
   'resources/i18n/en.json',

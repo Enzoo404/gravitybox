@@ -1,23 +1,29 @@
-import { mkdir, cp, copyFile, writeFile, rm, readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join, relative, } from 'node:path';
-import {
-  WIN_RELEASE_BUILD_META_REL,
-  sourceDigest,
-  windowsSourceDigest,
-  assertReleaseArtifacts,
-  listCompiledScripts,
-  writeSha256Sidecar,
-  verifySha256Sidecar,
-  fileSha256,
-  assertPeX64,
-} from './release-integrity.mjs';
-import { VALIDATION_SCOPE_ALL, buildInfoPayload, describeValidationScope, resolvePackagingScope } from './release-scope.mjs';
 import { scanDirectoryForPrivacy } from './check-privacy.mjs';
 import { isDirectEntry, SHA256_HEX_RE } from './lib/common.mjs';
+import { SUPPORTED_APP_VERSIONS } from './lib/supported-versions.mjs';
+import {
+  assertPeX64,
+  assertReleaseArtifacts,
+  fileSha256,
+  listCompiledScripts,
+  sourceDigest,
+  verifySha256Sidecar,
+  WIN_RELEASE_BUILD_META_REL,
+  windowsSourceDigest,
+  writeSha256Sidecar,
+} from './release-integrity.mjs';
+import {
+  buildInfoPayload,
+  describeValidationScope,
+  resolvePackagingScope,
+  VALIDATION_SCOPE_ALL,
+} from './release-scope.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -26,13 +32,24 @@ export { WIN_RELEASE_BUILD_META_REL };
 export const WINDOWS_TARGET_ARCH = 'x64';
 export const WINDOWS_CARGO_TARGET = 'x86_64-pc-windows-msvc';
 
+/** Core files guaranteed to be materialized inside the staged `GravityBox/` directory by `package-win.mjs`. */
+export const WIN_PACKAGED_CORE_FILES = Object.freeze([
+  'GravityBox.exe',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
+  'resources/gravitybox-win-helper.exe',
+  'resources/runtime/node.exe',
+  'resources/runtime/LICENSE',
+  'resources/core/dist/main.js',
+  'resources/core/package.json',
+  'resources/model-catalog.json',
+  'resources/i18n/zh-Hans.json',
+  'resources/i18n/en.json',
+  'resources/build-info.json',
+]);
+
 /** Records the release binary hashes bound to the exact windowsSourceDigest used to build them. */
-export async function writeWinReleaseBuildMeta({
-  projectRoot = root,
-  windowsDigest,
-  winHelperBin,
-  winDesktopBin,
-}) {
+export async function writeWinReleaseBuildMeta({ projectRoot = root, windowsDigest, winHelperBin, winDesktopBin }) {
   if (!SHA256_HEX_RE.test(String(windowsDigest ?? ''))) {
     throw new Error('写入 Windows 构建记录失败：缺少有效的 windowsDigest');
   }
@@ -73,7 +90,7 @@ export async function verifyWinSkipBuildBinaries({
   const metaPath = join(projectRoot, WIN_RELEASE_BUILD_META_REL);
   if (!existsSync(metaPath)) {
     throw new Error(
-      `--skip-build 缺少 ${WIN_RELEASE_BUILD_META_REL} 校验记录，无法确认 release 二进制与当前源码匹配，拒绝标记 verified: true；请移除 --skip-build 重新编译`
+      `--skip-build 缺少 ${WIN_RELEASE_BUILD_META_REL} 校验记录，无法确认 release 二进制与当前源码匹配，拒绝标记 verified: true；请移除 --skip-build 重新编译`,
     );
   }
   let meta;
@@ -89,35 +106,24 @@ export async function verifyWinSkipBuildBinaries({
     !SHA256_HEX_RE.test(String(meta.desktopBinarySha256 ?? ''))
   ) {
     throw new Error(
-      '--skip-build 拒绝复用陈旧二进制：构建记录 windowsDigest 与当前源码指纹不一致，禁止标记 verified: true；请移除 --skip-build 重新编译'
+      '--skip-build 拒绝复用陈旧二进制：构建记录 windowsDigest 与当前源码指纹不一致，禁止标记 verified: true；请移除 --skip-build 重新编译',
     );
   }
   const [actualWinHelperSha256, actualDesktopSha256] = await Promise.all([
     fileSha256(winHelperBin),
     fileSha256(winDesktopBin),
   ]);
-  if (
-    actualWinHelperSha256 !== meta.winHelperSha256 ||
-    actualDesktopSha256 !== meta.desktopBinarySha256
-  ) {
+  if (actualWinHelperSha256 !== meta.winHelperSha256 || actualDesktopSha256 !== meta.desktopBinarySha256) {
+    throw new Error('--skip-build 二进制哈希与构建记录不符，拒绝标记 verified: true；请移除 --skip-build 重新编译');
+  }
+  if (verification?.winHelperSha256 && actualWinHelperSha256 !== verification.winHelperSha256) {
     throw new Error(
-      '--skip-build 二进制哈希与构建记录不符，拒绝标记 verified: true；请移除 --skip-build 重新编译'
+      '--skip-build Win32 Helper 哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true',
     );
   }
-  if (
-    verification?.winHelperSha256 &&
-    actualWinHelperSha256 !== verification.winHelperSha256
-  ) {
+  if (verification?.desktopBinarySha256 && actualDesktopSha256 !== verification.desktopBinarySha256) {
     throw new Error(
-      '--skip-build Win32 Helper 哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true'
-    );
-  }
-  if (
-    verification?.desktopBinarySha256 &&
-    actualDesktopSha256 !== verification.desktopBinarySha256
-  ) {
-    throw new Error(
-      '--skip-build Windows 桌面端二进制哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true'
+      '--skip-build Windows 桌面端二进制哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true',
     );
   }
   return {
@@ -152,11 +158,7 @@ export function computeWinBuildNumber(version) {
   return major * 10000 + minor * 100 + patch;
 }
 
-export function resolveWindowsPackagePaths({
-  projectRoot = root,
-  version,
-  arch = process.arch,
-}) {
+export function resolveWindowsPackagePaths({ projectRoot = root, version, arch = process.arch }) {
   const outputDir = join(projectRoot, '成品');
   const stageDir = join(projectRoot, 'build', 'win-stage');
   const appDir = join(stageDir, 'GravityBox');
@@ -183,10 +185,7 @@ export async function resolveMakensisPath(env = process.env, existsFn = existsSy
   const explicit = env.MAKENSIS_PATH?.trim();
   if (explicit && existsFn(explicit)) return explicit;
 
-  const standardPaths = [
-    'C:\\Program Files (x86)\\NSIS\\makensis.exe',
-    'C:\\Program Files\\NSIS\\makensis.exe',
-  ];
+  const standardPaths = ['C:\\Program Files (x86)\\NSIS\\makensis.exe', 'C:\\Program Files\\NSIS\\makensis.exe'];
   for (const candidate of standardPaths) {
     if (existsFn(candidate)) return candidate;
   }
@@ -194,7 +193,10 @@ export async function resolveMakensisPath(env = process.env, existsFn = existsSy
   try {
     const whereExe = join(resolveWindowsSystemRoot(env), 'System32', 'where.exe');
     const { stdout } = await run(whereExe, ['makensis'], { windowsHide: true });
-    const first = stdout.split(/\r?\n/).map(line => line.trim()).find(line => line && existsFn(line));
+    const first = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && existsFn(line));
     if (first) return first;
   } catch {
     // not in PATH
@@ -243,18 +245,11 @@ async function createZipFromDirectory(sourceDir, destZip) {
   });
 }
 
-async function buildSelfContainedNsisInstaller({
-  version,
-  arch,
-  appDir,
-  installerPath,
-  iconPath,
-  licensePath,
-}) {
+async function buildSelfContainedNsisInstaller({ version, arch, appDir, installerPath, iconPath, licensePath }) {
   const makensis = await resolveMakensisPath();
   if (!makensis) {
     throw new Error(
-      '未找到 NSIS 编译器 makensis.exe。请在 Windows 上安装 NSIS（如 `winget install NSIS.NSIS` 或 `choco install nsis`）或设置环境变量 MAKENSIS_PATH 后重试。'
+      '未找到 NSIS 编译器 makensis.exe。请在 Windows 上安装 NSIS（如 `winget install NSIS.NSIS` 或 `choco install nsis`）或设置环境变量 MAKENSIS_PATH 后重试。',
     );
   }
   const nsiScript = join(root, 'tools', 'gravitybox-win.nsi');
@@ -314,8 +309,7 @@ async function main() {
   const version = pkg.version;
   const currentDigest = await sourceDigest(root);
   const currentWindowsDigest = await windowsSourceDigest(root);
-  const { SUPPORTED_BUNDLES } = await import(pathToFileURL(join(root, 'dist', 'bundle.js')).href);
-  const supportedVersions = [...SUPPORTED_BUNDLES.keys()];
+  const supportedVersions = [...SUPPORTED_APP_VERSIONS];
 
   let verification;
   let scope;
@@ -352,10 +346,25 @@ async function main() {
   }
 
   const winHelperManifest = join(root, 'windows', 'win-helper', 'Cargo.toml');
-  const winHelperBin = join(root, 'windows', 'win-helper', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-win-helper.exe');
+  const winHelperBin = join(
+    root,
+    'windows',
+    'win-helper',
+    'target',
+    WINDOWS_CARGO_TARGET,
+    'release',
+    'gravitybox-win-helper.exe',
+  );
   const winAppDir = join(root, 'windows', 'app');
   const winAppCargo = join(winAppDir, 'src-tauri', 'Cargo.toml');
-  const winDesktopBin = join(winAppDir, 'src-tauri', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-desktop.exe');
+  const winDesktopBin = join(
+    winAppDir,
+    'src-tauri',
+    'target',
+    WINDOWS_CARGO_TARGET,
+    'release',
+    'gravitybox-desktop.exe',
+  );
 
   if (skipBuild && !skipVerifyStamp) {
     await verifyWinSkipBuildBinaries({
@@ -438,15 +447,25 @@ async function main() {
     await mkdir(join(dest, '..'), { recursive: true });
     await copyFile(join(root, 'dist', ...name.split('/')), dest);
   }
-  await writeFile(join(resourcesDir, 'core', 'package.json'), JSON.stringify({ type: 'module', version }) + '\n', 'utf8');
+  await writeFile(
+    join(resourcesDir, 'core', 'package.json'),
+    JSON.stringify({ type: 'module', version }) + '\n',
+    'utf8',
+  );
 
   // 5. Model catalog, i18n, icons
   await copyFile(join(root, 'assets', 'model-catalog.json'), join(resourcesDir, 'model-catalog.json'));
 
-  const filterAsset = source => includePackagedWinAssetPath(relative(join(root, 'assets'), source));
+  const filterAsset = (source) => includePackagedWinAssetPath(relative(join(root, 'assets'), source));
   await cp(join(root, 'assets', 'i18n'), join(resourcesDir, 'i18n'), { recursive: true, filter: filterAsset });
-  await cp(join(root, 'assets', 'model-icons'), join(resourcesDir, 'model-icons'), { recursive: true, filter: filterAsset });
-  await copyFile(join(root, 'assets', 'icons', 'menu-connected.png'), join(resourcesDir, 'icons', 'menu-connected.png'));
+  await cp(join(root, 'assets', 'model-icons'), join(resourcesDir, 'model-icons'), {
+    recursive: true,
+    filter: filterAsset,
+  });
+  await copyFile(
+    join(root, 'assets', 'icons', 'menu-connected.png'),
+    join(resourcesDir, 'icons', 'menu-connected.png'),
+  );
   const tauriIconIco = join(winAppDir, 'src-tauri', 'icons', 'icon.ico');
   const stagedIconIco = join(resourcesDir, 'icons', 'icon.ico');
   if (existsSync(tauriIconIco)) {
@@ -485,14 +504,10 @@ async function main() {
 
   // 7. Privacy gate over staged bundle before archiving
   const bundlePrivacy = await scanDirectoryForPrivacy(appDir, {
-    excludePrefixes: [
-      'GravityBox.exe',
-      'resources/gravitybox-win-helper.exe',
-      'resources/runtime/',
-    ],
+    excludePrefixes: ['GravityBox.exe', 'resources/gravitybox-win-helper.exe', 'resources/runtime/'],
   });
   if (bundlePrivacy.issues.length > 0) {
-    const summary = bundlePrivacy.issues.map(i => `${i.file}:${i.line} [${i.code}] ${i.detail}`).join('\n');
+    const summary = bundlePrivacy.issues.map((i) => `${i.file}:${i.line} [${i.code}] ${i.detail}`).join('\n');
     throw new Error(`Windows 应用包隐私检查未通过，已中止打包:\n${summary}`);
   }
 
@@ -525,28 +540,34 @@ async function main() {
     installers.push({ path: installerPath, sha256: instVerify.hash, sha256File: instSidecar.sidecarPath });
   }
 
-  console.log(JSON.stringify({
-    appDir,
-    zip: zipPath,
-    sha256: sidecarCheck.hash,
-    sha256File: sidecar.sidecarPath,
-    winHelperSha256,
-    desktopBinarySha256,
-    nodeVersion: process.versions.node,
-    platform: 'win32',
-    arch: WINDOWS_TARGET_ARCH,
-    verified: !skipVerifyStamp,
-    installers,
-    validationScope: {
-      scope: scope.mode,
-      targetAppVersions: scope.targetAppVersions,
-      historicalUnverified: scope.historicalUnverified,
-    },
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        appDir,
+        zip: zipPath,
+        sha256: sidecarCheck.hash,
+        sha256File: sidecar.sidecarPath,
+        winHelperSha256,
+        desktopBinarySha256,
+        nodeVersion: process.versions.node,
+        platform: 'win32',
+        arch: WINDOWS_TARGET_ARCH,
+        verified: !skipVerifyStamp,
+        installers,
+        validationScope: {
+          scope: scope.mode,
+          targetAppVersions: scope.targetAppVersions,
+          historicalUnverified: scope.historicalUnverified,
+        },
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 if (isDirectEntry(import.meta.url)) {
-  main().catch(error => {
+  main().catch((error) => {
     console.error(`[package-win] ${error?.message ?? error}`);
     process.exitCode = 1;
   });

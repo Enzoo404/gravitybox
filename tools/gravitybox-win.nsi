@@ -87,7 +87,7 @@ LangString SEC_StartMenuTitle ${LANG_SIMPCHINESE} "开始菜单快捷方式"
 LangString SEC_DesktopTitle ${LANG_ENGLISH} "Desktop Shortcut"
 LangString SEC_DesktopTitle ${LANG_SIMPCHINESE} "桌面快捷方式"
 LangString DESC_SecCore ${LANG_ENGLISH} "GravityBox desktop app, bundled Node 22 runtime, backend engine, and Win32 helper (required)."
-LangString DESC_SecCore ${LANG_SIMPCHINESE} "GravityBox 主程序、内置 Node 22 运行时、核心后端、词典资产与 Win32 原生助手（必选）。"
+LangString DESC_SecCore ${LANG_SIMPCHINESE} "GravityBox 主程序、内置 Node 22 运行时、核心后端与 Win32 原生助手（必选）。"
 LangString DESC_SecStartMenu ${LANG_ENGLISH} "Create Start Menu shortcuts for GravityBox and its uninstaller."
 LangString DESC_SecStartMenu ${LANG_SIMPCHINESE} "在开始菜单创建 GravityBox 与卸载程序快捷方式。"
 LangString DESC_SecDesktop ${LANG_ENGLISH} "Create a Desktop shortcut for GravityBox."
@@ -733,6 +733,8 @@ Section "$(SEC_CoreTitle)" SecCore
   SetOutPath "$INSTDIR"
   ${If} ${Errors}
     RMDir /r "$GB_STAGE_DIR"
+    !insertmacro WriteSilentUpdateResult "rolled_back"
+    !insertmacro RelaunchAppIfAutoLaunch
     Call ReleaseInstallDirLock
     Abort
   ${EndIf}
@@ -742,6 +744,8 @@ Section "$(SEC_CoreTitle)" SecCore
   ${OrIfNot} ${FileExists} "$GB_STAGE_DIR\resources\runtime\node.exe"
   ${OrIfNot} ${FileExists} "$GB_STAGE_DIR\resources\gravitybox-win-helper.exe"
     RMDir /r "$GB_STAGE_DIR"
+    !insertmacro WriteSilentUpdateResult "rolled_back"
+    !insertmacro RelaunchAppIfAutoLaunch
     Call ReleaseInstallDirLock
     Abort
   ${EndIf}
@@ -759,6 +763,8 @@ Section "$(SEC_CoreTitle)" SecCore
       RMDir /r "$INSTDIR\.gb-upgrade-backup"
       ${If} ${FileExists} "$INSTDIR\.gb-upgrade-backup\*.*"
         RMDir /r "$GB_STAGE_DIR"
+        !insertmacro WriteSilentUpdateResult "locked"
+        !insertmacro RelaunchAppIfAutoLaunch
         Call ReleaseInstallDirLock
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
         Abort
@@ -771,6 +777,8 @@ Section "$(SEC_CoreTitle)" SecCore
     ${If} ${Errors}
       RMDir /r "$GB_STAGE_DIR"
       RMDir /r "$INSTDIR\.gb-upgrade-backup"
+      !insertmacro WriteSilentUpdateResult "locked"
+      !insertmacro RelaunchAppIfAutoLaunch
       Call ReleaseInstallDirLock
       MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
       Abort
