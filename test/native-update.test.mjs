@@ -130,3 +130,140 @@ struct Batch5UpdateRunner {
   const { stdout } = await run(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
   assert.match(stdout, /OK_B05_03_SWIFT/);
 });
+
+test('Spotlight 备份防护：新备份使用 .gbbackup，启动自愈迁移旧 confirmed .app 备份并安全清理孤立遗留', { timeout: NATIVE_TEST_TIMEOUT_MS }, async t => {
+  const swiftSrc = `import Foundation
+@testable import GravityBoxCore
+
+@main
+struct BackupSpotlightMigrationRunner {
+  static func makeBundle(_ url: URL, bundleId: String, version: String) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: url.appendingPathComponent("Contents/_CodeSignature"), withIntermediateDirectories: true)
+    try Data("bin-\\(version)".utf8).write(to: url.appendingPathComponent("Contents/MacOS/GravityBox"))
+    try Data("res-\\(version)".utf8).write(to: url.appendingPathComponent("Contents/_CodeSignature/CodeResources"))
+    let plist: [String: Any] = [
+      "CFBundleIdentifier": bundleId,
+      "CFBundleShortVersionString": version,
+    ]
+    let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    try data.write(to: url.appendingPathComponent("Contents/Info.plist"))
+  }
+
+  static func main() throws {
+    let args = CommandLine.arguments
+    guard args.count >= 2 else { fatalError("missing work dir") }
+    let root = URL(fileURLWithPath: args[1], isDirectory: true)
+    let fm = FileManager.default
+    let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+    let stateDir = root.appendingPathComponent("state", isDirectory: true)
+    let txRoot = stateDir.appendingPathComponent("updates/transactions", isDirectory: true)
+    try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: txRoot, withIntermediateDirectories: true)
+
+    let currentApp = appsDir.appendingPathComponent("GravityBox.app")
+    let legacyConfirmedBackup = appsDir.appendingPathComponent(".GravityBox-backup-CONFIRMED-UUID.app")
+    let orphanBackup = appsDir.appendingPathComponent(".GravityBox-backup-ORPHAN-UUID.app")
+    let foreignBackup = appsDir.appendingPathComponent(".GravityBox-backup-FOREIGN-UUID.app")
+    let activeRecoveryBackup = appsDir.appendingPathComponent(".GravityBox-backup-ACTIVE-UUID.app")
+    let symlinkBackup = appsDir.appendingPathComponent(".GravityBox-backup-SYMLINK-UUID.app")
+    let symlinkTarget = root.appendingPathComponent("RealOutside.app")
+
+    try makeBundle(currentApp, bundleId: "local.gravitybox.app", version: "1.4.5")
+    try makeBundle(legacyConfirmedBackup, bundleId: "local.gravitybox.app", version: "1.4.4")
+    try makeBundle(orphanBackup, bundleId: "local.gravitybox.app", version: "1.4.3")
+    try makeBundle(foreignBackup, bundleId: "com.other.app", version: "1.0.0")
+    try makeBundle(activeRecoveryBackup, bundleId: "local.gravitybox.app", version: "1.4.4")
+    try makeBundle(symlinkTarget, bundleId: "local.gravitybox.app", version: "1.4.2")
+    try fm.createSymbolicLink(at: symlinkBackup, withDestinationURL: symlinkTarget)
+
+    let confirmedTx = txRoot.appendingPathComponent("install-confirmed-legacy", isDirectory: true)
+    let activeTx = txRoot.appendingPathComponent("install-recovery-active", isDirectory: true)
+    try fm.createDirectory(at: confirmedTx, withIntermediateDirectories: true)
+    try fm.createDirectory(at: activeTx, withIntermediateDirectories: true)
+    let confirmedReceiptURL = confirmedTx.appendingPathComponent(UpdateInstaller.receiptName)
+    let activeReceiptURL = activeTx.appendingPathComponent(UpdateInstaller.receiptName)
+
+    try UpdateInstallReceipt(
+      schema: 1,
+      phase: "confirmed",
+      token: "tok-c",
+      targetPath: currentApp.path,
+      backupPath: legacyConfirmedBackup.path,
+      expectedVersion: "1.4.5",
+      newAppHash: try UpdatePackageIntegrity.appHash(currentApp),
+      oldAppHash: try UpdatePackageIntegrity.appHash(legacyConfirmedBackup),
+      dmgPath: ""
+    ).save(to: confirmedReceiptURL)
+
+    try UpdateInstallReceipt(
+      schema: 1,
+      phase: "recovery-required",
+      token: "tok-r",
+      targetPath: currentApp.path,
+      backupPath: activeRecoveryBackup.path,
+      expectedVersion: "1.4.5",
+      newAppHash: try UpdatePackageIntegrity.appHash(currentApp),
+      oldAppHash: try UpdatePackageIntegrity.appHash(activeRecoveryBackup),
+      dmgPath: ""
+    ).save(to: activeReceiptURL)
+
+    assert(
+      AppUpdateManager.hasPendingOrUnresolvedUpdateTransactions(stateDir: stateDir, currentAppBundle: currentApp),
+      "fast-path must detect legacy .app backup and not skip self-healing"
+    )
+
+    let assistant = Assistant(state: stateDir)
+    assistant.configuration = try ConfigurationStore(state: stateDir)
+    assistant.configuration.value.lastCleanedVersion = "1.4.5"
+    assistant.bridge = BackendBridge(resources: root, state: stateDir)
+
+    let cleaned = assistant.updateManager.cleanupObsoleteUpdateArtifacts(
+      successfulLaunchConfirmed: true,
+      currentVersionOverride: "1.4.5",
+      detachMountedVolumes: false,
+      currentAppBundleOverride: currentApp
+    )
+    assert(cleaned >= 2, "must migrate legacy confirmed backup and remove orphan backup")
+
+    let expectedMigrated = appsDir.appendingPathComponent(".GravityBox-backup-CONFIRMED-UUID.gbbackup")
+    assert(!fm.fileExists(atPath: legacyConfirmedBackup.path), "legacy confirmed .app path must be renamed")
+    assert(fm.fileExists(atPath: expectedMigrated.path), "migrated .gbbackup must exist")
+    let updatedReceipt = try JSONDecoder().decode(UpdateInstallReceipt.self, from: Data(contentsOf: confirmedReceiptURL))
+    assert(updatedReceipt.backupPath == expectedMigrated.path, "confirmed receipt must point to migrated .gbbackup")
+
+    assert(!fm.fileExists(atPath: orphanBackup.path), "orphan legacy GravityBox .app backup must be removed")
+    assert(fm.fileExists(atPath: foreignBackup.path), "non-GravityBox bundle must never be touched")
+    assert(fm.fileExists(atPath: activeRecoveryBackup.path), "active recovery-required backup must remain protected")
+    assert(fm.fileExists(atPath: symlinkBackup.path) && fm.fileExists(atPath: symlinkTarget.path), "symlink backup and its target must never be deleted")
+    assert(fm.fileExists(atPath: currentApp.path), "current app bundle must remain intact")
+
+    // Remove the recovery-required backup so no legacy .app GravityBox bundles remain; fast-path should now allow skip.
+    try fm.removeItem(at: activeRecoveryBackup)
+    try fm.removeItem(at: activeTx)
+    assert(
+      !AppUpdateManager.hasPendingOrUnresolvedUpdateTransactions(stateDir: stateDir, currentAppBundle: currentApp),
+      "after migration and orphan cleanup, launch fast-path must settle"
+    )
+
+    print("OK_BACKUP_SPOTLIGHT_MIGRATION")
+  }
+}
+`;
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-backup-spotlight-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const runnerFile = join(dir, 'BackupSpotlightMigrationRunner.swift');
+  const outBin = join(dir, 'backup-spotlight-runner');
+  await writeFile(runnerFile, swiftSrc, 'utf8');
+  await compileAgainstSwiftCore(repoRoot, {
+    sources: [runnerFile],
+    output: outBin,
+    uiTest: true,
+    optimize: false,
+    timeout: NATIVE_TEST_TIMEOUT_MS,
+  });
+  const { stdout } = await run(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
+  assert.match(stdout, /OK_BACKUP_SPOTLIGHT_MIGRATION/);
+});
