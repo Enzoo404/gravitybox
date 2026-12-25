@@ -872,7 +872,7 @@ test('P1-16 & P1-20: 落盘配额告警/错误跨语种动态重翻译并语义�
       bt('account_cloud.warn.carried', { name: 'Claude', iso: '2026-11-15T00:00:00.000Z' }),
       bt('account_cloud.warn.budget_timeout'),
       bt('account_cloud.warn.fallback_endpoint'),
-      bt('account_cloud.warn.argon_disabled'),
+      bt('account_quota.warn.argon_disabled'),
       `UNVERIFIED_CLOUD_SCOPE: ${bt('account_cloud.err.http_3501')}`,
       'UNVERIFIED_CLOUD_SCOPE: HTTP 403',
     ],

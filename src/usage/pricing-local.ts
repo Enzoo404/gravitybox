@@ -79,20 +79,70 @@ export function isLoopbackPricingUrl(rawUrl: string): boolean {
   }
 }
 
+const ENCODED_TRAVERSAL_OR_SEP_RE = /%(?:2f|5c|2e|00)/i;
+
+function hasUnsafePricingPath(rawUrl: string, pathname: string): boolean {
+  // Check raw path slice before WHATWG URL dot-segment normalization collapses `..`
+  const schemeEnd = rawUrl.indexOf('://');
+  const afterScheme = schemeEnd >= 0 ? rawUrl.slice(schemeEnd + 3) : rawUrl;
+  const pathStart = afterScheme.indexOf('/');
+  const rawTail = pathStart >= 0 ? afterScheme.slice(pathStart) : '';
+  const rawPath = rawTail.split(/[?#]/, 1)[0] ?? '';
+  if (
+    rawPath.includes('..') ||
+    rawPath.includes('\\') ||
+    ENCODED_TRAVERSAL_OR_SEP_RE.test(rawPath) ||
+    pathname.includes('..') ||
+    pathname.includes('\\') ||
+    ENCODED_TRAVERSAL_OR_SEP_RE.test(pathname) ||
+    /[\u0000-\u001F\u007F]/.test(pathname)
+  ) {
+    return true;
+  }
+  try {
+    const decoded = decodeURIComponent(pathname);
+    if (
+      decoded.includes('..') ||
+      decoded.includes('\\') ||
+      decoded.includes('//') ||
+      /[\u0000-\u001F\u007F]/.test(decoded)
+    ) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 export function isOfficialPricingFeedUrl(rawUrl: string): boolean {
   try {
-    const parsed = new URL(rawUrl);
+    const trimmed = rawUrl.trim();
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     const pathname = parsed.pathname;
+    if (hasUnsafePricingPath(trimmed, pathname)) return false;
+    const decodedPath = decodeURIComponent(pathname);
     if (host === 'raw.githubusercontent.com') {
-      return pathname.startsWith('/Enzoo404/gravitybox/main/');
+      return pathname.startsWith('/Enzoo404/gravitybox/main/') && decodedPath.startsWith('/Enzoo404/gravitybox/main/');
     }
     if (host === 'cdn.jsdelivr.net') {
-      return pathname.startsWith('/gh/Enzoo404/gravitybox@main/');
+      return pathname.startsWith('/gh/Enzoo404/gravitybox@main/') && decodedPath.startsWith('/gh/Enzoo404/gravitybox@main/');
     }
     if (host === 'api.github.com') {
-      return pathname.startsWith('/repos/Enzoo404/gravitybox/contents/');
+      if (
+        !pathname.startsWith('/repos/Enzoo404/gravitybox/contents/') ||
+        !decodedPath.startsWith('/repos/Enzoo404/gravitybox/contents/')
+      ) {
+        return false;
+      }
+      const queryEntries = [...parsed.searchParams.entries()];
+      if (queryEntries.length > 0 && !(queryEntries.length === 1 && queryEntries[0]![0] === 'ref' && queryEntries[0]![1] === 'main')) {
+        return false;
+      }
+      return true;
     }
     return false;
   } catch {

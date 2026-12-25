@@ -700,7 +700,8 @@ test('A07 & A08 poster guarantees: 6th quota pool export not clamped at 4, serie
 test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId validation, negative cache savings, and full-unpriced annual guard', async () => {
   // D01: intranet email nickname blocked
   assert.equal(sanitizePosterNickname('a@corp'), '');
-  assert.equal(sanitizePosterNickname('@builder'), '@builder');
+  assert.equal(sanitizePosterNickname('@builder'), 'builder');
+  assert.equal(sanitizePosterNickname('@@alice'), 'alice');
 
   // D01: email-shaped raw model & accountId never appear in any card or annual poster (SVG/summary/long/PDF)
   const nowMs = localMs(2026, 11, 20, 12, 0, 0);

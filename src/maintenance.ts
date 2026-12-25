@@ -240,6 +240,7 @@ export class CacheMaintenance {
       trash: this.trash,
       useSystemTrash: this.useSystemTrash,
       options: this.options,
+      officialAgentDir: () => this.officialAgentDir(),
       fallbackTrashDir: () => this.fallbackTrashDir(),
       candidateTrashDirs: () => this.candidateTrashDirs(),
       resolveAllowedOwnerRoot: candidatePath => this.resolveAllowedOwnerRoot(candidatePath),

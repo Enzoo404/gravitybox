@@ -290,6 +290,9 @@ export async function handleSystemReadCommand(
       },
       getRemoteSessions: () => ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot()),
     });
+    if (!aggregate.accountsError) {
+      ctx.setCachedLocalAccountSnapshot?.(aggregate.localAccountSnapshot ?? null);
+    }
     const dashAvailEnvs = Array.isArray(aggregate.usage?.availableEnvironments)
       ? (aggregate.usage.availableEnvironments as AvailableEnvironmentUsageOption[])
       : undefined;

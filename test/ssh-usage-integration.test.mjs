@@ -936,15 +936,17 @@ test('A1-02: 冲突状态下支持同一记录 Token 修订、同机多 SSH 别�
   assert.equal(reopenedAnnual.totals.total_tokens, 470);
 });
 
-test('R-05: matchMainLogRemotePort 支持 SSH Host 回退按端口匹配且 RemoteBundleVerifier 支持白名单哈希核验', async (t) => {
+test('R-05: matchMainLogRemotePort 拒绝 SSH Host 通用回退并精确校验主机名，且 RemoteBundleVerifier 支持白名单哈希核验', async (t) => {
   const { dir } = await createSandbox(t, 'gb-r05-');
   const logPath = join(dir, 'main.log');
   const now = new Date();
   const pad = (n, len = 2) => String(n).padStart(len, '0');
   const nowLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}`;
   await writeFile(logPath, `${nowLocal} [info] [SSH] Connected to dev-box at https://127.0.0.1:43210/\n`, 'utf8');
-  assert.equal(await matchMainLogRemotePort('43210', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), true);
-  assert.equal(await matchMainLogRemotePort('43211', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), false);
+  // BIH-01: generic 'SSH Host' fallback must never match main.log to upgrade to process+log
+  assert.equal(await matchMainLogRemotePort('43210', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), false);
+  assert.equal(await matchMainLogRemotePort('43210', 'dev-box', { logPath, sinceMs: Date.now() - 60_000 }), true);
+  assert.equal(await matchMainLogRemotePort('43211', 'dev-box', { logPath, sinceMs: Date.now() - 60_000 }), false);
 
   const sampleHash = 'a'.repeat(64);
   const verifier = new RemoteBundleVerifier({

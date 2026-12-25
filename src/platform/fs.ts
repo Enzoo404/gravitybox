@@ -118,7 +118,7 @@ export async function atomicRenameWithRetry(
           for (let cpAttempt = 0; ; cpAttempt++) {
             options.signal?.throwIfAborted();
             try {
-              cpFn(src, staging, { recursive: true, force: true, errorOnExist: true });
+              cpFn(src, staging, { recursive: true, force: true, errorOnExist: true, verbatimSymlinks: true });
               break;
             } catch (cpErr) {
               const cpCode = (cpErr as NodeJS.ErrnoException | undefined)?.code;

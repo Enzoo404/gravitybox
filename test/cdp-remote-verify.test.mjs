@@ -114,7 +114,7 @@ function makeProcessVerification(overrides = {}) {
   };
 }
 
-test('enforceRemoteBundleCorroboration: bypasses non-verified, process+log, and custom verifyRemoteWindow', async () => {
+test('enforceRemoteBundleCorroboration: bypasses non-verified and custom verifyRemoteWindow, but enforces bundle check for process+log', async () => {
   let sendCount = 0;
   const cdp = {
     send: async () => {
@@ -128,9 +128,7 @@ test('enforceRemoteBundleCorroboration: bypasses non-verified, process+log, and 
 
   const pending = { status: 'pending', reason: 'not_ready' };
   assert.equal(await enforceRemoteBundleCorroboration(host, pending, cdp, '2.41.1'), pending);
-
-  const processLog = makeProcessVerification({ verifiedBy: 'process+log' });
-  assert.equal(await enforceRemoteBundleCorroboration(host, processLog, cdp, '2.41.1'), processLog);
+  assert.equal(sendCount, 0);
 
   const customHost = createHost(session, {
     verifyRemoteWindow: async () => makeProcessVerification(),
@@ -138,6 +136,12 @@ test('enforceRemoteBundleCorroboration: bypasses non-verified, process+log, and 
   const processOnly = makeProcessVerification({ verifiedBy: 'process' });
   assert.equal(await enforceRemoteBundleCorroboration(customHost, processOnly, cdp, '2.41.1'), processOnly);
   assert.equal(sendCount, 0);
+
+  // BIH-01: process+log must NOT short-circuit /main.js SHA-256 corroboration
+  const processLog = makeProcessVerification({ verifiedBy: 'process+log' });
+  const processLogRes = await enforceRemoteBundleCorroboration(host, processLog, cdp, '2.41.1');
+  assert.deepEqual(processLogRes, { status: 'pending', reason: 'bridge_not_ready' });
+  assert.equal(sendCount, 1);
 });
 
 test('enforceRemoteBundleCorroboration: enforces isolated-world /main.js corroboration and fails closed on errors', async () => {

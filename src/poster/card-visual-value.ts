@@ -111,7 +111,7 @@ export function buildComputeValueVisual(
 
   if (subMode === 1) {
     const pts = buckets
-      .filter(b => b.pricing_status !== 'unpriced' && b.pricing_status !== 'empty' && b.save_pct !== null)
+      .filter(b => b.pricing_status !== 'unpriced' && b.pricing_status !== 'empty' && typeof b.save_pct === 'number' && Number.isFinite(b.save_pct))
       .map(b => {
         const gross = b.gross_usd ?? Math.max(0, b.usd + b.cache_saved_usd);
         const pct = typeof b.save_pct === 'number' ? b.save_pct : (gross > 0 ? (b.cache_saved_usd / gross) * 100 : 0);
@@ -421,7 +421,7 @@ export function buildCacheHitVisual(
       if (bh > 0) {
         parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="10" fill="${barCol}" />`);
       }
-      const topText = typeof b.hit_rate_pct === 'number' ? `${hitVal.toFixed(1)}%` : '—';
+      const topText = typeof b.hit_rate_pct === 'number' && Number.isFinite(b.hit_rate_pct) ? `${hitVal.toFixed(1)}%` : '—';
       const subText = b.requests > 0 ? (isEn ? `${Math.round(b.share_pct)}% calls` : `占 ${Math.round(b.share_pct)}%`) : '0%';
       parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(y + padT - 9).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="600" fill="${p.textPrimary}">${topText}</text>`);
       parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom + 19).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="13" font-weight="500" fill="${p.textSecondary}">${escapeXml(psLabels[b.id] ?? b.id)}</text>`);
@@ -582,7 +582,7 @@ export function buildQuotaValueVisual(
   if (data.status === 'ready' && series && series.points.length > 0) {
     // E08: Exclude null and severely partial (<50% priced) USD points; fall back to implied_full_tokens when unpriced
     const usdPts = series.points.filter(
-      pt => pt.implied_full_usd !== null && (!pt.is_partial_pricing || pt.priced_token_pct >= 50),
+      pt => typeof pt.implied_full_usd === 'number' && Number.isFinite(pt.implied_full_usd) && (!pt.is_partial_pricing || pt.priced_token_pct >= 50),
     );
     const useUsdSeries = usdPts.length > 0;
     const tokPts = useUsdSeries ? [] : series.points.filter(pt => pt.implied_full_tokens > 0);
@@ -609,7 +609,7 @@ export function buildQuotaValueVisual(
     const modeTag = [seriesTag, allEnvTag].filter(Boolean).join(' · ') || undefined;
     return {
       heroValue: summary?.headline_value
-        || (series.avg_implied_full_usd !== null ? formatPosterUsd(series.avg_implied_full_usd) : (card.headline_value || '—')),
+        || (typeof series.avg_implied_full_usd === 'number' && Number.isFinite(series.avg_implied_full_usd) ? formatPosterUsd(series.avg_implied_full_usd) : (card.headline_value || '—')),
       heroPill: summary?.badge || summary?.headline_unit || card.badge || card.headline_unit || '',
       heroTint: blue,
       heroPillBg: pillBg(blue),
@@ -631,7 +631,7 @@ export function buildQuotaValueVisual(
         stroke: blue,
         areaGradId: `gb-area-blue-${uid}`,
         valueFormatter: useUsdSeries ? (v => formatPosterUsd(v, true)) : (v => formatCompactTokens(v)),
-        referenceLine: useUsdSeries && series.avg_implied_full_usd !== null
+        referenceLine: useUsdSeries && typeof series.avg_implied_full_usd === 'number' && Number.isFinite(series.avg_implied_full_usd)
           ? { value: series.avg_implied_full_usd, label: `${isEn ? 'Avg' : '均值'} ${formatPosterUsd(series.avg_implied_full_usd)}` }
           : undefined,
       }),

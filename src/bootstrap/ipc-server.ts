@@ -9,6 +9,7 @@ import {
   dispatchConcurrentReadCommand,
   dispatchSerializedWriteCommand,
   isConcurrentReadCommand,
+  isFastLaneReadCommand,
   tryHandleSyncSystemCommand,
 } from '../ipc/router.js';
 import { sanitizeErrorMessage } from '../ipc/utils.js';
@@ -90,15 +91,35 @@ export function createIpcServer(deps: {
   });
   let commandChain = Promise.resolve();
   const MAX_CONCURRENT_READS = 16;
+  const MAX_FAST_LANE_READS = 8;
+  const FIRST_LINE_WALL_TIMEOUT_MS = 10_000;
   let activeConcurrentReads = 0;
+  let activeFastLaneReads = 0;
 
   const server = createServer(client => {
     const connAbort = new AbortController();
+    let handled = false;
+    let firstLineTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearFirstLineTimer = () => {
+      if (firstLineTimer) {
+        clearTimeout(firstLineTimer);
+        firstLineTimer = undefined;
+      }
+    };
     const abortConnection = () => {
+      clearFirstLineTimer();
       if (!connAbort.signal.aborted) connAbort.abort();
     };
-    // 首行请求接收前采用 10s 短超时；解析出合法指令后再切换至 120s 长操作超时
-    client.setTimeout(10_000, () => {
+    // 首行请求接收前采用 10s 绝对墙钟超时 + 10s 空闲超时，防止慢速滴流长期占满 maxConnections；
+    // 解析出合法指令后再切换至 120s 长操作超时。
+    firstLineTimer = setTimeout(() => {
+      if (!handled) {
+        abortConnection();
+        client.destroy();
+      }
+    }, FIRST_LINE_WALL_TIMEOUT_MS);
+    firstLineTimer.unref?.();
+    client.setTimeout(FIRST_LINE_WALL_TIMEOUT_MS, () => {
       abortConnection();
       client.destroy();
     });
@@ -106,7 +127,6 @@ export function createIpcServer(deps: {
 
     const chunks: Buffer[] = [];
     let received = 0;
-    let handled = false;
     let parsed: IpcCommandPayload | undefined;
     let idempotencyToken: symbol | undefined;
 
@@ -142,6 +162,7 @@ export function createIpcServer(deps: {
       if (received > 4_000_000) {
         chunks.length = 0;
         handled = true;
+        clearFirstLineTimer();
         reply({ ok: false, error: bt('main.request_too_large') });
         return;
       }
@@ -154,6 +175,7 @@ export function createIpcServer(deps: {
       const line = Buffer.concat(chunks).toString('utf8');
       chunks.length = 0;
       handled = true;
+      clearFirstLineTimer();
       client.setTimeout(120_000, () => {
         abortConnection();
         client.destroy();
@@ -214,13 +236,23 @@ export function createIpcServer(deps: {
       if (command === 'stop') {
         ipcCtx.tasks.cancel();
       }
-      // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
+      // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后；
+      // 轻量只读 `status`/`account_list` 享有独立快车道槽位，避免被重型聚合/外联占满。
       if (isConcurrentReadCommand(command, payload)) {
-        if (activeConcurrentReads >= MAX_CONCURRENT_READS) {
-          reply({ ok: false, error: bt('main.too_many_requests') });
-          return;
+        const fastLane = isFastLaneReadCommand(command);
+        if (fastLane) {
+          if (activeFastLaneReads >= MAX_FAST_LANE_READS) {
+            reply({ ok: false, error: bt('main.too_many_requests') });
+            return;
+          }
+          activeFastLaneReads += 1;
+        } else {
+          if (activeConcurrentReads >= MAX_CONCURRENT_READS) {
+            reply({ ok: false, error: bt('main.too_many_requests') });
+            return;
+          }
+          activeConcurrentReads += 1;
         }
-        activeConcurrentReads += 1;
         const readCtx = { ...ipcCtx, signal: connAbort.signal };
         (async () => {
           try {
@@ -231,7 +263,11 @@ export function createIpcServer(deps: {
           } catch (error) {
             reply({ ok: false, error: sanitizeErrorMessage(error) });
           } finally {
-            activeConcurrentReads = Math.max(0, activeConcurrentReads - 1);
+            if (fastLane) {
+              activeFastLaneReads = Math.max(0, activeFastLaneReads - 1);
+            } else {
+              activeConcurrentReads = Math.max(0, activeConcurrentReads - 1);
+            }
             if (idempotencyToken !== undefined) {
               reply({ ok: false, error: connAbort.signal.aborted ? 'aborted' : bt('main.request_timeout') });
             }

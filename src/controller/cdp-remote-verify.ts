@@ -2,6 +2,7 @@ import { isValidExecutionContextId, type CDP } from '../cdp.js';
 import { allowedTarget, type Endpoint, type PageServiceKind } from '../discovery.js';
 import {
   cleanHostLabel,
+  resolveProcessStartTimeMs,
   supportsSshRemoteBridge,
   verifyRemotePageWindow,
   type RemoteWindowVerification,
@@ -54,9 +55,11 @@ export async function verifyRemoteWindowTarget(
       localBrowserContextIds: host.localBrowserContextIds,
     });
   }
+  const mainLogSinceMs = await resolveProcessStartTimeMs(params.antigravityPid);
   return verifyRemotePageWindow({
     ...params,
     localBrowserContextIds: host.localBrowserContextIds,
+    deps: mainLogSinceMs !== undefined ? { mainLogSinceMs } : undefined,
   });
 }
 
@@ -66,12 +69,11 @@ export async function enforceRemoteBundleCorroboration(
   cdp: CDP,
   appVersion: string
 ): Promise<RemoteWindowVerification> {
-  // P1-17: Without main.log port corroboration (`verifiedBy === 'process'`), a page in an isolated
-  // browserContextId could spoof window.sshRemote in observeOnly/hudOnly modes that skip /main.js check.
-  // Require either main.log corroboration or verified official /main.js corroboration before trusting RPC.
+  // BIH-01: Always enforce isolated-world /main.js SHA-256 corroboration for all verified
+  // remote windows (never short-circuit on `process+log`), because main.log entries can
+  // match reused loopback ports and cannot substitute for runtime bundle authenticity.
   if (
     verification.status !== 'verified' ||
-    verification.identity.verifiedBy === 'process+log' ||
     host.verifyRemoteWindow
   ) {
     return verification;

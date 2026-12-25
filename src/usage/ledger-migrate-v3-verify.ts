@@ -3,7 +3,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { LedgerVerificationSnapshot } from './ledger-compact-backup.js';
-import { hasV3EventsTable, ledgerEventToV3BindParams, normalizeV2EventRowForV3 } from './ledger-schema-v3.js';
+import {
+  hasV3EventsTable,
+  ledgerEventToV3BindParams,
+  normalizeV2EventRowForV3,
+  validateV2EventPayloadNumbers,
+} from './ledger-schema-v3.js';
 import { hasRateProfilesTable, hasTable, rateProfilesLeftJoinSql, resolvedRatePriceExpr } from './ledger-storage.js';
 
 export interface ParityFingerprint {
@@ -14,23 +19,10 @@ export interface ParityFingerprint {
 }
 
 export const KNOWN_V2_LEDGER_TABLES = new Set<string>([
-  'events',
-  'event_index',
-  'event_revisions',
-  'rate_profiles',
-  'rate_locks',
-  'event_aliases',
-  'event_alias_sequences',
-  'rate_changes',
-  'snapshot_pins',
-  'ledger_maintenance',
-  'ledger_meta',
-  'sync_receipts',
-  'sync_receipts_by_env',
-  'local_source_receipts',
-  'quota_cycle_snapshots',
-  'quota_cycle_snapshot_observations',
-  'quota_cycle_snapshot_legacy_bounds',
+  'events', 'event_index', 'event_revisions', 'rate_profiles', 'rate_locks', 'event_aliases',
+  'event_alias_sequences', 'rate_changes', 'snapshot_pins', 'ledger_maintenance', 'ledger_meta',
+  'sync_receipts', 'sync_receipts_by_env', 'local_source_receipts', 'quota_cycle_snapshots',
+  'quota_cycle_snapshot_observations', 'quota_cycle_snapshot_legacy_bounds',
 ]);
 
 export const KNOWN_V2_TABLE_COLUMNS: Record<string, ReadonlySet<string>> = {
@@ -79,8 +71,9 @@ export function validateV2SourceForMigration(db: DatabaseSync): string[] {
   }
 
   if (hasTable(db, 'events')) {
-    for (const row of db.prepare('SELECT event_key, payload FROM events').iterate() as Iterable<{
+    for (const row of db.prepare('SELECT event_key, timestamp, payload FROM events').iterate() as Iterable<{
       event_key?: unknown;
+      timestamp?: unknown;
       payload?: unknown;
     }>) {
       const eventKey = String(row.event_key ?? '');
@@ -96,6 +89,7 @@ export function validateV2SourceForMigration(db: DatabaseSync): string[] {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error(`Unsupported v2 ledger event payload shape (expected JSON object) for key=${eventKey || '(empty)'}`);
       }
+      validateV2EventPayloadNumbers(parsed as Record<string, unknown>, row.timestamp, eventKey);
     }
   }
 
@@ -212,7 +206,14 @@ export function captureUnifiedVerificationSnapshot(db: DatabaseSync): LedgerVeri
                   COALESCE(SUM(CAST(json_extract(e.payload, '$.output_tokens') AS INTEGER)), 0) AS out_tok,
                   COALESCE(SUM(CAST(json_extract(e.payload, '$.cached_tokens') AS INTEGER)), 0) AS ca_tok,
                   COALESCE(SUM(MAX(0, COALESCE(CAST(json_extract(e.payload, '$.cache_write_tokens') AS INTEGER), 0))), 0) AS cw_tok,
-                  COALESCE(SUM(CAST(json_extract(e.payload, '$.total_tokens') AS INTEGER)), 0) AS tot_tok
+                  COALESCE(SUM(CASE
+                    WHEN json_extract(e.payload, '$.total_tokens') IS NOT NULL
+                      THEN CAST(json_extract(e.payload, '$.total_tokens') AS INTEGER)
+                    ELSE COALESCE(CAST(json_extract(e.payload, '$.input_tokens') AS INTEGER), 0)
+                      + COALESCE(CAST(json_extract(e.payload, '$.output_tokens') AS INTEGER), 0)
+                      + COALESCE(CAST(json_extract(e.payload, '$.cached_tokens') AS INTEGER), 0)
+                      + MAX(0, COALESCE(CAST(json_extract(e.payload, '$.cache_write_tokens') AS INTEGER), 0))
+                  END), 0) AS tot_tok
            FROM events e
            ${aliasJoin}
            ${aliasWhere}`,
@@ -291,11 +292,18 @@ function getRevisionBoundsMap(db: DatabaseSync): Map<string, { minSeq: number; m
 }
 
 function getEventRevisionSequenceWatermark(db: DatabaseSync): number {
-  if (!hasTable(db, 'sqlite_sequence')) return 0;
-  const row = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'event_revisions'").get() as
-    | { seq?: unknown }
-    | undefined;
-  return Number(row?.seq ?? 0);
+  let watermark = 0;
+  if (hasTable(db, 'sqlite_sequence')) {
+    const row = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'event_revisions'").get() as { seq?: unknown } | undefined;
+    const seqVal = Number(row?.seq ?? 0);
+    if (Number.isFinite(seqVal) && seqVal > watermark) watermark = seqVal;
+  }
+  if (hasTable(db, 'event_revisions')) {
+    const maxRow = db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_revisions').get() as { max_seq?: unknown } | undefined;
+    const maxVal = Number(maxRow?.max_seq ?? 0);
+    if (Number.isFinite(maxVal) && maxVal > watermark) watermark = maxVal;
+  }
+  return watermark;
 }
 
 /**

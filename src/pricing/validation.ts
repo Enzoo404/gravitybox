@@ -23,6 +23,56 @@ function validateContextTiers(tiers: unknown, key: string): void {
   }
 }
 
+const MAX_PROVENANCE_KEYS = 16;
+const MAX_PROVENANCE_STRING_LEN = 512;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function validateProvenance(provenance: unknown, key: string): void {
+  if (!isPlainObject(provenance)) {
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+  const entries = Object.entries(provenance);
+  if (entries.length > MAX_PROVENANCE_KEYS) {
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+  for (const [field, val] of entries) {
+    if (field === '__proto__' || field === 'constructor' || field === 'prototype') {
+      throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+    }
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string') {
+      if (val.length > MAX_PROVENANCE_STRING_LEN) {
+        throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+      }
+      continue;
+    }
+    if (typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val))) {
+      continue;
+    }
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+  const validFrom = provenance.validFrom;
+  const validUntil = provenance.validUntil;
+  const hasFrom = validFrom !== undefined && validFrom !== null;
+  const hasUntil = validUntil !== undefined && validUntil !== null;
+  const fromMs = hasFrom && typeof validFrom === 'string' ? Date.parse(validFrom) : -Infinity;
+  const untilMs = hasUntil && typeof validUntil === 'string' ? Date.parse(validUntil) : Infinity;
+  if (hasFrom && (typeof validFrom !== 'string' || !Number.isFinite(fromMs))) {
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+  if (hasUntil && (typeof validUntil !== 'string' || !Number.isFinite(untilMs))) {
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+  if (hasFrom && hasUntil && fromMs > untilMs) {
+    throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+  }
+}
+
 export function validatePricingIntervals(value: ApiPricingInterval[], key: string): void {
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw Error(bt('pricing.err.interval_entry_invalid', { key }));
@@ -35,11 +85,21 @@ export function validatePricingIntervals(value: ApiPricingInterval[], key: strin
     if (item.contextTiers !== undefined) {
       validateContextTiers(item.contextTiers, key);
     }
-    if (item.validFrom !== undefined && item.validFrom !== null && (typeof item.validFrom !== 'string' || isNaN(Date.parse(item.validFrom)))) {
+    const hasFrom = item.validFrom !== undefined && item.validFrom !== null;
+    const hasUntil = item.validUntil !== undefined && item.validUntil !== null;
+    const fromMs = hasFrom && typeof item.validFrom === 'string' ? Date.parse(item.validFrom) : -Infinity;
+    const untilMs = hasUntil && typeof item.validUntil === 'string' ? Date.parse(item.validUntil) : Infinity;
+    if (hasFrom && (typeof item.validFrom !== 'string' || !Number.isFinite(fromMs))) {
       throw Error(bt('pricing.err.valid_from_invalid', { key }));
     }
-    if (item.validUntil !== undefined && item.validUntil !== null && (typeof item.validUntil !== 'string' || isNaN(Date.parse(item.validUntil)))) {
+    if (hasUntil && (typeof item.validUntil !== 'string' || !Number.isFinite(untilMs))) {
       throw Error(bt('pricing.err.valid_until_invalid', { key }));
+    }
+    if (hasFrom && hasUntil && fromMs > untilMs) {
+      throw Error(bt('pricing.err.valid_until_invalid', { key }));
+    }
+    if (item.provenance !== undefined) {
+      validateProvenance(item.provenance, key);
     }
   }
 }
@@ -62,21 +122,8 @@ export function validateRawPrices(table: unknown): Record<string, ApiPricingEntr
       if (price.contextTiers !== undefined) {
         validateContextTiers(price.contextTiers, key);
       }
-      if (price.provenance) {
-        const { validFrom, validUntil } = price.provenance;
-        const hasFrom = validFrom !== undefined && validFrom !== null;
-        const hasUntil = validUntil !== undefined && validUntil !== null;
-        const fromMs = hasFrom && typeof validFrom === 'string' ? Date.parse(validFrom) : -Infinity;
-        const untilMs = hasUntil && typeof validUntil === 'string' ? Date.parse(validUntil) : Infinity;
-        if (hasFrom && (typeof validFrom !== 'string' || !Number.isFinite(fromMs))) {
-          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
-        }
-        if (hasUntil && (typeof validUntil !== 'string' || !Number.isFinite(untilMs))) {
-          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
-        }
-        if (hasFrom && hasUntil && fromMs > untilMs) {
-          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
-        }
+      if (price.provenance !== undefined) {
+        validateProvenance(price.provenance, key);
       }
       if (price.intervals !== undefined) {
         if (!Array.isArray(price.intervals) || price.intervals.length === 0) {

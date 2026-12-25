@@ -17,6 +17,7 @@ import {
   projectAllUsagePeriodSummaries,
   projectSingleUsagePeriod,
   projectDatabaseDiagnostics,
+  type EnvironmentRegistryLocalAccountInput,
   type ProjectAccountIpcOptions,
   type RemoteQuotaCandidate,
 } from '../ipc-projections.js';
@@ -88,6 +89,7 @@ export type DashboardAggregate = {
   usage: DashboardUsageSummary | null;
   accountsError: string;
   usageError: string;
+  localAccountSnapshot: EnvironmentRegistryLocalAccountInput | null;
 };
 
 /**
@@ -212,6 +214,7 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
   let usage: DashboardUsageSummary | null = null;
   let accountsError = '';
   let usageError = '';
+  let localAccountSnapshot: EnvironmentRegistryLocalAccountInput | null = null;
   await Promise.all([
     (async () => {
       try {
@@ -292,6 +295,19 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
             : quotaOverview
               ? normalizeSubscriptionTier(quotaOverview.subscriptionTier)
               : normalizeSubscriptionTier('');
+
+        const localMergedQuota =
+          mergeLiveQuotaWithSaved(savedQuotaForFusion, liveQuotaForFusion, dashboardNowMs) ?? null;
+        localAccountSnapshot = activeEmail
+          ? {
+              email: activeEmail,
+              name: activeName,
+              tier: activeTier,
+              quota: localMergedQuota,
+              observedAtSec: localMergedQuota?.last_updated ?? null,
+              lastError: quotaRefreshError,
+            }
+          : null;
 
         const resetTimeStr = formatResetTime(quotaOverview?.resetTime);
 
@@ -406,5 +422,5 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
       }
     })(),
   ]);
-  return { accounts, usage, accountsError, usageError };
+  return { accounts, usage, accountsError, usageError, localAccountSnapshot };
 }

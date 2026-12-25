@@ -59,6 +59,8 @@ import {
 import {
   applyKeychainSlotTransition,
   hasRecordedUnifiedSlotState,
+  isAllowedRollbackFile,
+  isAllowedUnifiedFlagPath,
   planKeychainSlotTransition,
   type UnifiedKeychainRestoreSpec,
 } from './switch-slots.js';
@@ -263,6 +265,7 @@ export class AccountSwitchService {
       keychainAfter,
       keychainAfterDigest,
       unifiedSpec,
+      this.createReconcileContext(),
     );
   }
 
@@ -500,6 +503,15 @@ export class AccountSwitchService {
     return guardAccountDeletionWithRollback(this.createPurgeContext(), id);
   }
 
+  /**
+   * BD-08: Runs account deletion guard + recovery-purge preparation + account removal
+   * under the same exclusive switch/accounts lock scope so cross-process CLI operations
+   * cannot interleave between `guardAccountDeletion` and `deleteAccount`.
+   */
+  async runAccountDeletionExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return this.locked(operation);
+  }
+
   async preparePendingRecoveryPurge(
     target: { id: string; email?: string | null },
     options?: { writeQueue?: (path: string, value: unknown) => Promise<void> },
@@ -584,6 +596,22 @@ export class AccountSwitchService {
       if (journal.status === 'complete' && (!Number.isFinite(Date.parse(journal.at)) || this.nowMs() - Date.parse(journal.at) > 7 * 86400000)) {
         await atomicJson(this.journalPath, this.expiredJournal(journal));
         throw new Error(bt('switch.err.expired_7d'));
+      }
+      const reconcileCtx = this.createReconcileContext();
+      const hasInvalidUnifiedFlags = Boolean(
+        journal.unifiedFlagSnapshots !== undefined && (
+          !Array.isArray(journal.unifiedFlagSnapshots) ||
+          journal.unifiedFlagSnapshots.some(flag =>
+            !flag || typeof flag.path !== 'string' || !isAllowedUnifiedFlagPath(reconcileCtx, flag.path)
+          )
+        )
+      );
+      if (
+        !Array.isArray(journal.files) ||
+        journal.files.some(f => !f || typeof f.path !== 'string' || !isAllowedRollbackFile(this.options.stateDir, f.path)) ||
+        hasInvalidUnifiedFlags
+      ) {
+        throw new Error(bt('switch.err.rollback_identity'));
       }
       const db = join(this.options.profile, 'User', 'globalStorage', 'state.vscdb');
       const hasDb = await isOptionalRegularOwnedFile(db);
