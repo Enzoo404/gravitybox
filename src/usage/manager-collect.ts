@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { bt } from '../i18n.js';
 import { getModelMappingEpoch } from '../model-catalog.js';
 import { computeActivePricingWindowSignature } from '../pricing.js';
+import { MAX_ACTIVE_SCAN_WORKERS } from '../sqlite-read.js';
 import { buildPricingWarningCodes } from '../usage-report.js';
 import {
   discoverDatabaseFiles as discoverDatabaseFilesInDir,
@@ -306,7 +307,7 @@ export async function runCollectScanPhase(
         flushGate = next;
         return next;
       };
-      await Promise.all(Array.from({ length: Math.min(8, dbPaths.length) }, async () => {
+      await Promise.all(Array.from({ length: Math.min(MAX_ACTIVE_SCAN_WORKERS, dbPaths.length) }, async () => {
         while (nextDatabase < dbPaths.length) {
           if (signal.aborted) { allCacheHits = false; break; }
           const p = dbPaths[nextDatabase++]!;

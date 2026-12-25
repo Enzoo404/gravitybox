@@ -6,8 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { DEFAULT_API_PRICES } from '../dist/pricing.js';
 import {
+  buildConversationScopeCacheKey,
   clearLedgerConversationsCacheForTests,
   ledgerConversationsPage,
+  lookupCachedConversationTuples,
 } from '../dist/usage/aggregate-conversations-page.js';
 import {
   accumulateConversationEvent,
@@ -788,6 +790,108 @@ test('aggregate-conversations-page: direct SQLite v3 columnar, append-only, pinn
     accountId: 'acc-1',
   });
   assert.equal(pCteIdOnly.total, 1);
+
+  // Also test dbCacheKey scope cache + lookupCachedConversationTuples (miss, hit, unknown conv, anonymous row)
+  clearLedgerConversationsCacheForTests();
+  const snapAll = mkSnap({ revision: 5 });
+  const cachePage1 = ledgerConversationsPage(db, {
+    snapshot: snapAll,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 20,
+    dbCacheKey: 'branch-cov-db',
+  });
+  assert.ok(cachePage1.rows.length >= 1);
+  // Second call hits global dbCacheKey cache
+  const cachePage2 = ledgerConversationsPage(db, {
+    snapshot: snapAll,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 20,
+    dbCacheKey: 'branch-cov-db',
+  });
+  assert.equal(cachePage2.total, cachePage1.total);
+  const scopeKeyAll = buildConversationScopeCacheKey({
+    snapshot: snapAll,
+    period: 'all',
+    effectiveAccountId: 'all',
+    effectiveTargetEmail: '',
+    effectiveEnvId: 'all',
+    effectiveLiveFiles: [],
+  });
+  assert.deepEqual(
+    lookupCachedConversationTuples(db, 'branch-cov-db', 'missing-scope', EMPTY_CONVERSATION_METADATA_INDEX, 'any'),
+    { hit: false },
+  );
+  const knownConvId = cachePage1.rows[0].conversation_id;
+  const hitKnown = lookupCachedConversationTuples(
+    db,
+    'branch-cov-db',
+    scopeKeyAll,
+    EMPTY_CONVERSATION_METADATA_INDEX,
+    knownConvId,
+  );
+  assert.equal(hitKnown.hit, true);
+  assert.equal(hitKnown.hasAnonymousRows, false);
+  assert.ok(Array.isArray(hitKnown.tuples) && hitKnown.tuples.length >= 1);
+  assert.deepEqual(
+    lookupCachedConversationTuples(
+      db,
+      'branch-cov-db',
+      scopeKeyAll,
+      EMPTY_CONVERSATION_METADATA_INDEX,
+      'non-existent-conv-id',
+    ),
+    { hit: true, hasAnonymousRows: false, tuples: [] },
+  );
+
+  // Anonymous row (no trajectory_id / source_id / db_file) -> marks tupleIndex.hasAnonymousRows = true
+  insertV3Event(
+    db,
+    {
+      event_key: 'ev-anon',
+      timestamp_seconds: nowSec - 2,
+      account_id: 'acc-1',
+      account_email: 'alice@example.invalid',
+      environment_kind: 'local',
+      environment_id: 'local',
+      model: 'claude-sonnet-4-6',
+      input_tokens: 10,
+      output_tokens: 10,
+      cached_tokens: 0,
+      total_tokens: 20,
+    },
+    6,
+  );
+  const snapAnon = mkSnap({ revision: 6 });
+  ledgerConversationsPage(db, {
+    snapshot: snapAnon,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 20,
+    dbCacheKey: 'branch-cov-db-anon',
+  });
+  const scopeKeyAnon = buildConversationScopeCacheKey({
+    snapshot: snapAnon,
+    period: 'all',
+    effectiveAccountId: 'all',
+    effectiveTargetEmail: '',
+    effectiveEnvId: 'all',
+    effectiveLiveFiles: [],
+  });
+  assert.deepEqual(
+    lookupCachedConversationTuples(
+      db,
+      'branch-cov-db-anon',
+      scopeKeyAnon,
+      EMPTY_CONVERSATION_METADATA_INDEX,
+      knownConvId,
+    ),
+    { hit: true, hasAnonymousRows: true, tuples: null },
+  );
 
   // Also test UsageLedger end-to-end save/close smoke to confirm v3 compatibility
   const ledger = new UsageLedger(dir);

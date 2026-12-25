@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
     normalizeEventEnvironment,
     type CustomDateRange,
@@ -26,7 +26,6 @@ import { createModelQueryMatcher, parseModelQueryEffort } from './model-query-ma
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { isEmailSharedAcrossMultipleIds } from './aggregate-identity.js';
 import {
-    derivePublicConversationId,
     normalizePublicConversationIdFilter,
     registerConversationIdFunctions,
 } from './conversation-id.js';
@@ -46,95 +45,22 @@ import {
     V3_EVENTS_SELECT_EVENT_COLS,
     v3RowToLedgerEvent,
 } from './ledger-schema-v3.js';
+import {
+    collectSinglePassEventPage,
+    decodeEventPageCursor,
+    encodeEventPageCursor,
+    getCachedDistinctModelEffortRows,
+    resolveCursorHmacKey,
+    resolveNonAnonymousTupleConversationId,
+    signEventPageCursor,
+} from './aggregate-events-helpers.js';
+import {
+    buildConversationScopeCacheKey,
+    lookupCachedConversationTuples,
+    type ConversationRawTuple,
+} from './aggregate-conversations-page.js';
 
 export { createModelQueryMatcher };
-
-const PROCESS_CURSOR_HMAC_FALLBACK = randomBytes(32).toString('hex');
-
-type EncodedEventPageCursor = {
-    k: 'idx' | 'rev';
-    ts: number;
-    seq: number;
-    key: string;
-    total: number;
-    f: string;
-    sig: string;
-};
-
-function resolveCursorHmacKey(db: DatabaseSync): string {
-    try {
-        const row = db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined;
-        if (typeof row?.value === 'string' && row.value.length > 0) {
-            return `gb-cursor-v2:${row.value}`;
-        }
-    } catch {
-        // fallback when ledger_meta is absent (e.g., unit-test fixture without worker init)
-    }
-    return `gb-cursor-v2:${PROCESS_CURSOR_HMAC_FALLBACK}`;
-}
-
-function signEventPageCursor(hmacKey: string, payload: Omit<EncodedEventPageCursor, 'sig'>): string {
-    return createHmac('sha256', hmacKey)
-        .update(JSON.stringify([payload.k, payload.ts, payload.seq, payload.key, payload.total, payload.f]))
-        .digest('base64url')
-        .slice(0, 24);
-}
-
-function encodeEventPageCursor(hmacKey: string, payload: Omit<EncodedEventPageCursor, 'sig'>): string {
-    const cursor: EncodedEventPageCursor = {
-        ...payload,
-        sig: signEventPageCursor(hmacKey, payload),
-    };
-    return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
-}
-
-function decodeEventPageCursor(raw: string): EncodedEventPageCursor {
-    try {
-        const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
-        if (
-            (parsed?.k === 'idx' || parsed?.k === 'rev') &&
-            typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) &&
-            typeof parsed.seq === 'number' && Number.isSafeInteger(parsed.seq) && parsed.seq >= 0 &&
-            typeof parsed.key === 'string' &&
-            typeof parsed.total === 'number' && Number.isSafeInteger(parsed.total) && parsed.total >= 0 &&
-            typeof parsed.f === 'string' && parsed.f.length > 0 &&
-            typeof parsed.sig === 'string' && parsed.sig.length > 0
-        ) {
-            return {
-                k: parsed.k,
-                ts: parsed.ts,
-                seq: parsed.seq,
-                key: parsed.key,
-                total: parsed.total,
-                f: parsed.f,
-                sig: parsed.sig,
-            };
-        }
-    } catch {
-        // fall through
-    }
-    throw Error(bt('usage.err.snapshot_expired'));
-}
-
-function collectSinglePassEventPage(
-    iter: Iterable<Record<string, unknown>>,
-    offset: number,
-    limit: number,
-): { rows: Array<Record<string, unknown>>; total: number; hasMore: boolean } {
-    const rows: Array<Record<string, unknown>> = [];
-    let matchedCount = 0;
-    let hasMore = false;
-    for (const row of iter) {
-        const idx = matchedCount;
-        matchedCount += 1;
-        if (idx >= offset && rows.length < limit) {
-            rows.push({ ...row });
-        } else if (idx === offset + limit) {
-            hasMore = true;
-        }
-    }
-    return { rows, total: matchedCount, hasMore };
-}
 
 export function ledgerEventPage(db: DatabaseSync, options: {
     snapshot: LedgerSnapshot;
@@ -150,6 +76,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     liveFiles?: string[];
     conversationId?: string;
     summariesDbPath?: string;
+    dbCacheKey?: string;
 }) {
     const { snapshot } = options;
     const decodedCursor = typeof options.cursor === 'string' && options.cursor.trim().length > 0
@@ -200,18 +127,16 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 aliasMatchSet.add('unknown model');
             }
         }
-        const distinctModelRows = useColumnarIndex
-            ? (pinnedMaxSeq !== null
-                ? db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()} AND updated_seq <= ?`).all(pinnedMaxSeq)
-                : db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()}`).all())
-            : db.prepare(
-                `${pinnedCte!.cteSql}
-                 SELECT DISTINCT json_extract(r.payload,'$.model') AS m, COALESCE(json_extract(r.payload,'$.thinking_effort'), '') AS eff
-                 FROM _pinned_revs r`
-            ).all(...pinnedCte!.cteParams);
+        const distinctModelRows = getCachedDistinctModelEffortRows(db, {
+            dbCacheKey: options.dbCacheKey,
+            revision: snapshot.revision,
+            useColumnarIndex,
+            pinnedMaxSeq,
+            colSrc,
+            pinnedCte,
+        });
         for (const row of distinctModelRows) {
-            if (typeof row.m !== 'string' || !row.m) continue;
-            const rawEff = typeof row.eff === 'string' ? row.eff : '';
+            const rawEff = row.eff;
             if (!modelMatchesQuery(row.m, rawEff || undefined)) continue;
             if (requiresExactEffortPairs) {
                 const pairKey = `${row.m.toLowerCase()}\0${rawEff.toLowerCase()}`;
@@ -266,9 +191,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     })();
     const effectiveConversationId = normalizePublicConversationIdFilter(options.conversationId);
     const hasInvalidConversationId = typeof options.conversationId === 'string' && options.conversationId.trim().length > 0 && !effectiveConversationId;
-    const convParentMap = effectiveConversationId
-        ? loadConversationMetadataIndex(options.summariesDbPath).parentMap
+    const convMetadataIndex = effectiveConversationId
+        ? loadConversationMetadataIndex(options.summariesDbPath)
         : undefined;
+    const convParentMap = convMetadataIndex?.parentMap;
     if (effectiveConversationId) {
         registerConversationIdFunctions(db, convParentMap);
     }
@@ -382,14 +308,35 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push('1=0');
         } else if (effectiveConversationId) {
             if (colSrc.isV3) {
-                const preConvWhere = conditions.join(' AND ');
-                const hasAnonymousRows = Boolean(
-                    db.prepare(
-                        `SELECT 1 AS hit FROM events ei WHERE ${preConvWhere} AND ei.source_id='' AND ei.trajectory_id='' AND (ei.db_file='' OR lower(trim(ei.db_file))='token_usage_archive.db') LIMIT 1`
-                    ).get(...params)?.hit
-                );
-                if (!hasAnonymousRows) {
-                    const matchedTuples: Array<[string, string, string, string, string, string]> = [];
+                const scopeCacheKey = buildConversationScopeCacheKey({
+                    snapshot,
+                    period: options.period,
+                    effectiveCustomRange,
+                    effectiveAccountId,
+                    effectiveTargetEmail,
+                    effectiveEnvId,
+                    effectiveLiveFiles,
+                });
+                const cachedLookup = convMetadataIndex
+                    ? lookupCachedConversationTuples(
+                        db,
+                        options.dbCacheKey,
+                        scopeCacheKey,
+                        convMetadataIndex,
+                        effectiveConversationId,
+                    )
+                    : ({ hit: false } as const);
+                let matchedTuples: readonly ConversationRawTuple[] | null = null;
+                let hasAnonymousTuple = false;
+                if (cachedLookup.hit) {
+                    if (cachedLookup.hasAnonymousRows) {
+                        hasAnonymousTuple = true;
+                    } else if (cachedLookup.tuples !== null) {
+                        matchedTuples = cachedLookup.tuples;
+                    }
+                } else {
+                    const preConvWhere = conditions.join(' AND ');
+                    const collectedTuples: ConversationRawTuple[] = [];
                     const MAX_SQL_CONV_TUPLES = 24;
                     let overflowed = false;
                     for (const row of db.prepare(
@@ -397,12 +344,17 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                          FROM events ei
                          WHERE ${preConvWhere}`
                     ).iterate(...params) as Iterable<Record<string, unknown>>) {
-                        if (derivePublicConversationId(row, convParentMap) === effectiveConversationId) {
-                            if (matchedTuples.length >= MAX_SQL_CONV_TUPLES) {
+                        const resolvedConvId = resolveNonAnonymousTupleConversationId(row, convParentMap);
+                        if (resolvedConvId === null) {
+                            hasAnonymousTuple = true;
+                            break;
+                        }
+                        if (resolvedConvId === effectiveConversationId) {
+                            if (collectedTuples.length >= MAX_SQL_CONV_TUPLES) {
                                 overflowed = true;
                                 break;
                             }
-                            matchedTuples.push([
+                            collectedTuples.push([
                                 String(row.env_kind ?? 'local'),
                                 String(row.env_id ?? 'local'),
                                 String(row.env_label ?? ''),
@@ -412,17 +364,20 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                             ]);
                         }
                     }
-                    if (!overflowed) {
-                        usedSqlConvTuplePushdown = true;
-                        if (matchedTuples.length === 0) {
-                            conditions.push('1=0');
-                        } else {
-                            conditions.push(
-                                `(${matchedTuples.map(() => '(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ei.source_id=? AND ei.db_file=?)').join(' OR ')})`
-                            );
-                            for (const tuple of matchedTuples) {
-                                params.push(...tuple);
-                            }
+                    if (!hasAnonymousTuple && !overflowed) {
+                        matchedTuples = collectedTuples;
+                    }
+                }
+                if (!hasAnonymousTuple && matchedTuples !== null) {
+                    usedSqlConvTuplePushdown = true;
+                    if (matchedTuples.length === 0) {
+                        conditions.push('1=0');
+                    } else {
+                        conditions.push(
+                            `(${matchedTuples.map(() => '(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ei.source_id=? AND ei.db_file=?)').join(' OR ')})`
+                        );
+                        for (const tuple of matchedTuples) {
+                            params.push(...tuple);
                         }
                     }
                 }
