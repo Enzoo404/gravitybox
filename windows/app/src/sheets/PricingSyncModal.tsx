@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RotateCw } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
@@ -97,35 +97,70 @@ export function PricingSyncModal({
   const { t, fetchDashboard, fetchUsage, showToast, maskText } = useApp();
   const [payload, setPayload] = useState<PricingPayload | null>(initialPayload ?? null);
   const [checking, setChecking] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [retiredExpanded, setRetiredExpanded] = useState(false);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
-    if (open) {
-      if (initialPayload) {
-        setPayload(initialPayload);
-      } else {
-        setChecking(true);
-        void backendRequest<PricingPayload>({ command: 'api_pricing_get' })
-          .then(setPayload)
-          .catch((e) => showToast(String(e), true))
-          .finally(() => setChecking(false));
-      }
+    if (!open) {
+      reqSeqRef.current += 1;
+      setChecking(false);
+      return;
     }
+    if (initialPayload) {
+      reqSeqRef.current += 1;
+      setPayload(initialPayload);
+      setLoadError(null);
+      setChecking(false);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setChecking(true);
+    setLoadError(null);
+    void backendRequest<PricingPayload>({ command: 'api_pricing_get' })
+      .then((res) => {
+        if (reqSeqRef.current !== seq) return;
+        setPayload(res);
+        setLoadError(null);
+      })
+      .catch((e) => {
+        if (reqSeqRef.current !== seq) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLoadError(msg);
+        showToast(msg, true);
+      })
+      .finally(() => {
+        if (reqSeqRef.current === seq) {
+          setChecking(false);
+        }
+      });
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [open, initialPayload, showToast]);
 
   const handleRecheck = async () => {
+    const seq = ++reqSeqRef.current;
     setChecking(true);
+    setLoadError(null);
     try {
       const res = await backendRequest<PricingPayload>({ command: 'pricing_sync_check' });
+      if (reqSeqRef.current !== seq) return;
       setPayload(res);
+      setLoadError(null);
       if (res.synced) {
         void fetchDashboard(true);
         void fetchUsage('today', true);
       }
     } catch (err) {
-      showToast(t('pricing_sheet.check_failed', { error: err instanceof Error ? err.message : String(err) }), true);
+      if (reqSeqRef.current !== seq) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setLoadError(msg);
+      showToast(t('pricing_sheet.check_failed', { error: msg }), true);
     } finally {
-      setChecking(false);
+      if (reqSeqRef.current === seq) {
+        setChecking(false);
+      }
     }
   };
 
@@ -172,10 +207,13 @@ export function PricingSyncModal({
   const modelCount = activeCount > 0 ? activeCount : (payload?.status?.modelCount ?? 0);
   const version = payload?.version ?? payload?.status?.feedVersion ?? payload?.status?.version ?? '';
   const healedRecords = payload?.healedCount ?? payload?.healedRecords ?? 0;
+  const isInitialLoading = payload === null && checking;
   const effectiveSynced =
-    payload?.synced !== undefined
-      ? payload.synced
-      : (payload?.status?.lastSyncSuccess ?? payload?.status?.lastCheckSuccess ?? true);
+    payload === null
+      ? false
+      : payload.synced !== undefined
+        ? payload.synced
+        : (payload.status?.lastSyncSuccess ?? payload.status?.lastCheckSuccess ?? false);
   const lastCheckMs =
     payload?.status?.lastCheckAt ??
     payload?.status?.lastCheckedAt ??
@@ -191,18 +229,22 @@ export function PricingSyncModal({
     ? t('pricing_sheet.section.current_named', { tier: activeTierLabel })
     : t('pricing_sheet.section.current');
 
-  const headerTitle = effectiveSynced
-    ? healedRecords > 0
-      ? t('pricing_sheet.synced_healed')
-      : t('pricing_sheet.synced')
-    : t('pricing_sheet.sync_incomplete');
-  const headerSub = effectiveSynced
-    ? healedRecords > 0
-      ? t('pricing_sheet.healed_sub', { count: healedRecords })
-      : ''
-    : payload?.error
-      ? t('pricing_sheet.check_hint', { error: maskText(payload.error) })
-      : t('pricing_sheet.remote_unreachable');
+  const headerTitle = isInitialLoading
+    ? t('usage_log.loading')
+    : effectiveSynced
+      ? healedRecords > 0
+        ? t('pricing_sheet.synced_healed')
+        : t('pricing_sheet.synced')
+      : t('pricing_sheet.sync_incomplete');
+  const headerSub = isInitialLoading
+    ? ''
+    : effectiveSynced
+      ? healedRecords > 0
+        ? t('pricing_sheet.healed_sub', { count: healedRecords })
+        : ''
+      : payload?.error || loadError
+        ? t('pricing_sheet.check_hint', { error: maskText(payload?.error || loadError) })
+        : t('pricing_sheet.remote_unreachable');
 
   const summaryPillText = lastCheckMs > 0
     ? t('pricing_sheet.pill.count', {
@@ -389,12 +431,30 @@ export function PricingSyncModal({
               style={{
                 width: 32,
                 height: 32,
-                background: effectiveSynced ? 'var(--success-soft)' : 'var(--warning-soft)',
-                border: effectiveSynced ? '0.5px solid var(--success-border)' : '0.5px solid var(--warning-border)',
-                color: effectiveSynced ? 'var(--success)' : 'var(--warning)',
+                background: isInitialLoading
+                  ? 'var(--blue-soft)'
+                  : effectiveSynced
+                    ? 'var(--success-soft)'
+                    : 'var(--warning-soft)',
+                border: isInitialLoading
+                  ? '0.5px solid var(--blue-border)'
+                  : effectiveSynced
+                    ? '0.5px solid var(--success-border)'
+                    : '0.5px solid var(--warning-border)',
+                color: isInitialLoading
+                  ? 'var(--blue-text)'
+                  : effectiveSynced
+                    ? 'var(--success)'
+                    : 'var(--warning)',
               }}
             >
-              {effectiveSynced ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+              {isInitialLoading ? (
+                <RotateCw size={15} className="gb-spin" />
+              ) : effectiveSynced ? (
+                <CheckCircle2 size={16} />
+              ) : (
+                <AlertTriangle size={16} />
+              )}
             </div>
             <div style={{ minWidth: 0 }}>
               <div id="gb-pricing-sync-title" style={{ fontSize: 16, fontWeight: 700 }}>{headerTitle}</div>

@@ -29,6 +29,8 @@ export interface TrayUsageTabProps {
   hasUsageReport: boolean;
   isRefreshing: boolean;
   reachable: boolean;
+  reconnecting?: boolean;
+  onReconnect?: () => void;
   onRetry: () => void;
   maskText: (raw: string | undefined | null) => string;
   totalTokens: number;
@@ -66,6 +68,8 @@ export function TrayUsageTab({
   hasUsageReport,
   isRefreshing,
   reachable,
+  reconnecting,
+  onReconnect,
   onRetry,
   maskText,
   totalTokens,
@@ -168,6 +172,42 @@ export function TrayUsageTab({
                       </option>
                     ))}
                   </select>
+                )}
+              </div>
+            )}
+
+            {!reachable && !hasUsageReport && (
+              <div
+                data-testid="win-tray-usage-offline-banner"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '7px 10px',
+                  borderRadius: 9,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: 'var(--warning)',
+                  background: 'color-mix(in srgb, var(--warning) 10%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--warning) 28%, transparent)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                  <span style={{ lineHeight: 1.35 }}>{t('menu_panel.usage.service_offline')}</span>
+                </div>
+                {onReconnect && (
+                  <button
+                    type="button"
+                    className="gb-btn gb-btn-sm"
+                    data-testid="win-tray-usage-reconnect-btn"
+                    style={{ flexShrink: 0 }}
+                    disabled={Boolean(reconnecting)}
+                    onClick={onReconnect}
+                  >
+                    {t('common.reconnect')}
+                  </button>
                 )}
               </div>
             )}
@@ -343,6 +383,8 @@ export function TrayUsageTab({
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '6px 0' }}>
                   {usageInitialLoading
                     ? t('usage_log.loading')
+                    : !reachable && !hasUsageReport
+                    ? t('menu_panel.usage.service_offline')
                     : usageReadError && !hasUsageReport
                     ? t('menu_panel.usage.read_failed', { error: maskText(usageReadError) })
                     : usageUnavailable

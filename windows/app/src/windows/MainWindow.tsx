@@ -7,6 +7,7 @@ import {
   Info,
   LayoutGrid,
   Moon,
+  RotateCw,
   Settings,
   Sun,
   Users,
@@ -47,12 +48,13 @@ export function MainWindow() {
     toast,
     confirmDialog,
   } = useAppShell();
-  const { reachable, status } = useLiveStatus();
+  const { reachable, reconnecting, status } = useLiveStatus();
   const {
     setThemeMode,
     setActivePage,
     openUpdateModal,
     openAntigravity,
+    reconnectBackend,
     clearToast,
   } = useAppActions();
 
@@ -277,6 +279,26 @@ export function MainWindow() {
               {isDark ? <Sun size={13} /> : <Moon size={13} />}
             </button>
           </div>
+
+          {!reachable && (
+            <button
+              type="button"
+              className="gb-nav-item"
+              data-testid="win-sidebar-reconnect-btn"
+              disabled={reconnecting}
+              style={{
+                fontSize: 12.5,
+                height: 32,
+                background: 'var(--warning-soft)',
+                color: 'var(--warning)',
+                fontWeight: 600,
+              }}
+              onClick={() => void reconnectBackend()}
+            >
+              <RotateCw size={13.5} className={reconnecting ? 'gb-spin' : undefined} />
+              <span>{t('common.reconnect')}</span>
+            </button>
+          )}
 
           {hasAvailableUpdate && (
             <button
