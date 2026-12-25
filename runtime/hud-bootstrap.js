@@ -19,7 +19,6 @@ export function resolveHudBootContext() {
     return { allowed: false };
   }
   const hudBoot = globalThis.__GRAVITYBOX_HUD_BOOT__;
-  const engineBoot = globalThis.__GRAVITYBOX_BOOT__;
 
   if (hudBoot !== undefined) {
     if (!hudBoot || typeof hudBoot !== 'object') return { allowed: false };
@@ -29,32 +28,13 @@ export function resolveHudBootContext() {
       if (!isHudRouteAllowedNow(hudBoot)) return { allowed: false };
     }
     const runtimeIdSig = typeof hudBoot.runtimeId === 'string' && hudBoot.runtimeId ? hudBoot.runtimeId : 'runtime';
-    const initialLang = normalizeHudLocale(
-      hudBoot.locale || globalThis.__GRAVITYBOX_ENGINE_V1__?.getLanguageMode?.() || 'zh-Hans'
-    );
+    const initialLang = normalizeHudLocale(hudBoot.locale || 'zh-Hans');
     return {
       allowed: true,
       boot: hudBoot,
       bootKey: '__GRAVITYBOX_HUD_BOOT__',
       standalone: hudBoot.standalone === true,
       initialEnabled: hudBoot.hudEnabled !== false,
-      initialLang,
-      runtimeIdSig,
-    };
-  }
-
-  if (engineBoot !== undefined) {
-    if (!globalThis.__GRAVITYBOX_ENGINE_V1__) return { allowed: false };
-    const runtimeIdSig = typeof engineBoot.runtimeId === 'string' && engineBoot.runtimeId ? engineBoot.runtimeId : 'runtime';
-    const initialLang = normalizeHudLocale(
-      engineBoot.locale || globalThis.__GRAVITYBOX_ENGINE_V1__?.getLanguageMode?.() || 'zh-Hans'
-    );
-    return {
-      allowed: true,
-      boot: engineBoot,
-      bootKey: '__GRAVITYBOX_BOOT__',
-      standalone: false,
-      initialEnabled: engineBoot.hudEnabled !== false,
       initialLang,
       runtimeIdSig,
     };
@@ -67,7 +47,7 @@ export function resolveHudBootContext() {
     bootKey: '',
     standalone: false,
     initialEnabled: true,
-    initialLang: normalizeHudLocale(globalThis.__GRAVITYBOX_ENGINE_V1__?.getLanguageMode?.() || 'zh-Hans'),
+    initialLang: normalizeHudLocale('zh-Hans'),
     runtimeIdSig: 'runtime',
   };
 }
@@ -80,7 +60,6 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
 
   function reportWindowFocus() {
     try {
-      if (globalThis.__GRAVITYBOX_ENGINE_V1__) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof globalThis.__gravityboxWindowFocus === 'function') {
         globalThis.__gravityboxWindowFocus(String(Date.now()));

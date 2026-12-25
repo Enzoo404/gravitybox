@@ -20,6 +20,7 @@ import {
   removeFileQuietly,
   verifyDatabaseIntegrity,
 } from './ledger-compact-backup.js';
+import { getV3MigrationPaths, hasPendingV3MigrationArtifacts } from './ledger-migrate-paths.js';
 import { copyV2DataIntoV3Stage } from './ledger-migrate-v3-copy.js';
 import {
   captureParityFingerprint,
@@ -38,7 +39,12 @@ import {
   LEDGER_SCHEMA_VERSION_V3,
 } from './ledger-schema-v3.js';
 
-export { captureUnifiedVerificationSnapshot, hasPendingAppUpdateTransaction };
+export {
+  captureUnifiedVerificationSnapshot,
+  getV3MigrationPaths,
+  hasPendingAppUpdateTransaction,
+  hasPendingV3MigrationArtifacts,
+};
 
 export interface LedgerV3MigrationResult {
   migrated: boolean;
@@ -70,25 +76,6 @@ interface SwapJournalPayload {
   sourceInstanceId?: string | null;
   expectedFingerprint?: ParityFingerprint;
   createdAt: number;
-}
-
-export function getV3MigrationPaths(dbPath: string): {
-  stagePath: string;
-  backupPath: string;
-  journalPath: string;
-} {
-  return {
-    stagePath: `${dbPath}.v3-stage.tmp`,
-    backupPath: `${dbPath}.v2-pre-v3.bak`,
-    journalPath: `${dbPath}.v3-swap.journal`,
-  };
-}
-
-export function hasPendingV3MigrationArtifacts(dbPath: string): boolean {
-  const { backupPath, journalPath } = getV3MigrationPaths(dbPath);
-  if (existsSync(journalPath)) return true;
-  if (!existsSync(dbPath) && existsSync(backupPath)) return true;
-  return false;
 }
 
 function isSymlinkPath(targetPath: string): boolean {

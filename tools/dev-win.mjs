@@ -71,8 +71,8 @@ async function main() {
 
   let runtimeTimer = null;
   const runtimeWatchers = [];
-  const sharedRuntimeDistFiles = ['metric-format.js', 'regex-safety.js'];
-  const sharedRuntimeSrcFiles = new Set(['metric-format.ts', 'regex-safety.ts']);
+  const sharedRuntimeDistFiles = ['metric-format.js'];
+  const sharedRuntimeSrcFiles = new Set(['metric-format.ts']);
   const readSharedDistSig = () =>
     sharedRuntimeDistFiles
       .map((name) => {

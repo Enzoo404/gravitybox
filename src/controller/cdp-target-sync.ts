@@ -324,10 +324,7 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
           const ctx = event?.context as { id?: unknown; name?: unknown } | undefined;
           if (ctx?.name === LEGACY_WORLD && isValidExecutionContextId(ctx.id)) {
             void cdp
-              .evaluateIsolated(
-                '(globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.(), globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.())',
-                ctx.id
-              )
+              .evaluateIsolated('globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.()', ctx.id)
               .catch(() => {});
           }
         });

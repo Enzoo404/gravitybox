@@ -139,22 +139,31 @@ export async function executeGateDag({
   let failedGate = null;
 
   function readyGates() {
+    let changed;
+    do {
+      changed = false;
+      for (const gate of gates) {
+        if (state.get(gate.id) !== 'pending') continue;
+        const deps = gate.dependsOn ?? [];
+        if (deps.some((d) => state.get(d) === 'failed' || state.get(d) === 'blocked')) {
+          state.set(gate.id, 'blocked');
+          results.push({
+            id: gate.id,
+            label: gate.label || gate.id,
+            status: 'skipped',
+            durationMs: 0,
+            cacheable: Boolean(gate.cacheable),
+            note: '前置依赖失败，已跳过',
+          });
+          changed = true;
+        }
+      }
+    } while (changed);
+
     const candidates = [];
     for (const gate of gates) {
       if (state.get(gate.id) !== 'pending') continue;
       const deps = gate.dependsOn ?? [];
-      if (deps.some((d) => state.get(d) === 'failed' || state.get(d) === 'blocked')) {
-        state.set(gate.id, 'blocked');
-        results.push({
-          id: gate.id,
-          label: gate.label || gate.id,
-          status: 'skipped',
-          durationMs: 0,
-          cacheable: Boolean(gate.cacheable),
-          note: '前置依赖失败，已跳过',
-        });
-        continue;
-      }
       if (!deps.every((d) => state.get(d) === 'done')) continue;
       if (gate.exclusiveSlot && activeSlots.has(gate.exclusiveSlot)) continue;
       candidates.push(gate);

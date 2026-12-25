@@ -11,6 +11,7 @@ import { auditPackagedArtifact } from '../tools/gate/artifact-forensics.mjs';
 import { computeGateInputHash, readGateCache, writeGateCache } from '../tools/gate/cache.mjs';
 import { buildRatchetPayload, evaluateCoverageRatchet, tightenRatchetPayload } from '../tools/gate/coverage-gate.mjs';
 import { validateSecurityAllowlist } from '../tools/gate/dep-audit.mjs';
+import { executeGateDag } from '../tools/gate/engine.mjs';
 import { evaluateSecurityInvariants } from '../tools/gate/invariants.mjs';
 import { buildSarifLog } from '../tools/gate/reporter.mjs';
 import { auditWorkflows } from '../tools/gate/workflow-audit.mjs';
@@ -779,4 +780,52 @@ test('gate-meta [22]: coverage-gate 缓存输入通过 AST 前向闭包纳入所
     [...fileSet].some((f) => f.startsWith('src/ipc/')),
     '应纳入 src/ipc/ 域内的被测及传递依赖文件',
   );
+});
+
+test('gate-meta [23]: T3 DAG 传递阻断在逆序门禁数组 [C, B, A] 下通过不动点收敛而不死锁', async (t) => {
+  const dir = await makeSandbox(t, 'gb-meta-dag-transitive-');
+  const executed = [];
+  const gates = [
+    {
+      id: 'C',
+      dependsOn: ['B'],
+      run: async () => {
+        executed.push('C');
+        return { note: 'C should be blocked' };
+      },
+    },
+    {
+      id: 'B',
+      dependsOn: ['A'],
+      run: async () => {
+        executed.push('B');
+        return { note: 'B should be blocked' };
+      },
+    },
+    {
+      id: 'A',
+      run: async () => {
+        executed.push('A');
+        throw new Error('upstream A failed');
+      },
+    },
+  ];
+
+  const res = await executeGateDag({
+    root: dir,
+    gates,
+    context: {},
+    noCache: true,
+    maxConcurrency: 2,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.failedGate?.id, 'A');
+  assert.deepEqual(executed, ['A']);
+  const byId = new Map(res.results.map((r) => [r.id, r]));
+  assert.equal(byId.get('A')?.status, 'failed');
+  assert.equal(byId.get('B')?.status, 'skipped');
+  assert.equal(byId.get('B')?.note, '前置依赖失败，已跳过');
+  assert.equal(byId.get('C')?.status, 'skipped');
+  assert.equal(byId.get('C')?.note, '前置依赖失败，已跳过');
 });
