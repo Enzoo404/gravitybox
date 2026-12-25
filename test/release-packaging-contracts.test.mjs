@@ -376,9 +376,10 @@ test('XPLAT-04 & GATE-14 (check-docs): 干净文档 100% 通过；版本真源�
   );
 });
 
-test('XPLAT-06: dev-backend、real-acceptance、update-acceptance、serve-fixture 清除退役脚本与旧全局标记', async (t) => {
-  const [devSrc, realSrc, updateSrc, serveSrc] = await Promise.all([
+test('XPLAT-06: dev-backend、dev-win、real-acceptance、update-acceptance、serve-fixture 清除退役脚本与旧全局标记', async (t) => {
+  const [devSrc, devWinSrc, realSrc, updateSrc, serveSrc] = await Promise.all([
     readFile(join(REPO_ROOT, 'tools/dev-backend.mjs'), 'utf8'),
+    readFile(join(REPO_ROOT, 'tools/dev-win.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'tools/real-acceptance.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'tools/update-acceptance.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'test/serve-fixture.mjs'), 'utf8'),
@@ -386,6 +387,7 @@ test('XPLAT-06: dev-backend、real-acceptance、update-acceptance、serve-fixtur
   assert.equal(devSrc.includes('regex-safety'), false);
   assert.equal(devSrc.includes('dist/engine.js'), false);
   assert.match(devSrc, /dist\/hud-runtime\.js/);
+  assert.equal(devWinSrc.includes('regex-safety'), false);
 
   assert.equal(realSrc.includes('__GRAVITYBOX_ENGINE_V1__'), false);
   assert.equal(realSrc.includes('__gravitybox_micro_patch__'), false);

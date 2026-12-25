@@ -9,12 +9,6 @@ import { evaluateManualAcceptanceEvidence } from './lib/manual-acceptance.mjs';
 
 export { evaluateManualAcceptanceEvidence };
 
-/** Dictionary maintenance files are neither release inputs nor packaged resources. */
-export function includeDictionaryPath(path) {
-  const parts = path.split('/');
-  return parts[0] !== 'dict' || !parts.slice(1).some(part => part.startsWith('.'));
-}
-
 export const WIN_RELEASE_BUILD_META_REL = '.cache/win-release-build.meta.json';
 
 export const WINDOWS_ONLY_PATHS = new Set([
@@ -42,7 +36,7 @@ export function includeSourceDigestPath(relativePath) {
   if (parts[0] === 'windows') return false;
   if (parts.includes('.DS_Store') || parts.includes('Thumbs.db')) return false;
   if (normalized === 'assets/screenshots' || normalized.startsWith('assets/screenshots/')) return false;
-  return includeDictionaryPath(normalized);
+  return true;
 }
 
 /** Filters Windows-specific source files for the decoupled Windows release digest, excluding regenerable caches. */

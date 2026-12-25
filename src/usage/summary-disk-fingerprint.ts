@@ -114,10 +114,14 @@ export async function computeSummaryDiskFingerprint(
   for (const dbPath of sortedPaths) {
     const stat = host.discoveredStats.get(dbPath);
     if (stat) {
-      const walPart = stat.walSize > 0 ? `${stat.walMtimeMs}:${stat.walSize}` : 'empty';
-      hash.update(
-        `|${dbPath}=${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${walPart}`,
-      );
+      const safeSize = Number.isFinite(stat.size) && stat.size > 0 ? BigInt(Math.trunc(stat.size)) : 0n;
+      const safeWalSize = Number.isFinite(stat.walSize) && stat.walSize > 0 ? BigInt(Math.trunc(stat.walSize)) : 0n;
+      const [dbContentTag, walContentTag] = await Promise.all([
+        sampleContentTag(dbPath, safeSize),
+        safeWalSize > 0n ? sampleContentTag(`${dbPath}-wal`, safeWalSize) : Promise.resolve(''),
+      ]);
+      const walPart = stat.walSize > 0 ? `${stat.walMtimeMs}:${stat.walSize}:${walContentTag}` : 'empty';
+      hash.update(`|${dbPath}=${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${dbContentTag}:${walPart}`);
     } else {
       const [dbTok, walTok] = await Promise.all([statToken(dbPath), walStatToken(`${dbPath}-wal`)]);
       hash.update(`|${dbPath}=${dbTok}:${walTok}`);
