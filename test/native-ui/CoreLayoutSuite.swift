@@ -309,6 +309,7 @@ extension FixtureContext {
             let logSheet = UsageLogController(app:assistant,period:"today")
             logSheet.show(in:window,onDismiss:{})
             logSheet.sheet.appearance = NSAppearance(named:appearance); pump()
+            waitUntil(step: 0.01, description: "UsageLogController initial fetch to complete") { !logSheet.loading && logSheet.pageNumber.isEnabled }
             check(logSheet.refreshButton.title == "刷新" && logSheet.exportButton.title == "导出…", "UsageLogController must unify refresh and export buttons")
             logSheet.sheet.makeFirstResponder(logSheet.pageNumber); pump()
             check(logSheet.pageNumber.currentEditor()?.alignment == .center, "Page number editor must stay centered")
