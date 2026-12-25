@@ -181,6 +181,7 @@ function startMockCdpServer({ dictVersion = 'test-dict', onEvaluate } = {}) {
         },
         async stop() {
           for (const s of sockets) s.destroy();
+          server.closeAllConnections?.();
           await new Promise(resolve => server.close(resolve));
         },
       };
@@ -204,6 +205,7 @@ async function exchange(directory, request, { timeout = 8000 } = {}) {
       error ? reject(error) : resolve(value);
     };
     const timer = setTimeout(() => finish(new Error('IPC 超时')), timeout);
+    timer.unref?.();
     socket.on('connect', () => {
       if (!socket.destroyed && !settled) socket.write(JSON.stringify(payload) + '\n');
     });
@@ -366,7 +368,7 @@ test('dist/main.js IPC 契约：status / dashboard_summary / remote_quota_refres
     '--home-dir', join(dir, 'home'),
     '--app-support-dir', join(dir, 'appsupport'),
     '--gemini-dir', join(dir, 'gemini'),
-  ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' } });
+  ], { stdio: 'ignore', env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' } });
 
   try {
     const deadline = Date.now() + 15_000;
@@ -591,6 +593,7 @@ test('关HUD（observeOnly）不断开页面发现与SSH观测，且同主机多
 
     // 未 probe 完成前 probing === true
     const preProbeSnap = controller.getRemoteSessionsSnapshot();
+    assert.ok(preProbeSnap.length > 0, 'remote sessions snapshot must be non-empty before probe');
     assert.equal(preProbeSnap.every(s => s.probing === true), true);
 
     // 模拟 ssh-win-1 上下文丢失 (contextId=undefined)，但焦点更高 -> getConnectedRemoteRpcTargets 应优选 contextId != undefined 的 ssh-win-2

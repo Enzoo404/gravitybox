@@ -9,7 +9,7 @@ import {AccountSwitchService, DatabaseTransaction} from '../dist/account-switch.
 
 async function fixture(t, withDatabase = true) {
   const root = await mkdtemp(join(tmpdir(), 'gb-undo-recovery-'));
-  t.after(() => rm(root, {recursive:true, force:true}));
+  t.after(() => rm(root, {recursive:true, force:true, maxRetries: 10, retryDelay: 50}));
   const stateDir=join(root,'state'), profile=join(root,'profile');
   await mkdir(join(profile,'User/globalStorage'),{recursive:true});
   const db=join(profile,'User/globalStorage/state.vscdb');

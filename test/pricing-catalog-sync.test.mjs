@@ -293,7 +293,7 @@ test('多账号池：ULTRA 当前 + FREE 备用补充 claude-opus-4-6 / claude-s
 
 test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.modelCount 同步计数', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-unpriced-live-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const snap = resolvePricingCatalogSnapshot({
     rawPricingTable: DEFAULT_API_PRICES,
@@ -365,7 +365,7 @@ test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.model
 
 test('远端缓存与用户自定义价格追踪 publicPricingKeys，同时屏蔽内部实验键', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-public-keys-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   await writeFile(
     join(dir, 'remote_pricing.json'),
@@ -577,6 +577,7 @@ test('live-ide-models.json 脱敏持久化、appVersion 失效判定与 main.js 
     });
   } finally {
     await stopBackendChild(backend.child);
+    feedServer.closeAllConnections?.();
     await new Promise((resolve) => feedServer.close(resolve));
   }
 });
@@ -816,7 +817,7 @@ test('远端完整目录热更新：全权接管公开 feedModels/aliases/active
   const dir = await mkdtemp(join(tmpdir(), 'gb-remote-takeover-'));
   t.after(async () => {
     resetAndRegisterRemoteModelMetadata({});
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const {
@@ -997,7 +998,7 @@ test('P2-C: 远端移出旧公开模型时 UI 公开表同步剔除，但历史�
   const dir = await mkdtemp(join(tmpdir(), 'gb-billing-fallback-'));
   t.after(async () => {
     resetAndRegisterRemoteModelMetadata({});
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   await writeFile(
@@ -1179,6 +1180,7 @@ test('main.js 后端启动预热 remote_pricing.json、默认关闭静默外联�
     });
   } finally {
     await stopBackendChild(backend.child);
+    feedServer.closeAllConnections?.();
     await new Promise((resolve) => feedServer.close(resolve));
   }
 });
@@ -1359,7 +1361,7 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
     if (badSchemaSrv) await new Promise((resolve) => badSchemaSrv.close(resolve));
     if (srv) await new Promise((resolve) => srv.close(resolve));
     resetAndRegisterRemoteModelMetadata({});
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const feedBody = JSON.stringify({
@@ -1509,7 +1511,7 @@ test('P0-06 & P1-14: gpt-oss-120b 新事件保持未定价且旧锁价保留原�
   assert.equal(resolvePricingFromTable(DEFAULT_API_PRICES, 'gpt-oss-120b', 1_760_000_000), null);
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-oss-unpriced-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const ledger = new UsageLedger(dir);
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -1713,7 +1715,7 @@ test('2026-12-01 审计批次2：跨UTC边界窗口指纹、时序对象priceSta
 
   // 5) saveCustomPricingCache 为未标注 verification 的自定义 $0 免费模型补写 verification: 'user'
   const dir = await mkdtemp(join(tmpdir(), 'gb-audit-b2-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const customPath = join(dir, 'api_pricing.json');
   await saveCustomPricingCache(customPath, {
     'free-custom-model': { model: 'free-custom-model', input: 0, output: 0, cached: 0 },
@@ -1727,7 +1729,7 @@ test('[11-01] 冷启动加载缺失合法日期 feedVersion 的远端定价缓�
   const dir = await mkdtemp(join(tmpdir(), 'gb-pricing-1101-'));
   t.after(async () => {
     resetAndRegisterRemoteModelMetadata({});
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const builtinNeon = DEFAULT_API_PRICES['gemini-4-neon'];
@@ -1789,8 +1791,11 @@ test('Core-P1-1: assertAllowedPricingFeedUrl、executeRemotePricingSync 与 load
   let defaultMgr = null;
   t.after(async () => {
     if (defaultMgr) await defaultMgr.shutdown(1000);
-    if (externalServer) await new Promise((resolve) => externalServer.close(resolve));
-    await rm(dir, { recursive: true, force: true });
+    if (externalServer) {
+      externalServer.closeAllConnections?.();
+      await new Promise((resolve) => externalServer.close(resolve));
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   assert.throws(

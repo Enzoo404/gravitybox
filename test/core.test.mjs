@@ -48,7 +48,10 @@ test('其他本机服务不能冒充 Antigravity 页面服务', async () => {
     const port = server.address().port;
     assert.equal(await verifyPageService(`https://127.0.0.1:${port}/`, '/Applications/Antigravity.app'), false);
     assert.equal(await verifyPageService(`http://127.0.0.1:${port}/`, '/Applications/Antigravity.app'), false);
-  } finally { await new Promise(resolve => server.close(resolve)); }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('Controller 重启恢复：sync 清理无法恢复的未就绪会话', async () => {
@@ -107,7 +110,7 @@ test('Controller 重启恢复：sync 清理无法恢复的未就绪会话', asyn
   } finally {
     await controller.stop();
     server.closeAllConnections?.();
-    server.close();
+    await new Promise(resolve => server.close(resolve));
   }
 });
 

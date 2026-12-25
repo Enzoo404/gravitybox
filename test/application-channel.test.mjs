@@ -358,7 +358,21 @@ test('IPC 将旧 Insiders 配置备份后迁移到正式版，拒绝通道切换
   await writeFile(join(state, 'config.json'), JSON.stringify({ applicationChannel: 'insiders', futureSetting: 'preserve' }));
   child = spawn(
     process.execPath,
-    ['dist/main.js', '--state-dir', state, '--profile', join(state, 'profile'), '--gemini-dir', join(state, 'gemini')],
+    [
+      'dist/main.js',
+      '--state-dir',
+      state,
+      '--app',
+      '/nonexistent',
+      '--profile',
+      join(state, 'profile'),
+      '--home-dir',
+      join(state, 'home'),
+      '--app-support-dir',
+      join(state, 'app-support'),
+      '--gemini-dir',
+      join(state, 'gemini'),
+    ],
     { env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' }, stdio: 'ignore' },
   );
   await waitForBackendReady(state, { timeoutMs: 10000 });

@@ -1952,7 +1952,7 @@ test('P-R2-1 & P-R2-4: batched computeUsageEventsDigest parity, unified cold/war
     accountMap: new Map(),
     accountId: undefined,
     accKey: 'all',
-    now: Date.now(),
+    now: Math.floor(Date.now() / 1000),
     rawPricing: {},
     pricing: {},
     calKey: '2026-12-20',

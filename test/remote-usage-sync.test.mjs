@@ -159,6 +159,7 @@ function startRemoteMockCdpServer({ dictVersion = 'test-dict', onEvaluate } = {}
         },
         async stop() {
           for (const s of sockets) s.destroy();
+          server.closeAllConnections?.();
           await new Promise(resolve => server.close(resolve));
         },
       };

@@ -36,8 +36,11 @@ test('Vertex AI 模型路径清洗与价格归一化', () => {
 
 test('追加型总账：即使底层数据库被官方清除，历史事件与 Token 依然完好留存', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-ledger-test-'));
+  let manager = null;
+  let secondManager = null;
+  let ledgerHandle = null;
   try {
-    const manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
+    manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
 
     // 模拟初次读取：包含一个普通数据库和一个即将被删除的企业会话数据库
     const liveDb1 = '/synthetic/gemini/conversations/user-session-1.db';
@@ -93,13 +96,16 @@ test('追加型总账：即使底层数据库被官方清除，历史事件与 T
     assert.equal(firstSummary.all_time.totals.request_count, 2);
 
     // 检查账本文件是否已经持久化
-    const ledger = await new UsageLedger(tempDir).load();
+    ledgerHandle = new UsageLedger(tempDir);
+    const ledger = await ledgerHandle.load();
+    await ledgerHandle.close();
+    ledgerHandle = null;
     assert.equal(ledger.length, 2);
     assert.ok(ledger.some(event => event.event_key === '1'.repeat(64)));
     assert.ok(ledger.some(event => event.event_key === '2'.repeat(64)));
 
     // 模拟场景：用户退出企业账号，Antigravity 官方物理删除了 enterpriseSession 数据库！
-    const secondManager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
+    secondManager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
     // 此时磁盘上仅剩 liveDb1，enterpriseDb 已经彻底消失
     secondManager.discoverDatabaseFiles = async () => [liveDb1];
     secondManager.scanDatabaseEvents = async () => ({
@@ -131,12 +137,16 @@ test('追加型总账：即使底层数据库被官方清除，历史事件与 T
     assert.ok(carbonModel);
     assert.equal(carbonModel.total_tokens, 1700);
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await secondManager?.shutdown().catch(() => {});
+    await ledgerHandle?.close().catch(() => {});
+    await manager?.shutdown().catch(() => {});
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
 test('缺少原始事件时仅保留金额凭据，不从费率锁反推用量', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-heal-test-'));
+  let manager = null;
   try {
     // 构造场景：磁盘上没有任何 .db 文件，也没有 usage-ledger.json
     // 但 usage-rate-locks.json 中保留了 86 条 carbon 锁定记录
@@ -160,7 +170,7 @@ test('缺少原始事件时仅保留金额凭据，不从费率锁反推用量',
     };
     await writeFile(join(tempDir, 'usage-rate-locks.json'), JSON.stringify(rateLocks));
 
-    const manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/empty' });
+    manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/empty' });
     manager.discoverDatabaseFiles = async () => [];
 
     const summary = await manager.getUsageSummary(true);
@@ -170,14 +180,16 @@ test('缺少原始事件时仅保留金额凭据，不从费率锁反推用量',
     assert.equal(summary.all_time.by_model.length, 0);
     assert.deepEqual(summary.historical_amount_receipts, { unmatchedCount: 1, unmatchedUsd: 0.05 });
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await manager?.shutdown().catch(() => {});
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
 test('账号下钻筛选器：首项全部账号，后续依次排列真实账号（按邮箱），杜绝虚假分类', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-filter-test-'));
+  let manager = null;
   try {
-    const manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
+    manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
     // 注入当前保存的已知真实账号列表（例如当前账号、第二个账号、第三个账号）
     manager.setKnownAccounts([
       { id: 'acc_siensen', email: 'account-one@example.invalid', name: '测试账号一' },
@@ -266,14 +278,16 @@ test('账号下钻筛选器：首项全部账号，后续依次排列真实账�
     assert.equal(siensenRes.all_time.totals.total_tokens, 400);
     assert.notEqual(zhangliRes.snapshot_id, siensenRes.snapshot_id);
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await manager?.shutdown().catch(() => {});
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
 test('同账号无论个人订阅还是企业 Vertex AI 均合并归入该账号', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-same-gmail-merge-'));
+  let manager = null;
   try {
-    const manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
+    manager = new UsageStatsManager({ stateDir: tempDir, geminiDir: '/synthetic/gemini' });
     manager.setKnownAccounts([
       { id: 'acc_same', email: 'sameuser@example.com', name: 'SameUser' },
       { id: 'acc_other', email: 'other@example.com', name: 'OtherUser' },
@@ -329,7 +343,8 @@ test('同账号无论个人订阅还是企业 Vertex AI 均合并归入该账号
     assert.equal(otherAccount.all_time.totals.total_tokens, 0);
     assert.equal(otherAccount.all_time.totals.request_count, 0);
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await manager?.shutdown().catch(() => {});
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -364,12 +379,17 @@ test('官方ModelUsageStats的模型枚举不计入Token；空用量记录不计
     protoTime(),
   ])));
   db.close();
-  const s = await new UsageStatsManager({ geminiDir: d, stateDir: d }).getUsageSummary(true);
-  assert.equal(s.all_time.totals.input_tokens, 10);
-  assert.equal(s.all_time.totals.total_tokens, 18);
-  assert.equal(s.all_time.totals.request_count, 1);
-  assert.equal(s.unknown_time_records, 0);
-  assert.equal(s.availability, 'complete');
+  const mgr = new UsageStatsManager({ geminiDir: d, stateDir: d });
+  try {
+    const s = await mgr.getUsageSummary(true);
+    assert.equal(s.all_time.totals.input_tokens, 10);
+    assert.equal(s.all_time.totals.total_tokens, 18);
+    assert.equal(s.all_time.totals.request_count, 1);
+    assert.equal(s.unknown_time_records, 0);
+    assert.equal(s.availability, 'complete');
+  } finally {
+    await mgr.shutdown().catch(() => {});
+  }
 }));
 
 test('缓存写入独立统计，未配置写入费率时不虚构费用；模型ID优先于可能重名的展示名', () => withUsageFixture(async d => {
@@ -394,16 +414,20 @@ test('缓存写入独立统计，未配置写入费率时不虚构费用；模�
   );
   db.close();
   const m = new UsageStatsManager({ geminiDir: d, stateDir: d });
-  const s = await m.getUsageSummary(true);
-  assert.equal(s.all_time.totals.total_tokens, 25);
-  assert.equal(s.all_time.totals.cache_write_tokens, 7);
-  assert.equal(s.all_time.by_model[0].model, 'gemini-2.5-flash-high');
-  assert.equal(s.all_time.by_model[0].priced, false);
-  assert.equal(s.today.totals.total_tokens, s.today_hourly.reduce((n, e) => n + e.total_tokens, 0));
-  assert.equal(s.today_hourly[0].cache_write_tokens, 7);
-  assert.equal((await m.getUsageEvents('all')).rows[0].estimated_usd, null);
-  assert.throws(() => calculateEstimatedUsd(10, 5, 3, { model: 'synthetic', input: 1, output: 2, cached: 0.1 }, 7), /写入费率/);
-  assert.equal(calculateEstimatedUsd(10, 5, 3, { model: 'synthetic', input: 1, output: 2, cached: 0.1, cacheWrite: 3 }, 7), 0.0000413);
+  try {
+    const s = await m.getUsageSummary(true);
+    assert.equal(s.all_time.totals.total_tokens, 25);
+    assert.equal(s.all_time.totals.cache_write_tokens, 7);
+    assert.equal(s.all_time.by_model[0].model, 'gemini-2.5-flash-high');
+    assert.equal(s.all_time.by_model[0].priced, false);
+    assert.equal(s.today.totals.total_tokens, s.today_hourly.reduce((n, e) => n + e.total_tokens, 0));
+    assert.equal(s.today_hourly[0].cache_write_tokens, 7);
+    assert.equal((await m.getUsageEvents('all')).rows[0].estimated_usd, null);
+    assert.throws(() => calculateEstimatedUsd(10, 5, 3, { model: 'synthetic', input: 1, output: 2, cached: 0.1 }, 7), /写入费率/);
+    assert.equal(calculateEstimatedUsd(10, 5, 3, { model: 'synthetic', input: 1, output: 2, cached: 0.1, cacheWrite: 3 }, 7), 0.0000413);
+  } finally {
+    await m.shutdown().catch(() => {});
+  }
 }));
 
 const protoUsage = n => W.encodeVarintField(2, n);
@@ -466,10 +490,15 @@ test('真实SQLite超大BLOB的紧凑结果可传输，21MB记录被统计且原
   } finally {
     await reader.close();
   }
-  const scan = await new UsageStatsManager({ stateDir: d, geminiDir: d }).scanDatabaseEvents(path);
-  assert.equal(scan.skippedLargeRecords, 0);
-  assert.equal(scan.events[0].total_tokens, 71);
-  assert.equal(await sha(), before);
+  const mgr = new UsageStatsManager({ stateDir: d, geminiDir: d });
+  try {
+    const scan = await mgr.scanDatabaseEvents(path);
+    assert.equal(scan.skippedLargeRecords, 0);
+    assert.equal(scan.events[0].total_tokens, 71);
+    assert.equal(await sha(), before);
+  } finally {
+    await mgr.shutdown().catch(() => {});
+  }
 }));
 
 test('官方step_indices关联不依赖表行数相等，并核对执行标识与完整用量', () => withUsageFixture(async d => {
@@ -490,9 +519,14 @@ test('官方step_indices关联不依赖表行数相等，并核对执行标识�
   add.run(160, protoStep(31, ts));
   add.run(170, protoStep(31, ts));
   db.close();
-  const scan = await new UsageStatsManager({ stateDir: d, geminiDir: d }).scanDatabaseEvents(path);
-  assert.deepEqual(scan.events.map(e => e.timestamp_seconds), [ts, 0, 0, 0, 0]);
-  assert.equal(scan.events.reduce((s, e) => s + e.total_tokens, 0), 123);
+  const mgr = new UsageStatsManager({ stateDir: d, geminiDir: d });
+  try {
+    const scan = await mgr.scanDatabaseEvents(path);
+    assert.deepEqual(scan.events.map(e => e.timestamp_seconds), [ts, 0, 0, 0, 0]);
+    assert.equal(scan.events.reduce((s, e) => s + e.total_tokens, 0), 123);
+  } finally {
+    await mgr.shutdown().catch(() => {});
+  }
 }));
 
 test('损坏或缺失关联不按相等行数猜日期，packed/unpacked uint32均受边界约束', () => withUsageFixture(async d => {
@@ -505,8 +539,13 @@ test('损坏或缺失关联不按相等行数猜日期，packed/unpacked uint32�
   db.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(protoGeneration(5, [999]));
   db.prepare('INSERT INTO steps VALUES(7,15,?)').run(protoStep(5, ts));
   db.close();
-  const scan = await new UsageStatsManager({ stateDir: d, geminiDir: d }).scanDatabaseEvents(path);
-  assert.equal(scan.events[0].timestamp_seconds, 0);
+  const mgr = new UsageStatsManager({ stateDir: d, geminiDir: d });
+  try {
+    const scan = await mgr.scanDatabaseEvents(path);
+    assert.equal(scan.events[0].timestamp_seconds, 0);
+  } finally {
+    await mgr.shutdown().catch(() => {});
+  }
 }));
 
 test('已关闭的WAL数据库可只读读取，数据库内容保持不变', () => withUsageFixture(async d => {
@@ -543,13 +582,17 @@ test('默认统计全部会话库，超过30库也不会截断今日和累计用
     db.close();
   }
   const m = new UsageStatsManager({ stateDir: d, geminiDir: join(d, 'gemini') });
-  const s = await m.getUsageSummary();
-  assert.equal(s.databases_scanned, 40);
-  assert.equal(s.databases_discovered, 40);
-  assert.equal(s.failed_databases_count, 0);
-  assert.equal(s.today.totals.total_tokens, 820);
-  assert.equal(s.all_time.totals.total_tokens, 820);
-  assert.match(s.scan_scope_description, /全部 40/);
+  try {
+    const s = await m.getUsageSummary();
+    assert.equal(s.databases_scanned, 40);
+    assert.equal(s.databases_discovered, 40);
+    assert.equal(s.failed_databases_count, 0);
+    assert.equal(s.today.totals.total_tokens, 820);
+    assert.equal(s.all_time.totals.total_tokens, 820);
+    assert.match(s.scan_scope_description, /全部 40/);
+  } finally {
+    await m.shutdown().catch(() => {});
+  }
 }));
 
 test('新建未初始化空库与已移除临时库不计入失败，且故障库恢复后自动绕过错误缓存自愈', () => withUsageFixture(async d => {
@@ -562,33 +605,37 @@ test('新建未初始化空库与已移除临时库不计入失败，且故障�
   await writeFile(recoverablePath, 'not-a-valid-sqlite-header');
 
   const m = new UsageStatsManager({ stateDir: d, geminiDir: join(d, 'gemini') });
-  const initScan = await m.scanDatabaseEvents(emptyInitPath);
-  assert.equal(initScan.error, undefined);
-  assert.equal(initScan.events.length, 0);
+  try {
+    const initScan = await m.scanDatabaseEvents(emptyInitPath);
+    assert.equal(initScan.error, undefined);
+    assert.equal(initScan.events.length, 0);
 
-  const missingScan = await m.scanDatabaseEvents(join(conv, 'vanished.db'));
-  assert.equal(missingScan.error, undefined);
-  assert.equal(missingScan.events.length, 0);
+    const missingScan = await m.scanDatabaseEvents(join(conv, 'vanished.db'));
+    assert.equal(missingScan.error, undefined);
+    assert.equal(missingScan.events.length, 0);
 
-  const firstSummary = await m.getUsageSummary();
-  assert.equal(firstSummary.failed_databases_count, 1);
+    const firstSummary = await m.getUsageSummary();
+    assert.equal(firstSummary.failed_databases_count, 1);
 
-  await rm(recoverablePath, { force: true });
-  const ts = Math.floor(Date.now() / 1000);
-  const repairedDb = new DatabaseSync(recoverablePath);
-  repairedDb.exec('CREATE TABLE gen_metadata(idx INTEGER,data BLOB);');
-  const body = Buffer.concat([
-    W.encodeString(19, 'gemini-2.5-flash'),
-    W.encodeLengthDelimited(4, W.encodeVarintField(2, 42)),
-    W.encodeLengthDelimited(9, W.encodeLengthDelimited(4, W.encodeVarintField(1, ts))),
-  ]);
-  repairedDb.prepare('INSERT INTO gen_metadata VALUES(?,?)').run(0, W.encodeLengthDelimited(1, body));
-  repairedDb.close();
+    await rm(recoverablePath, { force: true });
+    const ts = Math.floor(Date.now() / 1000);
+    const repairedDb = new DatabaseSync(recoverablePath);
+    repairedDb.exec('CREATE TABLE gen_metadata(idx INTEGER,data BLOB);');
+    const body = Buffer.concat([
+      W.encodeString(19, 'gemini-2.5-flash'),
+      W.encodeLengthDelimited(4, W.encodeVarintField(2, 42)),
+      W.encodeLengthDelimited(9, W.encodeLengthDelimited(4, W.encodeVarintField(1, ts))),
+    ]);
+    repairedDb.prepare('INSERT INTO gen_metadata VALUES(?,?)').run(0, W.encodeLengthDelimited(1, body));
+    repairedDb.close();
 
-  const healedSummary = await m.getUsageSummary(false);
-  assert.equal(healedSummary.failed_databases_count, 0);
-  assert.equal(healedSummary.availability, 'complete');
-  assert.equal(healedSummary.today.totals.total_tokens, 42);
+    const healedSummary = await m.getUsageSummary(false);
+    assert.equal(healedSummary.failed_databases_count, 0);
+    assert.equal(healedSummary.availability, 'complete');
+    assert.equal(healedSummary.today.totals.total_tokens, 42);
+  } finally {
+    await m.shutdown().catch(() => {});
+  }
 }));
 
 test('B-01: 动态注册 ObservedIdeModel 后无需 forceRefresh 自动失效占位模型缓存并重解析', () => withUsageFixture(async d => {

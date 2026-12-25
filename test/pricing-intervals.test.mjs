@@ -83,12 +83,15 @@ test('跨时段真实事件累计：历史事件金额永久冻结，不随调�
 
 test('远程价格同步：优雅处理无网络或非法响应，绝不抛错阻断', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'gravitybox-pricing-offline-'));
-  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const manager = new UsageStatsManager({
     stateDir: temp,
     geminiDir: join(temp, 'gemini'),
     remotePricingUrl: 'http://127.0.0.1:9999/nonexistent.json',
     fallbackPricingUrls: [],
+  });
+  t.after(async () => {
+    await manager.shutdown().catch(() => {});
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const result = await manager.syncRemotePricing(undefined, true);
   assert.equal(result.synced, false);
@@ -106,12 +109,14 @@ test('远程价格同步：请求头报告当前构建版本，测试缓存与�
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
+  let manager = null;
   try {
-    const manager = new UsageStatsManager({ stateDir: temp, geminiDir: join(temp, 'gemini'), remotePricingUrl: `http://127.0.0.1:${port}/feed.json` });
+    manager = new UsageStatsManager({ stateDir: temp, geminiDir: join(temp, 'gemini'), remotePricingUrl: `http://127.0.0.1:${port}/feed.json` });
     const result = await manager.syncRemotePricing(undefined, true);
     assert.equal(result.synced, true);
     assert.equal(capturedUserAgent, `GravityBox/${version}`);
   } finally {
+    await manager?.shutdown().catch(() => {});
     server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -138,13 +143,14 @@ test('多源容灾：主源失败时自动无感故障切换至备用源，并�
   });
   await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
   const port = mockServer.address().port;
+  let manager = null;
 
   try {
     // 构造主源为一个不可达的死端口，备用源指向 mockServer
     const unreachableUrl = 'http://127.0.0.1:59999/bad-feed.json';
     const fallbackUrl = `http://127.0.0.1:${port}/cdn-feed.json`;
 
-    const manager = new UsageStatsManager({
+    manager = new UsageStatsManager({
       stateDir: temp,
       geminiDir: join(temp, 'gemini'),
       remotePricingUrl: unreachableUrl, // 优先尝试的主源（模拟断网或阻断）
@@ -163,6 +169,8 @@ test('多源容灾：主源失败时自动无感故障切换至备用源，并�
     assert.equal(status.sourceUrl, fallbackUrl);
     assert.ok(status.modelCount > 0);
   } finally {
+    await manager?.shutdown().catch(() => {});
+    mockServer.closeAllConnections?.();
     await new Promise(resolve => mockServer.close(resolve));
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
@@ -180,13 +188,17 @@ test('时序交替临界点 1 秒微小缝隙容错（Gap Tolerance）保护', (
 test('安全防投毒校验：单价超过 $500/MTok 时严密拦截', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'gravitybox-pricing-poison-'));
   const manager = new UsageStatsManager({ stateDir: temp, geminiDir: join(temp, 'gemini') });
-  await assert.rejects(
-    manager.savePricingTable({
-      'poisoned-model': { model: 'poisoned-model', input: 501.0, output: 1.0, cached: 0.1 }
-    }),
-    /超出合理范围/
-  );
-  await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  try {
+    await assert.rejects(
+      manager.savePricingTable({
+        'poisoned-model': { model: 'poisoned-model', input: 501.0, output: 1.0, cached: 0.1 }
+      }),
+      /超出合理范围/
+    );
+  } finally {
+    await manager.shutdown().catch(() => {});
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 test('全自动智能补齐未计价（零按钮、用户无感）：仅补齐未计价历史，已锁定账本绝不动摇', async t => {
@@ -245,12 +257,15 @@ test('Hydrogen 定价、xhigh 后缀匹配与 Antigravity 动态模型过滤（�
   assert.equal(calculateEstimatedUsd(1_000_000, 100_000, 2_000_000, resolvedAfter, 500_000), 1.5 + 0.75 + 0.15 + 0.9375);
 
   const temp = await mkdtemp(join(tmpdir(), 'gravitybox-active-pricing-'));
-  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const manager = new UsageStatsManager({
     stateDir: temp,
     geminiDir: join(temp, 'gemini'),
     remotePricingUrl: 'http://127.0.0.1:9999/nonexistent.json',
     fallbackPricingUrls: [],
+  });
+  t.after(async () => {
+    await manager.shutdown().catch(() => {});
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 模拟 Antigravity 当前官方包含禁用状态变体（如 Pro 账号未解锁的 gemini-4-carbon-disabled）
@@ -282,7 +297,11 @@ test('Hydrogen 定价、xhigh 后缀匹配与 Antigravity 动态模型过滤（�
 
 test('已下架历史模型从价格基准过滤后，历史 SQLite 用量费用仍准确核算且无未计价告警', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'gravitybox-retired-usage-'));
-  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  let manager = null;
+  t.after(async () => {
+    await manager?.shutdown().catch(() => {});
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const convDir = join(temp, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
   const dbPath = join(convDir, 'retired-history.db');
@@ -313,7 +332,7 @@ test('已下架历史模型从价格基准过滤后，历史 SQLite 用量费用
      INSERT INTO gen_metadata (idx, data) VALUES (3, X'${mkBlob('gemini-4-hydrogen-xhigh', 1_000_000, 0, 0, novSec)}');`,
   );
 
-  const manager = new UsageStatsManager({ geminiDir: temp, stateDir: temp });
+  manager = new UsageStatsManager({ geminiDir: temp, stateDir: temp });
   // 模拟 Antigravity 当前仅保留 gemini-4-hydrogen，gpt-4o 与 gemini-3.8-flash-n 已下架
   manager.setActiveOfficialModels(['gemini-4-hydrogen-xhigh']);
   const active = await manager.getActivePricingTable();
@@ -346,7 +365,11 @@ test('Orchestrator 双阶段模型识别与合并计费（Argon / Carbon + 执�
 
   // 3. 端到端 SQLite 扫描 + 合并归类与计费验证
   const temp = await mkdtemp(join(tmpdir(), 'gravitybox-orchestrator-usage-'));
-  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  let manager = null;
+  t.after(async () => {
+    await manager?.shutdown().catch(() => {});
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const convDir = join(temp, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
   const dbPath = join(convDir, 'orchestrator-session.db');
@@ -380,7 +403,7 @@ test('Orchestrator 双阶段模型识别与合并计费（Argon / Carbon + 执�
      INSERT INTO gen_metadata (idx, data) VALUES (4, X'${mkGenBlob(1528, 'gemini-4-argon', 'Gemini 4 Argon (High)', 500_000, 0, 0, novSec)}');`,
   );
 
-  const manager = new UsageStatsManager({ geminiDir: temp, stateDir: temp });
+  manager = new UsageStatsManager({ geminiDir: temp, stateDir: temp });
   const summary = await manager.getUsageSummary(true);
   assert.equal(summary.all_time.unpriced_models, 0, 'Orchestrator 双阶段模型必须全部成功计价');
   assert.equal(summary.all_time.priced_models, 3);

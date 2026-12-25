@@ -20,7 +20,7 @@ async function fixture(t) {
     await Promise.allSettled(closables.splice(0).map(item => (
       typeof item?.shutdown === 'function' ? item.shutdown(5000) : typeof item?.close === 'function' ? item.close(5000) : Promise.resolve()
     )));
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const track = (item) => { closables.push(item); return item; };
   const state = join(dir, 'state'), gemini = join(dir, 'gemini'), conv = join(gemini, 'antigravity', 'conversations');
@@ -94,7 +94,7 @@ test('F04: failed manifest creation precedes every move; a prepared crash plan c
   const f = await fixture(t); await mkdir(join(f.profile, 'Cache')); await writeFile(join(f.profile, 'Cache', 'sample'), 'cache');
   const m = new CacheMaintenance(f.profile, f.trash, async () => false, { geminiDir: f.gemini });
   const scan = await m.scan();
-  await rm(f.trash, { recursive: true, force: true });
+  await rm(f.trash, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   await writeFile(f.trash, 'blocked-trash-file');
   await assert.rejects(m.clear(scan.token, ['Cache']));
   assert.equal(await readFile(join(f.profile, 'Cache', 'sample'), 'utf8'), 'cache');

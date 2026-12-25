@@ -251,7 +251,10 @@ test('remote-bundle-verify: loopback fetch, CDP hash validation, and RemoteBundl
     res.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => server.close(r)));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((r) => server.close(r));
+  });
   const origin = `http://127.0.0.1:${server.address().port}`;
 
   const localSha = await fetchLocalBundleSha256(origin);
@@ -293,7 +296,10 @@ test('remote-bundle-verify: loopback fetch, CDP hash validation, and RemoteBundl
     res.end('boom');
   });
   await new Promise((r) => errServer.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => errServer.close(r)));
+  t.after(() => {
+    errServer.closeAllConnections?.();
+    return new Promise((r) => errServer.close(r));
+  });
   await assert.rejects(() => fetchLocalBundleSha256(`http://127.0.0.1:${errServer.address().port}`), /HTTP 500/);
   await assert.rejects(() => fetchLocalBundleSha256('ftp://127.0.0.1:80'));
 

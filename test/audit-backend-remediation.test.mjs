@@ -45,7 +45,7 @@ function fileDigest(contentBuf) {
 // ---------------------------------------------------------------------------
 test('BD-01: >4 MiB and >5000-entry cache directories produce full streaming digests, restore cleanly, and still detect 1-byte tampering', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd01-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   // 1a) >4 MiB file inside Cache/
   const profile = join(workDir, 'profile');
@@ -103,7 +103,7 @@ test('BD-01: >4 MiB and >5000-entry cache directories produce full streaming dig
 // ---------------------------------------------------------------------------
 test('BD-02: forged Schema v2 manifest cannot overwrite Local State or main conversation DB via Cache entryName', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd02-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const profile = join(workDir, 'profile');
   const geminiDir = join(workDir, 'gemini');
@@ -184,7 +184,7 @@ test('BD-02: forged Schema v2 manifest cannot overwrite Local State or main conv
 // ---------------------------------------------------------------------------
 test('BD-03: AccountSwitchService.rollback rejects out-of-bounds files and unifiedFlagSnapshots', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd03-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const stateDir = join(workDir, 'state');
   const profileDir = join(workDir, 'profile');
@@ -245,7 +245,7 @@ test('BD-03: AccountSwitchService.rollback rejects out-of-bounds files and unifi
 // ---------------------------------------------------------------------------
 test('BD-04: v2->v3 migration handles missing total_tokens, non-AUTOINCREMENT revisions, and rejects non-numeric token strings', (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd04-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   // Case A: omitted total_tokens
   {
@@ -362,7 +362,7 @@ test('BD-05: pricing feed URL rules, redirect body cancellation, and interval/pr
 
   // Redirect response body cancellation in executeRemotePricingSync
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd05-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   let redirectCancelled = false;
   const prevFetch = globalThis.fetch;
   t.after(() => {
@@ -424,7 +424,7 @@ test('BD-06: truncateReleaseChangelog preserves trailing-space tags and picks fi
 // ---------------------------------------------------------------------------
 test('BD-07: computeSummaryDiskFingerprint reacts to external remote_pricing.json / pricing.json edits and temporal window transitions', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-bd07-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const remotePricingPath = join(workDir, 'remote_pricing.json');
   const customPricingPath = join(workDir, 'pricing.json');
@@ -531,7 +531,7 @@ test('BD-08: account_delete uses shared exclusive lock scope & EXDEV cpSync pass
   ]);
 
   const exdevDir = mkdtempSync(join(tmpdir(), 'gb-bd08-'));
-  t.after(() => rmSync(exdevDir, { recursive: true, force: true }));
+  t.after(() => rmSync(exdevDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const fakeSrc = join(exdevDir, 'src-fake');
   const fakeDst = join(exdevDir, 'dst-fake');
   writeFileSync(fakeSrc, 'hello');
@@ -560,7 +560,7 @@ test('BD-08: account_delete uses shared exclusive lock scope & EXDEV cpSync pass
 // ---------------------------------------------------------------------------
 test('XCORE-02: dashboard_summary/write/quota_refresh update local snapshot & syncActiveAccountToUsageManager(true) re-runs after in-flight', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'gb-xcore02-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   // 9a) syncActiveAccountToUsageManager(true) awaits stale in-flight and executes a fresh pass
   const services = createCoreDataServices({
@@ -723,7 +723,7 @@ test('XCORE-02: dashboard_summary/write/quota_refresh update local snapshot & sy
 // ---------------------------------------------------------------------------
 test('BIH-01: forbids SSH Host fallback log upgrade, degrades without mainLogSinceMs, and always enforces /main.js check', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-bih01-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const fakeLogPath = join(dir, 'main.log');
   await writeFile(
@@ -950,7 +950,14 @@ test('BIH-03: createProxyFetch blocks HTTPS->HTTP downgrade & cross-origin 307 P
 // ---------------------------------------------------------------------------
 test('BIH-04: lightweight status/account_list bypass full 16-slot heavy read pool & insights_poster_svg forwards ctx.signal', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-bih04-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let ipcServer = null;
+  t.after(async () => {
+    if (ipcServer) {
+      ipcServer.server.closeAllConnections?.();
+      await new Promise((resolve) => ipcServer.server.close(resolve));
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const sockPath = resolveIpcEndpoint(dir);
 
   const releaseHolders = [];
@@ -1007,25 +1014,52 @@ test('BIH-04: lightweight status/account_list bypass full 16-slot heavy read poo
     target: { appPath: '/Applications/Antigravity.app', label: 'Antigravity', supportsAccountSwitch: true },
   };
 
-  const ipcServer = createIpcServer({
+  ipcServer = createIpcServer({
     stateDir: dir,
     transport: { socketPath: sockPath, windowsIpcSession: null, cleanupIpc: async () => {} },
     ipcCtx: mockIpcCtx,
     isStopping: () => false,
   });
   await ipcServer.listen();
-  t.after(() => new Promise((resolve) => ipcServer.server.close(resolve)));
 
-  const sendIpc = (payload) =>
+  const sendIpc = (payload, timeoutMs = 8000) =>
     new Promise((resolve, reject) => {
       const conn = createConnection(sockPath);
       let buf = '';
-      conn.on('connect', () => conn.write(`${JSON.stringify(payload)}\n`));
+      let settled = false;
+      const finish = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        conn.destroy();
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => finish(new Error(`IPC timeout after ${timeoutMs}ms`)), timeoutMs);
+      timer.unref?.();
+      conn.on('connect', () => {
+        if (!conn.destroyed && !settled) conn.write(`${JSON.stringify(payload)}\n`);
+      });
       conn.on('data', (chunk) => {
         buf += chunk.toString('utf8');
       });
-      conn.on('end', () => resolve(JSON.parse(buf.trim())));
-      conn.on('error', reject);
+      conn.on('end', () => {
+        if (settled) return;
+        const trimmed = buf.trim();
+        if (!trimmed) {
+          finish(new Error('IPC connection closed without response'));
+          return;
+        }
+        try {
+          finish(null, JSON.parse(trimmed));
+        } catch (err) {
+          finish(err);
+        }
+      });
+      conn.on('close', () => {
+        if (!settled) finish(new Error('IPC connection closed before response'));
+      });
+      conn.on('error', (err) => finish(err));
     });
 
   // Occupy all 16 heavy read slots

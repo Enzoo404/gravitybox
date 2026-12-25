@@ -454,7 +454,7 @@ test('B04-04: report cache key differentiates timezones sharing the same winter 
     } finally {
       Date.now = origNow;
       await mgr.ledger.close(1000);
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   `;
 

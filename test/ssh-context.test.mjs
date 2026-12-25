@@ -484,6 +484,7 @@ test('Controller 冷启动：SSH 排 index 0 不阻塞本地窗口、延迟桥�
   } finally {
     await ctrl?.stop();
     await mockServer.close();
+    httpsServer.closeAllConnections?.();
     await new Promise((r) => httpsServer.close(() => r()));
     await rm(dir, { recursive: true, force: true });
   }
@@ -580,6 +581,7 @@ test('B-04: Controller 持续 pending 的远端 SSH 窗口 30 次封顶停止空
   } finally {
     await ctrl?.stop();
     await mockServer.close();
+    httpsServer.closeAllConnections?.();
     await new Promise((r) => httpsServer.close(() => r()));
     await rm(dir, { recursive: true, force: true });
   }

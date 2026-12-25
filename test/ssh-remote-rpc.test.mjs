@@ -217,6 +217,7 @@ test('SshRemoteRpcClient 在页面内强裁剪 promptSections/tools 且绝不泄
   assert.equal(trajRes.ok, true);
   assert.equal(genRes.ok, true);
   assert.equal(stepsRes.ok, true);
+  assert.ok(calls.length > 0, 'RPC calls must be recorded');
   assert.equal(calls.every(c => c.headers['x-codeium-csrf-token'] === token), true);
 
   const wireDump = JSON.stringify({ quotaRes, trajRes, genRes, stepsRes });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,8 +14,11 @@ import { settlePendingRevalueJournal } from '../dist/usage/revalue-apply.js';
 import {
   feesDigest,
   ledgerRevision,
+  MAX_RATE_LOCKS_JSON_MIRROR_ROWS,
   readRateMirror,
   removeReceiptTemps,
+  replaceFile,
+  serializeRateLocks,
   syncRateLocksJsonMirrorBounded,
   verifyDbLocksMatchSnapshot,
 } from '../dist/usage/revalue-mirror.js';
@@ -218,4 +221,121 @@ test('revalue-mirror 与 settlePendingRevalueJournal 全分支与边界守卫', 
   assert.deepEqual(settlePendingRevalueJournal(db, dbPath), { settled: true, previewId });
 
   removeReceiptTemps(reviewsDir, previewId);
+});
+
+test('revalue-mirror: 非 ENOENT、64MiB 预算超限、replaceFile 失败清理、50k 行镜像上限与 companion 残留拒绝', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-revalue-mirror-ext-'));
+  const dbPath = join(dir, 'main.sqlite');
+  const db = createV3Db(dbPath);
+  t.after(async () => {
+    try {
+      db.close();
+    } catch {}
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 1) lstatSync 非 ENOENT 错误透传（以普通文件作为父路径触发 ENOTDIR）
+  const regularFile = join(dir, 'plain.json');
+  await writeFile(regularFile, '{}');
+  assert.throws(() => readRateMirror(join(regularFile, 'child.json')));
+
+  // 2) openSync 非 ENOENT（EACCES）错误透传（非 root POSIX）
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const unreadable = join(dir, 'unreadable.json');
+    await writeFile(unreadable, '{"version":1}');
+    await chmod(unreadable, 0o000);
+    try {
+      assert.throws(() => readRateMirror(unreadable), (err) => err?.code === 'EACCES');
+    } finally {
+      await chmod(unreadable, 0o600).catch(() => {});
+    }
+  }
+
+  // 3) 超过 64 MiB 预算的稀疏文件必须立即拒绝
+  const hugeMirror = join(dir, 'huge-rates.json');
+  await writeFile(hugeMirror, '');
+  await truncate(hugeMirror, 64 * 1024 * 1024 + 1);
+  assert.throws(() => readRateMirror(hugeMirror));
+
+  // 4) replaceFile: beforeReplace 回调执行，rename 遇到目标为非空目录时抛错并清理 .tmp
+  const targetDir = join(dir, 'nonempty-dir');
+  await mkdir(targetDir);
+  await writeFile(join(targetDir, 'keep.txt'), 'keep');
+  let beforeCalls = 0;
+  assert.throws(() =>
+    replaceFile(targetDir, 'data', () => {
+      beforeCalls += 1;
+    }),
+  );
+  assert.equal(beforeCalls, 1);
+
+  // 5) serializeRateLocks 复用相同 unit_price profile；verifyDbLocksMatchSnapshot 无 companion 与 companion 残留拒绝
+  const pJson = JSON.stringify({ input: 2, output: 10, cached: 0.2 });
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('k-1', pJson, 0.5);
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('k-2', pJson, 0.75);
+  const serialized = JSON.parse(serializeRateLocks(db).toString('utf8'));
+  assert.equal(serialized.profiles.length, 1, '相同费率应复用单一 profile 索引');
+  assert.equal(serialized.entries['k-1'].p, 0);
+  assert.equal(serialized.entries['k-2'].p, 0);
+
+  const snapPath = join(dir, 'snap.sqlite');
+  const compPath = join(dir, 'comp.sqlite');
+  const snapDb = createV3Db(snapPath);
+  const compDb = createV3Db(compPath);
+  try {
+    snapDb.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('k-1', pJson, 0.5);
+    compDb.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('k-1', pJson, 0.5);
+    // k-2 仅存在于 companion backup 而不在 snap 中，且主库仍保留 k-2 -> 触发 staleRestored 拒绝
+    compDb.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES (?, ?, ?)').run('k-2', pJson, 0.75);
+  } finally {
+    snapDb.close();
+    compDb.close();
+  }
+  // 无 companion 参数（或 companion 不存在）时仅比对主快照
+  assert.equal(verifyDbLocksMatchSnapshot(db, snapPath), true);
+  // 带 companion 且主库残留已删键 k-2 时必须返回 false
+  assert.equal(verifyDbLocksMatchSnapshot(db, snapPath, compPath), false);
+
+  // 无 rate_profiles 表的极简主库同样支持 verifyDbLocksMatchSnapshot
+  const plainDb = new DatabaseSync(':memory:');
+  try {
+    plainDb.exec('CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL)');
+    plainDb.prepare('INSERT INTO rate_locks VALUES (?, ?, ?)').run('k-1', pJson, 0.5);
+    assert.equal(verifyDbLocksMatchSnapshot(plainDb, snapPath), true);
+  } finally {
+    plainDb.close();
+  }
+
+  // 6) removeReceiptTemps: 不传 id 全量清理匹配项、忽略非匹配项、目录不存在静默容错
+  const revDir = join(dir, 'reviews');
+  await mkdir(revDir);
+  const uuidA = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const uuidB = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  await writeFile(join(revDir, `${uuidA}.json.1.tmp`), 'a');
+  await writeFile(join(revDir, `${uuidB}.json.2.tmp`), 'b');
+  await writeFile(join(revDir, 'keep.json'), 'keep');
+  removeReceiptTemps(revDir, uuidA);
+  assert.equal(readRateMirror(join(revDir, `${uuidA}.json.1.tmp`)), null);
+  assert.ok(readRateMirror(join(revDir, `${uuidB}.json.2.tmp`)));
+  removeReceiptTemps(revDir);
+  assert.equal(readRateMirror(join(revDir, `${uuidB}.json.2.tmp`)), null);
+  assert.ok(readRateMirror(join(revDir, 'keep.json')));
+  removeReceiptTemps(join(dir, 'nonexistent-reviews'));
+
+  // 7) syncRateLocksJsonMirrorBounded 超过 50,000 行阈值时返回 false 不写镜像
+  const hugeDb = new DatabaseSync(':memory:');
+  try {
+    hugeDb.exec('CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, unit_price TEXT NOT NULL, usd REAL NOT NULL)');
+    hugeDb.exec('BEGIN');
+    const ins = hugeDb.prepare('INSERT INTO rate_locks VALUES (?, ?, ?)');
+    for (let i = 0; i <= MAX_RATE_LOCKS_JSON_MIRROR_ROWS; i += 1) {
+      ins.run(`k-${i}`, pJson, 0.01);
+    }
+    hugeDb.exec('COMMIT');
+    const mirrorPath = join(dir, 'bounded-skipped.json');
+    assert.equal(syncRateLocksJsonMirrorBounded(hugeDb, mirrorPath), false);
+    assert.equal(readRateMirror(mirrorPath), null);
+  } finally {
+    hugeDb.close();
+  }
 });

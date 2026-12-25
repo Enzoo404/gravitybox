@@ -136,29 +136,49 @@ function buildMinimalAsar(filesObj, payloadBuffers) {
   return Buffer.concat([prefix, paddedHeader, ...payloadBuffers]);
 }
 
-function sendNdjsonOverPipe(pipePath, payload) {
+function sendNdjsonOverPipe(pipePath, payload, timeoutMs = 8000) {
   return new Promise((resolveReply, rejectReply) => {
     const sock = createConnection(pipePath);
     let buf = '';
-    sock.setTimeout(8000);
-    sock.on('timeout', () => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       sock.destroy();
-      rejectReply(new Error('IPC timeout'));
-    });
-    sock.on('error', rejectReply);
+      if (err) rejectReply(err);
+      else resolveReply(val);
+    };
+    const timer = setTimeout(() => finish(new Error('IPC timeout')), timeoutMs);
+    timer.unref?.();
+    sock.on('error', (err) => finish(err));
     sock.on('connect', () => {
-      sock.write(JSON.stringify(payload) + '\n');
+      if (!sock.destroyed && !settled) sock.write(`${JSON.stringify(payload)}\n`);
     });
     sock.on('data', (chunk) => {
       buf += chunk.toString('utf8');
       if (buf.includes('\n')) {
-        sock.end();
         try {
-          resolveReply(JSON.parse(buf.split('\n')[0]));
+          finish(null, JSON.parse(buf.split('\n')[0]));
         } catch (err) {
-          rejectReply(err);
+          finish(err);
         }
       }
+    });
+    sock.on('end', () => {
+      if (settled) return;
+      if (buf.includes('\n')) {
+        try {
+          finish(null, JSON.parse(buf.split('\n')[0]));
+        } catch (err) {
+          finish(err);
+        }
+      } else {
+        finish(new Error('IPC connection closed before response newline'));
+      }
+    });
+    sock.on('close', () => {
+      if (!settled) finish(new Error('IPC connection closed before response newline'));
     });
   });
 }
@@ -341,7 +361,10 @@ test('platform/ipc: Windows 随机管道名、ipc-session.json 防抢注、timin
   await cleanupIpcSession(stateDir, process.pid);
   assert.equal(await readIpcSession(stateDir), null);
 
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行 Named Pipe 原生监听测试');
+    return;
+  }
 
   // Windows 真机 Named Pipe 监听 + 重复实例拒绝 + 清理
   const liveSession = await prepareWindowsIpcForListen(stateDir);
@@ -386,10 +409,28 @@ test('main.ts IPC: Windows 随机 Named Pipe 强制校验 authToken、CLI 自动
     await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
-  child = spawn(process.execPath, ['dist/main.js', '--state-dir', stateDir], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env },
-  });
+  child = spawn(
+    process.execPath,
+    [
+      'dist/main.js',
+      '--state-dir',
+      stateDir,
+      '--app',
+      '/nonexistent',
+      '--profile',
+      join(stateDir, 'profile'),
+      '--home-dir',
+      join(stateDir, 'home'),
+      '--app-support-dir',
+      join(stateDir, 'app-support'),
+      '--gemini-dir',
+      join(stateDir, 'gemini'),
+    ],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' },
+    },
+  );
   let stderr = '';
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString('utf8');
@@ -469,7 +510,7 @@ test('platform/fs & process-lock: 跨平台所有权校验、退避重试重命�
 
   // atomicText 与 atomicRenameWithRetry 均须严格遵循已中止的 AbortSignal
   const abortDir = await mkdtemp(join(tmpdir(), 'gb-win-abort-'));
-  t.after(() => rm(abortDir, { recursive: true, force: true }));
+  t.after(() => rm(abortDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const abortedTarget = join(abortDir, 'should-not-exist.txt');
   const preAborted = new AbortController();
   preAborted.abort(new Error('cancelled-before-write'));
@@ -492,7 +533,7 @@ test('platform/fs & process-lock: 跨平台所有权校验、退避重试重命�
 
   // 进程锁：死 PID 与陈旧半残损锁自动回收
   const dir = await mkdtemp(join(tmpdir(), 'gb-win-lock-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const lockPath = join(dir, 'test.lock');
 
   await writeFile(lockPath, JSON.stringify({ pid: 99999999, nonce: 'dead-owner' }));
@@ -532,7 +573,7 @@ test('account-keychain & account-switch: Windows raw UTF-8 JSON 编码、node:sq
   assert.equal(JSON.parse(storedRaw).id_token_email, 'alice@example.invalid');
 
   const root = await mkdtemp(join(tmpdir(), 'gb-win-switch-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const stateDir = join(root, 'state');
   const profileDir = join(root, 'profile');
   await mkdir(join(profileDir, 'User', 'globalStorage'), { recursive: true });
@@ -701,10 +742,13 @@ test('account-probe: Windows lsInspect 路径多端口探测并严格脱敏 csrf
 test('discovery & pricing-catalog-runtime: Windows 安装包无签名正常探测且不误读 Electron version 文件', async (t) => {
   assert.equal(normalizePeVersionString('2.34.0.0'), '2.34.0');
   assert.equal(normalizePeVersionString('2.34.0'), '2.34.0');
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行无签名安装包探测测试');
+    return;
+  }
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-win-bundle-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const appDir = join(dir, 'Antigravity');
   await mkdir(join(appDir, 'resources'), { recursive: true });
   await writeFile(join(appDir, 'version'), '44.9.1\n');
@@ -738,10 +782,13 @@ test('maintenance: Windows 回收站清理成功路径与不可用时自动平�
     ),
     true,
   );
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行回收站与降级清理测试');
+    return;
+  }
 
   const rootA = await mkdtemp(join(tmpdir(), 'gb-win-trash-ok-'));
-  t.after(() => rm(rootA, { recursive: true, force: true }));
+  t.after(() => rm(rootA, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const profileA = join(rootA, 'profile');
   const stateA = join(rootA, 'state');
   await mkdir(join(profileA, 'Cache'), { recursive: true });
@@ -754,7 +801,7 @@ test('maintenance: Windows 回收站清理成功路径与不可用时自动平�
     browserRunning: async () => false,
     moveToSystemTrash: async (paths) => {
       trashedPaths.push(...paths);
-      for (const p of paths) await rm(p, { recursive: true, force: true });
+      for (const p of paths) await rm(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       return { moved: [...paths] };
     },
   });
@@ -769,7 +816,7 @@ test('maintenance: Windows 回收站清理成功路径与不可用时自动平�
   assert.equal(trashedPaths.length, 1);
 
   const rootB = await mkdtemp(join(tmpdir(), 'gb-win-trash-fb-'));
-  t.after(() => rm(rootB, { recursive: true, force: true }));
+  t.after(() => rm(rootB, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const profileB = join(rootB, 'profile');
   const stateB = join(rootB, 'state');
   await mkdir(join(profileB, 'Cache'), { recursive: true });
@@ -889,7 +936,7 @@ test('ssh-context & proxy: Windows 系统绝对路径防劫持、OpenSSH 孙进�
   ]);
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-win-sshlog-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const logPath = join(dir, 'main.log');
   await writeFile(
     logPath,
@@ -926,7 +973,7 @@ test('release-integrity: macOS/core sourceDigest 严格排除 windows/，windows
   assert.equal(includeWindowsSourceDigestPath('src/main.ts'), false);
 
   const fakeRoot = await mkdtemp(join(tmpdir(), 'gb-release-digest-decouple-'));
-  t.after(() => rm(fakeRoot, { recursive: true, force: true }));
+  t.after(() => rm(fakeRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   for (const dir of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses']) {
     await mkdir(join(fakeRoot, dir), { recursive: true });
@@ -1100,7 +1147,7 @@ test('win32-helper: appGracefulClose 默认零 TerminateProcess 返回 backgroun
       } catch {}
       await new Promise((res) => child.once('exit', () => res())).catch(() => {});
     }
-    await rm(dummyDir, { recursive: true, force: true }).catch(() => {});
+    await rm(dummyDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   });
 
   assert.ok(child.pid && child.pid > 0, '隔离无窗口哑进程必须成功启动');
@@ -1198,7 +1245,7 @@ test('Stage 2 Windows 后端修复回归: 凭据容量裁剪、IPC 缺助手阻�
 
   // 2. resolveClientIpcTarget 在缺少 win-helper 时必须 fail-closed，验证时透传 expectedExe='node.exe'
   const ipcDir = await mkdtemp(join(tmpdir(), 'gb-win-ipc-failclosed-'));
-  t.after(() => rm(ipcDir, { recursive: true, force: true }));
+  t.after(() => rm(ipcDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const sess = await createWindowsIpcSession(ipcDir, process.pid);
   await writeIpcSession(ipcDir, sess);
   await assert.rejects(
@@ -1227,7 +1274,7 @@ test('Stage 2 Windows 后端修复回归: 凭据容量裁剪、IPC 缺助手阻�
 
   // 3. atomicRenameWithRetry allowCrossDevice EXDEV 回退与 unlinkWithRetry 重试
   const fsDir = await mkdtemp(join(tmpdir(), 'gb-win-fs-retry-'));
-  t.after(() => rm(fsDir, { recursive: true, force: true }));
+  t.after(() => rm(fsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const srcFolder = join(fsDir, 'src-folder');
   const dstFolder = join(fsDir, 'dst-folder');
   await mkdir(srcFolder, { recursive: true });
@@ -1397,7 +1444,7 @@ test('v1.2.2 Windows 细节修复回归: EXDEV rmSync 重试参数、detachedOnl
   // 1. Windows 跨盘 EXDEV 回退清理源目录必须携带 maxRetries 与 retryDelay，macOS 不附加该参数
   const winRmCalls = [];
   const exdevDir = await mkdtemp(join(tmpdir(), 'gb-exdev-rm-'));
-  t.after(() => rm(exdevDir, { recursive: true, force: true }));
+  t.after(() => rm(exdevDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const winSrc = join(exdevDir, 'win-src');
   const winDst = join(exdevDir, 'win-dst');
   await mkdir(winSrc, { recursive: true });
@@ -1755,7 +1802,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
 
 test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解析、NSIS 参数防引号/空格及日志检出', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-win-smoke-unit-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   // XPLAT-03: 严禁用 REQUIRED_WIN_PORTABLE_FILES 自身造桩造成同义反复；从真实 package-win.mjs 打包复制清单独立推导
   const packageWinSrc = await readFile(new URL('../tools/package-win.mjs', import.meta.url), 'utf8');
@@ -1946,7 +1993,7 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
 
   // 验证真实 ZIP 顶层 GravityBox/ 子目录结构（tools/package-win.mjs includeBaseDirectory = true）
   const nestedExtractDir = await mkdtemp(join(tmpdir(), 'gb-win-smoke-nested-'));
-  t.after(() => rm(nestedExtractDir, { recursive: true, force: true }));
+  t.after(() => rm(nestedExtractDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   assert.throws(() => resolveWinPortableAppDir(nestedExtractDir), /GravityBox\.exe/);
   for (const rel of derivedPackagedFiles) {
     const target = join(nestedExtractDir, 'GravityBox', ...rel.split('/'));
@@ -2082,7 +2129,7 @@ test('windows/app smoke-ui: i18n 漏译检出、跨平台浏览器解析、Mock 
 
 test('Windows 便捷安装脚本与 Scoop manifest 契约及 macOS sourceDigest 隔离', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-win-install-scoop-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   // 1. 隔离红线：新增 Windows 安装/Scoop 工具不得计入 macOS sourceDigest
   for (const rel of [
@@ -2294,7 +2341,7 @@ test('H-05/H-06/H-07/H-15: Helper 非法列表抛 HELPER_INVALID_RESPONSE、Wind
   // H-05: 模拟 helper 返回 { ok: true } 但缺少 processes/owners 数组，必须抛出 HELPER_INVALID_RESPONSE
   if (process.platform !== 'win32') {
     const fakeDir = await mkdtemp(join(tmpdir(), 'gb-fake-helper-'));
-    t.after(() => rm(fakeDir, { recursive: true, force: true }));
+    t.after(() => rm(fakeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     const fakeHelper = join(fakeDir, 'fake-helper.sh');
     await writeFile(fakeHelper, '#!/bin/sh\necho \'{"ok":true}\'\n', 'utf8');
     await chmod(fakeHelper, 0o755);
@@ -2323,7 +2370,7 @@ test('H-05/H-06/H-07/H-15: Helper 非法列表抛 HELPER_INVALID_RESPONSE、Wind
     const ipcDir = await mkdtemp(join(tmpdir(), 'gb-ipc-h07-'));
     t.after(async () => {
       await chmod(ipcSessionPath(ipcDir), 0o600).catch(() => {});
-      await rm(ipcDir, { recursive: true, force: true });
+      await rm(ipcDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
     const sess = createWindowsIpcSession(ipcDir, process.pid + 100);
     await writeIpcSession(ipcDir, sess);

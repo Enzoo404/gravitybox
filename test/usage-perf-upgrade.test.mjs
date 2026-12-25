@@ -24,6 +24,13 @@ function fmtLocalDay(sec) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function localCalendarSec(anchor, dayOffset, hour, minute = 0, second = 0) {
+  return Math.floor(
+    new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - dayOffset, hour, minute, second, 0).getTime() /
+      1000,
+  );
+}
+
 async function createSandbox(t, prefix = 'gb-usage-perf-') {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const cleanups = [];
@@ -47,16 +54,11 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
   const ledger = new UsageLedger(dir);
   sandbox.defer(() => ledger.close());
 
-  const now = Math.floor(Date.now() / 1000);
-  const todayMidnight = (() => {
-    const d = new Date(now * 1000);
-    d.setHours(0, 0, 0, 0);
-    return Math.floor(d.getTime() / 1000);
-  })();
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
+  const now = Math.floor(anchorNoon.getTime() / 1000);
 
   const events = [];
   for (let dayOffset = 0; dayOffset < 45; dayOffset++) {
-    const dayStart = todayMidnight - dayOffset * 86400;
     for (let i = 0; i < 4; i++) {
       const isSsh = i % 2 === 1;
       const isAccB = (dayOffset + i) % 3 === 0;
@@ -75,7 +77,7 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
         output_tokens: output,
         cached_tokens: cached,
         total_tokens: input + output + cached,
-        timestamp_seconds: dayStart + 3600 * (i + 2) + 123,
+        timestamp_seconds: localCalendarSec(anchorNoon, dayOffset, 6 + i, 2, 3),
         streaming_duration_seconds: 2.0 + i * 0.5,
         ttft_seconds: 0.4,
         account_id: isAccB ? 'acc-b' : 'acc-a',
@@ -107,9 +109,9 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
     { id: 'acc-b', email: 'b@example.invalid', name: 'B' },
   ];
   const ranges = [
-    parseLocalDateRange(fmtLocalDay(todayMidnight - 10 * 86400), fmtLocalDay(todayMidnight - 5 * 86400)),
-    parseLocalDateRange(fmtLocalDay(todayMidnight - 2 * 86400), fmtLocalDay(todayMidnight - 2 * 86400)), // 单日
-    parseLocalDateRange(fmtLocalDay(todayMidnight - 40 * 86400), fmtLocalDay(todayMidnight - 20 * 86400)),
+    parseLocalDateRange(fmtLocalDay(localCalendarSec(anchorNoon, 10, 12)), fmtLocalDay(localCalendarSec(anchorNoon, 5, 12))),
+    parseLocalDateRange(fmtLocalDay(localCalendarSec(anchorNoon, 2, 12)), fmtLocalDay(localCalendarSec(anchorNoon, 2, 12))), // 单日
+    parseLocalDateRange(fmtLocalDay(localCalendarSec(anchorNoon, 40, 12)), fmtLocalDay(localCalendarSec(anchorNoon, 20, 12))),
   ];
 
   // 先预热 baseSummaryCache（不传 customRange）
@@ -149,6 +151,7 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
       limit: 500,
       customRange,
     });
+    assert.ok(pageHigh.rows.length > 0, 'thinking_effort=high 查询结果不得为空');
     assert.ok(pageHigh.rows.every(r => r.thinking_effort === 'high'));
   }
 
@@ -824,13 +827,9 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
   const ledger = new UsageLedger(dir);
   sandbox.defer(() => ledger.close());
 
-  const now = Math.floor(Date.now() / 1000);
-  const todayMidnight = (() => {
-    const d = new Date(now * 1000);
-    d.setHours(0, 0, 0, 0);
-    return Math.floor(d.getTime() / 1000);
-  })();
-  const prevYearSec = Math.floor(new Date(new Date(now * 1000).getFullYear() - 1, 5, 15, 10, 30, 0).getTime() / 1000);
+  const anchorNoon = new Date(2026, 6, 15, 12, 0, 0, 0);
+  const now = Math.floor(anchorNoon.getTime() / 1000);
+  const prevYearSec = Math.floor(new Date(anchorNoon.getFullYear() - 1, 5, 15, 10, 30, 0, 0).getTime() / 1000);
 
   const prices = {
     'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2, cacheWrite: 2.5 },
@@ -853,7 +852,7 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
       cached_tokens: 400,
       cache_write_tokens: 300,
       total_tokens: 3300,
-      timestamp_seconds: todayMidnight + 3600 * 2 + 120,
+      timestamp_seconds: localCalendarSec(anchorNoon, 0, 8, 2, 0),
       streaming_duration_seconds: 3.0,
       account_id: 'acc-a',
       account_email: 'a@example.invalid',
@@ -875,7 +874,7 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
       cached_tokens: 200,
       cache_write_tokens: 0,
       total_tokens: 2200,
-      timestamp_seconds: todayMidnight - 3 * 86400 + 7200,
+      timestamp_seconds: localCalendarSec(anchorNoon, 3, 8, 0, 0),
       streaming_duration_seconds: 2.5,
       account_id: 'acc-b',
       account_email: 'b@example.invalid',
@@ -938,10 +937,10 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
     { id: 'acc-b', email: 'b@example.invalid', name: 'B' },
   ];
   const exactCustom = {
-    startDate: fmtLocalDay(todayMidnight - 4 * 86400),
-    endDate: fmtLocalDay(todayMidnight),
-    startSec: todayMidnight - 3 * 86400 + 3600,
-    endExclusiveSec: todayMidnight + 3600 * 3,
+    startDate: fmtLocalDay(localCalendarSec(anchorNoon, 4, 12)),
+    endDate: fmtLocalDay(localCalendarSec(anchorNoon, 0, 12)),
+    startSec: localCalendarSec(anchorNoon, 3, 7, 0, 0),
+    endExclusiveSec: localCalendarSec(anchorNoon, 0, 9, 0, 0),
     isSingleDay: false,
     dayCount: 4,
     isExactTimestamp: true,
@@ -1026,7 +1025,7 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
     output_tokens: 50,
     cached_tokens: 0,
     total_tokens: 150,
-    timestamp_seconds: todayMidnight + 1800,
+    timestamp_seconds: localCalendarSec(anchorNoon, 0, 6, 30, 0),
     environment_kind: 'local',
     environment_id: 'local',
   };
@@ -1056,7 +1055,9 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
     output_tokens: 200,
     cached_tokens: 100,
     total_tokens: 1300,
-    timestamp_seconds: prevYearSec + (idx === 0 ? 86400 : idx * 60),
+    timestamp_seconds: Math.floor(
+      new Date(anchorNoon.getFullYear() - 1, 5, 15 + (idx === 0 ? 1 : 0), 10, 30 + idx, 0, 0).getTime() / 1000,
+    ),
     streaming_duration_seconds: 1.5,
     account_id: 'acc-a',
     account_email: 'a@example.invalid',
