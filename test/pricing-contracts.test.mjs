@@ -7,7 +7,17 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { UsageStatsManager } from "../dist/usage.js";
 import { ProtobufWriter as W } from "../dist/protobuf.js";
-import { matchPricingKeys, priceStatus, DEFAULT_API_PRICES, PRICING_METADATA, calculateEstimatedUsd, resolvePricingForTimestamp, validateRawPrices } from "../dist/pricing.js";
+import {
+  matchPricingKeys,
+  priceStatus,
+  DEFAULT_API_PRICES,
+  PRICING_METADATA,
+  calculateEstimatedUsd,
+  resolvePricingForTimestamp,
+  validatePricingIntervals,
+  validateRawPrices,
+  mergePricingEntries,
+} from "../dist/pricing.js";
 import {
   CATALOG_PRICING_VERSION,
   CATALOG_PRICING_UPDATED_AT,
@@ -220,5 +230,118 @@ describeContractGroup("费率与价格 · remote-sync & provenance-bounds", { co
     assert.throws(() => validateRawPrices({
       bad: { ...entry, provenance: { source: 'test', validFrom: 'not-a-date' } },
     }));
+  });
+
+  test('pricing/validation: 确定性覆盖 validateRawPrices / validatePricingIntervals / contextTiers / mergePricingEntries 全分支', () => {
+    const validTier = { thresholdTokens: 200_000, input: 2.5, output: 15, cached: 0.25, cacheWrite: 3.125 };
+    const validInterval = {
+      model: 'tiered-model',
+      input: 1.25,
+      output: 10,
+      cached: 0.125,
+      cacheWrite: 1.5,
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2026-12-31T23:59:59Z',
+      contextTiers: [validTier],
+    };
+
+    // 1. validateRawPrices 顶层/原型污染/单条/阶梯/时序边界
+    assert.throws(() => validateRawPrices(null));
+    assert.throws(() => validateRawPrices([]));
+    assert.throws(() => validateRawPrices(JSON.parse('{"__proto__":{}}')));
+    assert.throws(() => validateRawPrices({ constructor: {} }));
+    assert.throws(() => validateRawPrices({ prototype: {} }));
+    assert.throws(() => validateRawPrices({ emptyArr: [] }));
+    assert.throws(() => validateRawPrices({ badObj: null }));
+    assert.throws(() => validateRawPrices({ badCacheWrite: { model: 'm', input: 1, output: 2, cached: 0.1, cacheWrite: 501 } }));
+
+    // contextTiers 非法形态（覆盖 validateContextTiers 全部拒绝分支）
+    const baseModel = { model: 'm', input: 1, output: 2, cached: 0.1 };
+    assert.throws(() => validateRawPrices({ t1: { ...baseModel, contextTiers: 'not-array' } }));
+    assert.throws(() => validateRawPrices({ t2: { ...baseModel, contextTiers: [null] } }));
+    assert.throws(() => validateRawPrices({ t3: { ...baseModel, contextTiers: [[]] } }));
+    assert.throws(() => validateRawPrices({ t4: { ...baseModel, contextTiers: [{ ...validTier, thresholdTokens: 0 }] } }));
+    assert.throws(() => validateRawPrices({ t5: { ...baseModel, contextTiers: [{ ...validTier, thresholdTokens: 1.5 }] } }));
+    assert.throws(() => validateRawPrices({ t6: { ...baseModel, contextTiers: [{ ...validTier, input: -1 }] } }));
+    assert.throws(() => validateRawPrices({ t7: { ...baseModel, contextTiers: [{ ...validTier, cacheWrite: 999 }] } }));
+
+    // provenance validFrom / validUntil 校验分支
+    assert.throws(() => validateRawPrices({ p1: { ...baseModel, provenance: { validFrom: 123 } } }));
+    assert.throws(() => validateRawPrices({ p2: { ...baseModel, provenance: { validUntil: 'bad-date' } } }));
+    assert.throws(() => validateRawPrices({ p3: { ...baseModel, provenance: { validUntil: 456 } } }));
+    assert.throws(() => validateRawPrices({
+      p4: { ...baseModel, provenance: { validFrom: '2026-06-01T00:00:00Z', validUntil: '2026-01-01T00:00:00Z' } },
+    }));
+
+    // intervals 非法形态（覆盖 validatePricingIntervals 全部拒绝分支）
+    assert.throws(() => validateRawPrices({ i1: { ...baseModel, intervals: [] } }));
+    assert.throws(() => validateRawPrices({ i2: { ...baseModel, intervals: 'bad' } }));
+    assert.throws(() => validatePricingIntervals([null], 'k'));
+    assert.throws(() => validatePricingIntervals([[]], 'k'));
+    assert.throws(() => validatePricingIntervals([{ ...validInterval, output: -1 }], 'k'));
+    assert.throws(() => validatePricingIntervals([{ ...validInterval, cacheWrite: -0.1 }], 'k'));
+    assert.throws(() => validatePricingIntervals([{ ...validInterval, validFrom: 'not-a-date' }], 'k'));
+    assert.throws(() => validatePricingIntervals([{ ...validInterval, validUntil: 'not-a-date' }], 'k'));
+
+    // 合法数组条目、带 contextTiers 与 intervals 的对象条目
+    const validated = validateRawPrices({
+      arrModel: [
+        { ...validInterval, validFrom: null, validUntil: null },
+      ],
+      objModel: {
+        ...baseModel,
+        contextTiers: [{ thresholdTokens: 128_000, input: 2, output: 8, cached: 0.2 }],
+        provenance: { source: 'unit', validFrom: '2026-01-01T00:00:00Z', validUntil: '2026-12-31T00:00:00Z' },
+        intervals: [validInterval],
+      },
+    });
+    assert.equal(Array.isArray(validated.arrModel), true);
+    assert.equal(validated.objModel.intervals.length, 1);
+
+    // 2. mergePricingEntries 全部路径（有/无 baseProv × 数组/对象 × 有/无 intervals × 有/无 provenance + catch 告警）
+    const baseProv = {
+      source: 'builtin',
+      verification: 'confirmed',
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2026-06-01T00:00:00Z',
+    };
+    const merged = {
+      arrBase: { ...baseModel, provenance: baseProv },
+      objWithIntervals: { ...baseModel, provenance: baseProv },
+      objPlainNoProv: { ...baseModel, provenance: baseProv },
+    };
+    const warnings = [];
+    const acceptedKeys = new Set();
+    mergePricingEntries(
+      merged,
+      {
+        arrBase: [validInterval],
+        objWithIntervals: {
+          ...baseModel,
+          intervals: [validInterval],
+        },
+        objPlainNoProv: { ...baseModel, input: 1.5 },
+        brandNewArr: [validInterval],
+        brandNewObjWithIntervals: { ...baseModel, intervals: [validInterval] },
+        brandNewPlain: { ...baseModel, input: 0.5 },
+        invalidItem: { model: 'bad', input: -5, output: 1, cached: 0 },
+      },
+      'warn:',
+      warnings,
+      acceptedKeys,
+    );
+
+    assert.equal(Array.isArray(merged.arrBase), true);
+    assert.equal(merged.arrBase[0].provenance?.source, 'builtin');
+    assert.equal(merged.objWithIntervals.provenance?.validUntil, '2026-06-01T00:00:00Z');
+    assert.equal(merged.objWithIntervals.intervals[0].provenance?.source, 'builtin');
+    assert.equal(merged.objPlainNoProv.provenance?.source, 'builtin');
+    assert.equal(merged.objPlainNoProv.provenance?.validUntil, undefined);
+    assert.equal(Array.isArray(merged.brandNewArr), true);
+    assert.equal(merged.brandNewObjWithIntervals.intervals.length, 1);
+    assert.equal(merged.brandNewPlain.input, 0.5);
+    assert.equal(acceptedKeys.has('arrBase'), true);
+    assert.equal(acceptedKeys.has('invalidItem'), false);
+    assert.deepEqual(warnings, ['warn:invalidItem']);
   });
 });

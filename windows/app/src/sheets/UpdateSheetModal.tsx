@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
@@ -47,35 +47,42 @@ export function UpdateSheetModal() {
   const canAutoInstall =
     installMode === 'nsis' && updateCheck.windowsInstallerAvailable !== false;
 
-  const isExplicitDownloading =
-    (updateCheck.status === 'downloading' || updateCheck.status === 'verifying') &&
-    !updateCheck.downloadSilent;
-  const isSilentDownloading =
-    (updateCheck.status === 'downloading' || updateCheck.status === 'verifying') &&
-    Boolean(updateCheck.downloadSilent);
+  const isDownloadingOrVerifying =
+    updateCheck.status === 'downloading' || updateCheck.status === 'verifying';
+  const isExplicitDownloading = isDownloadingOrVerifying && !updateCheck.downloadSilent;
   const isInstalling = updateCheck.status === 'installing';
   const isReady = updateCheck.status === 'readyToInstall';
   const isFailed = updateCheck.status === 'failed';
 
   const [viewMode, setViewMode] = useState<'notes' | 'progress'>('notes');
   const [cancelling, setCancelling] = useState(false);
+  const prevOpenRef = useRef(false);
+  const prevStatusRef = useRef(updateCheck.status);
 
-  // 显式下载、安装自动进入进度视图；后台静默预下载绝不顶走要点视图；失败时退回要点视图展示错误与重试
+  // 仅在弹窗新打开且处于显式下载、或刚进入 installing 时自动切换至进度视图；
+  // downloading -> verifying 转换时不强制把正在查看更新日志的用户踢回进度视图。
   useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    const prevStatus = prevStatusRef.current;
+    prevOpenRef.current = updateModalOpen;
+    prevStatusRef.current = updateCheck.status;
+
     if (!updateModalOpen) {
       setViewMode('notes');
       setCancelling(false);
       return;
     }
-    if (updateCheck.status !== 'downloading' && updateCheck.status !== 'verifying') {
+    if (!isDownloadingOrVerifying) {
       setCancelling(false);
     }
-    if (isInstalling || isExplicitDownloading) {
+    if (isInstalling) {
       setViewMode('progress');
-    } else if (isFailed) {
+    } else if (!wasOpen && isExplicitDownloading) {
+      setViewMode('progress');
+    } else if (isFailed && prevStatus !== 'failed') {
       setViewMode('notes');
     }
-  }, [updateModalOpen, updateCheck.status, isInstalling, isExplicitDownloading, isFailed]);
+  }, [updateModalOpen, updateCheck.status, isDownloadingOrVerifying, isInstalling, isExplicitDownloading, isFailed]);
 
   const latestTag = updateCheck.latestVersion
     ? updateCheck.latestVersion.startsWith('v')
@@ -117,7 +124,7 @@ export function UpdateSheetModal() {
       void installDownloadedUpdate();
       return;
     }
-    if (isSilentDownloading) {
+    if (isDownloadingOrVerifying) {
       setViewMode('progress');
       return;
     }
@@ -131,7 +138,7 @@ export function UpdateSheetModal() {
     openReleasePage,
     closeUpdateModal,
     isReady,
-    isSilentDownloading,
+    isDownloadingOrVerifying,
     installDownloadedUpdate,
     startUpdateDownload,
   ]);
@@ -180,7 +187,7 @@ export function UpdateSheetModal() {
     if (!canAutoInstall) return t('update.sheet.download_on_github');
     if (isFailed) return t('update.sheet.retry');
     if (isReady) return t('update.sheet.restart_install');
-    if (isSilentDownloading) return t('update.sheet.view_progress');
+    if (isDownloadingOrVerifying) return t('update.sheet.view_progress');
     return t('about.install_now');
   })();
 
@@ -331,8 +338,8 @@ export function UpdateSheetModal() {
                 )}
               </div>
 
-              {/* 后台预下载进行中：不顶走更新要点，仅底部轻提示（主按钮已切为「查看进度」，遵守一处一主操作） */}
-              {isSilentDownloading && (
+              {/* 下载/校验进行中（无论静默预下载或切回阅读日志）：不顶走更新要点，底部轻提示且主按钮切为「查看进度」 */}
+              {isDownloadingOrVerifying && (
                 <div
                   style={{
                     display: 'flex',

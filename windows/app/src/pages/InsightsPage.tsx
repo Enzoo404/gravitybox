@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, } from 'react';
 import {
   AlertTriangle,
 } from 'lucide-react';
-import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
+import { useAccountsState, useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
 import {
   displaySshHostLabel,
@@ -68,7 +68,8 @@ export function InsightsPage({
 }: InsightsPageProps = {}) {
   const { t, locale, config, isDark, maskText } = useAppShell();
   const { accountsPayload } = useAccountsState();
-  const { reachable, sshEnvironments } = useLiveStatus();
+  const { reachable, reconnecting, sshEnvironments } = useLiveStatus();
+  const { reconnectBackend } = useAppActions();
   const privacyMaskAccounts = Boolean(config.privacyMaskAccounts);
 
   const [localRange, setLocalRange] = useState<InsightsRangeId>(controlledRange ?? '90d');
@@ -641,6 +642,47 @@ export function InsightsPage({
           {Array.from({ length: 8 }, (_, i) => (
             <SkeletonCard key={i} />
           ))}
+        </div>
+      ) : report === null ? (
+        <div
+          className="gb-card"
+          data-testid="insights-empty-offline"
+          style={{
+            padding: '28px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            textAlign: 'center',
+            gap: 10,
+          }}
+        >
+          <AlertTriangle size={18} style={{ color: 'var(--warning)' }} />
+          <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+            {!reachable
+              ? t('menu_panel.usage.service_offline')
+              : fetchError
+                ? maskText(fetchError)
+                : t('overview.usage.stats_unavailable')}
+          </div>
+          {!reachable ? (
+            <button
+              type="button"
+              className="gb-btn gb-btn-primary gb-btn-sm"
+              disabled={reconnecting}
+              onClick={() => void reconnectBackend()}
+            >
+              {t('common.reconnect')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              onClick={() => void fetchInsights(true)}
+            >
+              {t('insights.ui.retry')}
+            </button>
+          )}
         </div>
       ) : (
         <div
