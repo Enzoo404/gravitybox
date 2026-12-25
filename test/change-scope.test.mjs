@@ -5,7 +5,14 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classifyChangedFiles, detectLocalChangedFiles, resolveImpactedTestFiles } from '../tools/gate/scope.mjs';
+import {
+  classifyChangedFiles,
+  collectTransitiveDependencies,
+  detectLocalChangedFiles,
+  expandTransitiveGateInputs,
+  resolveImpactedTestFiles,
+} from '../tools/gate/scope.mjs';
+import { buildGateRegistry } from '../tools/gate/registry.mjs';
 import { parseDevMacArgs } from '../tools/dev-mac.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -181,4 +188,40 @@ test('tools/privacy/ 规则或扫描器变更路由到 broad foundation 且跳�
   assert.equal(scope.ci.native_swift, false);
   const impacted = resolveImpactedTestFiles(root, ['tools/privacy/rules.mjs']);
   assert.equal(impacted.fallbackToAll, true);
+});
+
+test('T-N2: 混合未映射文件必须触发全量回退、Windows dist 反斜杠路径正确映射、可缓存门禁包含传递依赖', async () => {
+  // 1) resolveImpactedTestFiles 混合已映射文件 + 未映射工具文件时必须 fail-safe 回退全量
+  const mixed = resolveImpactedTestFiles(root, ['tools/doctor.mjs', 'src/qr-svg.ts']);
+  assert.equal(mixed.fallbackToAll, true, '包含未映射文件 tools/doctor.mjs 时不得被 src/qr-svg.ts 掩盖');
+  assert.match(mixed.reason, /tools\/doctor\.mjs/);
+
+  // 2) collectTransitiveDependencies 兼容 Windows 风格反斜杠 dist\\*.js 映射为 src/*.ts
+  const deps = collectTransitiveDependencies(root, ['dist\\usage-ledger.js', './tools\\gate\\scope.mjs']);
+  assert.ok(deps.includes('src/usage-ledger.ts'), 'dist\\usage-ledger.js 必须映射为 src/usage-ledger.ts');
+  assert.ok(deps.includes('tools/gate/scope.mjs'), './tools\\gate\\scope.mjs 必须归一化为 POSIX 路径');
+  assert.ok(deps.includes('tools/lib/common.mjs'), '必须递归收集传递依赖 tools/lib/common.mjs');
+
+  // 3) 关键可缓存门禁必须通过 expandTransitiveGateInputs 纳入跨目录传递依赖
+  const registry = buildGateRegistry();
+  const byId = new Map(registry.map((g) => [g.id, g]));
+  const ctx = { root, options: {} };
+
+  const persistInputs = await byId.get('persistence-migration').inputs(ctx);
+  assert.ok(persistInputs.files.includes('src/sqlite-read.ts'), 'persistence-migration 必须追踪 src/sqlite-read.ts');
+  assert.ok(persistInputs.files.includes('tools/gate/runners.mjs'), 'persistence-migration 必须追踪 tools/gate/runners.mjs');
+
+  const browserInputs = await byId.get('browser-e2e').inputs(ctx);
+  assert.ok(browserInputs.files.includes('src/hud.ts'), 'browser-e2e 必须追踪 src/hud.ts');
+
+  const posterInputs = await byId.get('poster-audit').inputs(ctx);
+  assert.ok(posterInputs.files.includes('src/qr-svg.ts'), 'poster-audit 必须追踪 src/qr-svg.ts');
+
+  const releaseInputs = await byId.get('release-contracts').inputs(ctx);
+  assert.ok(releaseInputs.files.includes('tools/lib/common.mjs'), 'release-contracts 必须追踪 tools/lib/common.mjs');
+  assert.ok(releaseInputs.files.includes('tools/gate/registry-node.mjs'), 'release-contracts 必须追踪 registry-node.mjs');
+
+  // expandTransitiveGateInputs 独立验证
+  const expanded = expandTransitiveGateInputs(root, { files: ['tools/gate/scope.mjs'] });
+  assert.ok(expanded.files.includes('tools/lib/common.mjs'));
 });

@@ -72,8 +72,9 @@ extension AddAccountSheet {
             picker = nil
             confirmButton = alert.addButton(withTitle: L10n.t("accounts.export.confirm_action", fallback: "继续导出…"))
         }
-        _ = confirmButton
-        alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+        confirmButton.keyEquivalent = ""
+        let cancelButton = alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+        cancelButton.keyEquivalent = "\u{1b}"
 
         let proceedWithPicker: () -> Void = { [weak self] in
             guard let self else { return }

@@ -118,6 +118,29 @@ struct AccountIdentity {
     }
 
     private static let emailRegex = try? NSRegularExpression(pattern: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    private static let posixHomePathRegex = try? NSRegularExpression(pattern: "(/(?:Users|home)/)([^/\\s\"'<>()\\[\\]{},;:]+)")
+    private static let windowsHomePathRegex = try? NSRegularExpression(pattern: "([A-Za-z]:\\\\Users\\\\)([^\\\\/\\s\"'<>()\\[\\]{},;:]+)", options: [.caseInsensitive])
+
+    static func maskUserPathsInText(
+        _ text: String,
+        homePath: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> String {
+        guard !text.isEmpty else { return text }
+        var output = text
+        let trimmedHome = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHome.isEmpty && trimmedHome != "/" {
+            output = output.replacingOccurrences(of: trimmedHome, with: "~")
+        }
+        if let regex = posixHomePathRegex {
+            let range = NSRange(output.startIndex..<output.endIndex, in: output)
+            output = regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: "$1***")
+        }
+        if let regex = windowsHomePathRegex {
+            let range = NSRange(output.startIndex..<output.endIndex, in: output)
+            output = regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: "$1***")
+        }
+        return output
+    }
 
     static func maskEmailsInText(
         _ text: String,
@@ -131,17 +154,49 @@ struct AccountIdentity {
         for email in sortedKnown {
             output = output.replacingOccurrences(of: email, with: maskEmail(email), options: .caseInsensitive)
         }
-        guard let regex = emailRegex else { return output }
+        guard let regex = emailRegex else { return maskUserPathsInText(output) }
         let nsRange = NSRange(output.startIndex..<output.endIndex, in: output)
         let matches = regex.matches(in: output, range: nsRange)
-        guard !matches.isEmpty else { return output }
+        guard !matches.isEmpty else { return maskUserPathsInText(output) }
         var mutable = output
         for match in matches.reversed() {
             guard let range = Range(match.range, in: mutable) else { continue }
             let found = String(mutable[range])
             mutable.replaceSubrange(range, with: maskEmail(found))
         }
-        return mutable
+        return maskUserPathsInText(mutable)
+    }
+
+    static func maskSensitiveText(
+        _ text: String,
+        knownEmails: [String] = [],
+        hostReplacements: [(token: String, replacement: String)] = [],
+        masked: Bool = isPrivacyMaskEnabled,
+        homePath: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> String {
+        guard masked, !text.isEmpty else { return text }
+        var output = maskEmailsInText(text, knownEmails: knownEmails, masked: true)
+        var seenHostTokens: Set<String> = []
+        var uniqueHosts: [(token: String, replacement: String)] = []
+        for entry in hostReplacements {
+            let token = entry.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard token.count >= 2 else { continue }
+            let lower = token.lowercased()
+            guard lower != "local", lower != "ssh", !lower.hasPrefix("ssh 环境 "), !lower.hasPrefix("ssh host ") else { continue }
+            guard seenHostTokens.insert(lower).inserted else { continue }
+            uniqueHosts.append((token: token, replacement: entry.replacement))
+        }
+        uniqueHosts.sort { $0.token.count > $1.token.count }
+        for item in uniqueHosts {
+            let escaped = NSRegularExpression.escapedPattern(for: item.token)
+            let pattern = "(?<![A-Za-z0-9._-])\(escaped)(?![A-Za-z0-9._-])"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let nsRange = NSRange(output.startIndex..<output.endIndex, in: output)
+                let escapedRepl = NSRegularExpression.escapedTemplate(for: item.replacement)
+                output = regex.stringByReplacingMatches(in: output, options: [], range: nsRange, withTemplate: escapedRepl)
+            }
+        }
+        return maskUserPathsInText(output, homePath: homePath)
     }
 
     init(_ raw: [String: Any]) {

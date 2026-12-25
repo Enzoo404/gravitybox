@@ -258,6 +258,7 @@ final class MenuExpandableAccountCardView: NSBox {
                 : (activeSshHosts.contains(where: { $0.state == .online }) ? .online : primary.state)
             sshPresenceBadge.update(
                 hostLabel: primary.hostLabel,
+                environmentId: primary.environmentId,
                 state: effectiveState,
                 windowCount: primary.windowCount,
                 extraCount: max(0, activeSshHosts.count - 1)

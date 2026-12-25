@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -249,6 +249,14 @@ function extractRelativeSpecifiersAst(relPath, content) {
   return [...specifiers].filter((s) => s.startsWith('.'));
 }
 
+function isExistingFile(absPath) {
+  try {
+    return statSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function resolveRelativeImport(root, fromRel, specifier) {
   if (!specifier.startsWith('.')) return null;
   const baseDir = dirname(join(root, fromRel));
@@ -273,8 +281,8 @@ function resolveRelativeImport(root, fromRel, specifier) {
   );
 
   for (const candidate of candidates) {
-    const clean = normalize(candidate).replaceAll('\\', '/');
-    if (!clean.startsWith('..') && existsSync(join(root, clean))) {
+    const clean = normalize(candidate).replaceAll('\\', '/').replace(/^\.\//, '');
+    if (!clean.startsWith('..') && isExistingFile(join(root, clean))) {
       return clean;
     }
   }
@@ -340,30 +348,36 @@ export function resolveImpactedTestFiles(root, changedFiles) {
     }
   }
 
-  const visited = new Set();
-  const queue = [...relevant];
   const impactedTests = new Set();
 
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    if (visited.has(cur)) continue;
-    visited.add(cur);
+  for (const startFile of relevant) {
+    const fileVisited = new Set();
+    const queue = [startFile];
+    const fileTests = new Set();
 
-    if (/^test\/[^/]+\.test\.mjs$/.test(cur) && !cur.startsWith('test/native-')) {
-      impactedTests.add(cur);
-    }
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (fileVisited.has(cur)) continue;
+      fileVisited.add(cur);
 
-    const importers = reverseDeps.get(cur);
-    if (importers) {
-      for (const next of importers) {
-        if (!visited.has(next)) queue.push(next);
+      if (/^test\/[^/]+\.test\.mjs$/.test(cur) && !cur.startsWith('test/native-')) {
+        fileTests.add(cur);
+      }
+
+      const importers = reverseDeps.get(cur);
+      if (importers) {
+        for (const next of importers) {
+          if (!fileVisited.has(next)) queue.push(next);
+        }
       }
     }
+
+    if (fileTests.size === 0) {
+      return { fallbackToAll: true, reason: `未映射到直接单测，保守回退全量 fast：${startFile}`, tests: [] };
+    }
+    for (const testFile of fileTests) impactedTests.add(testFile);
   }
 
-  if (impactedTests.size === 0) {
-    return { fallbackToAll: true, reason: '未映射到直接单测，保守回退全量 fast', tests: [] };
-  }
   if (impactedTests.size > MAX_TARGETED_TESTS) {
     return {
       fallbackToAll: true,
@@ -387,15 +401,17 @@ export function collectTransitiveDependencies(root = DEFAULT_ROOT, entryFiles = 
   const visited = new Set();
   const queue = [];
   for (const raw of entryFiles) {
-    const clean = normalize(String(raw || '').trim().replaceAll('\\', '/'));
+    const clean = normalize(String(raw || '').trim())
+      .replaceAll('\\', '/')
+      .replace(/^\.\//, '');
     if (!clean || clean.startsWith('..')) continue;
     const mapped =
       clean.startsWith('dist/') && clean.endsWith('.js')
         ? `src/${clean.slice('dist/'.length, -3)}.ts`
         : clean;
-    if (existsSync(join(root, mapped))) {
+    if (isExistingFile(join(root, mapped))) {
       queue.push(mapped);
-    } else if (existsSync(join(root, clean))) {
+    } else if (isExistingFile(join(root, clean))) {
       queue.push(clean);
     }
   }
@@ -420,6 +436,36 @@ export function collectTransitiveDependencies(root = DEFAULT_ROOT, entryFiles = 
   }
 
   return [...visited].sort();
+}
+
+/**
+ * 为可缓存门禁自动展开 `files` 与 `dirs` 中所有 JS/TS 入口文件的传递依赖闭包，
+ * 避免仅哈希静态白名单在修改深层依赖模块时命中陈旧缓存造成假绿。
+ */
+export function expandTransitiveGateInputs(root = DEFAULT_ROOT, spec = {}) {
+  const dirs = Array.isArray(spec.dirs) ? [...spec.dirs] : [];
+  const files = new Set(Array.isArray(spec.files) ? spec.files : []);
+  const seeds = new Set();
+  for (const f of files) {
+    if (/\.(?:ts|tsx|mjs|js)$/.test(String(f || ''))) seeds.add(f);
+  }
+  const walked = [];
+  for (const dir of dirs) {
+    const cleanDir = String(dir || '')
+      .replaceAll('\\', '/')
+      .replace(/^\.\//, '')
+      .replace(/\/$/, '');
+    if (cleanDir) walkSourceFiles(root, cleanDir, ['.ts', '.tsx', '.mjs', '.js'], walked);
+  }
+  for (const rel of walked) seeds.add(rel);
+  for (const dep of collectTransitiveDependencies(root, [...seeds])) {
+    files.add(dep);
+  }
+  return {
+    ...spec,
+    dirs,
+    files: [...files].sort(),
+  };
 }
 
 export function detectAddedManagedFiles(root = DEFAULT_ROOT, { stagedOnly = false } = {}) {

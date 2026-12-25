@@ -83,6 +83,7 @@ final class MaintenanceSheetController: NSObject, NSWindowDelegate {
         self.onDismiss = onDismiss
         if !cachePage.busy {
             cachePage.clearTransientFeedback()
+            cachePage.resetScopeSelectionsForSession()
         }
         cachePage.sheetDoneButton.isEnabled = !cachePage.busy
         cachePage.update(force: true)

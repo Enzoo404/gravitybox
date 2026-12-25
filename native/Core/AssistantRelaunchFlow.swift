@@ -304,8 +304,11 @@ extension Assistant {
             alert.alertStyle = .warning
             alert.messageText = L10n.t("ssh.relaunch.confirm_title", fallback: "确认安全重启 Antigravity？")
             alert.informativeText = L10n.t("ssh.relaunch.active_windows_warning", ["count": statusValue.sshWindowsCount, "hosts": hostsSummary])
-            alert.addButton(withTitle: L10n.t("ssh.relaunch.confirm_btn", fallback: "继续安全重启"))
-            alert.addButton(withTitle: L10n.t("common.cancel"))
+            let confirmBtn = alert.addButton(withTitle: L10n.t("ssh.relaunch.confirm_btn", fallback: "继续安全重启"))
+            confirmBtn.hasDestructiveAction = true
+            confirmBtn.keyEquivalent = ""
+            let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+            cancelBtn.keyEquivalent = "\u{1b}"
             presentSheetAlert(alert) { [weak self] resp in
                 guard resp == .alertFirstButtonReturn else {
                     safeRelaunchInFlightIds.remove(key)

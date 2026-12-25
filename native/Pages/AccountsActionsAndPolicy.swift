@@ -430,18 +430,23 @@ extension AccountsPage {
         #endif
         let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
         let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = L10n.t("accounts.rollback.confirm_title")
+        let confirmButton: NSButton
         if hasDetachedOnly {
             alert.informativeText = L10n.t("accounts.rollback.detached_confirm_body", [
                 "kinds": Assistant.formatDetachedDaemonKinds(inspection.detachedDaemonKinds),
                 "count": inspection.detachedDaemons.count
             ])
-            alert.addButton(withTitle: L10n.t("accounts.rollback.detached_confirm_action"))
+            confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.detached_confirm_action"))
         } else {
             alert.informativeText = L10n.t("accounts.rollback.confirm_body")
-            alert.addButton(withTitle: L10n.t("accounts.rollback.confirm_action"))
+            confirmButton = alert.addButton(withTitle: L10n.t("accounts.rollback.confirm_action"))
         }
-        alert.addButton(withTitle: L10n.t("common.cancel"))
+        confirmButton.hasDestructiveAction = true
+        confirmButton.keyEquivalent = ""
+        let cancelButton = alert.addButton(withTitle: L10n.t("common.cancel"))
+        cancelButton.keyEquivalent = "\u{1b}"
         let sendRollback = { [weak self] in
             guard let self else { return }
             self.app.bridge.send(["command": "account_switch_rollback"]) { [weak self] response in
