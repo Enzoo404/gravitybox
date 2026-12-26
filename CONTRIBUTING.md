@@ -24,7 +24,7 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 
 ## 2. Core Engineering Boundaries
 
-1. **Zero Telemetry & Opt-In Outbound Only**: No analytics or unsolicited traffic. Only default-off, read-only outbound syncs are allowed (GitHub Releases and model pricing—never download/run remote code). Cloud quota polling (`src/account-cloud.ts`) is permanently retired; no `cloudcode-pa`, ACP bridges, or CLI `-p` keep-alive. **Manual Only** quota mode performs zero background polling.
+1. **Zero Telemetry & Opt-In Outbound Only**: No analytics or unsolicited traffic. Only default-off, read-only outbound syncs are allowed (GitHub Releases and model pricing—never download/run remote code). Cloud quota polling is permanently retired; no `cloudcode-pa`, ACP bridges, or CLI `-p` keep-alive. **Manual Only** quota mode performs zero background polling.
 2. **Credential Isolation & Atomic Rollback**: Restrict local credentials/temp files to current user (`0600` on macOS; Windows Credential Manager scoped to official login sync). Redact archived switch histories; account deletion scrubs matching recovery snapshots and legacy `accounts-removed/` records. Never hard-delete user files—use 4-phase atomic rollback and OS Trash / Recycle Bin (`IFileOperation`).
 3. **Copyright Isolation & Zero-Patch Attachment**: Never commit upstream binaries (`vendor/`, `app.asar`). Runtime HUD/UI attach strictly via `127.0.0.1` CDP isolated worlds—never patch, unpack, or re-sign official Antigravity bundles.
 4. **Process Safety & Zero External `ssh`**: Never force-kill Antigravity in the background; refuse cache cleanup on `unknown` state. SSH remote support uses loopback CDP + same-origin RPC only—never spawn external `ssh`.

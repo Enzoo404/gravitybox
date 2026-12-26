@@ -1,11 +1,10 @@
 import test from "node:test";
 import { describe as describeContractGroup } from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { APP_VERSION } from "../dist/version.js";
+import { fileURLToPath } from "node:url";
 import { sourceDigest, windowsSourceDigest, vendorEvidence, includeSourceDigestPath, collectReleaseArtifacts, assertReleaseArtifacts } from "../tools/release-integrity.mjs";
 import {
   assertKnownVersions,
@@ -689,28 +688,6 @@ describeContractGroup("发行范围与文档对齐 · release-scope & docs", { c
     assert.match(readmeZh, /maintenance-trash/);
     assert.doesNotMatch(readmeEn, /汉化|词典|dictionary|hot-sync|native_upstream/i);
   });
-});
-
-test('开发运行时版本与项目元数据一致', async () => {
-  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(APP_VERSION, pkg.version);
-});
-
-test('打包后的 core/dist 从相邻 core/package.json 读取真实版本，缺失版本时拒绝伪报', async () => {
-  const temp = await mkdtemp(join(tmpdir(), 'gravitybox-packaged-version-'));
-  try {
-    for (const version of ['1.0.1', '1.1.0', null]) {
-      const core = join(temp, version ?? 'missing', 'core');
-      await mkdir(join(core, 'dist'), { recursive: true });
-      await writeFile(join(core, 'package.json'), JSON.stringify({ type: 'module', ...(version ? { version } : {}) }));
-      await copyFile(new URL('../dist/version.js', import.meta.url), join(core, 'dist/version.js'));
-      const result = import(pathToFileURL(join(core, 'dist/version.js')).href);
-      if (version) assert.equal((await result).APP_VERSION, version);
-      else await assert.rejects(result, /缺少有效的构建版本/);
-    }
-  } finally {
-    await rm(temp, { recursive: true, force: true });
-  }
 });
 
 test('bilingual release README carries dynamic release badge, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {

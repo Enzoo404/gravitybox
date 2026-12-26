@@ -144,7 +144,7 @@ test('hardening [P3/GATE-08]: scope.mjs 与 docs-source 补齐 4 处路由盲区
   assert.deepEqual(winTestImpact.tests, ['test/windows-platform.test.mjs']);
   assert.equal(buildPushContext(REPO_ROOT, ['tools/package-win.mjs']).needsBackendTests, true);
 
-  // 3b) src/ipc/router.ts 回退全量不遗漏 spawn/fork 集成测试 test/ipc.test.mjs
+  // 3b) src/ipc/router.ts 回退全量不遗漏 spawn/fork 集成测试 test/ipc-contracts.test.mjs
   const routerImpact = resolveImpactedTestFiles(REPO_ROOT, ['src/ipc/router.ts']);
   assert.equal(routerImpact.fallbackToAll, true);
 

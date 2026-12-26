@@ -339,7 +339,7 @@ enum Design {
 
     static func activateApplicationForcingFront() {
         #if !NATIVE_UI_TEST
-        // Intentionally keep forced activation; bare cooperative activation is forbidden by SshWaveAndPrivacySuite
+        // Intentionally keep forced activation; bare cooperative activation is forbidden by SshSessionsAndPrivacySuite
         // so menu bar / accessory activation reliably brings windows to the front across spaces.
         NSApp.activate(ignoringOtherApps: true)
         #endif
