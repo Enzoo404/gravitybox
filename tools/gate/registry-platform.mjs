@@ -144,6 +144,10 @@ export function buildPlatformGates({ isMac, isWin }) {
             await runProcessStep(ctx.root, ctx.reportDir, 'Windows桌面端-前端构建', npmBuild.binary, npmBuild.args, {
               cwd: winAppDir,
             });
+            const npmTest = npmCommand(['test']);
+            await runProcessStep(ctx.root, ctx.reportDir, 'Windows桌面端-前端单测', npmTest.binary, npmTest.args, {
+              cwd: winAppDir,
+            });
           }
           const tauriDir = join(winAppDir, 'src-tauri');
           if (existsSync(join(tauriDir, 'Cargo.toml'))) {
@@ -168,8 +172,12 @@ export function buildPlatformGates({ isMac, isWin }) {
         await runProcessStep(ctx.root, ctx.reportDir, 'Windows前端构建', npmBuild.binary, npmBuild.args, {
           cwd: winAppDir,
         });
+        const npmTest = npmCommand(['test']);
+        await runProcessStep(ctx.root, ctx.reportDir, 'Windows前端单测', npmTest.binary, npmTest.args, {
+          cwd: winAppDir,
+        });
         return {
-          note: '仅完成 Windows 前端构建（非 Windows 宿主未校验 win-helper 与 src-tauri 的 Rust 编译/Clippy/单测，须在 Windows x64 独立验收）',
+          note: '仅完成 Windows 前端构建与单测（非 Windows 宿主未校验 win-helper 与 src-tauri 的 Rust 编译/Clippy/单测，须在 Windows x64 独立验收）',
         };
       },
     },

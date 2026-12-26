@@ -257,7 +257,7 @@ test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 
   await mkdir(stateDir, { recursive: true });
   await mkdir(join(geminiDir, 'antigravity', 'conversations'), { recursive: true });
 
-  const now = Math.floor(Date.now() / 1000) - 120;
+  const anchorNoon = new Date(2026, 5, 15, 12, 0, 0, 0);
   const archivedEvent = {
     event_key: shaKey('arch-ev-1'),
     source_id: 'arch-src-1',
@@ -266,7 +266,7 @@ test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 
     output_tokens: 100_000,
     cached_tokens: 0,
     total_tokens: 600_000,
-    timestamp_seconds: now - 86400 * 3,
+    timestamp_seconds: localCalendarSec(anchorNoon, 3, 12),
   };
   await writeFile(
     join(stateDir, 'usage-archived-events.json'),
@@ -320,9 +320,9 @@ test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 
   mgr.lastLargeLedgerScanAtMs = 0;
   mgr.cachedSummariesByAccount.clear();
 
-  const d1 = fmtLocalDay(now - 86400 * 4);
-  const d2 = fmtLocalDay(now - 86400 * 2);
-  const d3 = fmtLocalDay(now - 86400 * 1);
+  const d1 = fmtLocalDay(localCalendarSec(anchorNoon, 4, 12));
+  const d2 = fmtLocalDay(localCalendarSec(anchorNoon, 2, 12));
+  const d3 = fmtLocalDay(localCalendarSec(anchorNoon, 1, 12));
 
   // 并发查询 3 个不同的自定义日期范围
   const [rA, rB, rC] = await Promise.all([

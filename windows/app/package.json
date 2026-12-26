@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --test scripts/test-backend-response.mjs scripts/test-desktop-ux-regressions.mjs",
     "preview": "vite preview",
     "preview:mock": "node scripts/smoke-ui.mjs --preview",
     "smoke:ui": "node scripts/smoke-ui.mjs",
