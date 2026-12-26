@@ -442,8 +442,6 @@ export async function checkDocs({
   agentsPath = join(root, 'AGENTS.md'),
   readmePath = join(root, 'README.md'),
   readmeZhPath = join(root, 'README_ZH.md'),
-  readmeZhLegacyPath = join(root, 'README.zh-CN.md'),
-  readmeEnPath = join(root, 'README_EN.md'),
   changelogPath = join(root, 'CHANGELOG.md'),
   projectPath = join(root, 'PROJECT.md'),
   securityPath = join(root, 'SECURITY.md'),
@@ -601,20 +599,12 @@ export async function checkDocs({
     const zhText = await readText(readmeZhPath);
     checkRange('README_ZH.md', zhText);
     checkRetiredPdf('README_ZH.md', zhText);
-    if (readmeMainText && zhText && !existsSync(readmeEnPath)) {
+    if (readmeMainText && zhText) {
       const zhOk = /href=["'](?:\.\/)?README_ZH\.md["']|\]\((?:\.\/)?README_ZH\.md\)/.test(readmeMainText);
       const enOk = /href=["'](?:\.\/)?README\.md["']|\]\((?:\.\/)?README\.md\)/.test(zhText);
       err('DOC_BILINGUAL_SWITCH_MISSING', 'README.md', 'README.md 缺少指向 ./README_ZH.md 的简体中文切换链接', zhOk);
       err('DOC_BILINGUAL_SWITCH_MISSING', 'README_ZH.md', 'README_ZH.md 缺少指向 ./README.md 的英文切换链接', enOk);
     }
-  }
-  for (const [rel, p] of [
-    ['README.zh-CN.md', readmeZhLegacyPath],
-    ['README_EN.md', readmeEnPath],
-  ]) {
-    if (!existsSync(p)) continue;
-    await checkDocFile(rel, p);
-    checkRange(rel, await readText(p));
   }
 
   if (existsSync(changelogPath) && facts.version) {

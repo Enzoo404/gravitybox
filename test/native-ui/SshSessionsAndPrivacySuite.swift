@@ -4,7 +4,7 @@ import Cocoa
 #endif
 
 extension FixtureContext {
-    func runSshWaveAndPrivacySuite() throws {
+    func runSshSessionsAndPrivacySuite() throws {
         // Wave 1-2 SSH 全端适配契约测试（多窗口去重、picker 0/1/2 自适应、总览伴生条、账号占用/只读区/并发刷新、切号共享提示、菜单栏微标/跟随焦点/Tab2跳转）
         do {
             L10n.shared.setLanguage("zh-Hans", notify: false)

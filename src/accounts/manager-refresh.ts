@@ -2,11 +2,9 @@
  * 账号配额刷新编排：in-flight 去重、取消隔离、本地官方进程探测合并与池级批量刷新。
  */
 
-import { join } from 'node:path';
 import { bt } from '../i18n.js';
-import { atomicJson, sanitizeError } from '../files.js';
-import { pruneQuotaRejectedDirectory } from '../state-dir-retention.js';
-import { CloudQuotaAuthorityError, mergeSubscriptionTier } from '../account-probe.js';
+import { sanitizeError } from '../files.js';
+import { mergeSubscriptionTier } from '../account-probe.js';
 import {
   CodedAccountError,
   MISSING_OAUTH_CLIENT_PATTERN,
@@ -232,34 +230,6 @@ export async function refreshQuotaForAccount(
       if (account) {
         if (refreshTracker.expectedRefresh !== undefined && account.token.refresh_token !== refreshTracker.expectedRefresh) {
           throw error;
-        }
-        if (error instanceof CloudQuotaAuthorityError && account.quota?.source !== 'live') {
-          if (account.quota && ((account.quota.models?.length ?? 0) > 0 || (account.quota.quota_groups?.length ?? 0) > 0)) {
-            const rejectedDir = join(ctx.stateDir, 'quota-rejected');
-            await atomicJson(join(rejectedDir, `${account.id}-${Date.now()}.json`), {
-              at: new Date().toISOString(),
-              accountId: account.id,
-              reason: error.message,
-              quotaSummary: {
-                source: account.quota.source ?? 'unknown',
-                subscription_tier: account.quota.subscription_tier ?? null,
-                last_updated: account.quota.last_updated ?? 0,
-                model_count: account.quota.models?.length ?? 0,
-                group_count: account.quota.quota_groups?.length ?? 0,
-              },
-            }, undefined, { compact: true });
-            await pruneQuotaRejectedDirectory(rejectedDir).catch(() => {});
-          }
-          account.quota = {
-            models: [],
-            quota_groups: [],
-            last_updated: 0,
-            is_forbidden: false,
-            subscription_tier: account.quota?.subscription_tier,
-            model_forwarding_rules: {},
-            source: 'cloud',
-            quota_warnings: ['UNVERIFIED_CLOUD_SCOPE: ' + error.message],
-          };
         }
         if (errCode === 'missing_oauth_client') {
           const isActiveLiveError =

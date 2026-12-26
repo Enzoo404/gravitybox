@@ -36,7 +36,6 @@ function seededQuota(nowMs, { percentage = 80, gemini = true, claude = false } =
 
 async function makeManager() {
   const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p1-'));
-  await mkdir(join(dir, '词典'), { recursive: true });
   return { dir, mgr: new AccountsManager(dir) };
 }
 
@@ -171,9 +170,7 @@ describeContractGroup("配额与推荐 · audit-p2-accounts", { concurrency: fal
 process.env.GRAVITYBOX_PROBE_LS = 'false';
 
 async function sandbox(prefix = 'gb-p2-accounts-') {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  await mkdir(join(dir, '词典'), { recursive: true });
-  return dir;
+  return mkdtemp(join(tmpdir(), prefix));
 }
 
 // ---------- B03 Argon 保留 / bucket 未知 ----------
@@ -954,7 +951,6 @@ test('Keychain 免密写入、倒计时格式化与 5 桶配额架构', async ()
 
 test('live RetrieveUserQuotaSummary 失败返回空分组时不回退云端且保留旧分组，完整 live 恢复后 dashboard 不残留旧 stale_groups', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-live-fallback-'));
-  await mkdir(join(dir, '词典'), { recursive: true });
   const mgr = new AccountsManager(dir);
   try {
     const nowMs = Date.now();

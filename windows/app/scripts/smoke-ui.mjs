@@ -411,12 +411,12 @@ async function runSmoke({ screenshotDir = null } = {}) {
         const pills = Array.from(document.querySelectorAll('.gb-pill-truncate'));
         const missingEllipsis = pills.filter((p) => !p.querySelector('.gb-ellipsis-text')).length;
         return {
-          hasFriendlyModel: text.includes('Gemini 3 Pro') && !text.includes('gemini-3-pro-high'),
+          hasFriendlyModel: text.includes('Gemini Neon') && !text.includes('gemini-4-neon-high'),
           pillCount: pills.length,
           missingEllipsis,
         };
       })()`);
-      assert.equal(accountsCheck.hasFriendlyModel, true, '账号页备用推荐应展示友好模型名（Gemini 3 Pro），不应暴露原始 slug');
+      assert.equal(accountsCheck.hasFriendlyModel, true, '账号页备用推荐应展示友好模型名（Gemini Neon），不应暴露原始 slug');
       assert.ok(accountsCheck.pillCount > 0, '账号页应存在 .gb-pill-truncate 胶囊以验证省略结构');
       assert.equal(accountsCheck.missingEllipsis, 0, `存在 ${accountsCheck.missingEllipsis} 个 .gb-pill-truncate 缺少 .gb-ellipsis-text 子节点`);
       await captureShot(main, screenshotDir, '02-accounts-light.png');
@@ -531,7 +531,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-用量页、1.3.0 按思考档切换、自定义日历与明细/定价弹窗', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[2]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('81.2') && document.body.innerText.includes('Claude Sonnet 4.6')`), 8000, 'usage loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('81.2') && document.body.innerText.includes('Claude Sonnet 5.5')`), 8000, 'usage loaded');
       await assertViewHealthy(main, '用量页-按模型', mainErrors);
       await captureShot(main, screenshotDir, '04-usage-model.png');
 
@@ -715,7 +715,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(openedLog, true, '用量页未找到请求明细按钮');
-      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay')) && document.body.innerText.includes('Gemini 3.1 Pro') && Boolean(document.querySelector('.gb-modal-overlay [title="gemini-3.1-pro-high"]'))`), 5000, 'usage log modal');
+      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay')) && document.body.innerText.includes('Gemini Neon') && Boolean(document.querySelector('.gb-modal-overlay [title="gemini-4-neon-high"]'))`), 5000, 'usage log modal');
       await assertViewHealthy(main, '请求明细弹窗', mainErrors);
       const openedLogExport = await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button')).find(b => b.getAttribute('aria-haspopup') === 'menu');
@@ -988,13 +988,13 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.ok(/读取失败|Read failed/.test(uncachedErrText) && uncachedErrText.includes('Simulated scoped read error'), `无缓存 scoped 报错应显示 read_failed: ${uncachedErrText}`);
       assert.equal(/保留上次结果|showing previous|showing snapshot/i.test(uncachedErrText), false, `无缓存 scoped 报错不得误报「保留上次结果」: ${uncachedErrText}`);
       await main.evaluate(`document.querySelector('[data-testid="win-usage-read-error-retry-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-read-error-banner"]') && document.body.innerText.includes('Claude Sonnet 4.6')`), 5000, 'scoped read error recovered on retry');
+      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-read-error-banner"]') && document.body.innerText.includes('Claude Sonnet 5.5')`), 5000, 'scoped read error recovered on retry');
       await main.evaluate(`window.__GB_SMOKE_STATE__.failNextScopedUsage = 'Second scoped failure'; document.querySelector('[data-testid="win-usage-refresh-btn"]')?.click();`);
       await waitUntil(async () => main.evaluate(`(document.querySelector('[data-testid="win-usage-read-error-banner"]')?.innerText || '').includes('Second scoped failure')`), 5000, 'cached scoped refresh error banner');
       const cachedErrText = await main.evaluate(`document.querySelector('[data-testid="win-usage-read-error-banner"]')?.innerText || ''`);
       assert.ok(/保留上次结果|showing (previous|snapshot)/i.test(cachedErrText), `已有该查询缓存后二次刷新失败应提示保留上次结果: ${cachedErrText}`);
       await main.evaluate(`document.querySelector('[data-testid="win-usage-read-error-retry-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-read-error-banner"]') && document.body.innerText.includes('Claude Sonnet 4.6')`), 5000, 'second scoped read error recovered');
+      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-read-error-banner"]') && document.body.innerText.includes('Claude Sonnet 5.5')`), 5000, 'second scoped read error recovered');
       // Restore account & environment cleanly back to all
       await main.evaluate(`document.querySelector('[data-testid="win-usage-scope-trigger"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="win-usage-scope-env-all"]'))`), 5000, 'restore env all');
@@ -1574,7 +1574,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(switchedQuotaTab, true, '托盘窗口未找到配额标签按钮');
-      await waitUntil(async () => tray.evaluate(`document.body.innerText.includes('82%') && document.body.innerText.includes('Gemini 3.1 Pro')`), 5000, 'tray quota tab');
+      await waitUntil(async () => tray.evaluate(`document.body.innerText.includes('82%') && document.body.innerText.includes('Gemini') && document.body.innerText.includes('Claude/GPT')`), 5000, 'tray quota tab');
       await assertViewHealthy(tray, '托盘窗口-配额', trayErrors);
       const trayLightPro = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}

@@ -80,7 +80,7 @@ export async function runCoreLifecycleChecks(ctx) {
 export async function runExitCheck(ctx) {
   const { main, chrome, check, until, command } = ctx;
   const { finalStatus } = await ctx.captureMetrics();
-  await check('退出助手卸载 HUD 且不退出浏览器', async () => {
+  await check('退出助手清理挂载且不退出浏览器', async () => {
     await command('stop');
     await until(async () => ctx.backend.exitCode === 0);
     const tree = await main.send('Page.getFrameTree');

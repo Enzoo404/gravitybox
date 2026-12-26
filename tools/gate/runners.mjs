@@ -71,7 +71,7 @@ export async function runProcessStep(root, reportDir, logName, binary, args, { e
 
 export async function verifyMarkdownMediaLinks(root) {
   const missing = [];
-  for (const doc of ['README.md', 'README_ZH.md', 'README.zh-CN.md', 'README_EN.md']) {
+  for (const doc of ['README.md', 'README_ZH.md']) {
     const absDoc = join(root, doc);
     if (!existsSync(absDoc)) continue;
     const text = await readFile(absDoc, 'utf8');

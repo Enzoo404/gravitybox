@@ -20,7 +20,6 @@ import { dirname, join } from 'node:path';
 
 import {
   AccountsManager,
-  CloudQuotaAuthorityError,
   MockKeychainAdapter,
   evaluateStandbyCandidate,
 } from '../dist/accounts.js';
@@ -328,29 +327,6 @@ test('C1-04: refreshQuota failure branches honor expectedRefresh fence and do no
   assert.equal(afterDisk.token.refresh_token, '1//rt-new');
   assert.equal(afterDisk.quota_refresh_error, null, '旧刷新失败不得污染新授权账号报错');
   assert.equal(afterDisk.quota.models.length, 1, '旧刷新失败不得清空新授权账号历史配额');
-
-  // 场景 B: CloudQuotaAuthorityError 期间并发更新凭据（验证不会清空新授权账号的 quota.models）
-  let releaseAuth;
-  const authEntered = new Promise(resolve => { releaseAuth = resolve; });
-  let triggerAuthFail;
-  const authHang = new Promise((_, reject) => { triggerAuthFail = reject; });
-  releaseProbe = releaseAuth;
-  hangPromise = authHang;
-  liveMgr.invalidateRuntimeCaches();
-  const authRefreshPromise = liveMgr.refreshQuota(acc.id);
-  await authEntered;
-  await liveMgr.upsertAccount({
-    email: 'fence@example.test',
-    refreshToken: '1//rt-newest',
-    accessToken: 'ya29.newest',
-    expiresIn: 3600,
-  });
-  triggerAuthFail(new CloudQuotaAuthorityError('stale authority failure'));
-  await assert.rejects(() => authRefreshPromise, /stale authority failure/);
-  const afterAuthDisk = await liveMgr.getAccount(acc.id);
-  assert.equal(afterAuthDisk.token.refresh_token, '1//rt-newest');
-  assert.equal(afterAuthDisk.quota_refresh_error, null);
-  assert.equal(afterAuthDisk.quota.models.length, 1, '旧刷新 CloudQuotaAuthorityError 不得清空新授权账号配额');
 });
 
 // ---------------------------------------------------------------------------

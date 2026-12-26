@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { bt } from '../i18n.js';
 import { atomicJson, commitFileSet } from '../files.js';
 import { isOwnedByCurrentUser, isWindows } from '../platform/index.js';
-import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
+import { getGoogleClientId, getGoogleClientSecret } from '../account-oauth.js';
 import {
   toAccountSummary,
   generateDeviceProfile,

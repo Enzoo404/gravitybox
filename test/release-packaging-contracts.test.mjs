@@ -376,13 +376,12 @@ test('XPLAT-04 & GATE-14 (check-docs): 干净文档 100% 通过；版本真源�
   );
 });
 
-test('XPLAT-06: dev-backend、dev-win、real-acceptance、update-acceptance、serve-fixture 清除退役脚本与旧全局标记', async (t) => {
-  const [devSrc, devWinSrc, realSrc, updateSrc, serveSrc] = await Promise.all([
+test('XPLAT-06: dev-backend、dev-win、real-acceptance、update-acceptance 清除退役脚本与旧全局标记', async (t) => {
+  const [devSrc, devWinSrc, realSrc, updateSrc] = await Promise.all([
     readFile(join(REPO_ROOT, 'tools/dev-backend.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'tools/dev-win.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'tools/real-acceptance.mjs'), 'utf8'),
     readFile(join(REPO_ROOT, 'tools/update-acceptance.mjs'), 'utf8'),
-    readFile(join(REPO_ROOT, 'test/serve-fixture.mjs'), 'utf8'),
   ]);
   assert.equal(devSrc.includes('regex-safety'), false);
   assert.equal(devSrc.includes('dist/engine.js'), false);
@@ -396,11 +395,6 @@ test('XPLAT-06: dev-backend、dev-win、real-acceptance、update-acceptance、se
 
   assert.equal(updateSrc.includes('词典门禁-'), false);
   assert.equal(updateSrc.includes('绝不触碰词典'), false);
-
-  assert.equal(serveSrc.includes('runtime/engine.js'), false);
-  assert.equal(serveSrc.includes('dict/base.json'), false);
-  assert.match(serveSrc, /dist\/hud-runtime\.js/);
-  assert.match(serveSrc, /__GRAVITYBOX_HUD_BOOT__/);
 
   // update-acceptance 剥离旧摘要中的退役 dictionaryGates 字段
   const dir = await makeTempDir(t, 'gb-upd-acc-');

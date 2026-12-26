@@ -359,7 +359,6 @@ test('Controller remoteSessions：30s 缓存、并发去重、10m 断连保留�
 
 test('dist/main.js IPC 契约：status / dashboard_summary / remote_quota_refresh / preflight 返回完整 SSH 扩展字段且本机账号隔离', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ssh-ipc-'));
-  await mkdir(join(dir, '词典'), { recursive: true });
   const child = spawn(process.execPath, [
     fileURLToPath(new URL('../dist/main.js', import.meta.url)),
     '--state-dir', dir,

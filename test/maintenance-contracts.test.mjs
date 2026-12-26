@@ -6,6 +6,11 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { CacheMaintenance } from "../dist/maintenance.js";
+import { copyFile as remMaintCopyFile, lstat as remMaintLstat, rename as remMaintRename, utimes as remMaintUtimes } from 'node:fs/promises';
+import { DatabaseSync as RemMaintDatabaseSync } from 'node:sqlite';
+import { executeMoves, readMaintenanceManifest, reconcileMoves } from '../dist/maintenance-journal.js';
+import { ProtobufWriter as RemMaintW } from '../dist/protobuf.js';
+import { UsageStatsManager as RemMaintUsageStatsManager } from '../dist/usage.js';
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("缓存与恢复 · evolution", { concurrency: false }, async () => {
@@ -230,3 +235,108 @@ test('Antigravity 2.36.0 新增无损缓存 GPUPersistentCache 支持安全扫�
   }
 });
 });
+
+{
+  const copyFile = remMaintCopyFile, lstat = remMaintLstat, rename = remMaintRename, utimes = remMaintUtimes;
+  const DatabaseSync = RemMaintDatabaseSync, W = RemMaintW, UsageStatsManager = RemMaintUsageStatsManager;
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-remediation-'));
+  const closables = [];
+  t.after(async () => {
+    await Promise.allSettled(closables.splice(0).map(item => (
+      typeof item?.shutdown === 'function' ? item.shutdown(5000) : typeof item?.close === 'function' ? item.close(5000) : Promise.resolve()
+    )));
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  const track = (item) => { closables.push(item); return item; };
+  const state = join(dir, 'state'), gemini = join(dir, 'gemini'), conv = join(gemini, 'antigravity', 'conversations');
+  const profile = join(dir, 'profile'), trash = join(dir, 'trash');
+  for (const path of [state, conv, profile, trash]) await mkdir(path, { recursive: true });
+  return { dir, state, gemini, conv, profile, trash, track };
+}
+function blob(input, output, timestamp = Math.floor(Date.now() / 1000) - 3) {
+  return W.encodeLengthDelimited(1, Buffer.concat([W.encodeString(19, 'gemini-2.5-flash'),
+    W.encodeLengthDelimited(4, Buffer.concat([W.encodeVarintField(2, input), W.encodeVarintField(3, output)])),
+    ...(timestamp ? [W.encodeLengthDelimited(9, W.encodeLengthDelimited(4, W.encodeVarintField(1, timestamp)))] : [])]));
+}
+function database(path, data) {
+  const db = new DatabaseSync(path);
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB,status INTEGER)');
+  db.prepare('INSERT INTO gen_metadata VALUES(1,?)').run(data); db.close();
+}
+
+test('F04: failed manifest creation precedes every move; a prepared crash plan can reconcile without overwriting', async t => {
+  const f = await fixture(t); await mkdir(join(f.profile, 'Cache')); await writeFile(join(f.profile, 'Cache', 'sample'), 'cache');
+  const m = new CacheMaintenance(f.profile, f.trash, async () => false, { geminiDir: f.gemini });
+  const scan = await m.scan();
+  await rm(f.trash, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  await writeFile(f.trash, 'blocked-trash-file');
+  await assert.rejects(m.clear(scan.token, ['Cache']));
+  assert.equal(await readFile(join(f.profile, 'Cache', 'sample'), 'utf8'), 'cache');
+  const source = join(f.dir, 'source'), target = join(f.dir, 'target'), journal = join(f.dir, 'journal.json');
+  await writeFile(source, 'original');
+  const stat = await (process.platform === 'win32' ? lstat(source, { bigint: true }) : lstat(source)); const identity = `${stat.dev}:${stat.ino}`;
+  await writeFile(journal, JSON.stringify({ transaction: { phase: 'prepared', purpose: 'clear', moves: [{ from: source, to: target, identity }] } }));
+  await rename(source, target);
+  await reconcileMoves(journal, await readMaintenanceManifest(journal), async () => {});
+  assert.equal(await readFile(source, 'utf8'), 'original');
+  const original = join(f.dir, 'original'), displaced = join(f.dir, 'displaced'), snapshot = join(f.dir, 'snapshot');
+  await writeFile(original, 'regenerated'); await writeFile(snapshot, 'old snapshot');
+  await executeMoves(journal, {}, [{ from: original, to: displaced }, { from: snapshot, to: original }], async () => {}, { restoredAt: 'test' });
+  assert.equal(await readFile(original, 'utf8'), 'old snapshot');
+  assert.equal(await readFile(displaced, 'utf8'), 'regenerated');
+});
+
+test('F05/F08: missing summaries and missing parents never make a root DB safe; archived children protect siblings', async t => {
+  const f = await fixture(t); const path = join(f.conv, '33333333-3333-4333-8333-333333333333.db'); database(path, blob(10, 1));
+  const old = new Date(Date.now() - 10 * 86400000); await utimes(path, old, old);
+  const db = new DatabaseSync(join(f.gemini, 'antigravity', 'conversation_summaries.db'));
+  db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,status TEXT);CREATE TABLE conversations_fts(conversation_id TEXT,archived INTEGER);');
+  const root = '44444444-4444-4444-8444-444444444444', archived = '55555555-5555-4555-8555-555555555555', sibling = '66666666-6666-4666-8666-666666666666';
+  const insert = db.prepare('INSERT INTO conversation_summaries VALUES(?,?,?)');
+  for (const [id, parent] of [[root, ''], [archived, root], [sibling, root]]) insert.run(id, parent, 'CASCADE_RUN_STATUS_IDLE');
+  db.prepare('INSERT INTO conversations_fts VALUES(?,1)').run(archived); db.close();
+  const m = new CacheMaintenance(f.profile, f.trash, async () => false, { geminiDir: f.gemini });
+  const scan = await m.scan();
+  assert.equal(scan.entries.some(e => e.name === 'OrphanAgentData'), false);
+  assert.equal((await m.loadConversationIndex(join(f.gemini, 'antigravity'))).archivedTreeIds.has(sibling), true);
+});
+
+test('F04/F07: closed WAL database archives, clears and restores cleanly despite SHM read-mark updates', async t => {
+  const f = await fixture(t);
+  const agentDir = join(f.gemini, 'antigravity');
+  const parent = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const child = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const index = new DatabaseSync(join(agentDir, 'conversation_summaries.db'));
+  index.exec('CREATE TABLE conversation_summaries(conversation_id TEXT,parent_conversation_id TEXT,status TEXT);CREATE TABLE conversations_fts(conversation_id TEXT,archived INTEGER)');
+  const ins = index.prepare('INSERT INTO conversation_summaries VALUES(?,?,?)');
+  ins.run(parent, '', 'CASCADE_RUN_STATUS_IDLE');
+  ins.run(child, parent, 'CASCADE_RUN_STATUS_IDLE');
+  index.close();
+
+  const livePath = join(f.dir, 'live-wal.db');
+  const live = new DatabaseSync(livePath);
+  live.exec('PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,status INTEGER,metadata BLOB)');
+  const ts = Math.floor(Date.now() / 1000) - 10 * 86400;
+  live.prepare('INSERT INTO gen_metadata VALUES(1,?)').run(blob(100, 50, ts));
+  const source = join(f.conv, `${child}.db`);
+  for (const suffix of ['', '-wal', '-shm']) await copyFile(livePath + suffix, source + suffix);
+  live.close();
+  const old = new Date(Date.now() - 10 * 86400000);
+  for (const suffix of ['', '-wal', '-shm']) await utimes(source + suffix, old, old);
+
+  const usage = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  const maintenance = new CacheMaintenance(f.profile, f.trash, async () => false, {
+    geminiDir: f.gemini,
+    stateDir: f.state,
+    archiveDatabases: paths => usage.archiveDatabasesBeforeClear(paths),
+    onMutated: () => usage.invalidateCache(),
+  });
+  const scan = await maintenance.scan({ retentionDays: 7 });
+  const cleared = await maintenance.clear(scan.token, ['AgentSubagentDatabases']);
+  assert.equal(cleared.moved, 1);
+  assert.equal((await usage.getUsageSummary(true)).all_time.totals.total_tokens, 150);
+  await maintenance.restore(basename(cleared.restorePath));
+  assert.equal((await usage.getUsageSummary(true)).all_time.totals.total_tokens, 150);
+});
+}

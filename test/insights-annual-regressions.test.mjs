@@ -26,7 +26,7 @@ import {
 } from '../dist/annual-report.js';
 import {
   renderAnnualLongPosterSvg,
-  renderAnnualPdfPageSvgs,
+  renderAnnualPageSvgs,
   renderInsightCardPosterSvg,
 } from '../dist/insights-poster.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
@@ -183,9 +183,9 @@ test('B04-01: observed private model names never leak into Insights, Annual Repo
     assert.ok(!longSvg.includes(privateOverrideName));
     assert.ok(!longSvg.includes('Client Acme Secret Model'));
 
-    const pdfPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark', forPdf: true }).pages ?? [];
-    assert.ok(pdfPages.length >= 6);
-    for (const pageSvg of pdfPages) {
+    const annualPages = renderAnnualPageSvgs(annual, { theme: 'dark' }).pages ?? [];
+    assert.ok(annualPages.length >= 6);
+    for (const pageSvg of annualPages) {
       assert.ok(!pageSvg.includes(privateOverrideName));
       assert.ok(!pageSvg.includes('Client Acme Secret Model'));
       assert.ok(!pageSvg.includes('secret-codename-alpha'));
@@ -601,7 +601,7 @@ test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly
     assert.equal(insUnavailable.data_availability, 'unavailable');
     assert.equal(annUnavailable.data_availability, 'unavailable');
     assert.equal(annUnavailable.has_data, false);
-    const emptySlideSvg = renderAnnualPdfPageSvgs(annUnavailable, { theme: 'dark', forPdf: true }).pages?.[0] ?? '';
+    const emptySlideSvg = renderAnnualPageSvgs(annUnavailable, { theme: 'dark' }).pages?.[0] ?? '';
     assert.ok(emptySlideSvg.includes('SCAN UNAVAILABLE'));
 
     // 2. Scan failure + persisted ledger history => historical_only
@@ -628,10 +628,10 @@ test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly
 
     const insHistSvg = renderInsightCardPosterSvg(insHist, 'compute_value', { theme: 'dark' }).svg ?? '';
     const annHistLongSvg = renderAnnualLongPosterSvg(annHist, { theme: 'dark' }).svg ?? '';
-    const annHistPageSvg = renderAnnualPdfPageSvgs(annHist, { theme: 'dark', forPdf: true }).pages?.[0] ?? '';
+    const annHistPageSvg = renderAnnualPageSvgs(annHist, { theme: 'dark' }).pages?.[0] ?? '';
     assert.ok(insHistSvg.includes('Persisted history only'));
-    assert.ok(annHistLongSvg.includes('PERSISTED HISTORY ONLY'));
-    assert.ok(annHistPageSvg.includes('HISTORY ONLY'));
+    assert.ok(annHistLongSvg.includes('History only'));
+    assert.ok(annHistPageSvg.includes('History only'));
 
     // 3. Normal live scan succeeds => complete
     mgr.getUsageSummary = async () => ({ availability: 'complete', available_accounts: [], available_environments: [] });

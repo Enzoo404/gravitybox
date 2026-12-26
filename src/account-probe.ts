@@ -5,10 +5,8 @@ import * as https from 'node:https';
 import * as http from 'node:http';
 import {
   applicationTarget,
-  isLanguageServerCommandForTarget,
   isLanguageServerExecutableForApp,
   matchingTargetForLanguageServerCommand,
-  resolveBundleLayout,
   type ApplicationTarget,
 } from './application-target.js';
 import { inspectBundle, resolveVerifiedLanguageServerPorts } from './discovery.js';
@@ -166,37 +164,6 @@ async function resolveCandidatePorts(
   }
 }
 
-export type CloudProviderContext = { origin: string; userAgent: string; appVersion: string; clientSubType?: string; identityVersion?: 2 };
-const CLOUD_ORIGINS = new Set(['https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.sandbox.googleapis.com']);
-
-export function cloudOriginFromCommand(command: string, target = applicationTarget()): string | null {
-  if (!isLanguageServerCommandForTarget(command, target)) return null;
-  const value = command.match(/(?:^|\s)--cloud_code_endpoint(?:=|\s+)(?:"([^"]+)"|([^\s"]+))/);
-  const raw = value?.[1] ?? value?.[2];
-  return raw && CLOUD_ORIGINS.has(raw.replace(/\/$/, '')) ? raw.replace(/\/$/, '') : null;
-}
-
-/** The hub component is significant: omitting it makes CCPA return a different model/quota catalogue. */
-export function cloudProviderContextFromCommand(command: string, appVersion: string, target = applicationTarget()): CloudProviderContext | null {
-  const origin = cloudOriginFromCommand(command, target);
-  const option = (name: string) => {
-    const m = command.match(new RegExp('(?:^|\\s)--' + name + '(?:=|\\s+)(?:"([^"]+)"|([^\\s"]+))'));
-    return m?.[1] ?? m?.[2];
-  };
-  const clientSubType = option('subclient_type') ?? '';
-  if (!origin || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(appVersion)
-    || (clientSubType !== '' && !/^[a-z][a-z0-9_-]{0,31}$/.test(clientSubType))
-    || (option('override_user_agent_name') ?? 'antigravity') !== 'antigravity'
-    || (option('override_ide_version') ?? appVersion) !== appVersion) return null;
-  return {
-    origin,
-    appVersion,
-    clientSubType,
-    identityVersion: 2,
-    userAgent: ['antigravity', clientSubType, appVersion].filter(Boolean).join('/'),
-  };
-}
-
 function asRpcRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -216,20 +183,6 @@ function isUserStatusRpcResponse(value: unknown): value is RawUserStatusRpcRespo
   const userStatus = asRpcRecord(rec?.userStatus);
   return Boolean(userStatus && typeof userStatus.email === 'string' && userStatus.email);
 }
-
-export function validCachedCloudProviderContext(value: unknown, appVersion: string, target = applicationTarget()): value is CloudProviderContext {
-  const rec = asRpcRecord(value);
-  if (!rec || rec.identityVersion !== 2 || typeof rec.origin !== 'string' || !CLOUD_ORIGINS.has(rec.origin)
-    || typeof rec.clientSubType !== 'string'
-    || (rec.clientSubType !== '' && !/^[a-z][a-z0-9_-]{0,31}$/.test(rec.clientSubType))) return false;
-  const lsPath = resolveBundleLayout(target.appPath).languageServerPath;
-  const commandPrefix = /\s/.test(lsPath) ? `"${lsPath}"` : lsPath;
-  const expected = cloudProviderContextFromCommand(commandPrefix + ' --cloud_code_endpoint '
-    + rec.origin + (rec.clientSubType ? ' --subclient_type ' + rec.clientSubType : ''), appVersion, target);
-  return !!expected && rec.appVersion === expected.appVersion && rec.userAgent === expected.userAgent;
-}
-
-export class CloudQuotaAuthorityError extends Error {}
 
 const MAX_LOCAL_RPC_BYTES = 4 * 1024 * 1024;
 

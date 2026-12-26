@@ -454,8 +454,3 @@ export function redactPrivateIp(ip) {
   if (parts.length !== 4) return '*.*.*.*';
   return `${parts[0]}.${parts[1]}.*.*`;
 }
-
-/** 兼容保留的旧词典路径判断（仅 `dict/` 供历史单测夹具兼容；已清理退役打包词典路径）。 */
-export function isBundledDictionaryPath(rel) {
-  return rel.startsWith('dict/');
-}

@@ -364,7 +364,7 @@ export function AnnualReportGallery({
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         };
-        const pagesPromise = backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_pdf_pages' });
+        const pagesPromise = backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_pages' });
         const longPromise = backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_long' });
 
         // Stage 1: Prioritize active page for immediate first frame

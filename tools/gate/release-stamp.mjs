@@ -23,7 +23,7 @@ export async function finalizeReleaseStamp({
   initialWinDigest,
   strict,
   scope,
-  nativeUiIncluded = false,
+  nativeUiTypechecked = false,
   installedApp = '/Applications/GravityBox.app',
 }) {
   const isWin = process.platform === 'win32';
@@ -70,7 +70,12 @@ export async function finalizeReleaseStamp({
       strictConsistency: strict,
       at: new Date().toISOString(),
       version,
-      nativeUi: { included: Boolean(nativeUiIncluded), command: 'npm run test:native-ui' },
+      // gate release 仅含 swift-ui-typecheck（静态类型检查），不包含运行时 AppKit UI 套件；需独立运行 npm run test:native-ui
+      nativeUi: {
+        included: false,
+        typechecked: Boolean(nativeUiTypechecked),
+        command: 'npm run test:native-ui',
+      },
       ...recordedScopeFields(scope),
     };
   } else {

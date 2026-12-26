@@ -7,6 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { AccountSwitchService, DatabaseTransaction } from '../dist/account-switch.js';
 import { AccountsManager, MockKeychainAdapter, decodeKeychainOauthPayload } from '../dist/accounts.js';
 import { sqliteExec, sqliteQueryAll } from './test-ipc.mjs';
+import { existsSync as bdrSwExistsSync, mkdirSync as bdrSwMkdirSync, mkdtempSync as bdrSwMkdtempSync, readFileSync as bdrSwReadFileSync, rmSync as bdrSwRmSync, writeFileSync as bdrSwWriteFileSync } from 'node:fs';
+import { sha256 as bdrSha256 } from '../dist/accounts/switch-db.js';
+import { handleAccountsWriteCommand } from '../dist/ipc/handlers/write-accounts.js';
+import { atomicRenameWithRetry } from '../dist/platform/fs.js';
+import { fileURLToPath as v132SwFileURLToPath } from 'node:url';
 
 function makeAccount(id, email, opts = {}) {
   return {
@@ -867,5 +872,285 @@ test('Issue #66: Legacy -> Unified 与 Unified -> Unified 切号、回滚、删�
   }
 });
 
+{
+  const existsSync = bdrSwExistsSync, mkdirSync = bdrSwMkdirSync, mkdtempSync = bdrSwMkdtempSync, readFileSync = bdrSwReadFileSync, rmSync = bdrSwRmSync, writeFileSync = bdrSwWriteFileSync;
+  const sha256 = bdrSha256;
+test('BD-03: AccountSwitchService.rollback rejects out-of-bounds files and unifiedFlagSnapshots', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-bd03-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
+  const stateDir = join(workDir, 'state');
+  const profileDir = join(workDir, 'profile');
+  const geminiDir = join(workDir, 'gemini');
+  const outsideDir = join(workDir, 'outside');
+  mkdirSync(join(stateDir, 'accounts'), { recursive: true });
+  mkdirSync(profileDir, { recursive: true });
+  mkdirSync(geminiDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
 
+  const victimOverwrite = join(outsideDir, 'important-note.txt');
+  const victimDelete = join(outsideDir, 'must-not-delete.txt');
+  writeFileSync(victimOverwrite, 'ORIGINAL_SAFE_CONTENT\n');
+  writeFileSync(victimDelete, 'SENSITIVE_USER_FILE\n');
+
+  const svc = new AccountSwitchService(new AccountsManager(stateDir), {
+    stateDir,
+    profile: profileDir,
+    geminiDir,
+    keychain: new MockKeychainAdapter(),
+    isRunning: async () => false,
+  });
+
+  const journalPath = join(stateDir, 'account-switch-journal-stable.json');
+  writeFileSync(
+    journalPath,
+    JSON.stringify({
+      version: 1,
+      status: 'complete',
+      before: {},
+      after: {},
+      afterDigest: sha256(JSON.stringify([])),
+      files: [
+        {
+          path: victimOverwrite,
+          before: 'OVERWRITTEN_BY_ROLLBACK\n',
+          after: 'ORIGINAL_SAFE_CONTENT\n',
+          afterDigest: sha256('ORIGINAL_SAFE_CONTENT\n'),
+        },
+      ],
+      keychainBefore: null,
+      keychainAfter: '',
+      legacyKeychainUntouched: true,
+      unifiedKeychainBefore: null,
+      unifiedKeychainAfter: null,
+      unifiedFlagSnapshots: [{ path: victimDelete, existedBefore: false, existsAfter: true }],
+      at: new Date().toISOString(),
+    }),
+  );
+
+  await assert.rejects(() => svc.rollback());
+  assert.equal(readFileSync(victimOverwrite, 'utf8'), 'ORIGINAL_SAFE_CONTENT\n');
+  assert.equal(existsSync(victimDelete), true);
+});
+
+test('BD-08: account_delete uses shared exclusive lock scope & EXDEV cpSync passes verbatimSymlinks: true', async (t) => {
+  const order = [];
+  let replied = null;
+  const mockCtx = {
+    accountsManager: {
+      getAccount: async () => ({ id: 'acc-1', email: 'a@example.com' }),
+      loadIndex: async () => ({ accounts: [] }),
+      deleteAccount: async () => {
+        order.push('deleteAccount');
+        return true;
+      },
+    },
+    getSwitchService: async () => ({
+      runAccountDeletionExclusive: async (op) => {
+        order.push('lock:enter');
+        try {
+          return await op();
+        } finally {
+          order.push('lock:exit');
+        }
+      },
+      guardAccountDeletion: async () => {
+        order.push('guardAccountDeletion');
+      },
+      preparePendingRecoveryPurge: async () => {
+        order.push('preparePendingRecoveryPurge');
+      },
+      purgeRecoveryForDeletedAccount: async () => ({ cleared: true, pending: false, reason: 'cleared' }),
+    }),
+    setCachedLocalAccountSnapshot: () => {
+      order.push('clearLocalSnapshot');
+    },
+  };
+
+  await handleAccountsWriteCommand(
+    'account_delete',
+    { id: 'acc-1' },
+    (v) => {
+      replied = v;
+    },
+    mockCtx,
+  );
+  assert.equal(replied?.ok, true);
+  assert.deepEqual(order, [
+    'lock:enter',
+    'guardAccountDeletion',
+    'preparePendingRecoveryPurge',
+    'deleteAccount',
+    'lock:exit',
+    'clearLocalSnapshot',
+  ]);
+
+  const exdevDir = mkdtempSync(join(tmpdir(), 'gb-bd08-'));
+  t.after(() => rmSync(exdevDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const fakeSrc = join(exdevDir, 'src-fake');
+  const fakeDst = join(exdevDir, 'dst-fake');
+  writeFileSync(fakeSrc, 'hello');
+
+  let capturedCpOptions = null;
+  await atomicRenameWithRetry(fakeSrc, fakeDst, {
+    allowCrossDevice: true,
+    renameFn: (src) => {
+      if (src === fakeSrc) {
+        const err = new Error('EXDEV');
+        err.code = 'EXDEV';
+        throw err;
+      }
+    },
+    cpFn: (_src, dest, opts) => {
+      capturedCpOptions = opts;
+      writeFileSync(dest, 'hello');
+    },
+    rmFn: () => {},
+  });
+  assert.equal(capturedCpOptions?.verbatimSymlinks, true);
+});
+}
+
+test('P1-06: guardAccountDeletionWithRollback 拦截 pending 态无 .rollback.json 时的目标账号删除', async () => {
+  const { guardAccountDeletionWithRollback } = await import('../dist/accounts/switch-purges.js');
+  const { ReentrantMutex } = await import('../dist/mutex.js');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p1-06-'));
+  try {
+    const journalPath = join(dir, 'account-switch-journal-stable.json');
+    const rollbackPath = join(dir, 'account-switch-journal-stable.rollback.json');
+    const accPath = join(dir, 'accounts', 'acc-target.json');
+    await writeFile(
+      journalPath,
+      JSON.stringify({
+        status: 'pending',
+        targetAccountId: 'acc-target',
+        files: [{ path: accPath }],
+      }),
+      'utf8',
+    );
+    await assert.rejects(
+      () =>
+        guardAccountDeletionWithRollback(
+          {
+            stateDir: dir,
+            getJournalPath: () => journalPath,
+            getRollbackPath: () => rollbackPath,
+            purgeQueueMutex: new ReentrantMutex(),
+            nowMs: () => Date.now(),
+            locked: async (op) => op(),
+            guardStopped: async () => {},
+            reconcileRollback: async () => 'none',
+            getAccount: async () => null,
+          },
+          'acc-target',
+        ),
+      /回滚|未完成|unfinished|rollback/i,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+{
+  const repoRoot = v132SwFileURLToPath(new URL('../', import.meta.url));
+function makeTempSandbox(t, prefix) {
+  const cleanups = [];
+  const promise = mkdtemp(join(tmpdir(), prefix));
+  t.after(async () => {
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      await cleanups[i]();
+    }
+    const dir = await promise;
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return promise.then(dir => ({
+    dir,
+    defer(fn) {
+      cleanups.push(fn);
+    },
+  }));
+}
+
+test('P1-03: account-switch 必须先完成 CLI 同步/恢复，再写入 complete / rolled-back 终态标记', async () => {
+  const switchSrc = await readFile(join(repoRoot, 'src/accounts/switch-service.ts'), 'utf8');
+  const finalizeStart = switchSrc.indexOf('const finalizeCommittedSwitch = async');
+  assert.ok(finalizeStart > 0);
+  const finalizeSlice = switchSrc.slice(finalizeStart, finalizeStart + 3500);
+  const cliSyncIdx = finalizeSlice.indexOf('syncExistingCliCredentials(');
+  const completeMarkIdx = finalizeSlice.indexOf("status: 'complete'");
+  assert.ok(cliSyncIdx > 0 && completeMarkIdx > cliSyncIdx, 'finalizeCommittedSwitch 必须先同步 CLI 再落盘 status: complete');
+
+  const rollbackStart = switchSrc.indexOf('async rollback(');
+  assert.ok(rollbackStart > 0);
+  const rollbackSlice = switchSrc.slice(rollbackStart);
+  const cliRestoreIdx = rollbackSlice.indexOf('restoreCliSnapshots(');
+  const rolledBackIdx = rollbackSlice.indexOf('this.completedRollback(journal)');
+  const unlinkRollbackIdx = rollbackSlice.indexOf('unlinkWithRetry(this.rollbackPath)');
+  assert.ok(
+    cliRestoreIdx > 0 && rolledBackIdx > cliRestoreIdx && unlinkRollbackIdx > rolledBackIdx,
+    'rollback 必须先恢复 CLI 快照再写 rolled-back 与删回滚日志',
+  );
+});
+
+test('R2-P1-01: 回滚写出含 cliSyncedPaths/cliWarnings 终态后残留 rollbackPath，重建服务恢复必须收敛而非报 journal_modified', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r2-p101-sw-');
+  const stateDir = join(sandbox.dir, 'state');
+  const profileDir = join(sandbox.dir, 'profile');
+  const accountsDir = join(stateDir, 'accounts');
+  await mkdir(accountsDir, { recursive: true });
+  await mkdir(join(profileDir, 'User', 'globalStorage'), { recursive: true });
+
+  const idxPath = join(stateDir, 'accounts.json');
+  await writeFile(idxPath, '{"current_account_id":"acc-old"}', 'utf8');
+  const originalJournal = {
+    version: 1,
+    status: 'complete',
+    before: {},
+    after: {},
+    files: [{ path: idxPath, before: '{"current_account_id":"acc-old"}', after: '{"current_account_id":"acc-new"}' }],
+    keychainBefore: null,
+    keychainAfter: '',
+    at: new Date().toISOString(),
+  };
+  const completedJournalWithCli = {
+    ...originalJournal,
+    status: 'rolled-back',
+    cliWarnings: ['synthetic-cli-warning'],
+  };
+  const rollbackRecord = {
+    version: 1,
+    phase: 'committed',
+    databasePath: join(profileDir, 'User', 'globalStorage', 'state.vscdb'),
+    hadDatabase: false,
+    rowsBefore: {},
+    rowsAfter: {},
+    files: [{ path: idxPath, before: '{"current_account_id":"acc-new"}', after: '{"current_account_id":"acc-old"}' }],
+    keychainBefore: null,
+    keychainAfter: null,
+    originalJournal,
+  };
+  const journalFile = join(stateDir, 'account-switch-journal-stable.json');
+  const rollbackFile = `${journalFile}.rollback.json`;
+  await writeFile(journalFile, JSON.stringify(completedJournalWithCli), 'utf8');
+  await writeFile(rollbackFile, JSON.stringify(rollbackRecord), 'utf8');
+
+  const fakeManager = {
+    invalidateRuntimeCaches() {},
+    runExclusive(fn) { return fn(); },
+  };
+  const svc = new AccountSwitchService(fakeManager, {
+    stateDir,
+    profile: profileDir,
+    appPath: join(sandbox.dir, 'Fake.app'),
+    isRunning: async () => false,
+    keychain: {
+      async readPassword() { return null; },
+      async writePassword() {},
+      async deletePassword() {},
+    },
+  });
+  const outcome = await svc.rollback();
+  assert.ok(outcome && typeof outcome.message === 'string', '恢复器必须接受自身写出的带 cliWarnings 终态日志并收敛');
+  await assert.rejects(() => readFile(rollbackFile, 'utf8'), { code: 'ENOENT' });
+});
+}

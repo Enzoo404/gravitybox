@@ -44,17 +44,17 @@ export async function collectNativeSwiftSources(root) {
 /** 收集 `test/native-ui/` 下的全部 Swift UI 夹具源文件（按相对 POSIX 路径确定性排序）。 */
 export async function collectNativeUiTestSources(root) {
   const uiDir = join(root, 'test', 'native-ui');
-  if (existsSync(uiDir)) {
-    const entries = await readdir(uiDir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.swift'))
-      .map((entry) => ({
-        abs: join(uiDir, entry.name),
-        rel: `test/native-ui/${entry.name}`,
-      }))
-      .sort((a, b) => a.rel.localeCompare(b.rel));
+  if (!existsSync(uiDir)) {
+    throw new Error(`缺少原生 UI 夹具目录：${uiDir}`);
   }
-  return [{ abs: join(root, 'test/native-ui.swift'), rel: 'test/native-ui.swift' }];
+  const entries = await readdir(uiDir, { withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.swift'))
+    .map((entry) => ({
+      abs: join(uiDir, entry.name),
+      rel: `test/native-ui/${entry.name}`,
+    }))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
 /** Release builds use -O -whole-module-optimization; UI harness defaults to -Onone for fast iteration. */

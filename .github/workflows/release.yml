@@ -100,7 +100,7 @@ jobs:
         env:
           GRAVITYBOX_CI_HEADLESS: '1'
         run: |
-          node tools/gate.mjs release --no-vendor --require-external
+          node tools/gate.mjs release --require-external
           node tools/package-mac.mjs
           VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
           DIGEST="$(node --input-type=module -e "import { sourceDigest } from './tools/release-integrity.mjs'; console.log(await sourceDigest(process.cwd()));")"

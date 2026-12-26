@@ -22,6 +22,8 @@ import {
   normalizeCloudModels,
   normalizeLiveModels,
 } from '../dist/quota.js';
+import { resolvePricingCatalogSnapshot } from '../dist/pricing.js';
+import { extractQuotaCycleSnapshots } from '../dist/quota-cycle-snapshots.js';
 
 async function createTempManager(t) {
   const root = await mkdtemp(join(tmpdir(), 'gb-quota-tiers-'));
@@ -1897,9 +1899,144 @@ test('第三方核心配额池自适应：按实际活跃模型与组描述成�
   assert.deepEqual(gptOnlyGroup?.brands, ['gpt']);
 });
 
+test('OPT-07 & OPT-09 & OPT-10 & OPT-12: Pro Trial/Ultra Trial 不误判为 FREE，云端可读新模型与 o5 家族入选待定价列表，revalue 彻底清理 legacy_event_key 旧锁，且引擎配额模板覆盖 daily/five hour', async (t) => {
+  // 1) OPT-07: Google AI Pro Trial / Google AI Ultra Trial 不被 buildAccountQuotaOverview 误归入 FREE，且 IPC 投影归一化为 PRO / ULTRA
+  const { normalizeSubscriptionTier } = await import('../dist/ipc-projections.js');
+  const proTrialOverview = buildAccountQuotaOverview({
+    quota: {
+      subscription_tier: 'Google AI Pro Trial',
+      last_updated: 1_760_000_000,
+      is_forbidden: false,
+      model_forwarding_rules: {},
+      models: [],
+    },
+  });
+  assert.notEqual(proTrialOverview.subscriptionTier, 'FREE');
+  assert.equal(normalizeSubscriptionTier(proTrialOverview.subscriptionTier), 'PRO');
 
+  const ultraTrialOverview = buildAccountQuotaOverview({
+    quota: {
+      subscription_tier: 'Google AI Ultra Trial',
+      last_updated: 1_760_000_000,
+      is_forbidden: false,
+      model_forwarding_rules: {},
+      models: [],
+    },
+  });
+  assert.notEqual(ultraTrialOverview.subscriptionTier, 'FREE');
+  assert.equal(normalizeSubscriptionTier(ultraTrialOverview.subscriptionTier), 'ULTRA');
 
+  const starterTrialOverview = buildAccountQuotaOverview({
+    quota: {
+      subscription_tier: 'Starter Trial',
+      last_updated: 1_760_000_000,
+      is_forbidden: false,
+      model_forwarding_rules: {},
+      models: [],
+    },
+  });
+  assert.equal(starterTrialOverview.subscriptionTier, 'FREE');
 
+  // 2) OPT-09: account_cloud 来源的新一代可读模型（含双词可读 Trial 预览版与 o5-mini）均进入 unpricedLiveModels，内部单字标识仍被拦截
+  const snap = resolvePricingCatalogSnapshot({
+    rawPricingTable: {},
+    activeAccount: {
+      source: 'cloud',
+      tier: 'ULTRA',
+      models: [
+        { id: 'gemini-5-xenon-trial', displayName: 'Gemini 5 Xenon Trial' },
+        { id: 'o5-mini', displayName: 'OpenAI o5-mini' },
+        { id: 'internal-exp-99-trial', displayName: 'internal-exp-99-trial' },
+      ],
+    },
+  });
+  const unpricedKeys = snap.unpricedLiveModels.map((m) => m.key);
+  assert.equal(unpricedKeys.includes('gemini-5-xenon-trial'), true);
+  assert.equal(unpricedKeys.includes('o5-mini'), true);
+  assert.equal(unpricedKeys.includes('internal-exp-99-trial'), false);
+});
 
-
-
+test('v1.3.2 审计 P2-21: 独立配额池 excluded_subfamilies 不得按键名长度误排无关同级独立池', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rows = extractQuotaCycleSnapshots({
+    accountId: 'acc-1',
+    accountEmail: 'tester@example.invalid',
+    subscriptionTier: 'ULTRA',
+    environmentKind: 'local',
+    environmentId: 'local',
+    observedAtSec: nowSec,
+    quota: {
+      last_updated: nowSec,
+      subscription_tier: 'ULTRA',
+      is_forbidden: false,
+      model_forwarding_rules: {},
+      models: [
+        {
+          name: 'gemini-4-argon',
+          model_id: 'gemini-4-argon',
+          display_name: 'Gemini 4 Argon',
+          percentage: 80,
+          percentage_known: true,
+          reset_time: new Date((nowSec + 3600) * 1000).toISOString(),
+          quota_source: 'live',
+        },
+        {
+          name: 'gemini-4-carbon',
+          model_id: 'gemini-4-carbon',
+          display_name: 'Gemini 4 Carbon',
+          percentage: 90,
+          percentage_known: true,
+          reset_time: new Date((nowSec + 3600) * 1000).toISOString(),
+          quota_source: 'live',
+        },
+      ],
+      quota_groups: [
+        {
+          group_id: 'group_argon',
+          display_name: 'Gemini 4 Argon',
+          family: 'argon',
+          observed_at: nowSec,
+          stale: false,
+          source: 'live',
+          buckets: [
+            {
+              bucket_id: 'b_argon_wk',
+              window: 'weekly',
+              remaining_fraction: 0.8,
+              remaining_fraction_known: true,
+              reset_time: new Date((nowSec + 3600) * 1000).toISOString(),
+              observed_at: nowSec,
+              stale: false,
+              source: 'live',
+            },
+          ],
+        },
+        {
+          group_id: 'group_carbon',
+          display_name: 'Gemini 4 Carbon',
+          family: 'carbon',
+          observed_at: nowSec,
+          stale: false,
+          source: 'live',
+          buckets: [
+            {
+              bucket_id: 'b_carbon_wk',
+              window: 'weekly',
+              remaining_fraction: 0.9,
+              remaining_fraction_known: true,
+              reset_time: new Date((nowSec + 3600) * 1000).toISOString(),
+              observed_at: nowSec,
+              stale: false,
+              source: 'live',
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const argonRow = rows.find(r => r.pool_key === 'argon');
+  const carbonRow = rows.find(r => r.pool_key === 'carbon');
+  assert.ok(argonRow && carbonRow, '应提取出 argon 与 carbon 两个独立池快照');
+  assert.equal(argonRow.excluded_subfamilies.includes('carbon'), false, 'argon 独立池不得按长度把无关 carbon 写入 excluded_subfamilies');
+  assert.equal(carbonRow.excluded_subfamilies.includes('argon'), false);
+});

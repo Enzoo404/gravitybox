@@ -28,6 +28,11 @@ import {
 } from "../dist/model-catalog.js";
 import { executeRemotePricingSync } from "../dist/usage-pricing.js";
 import { createSandbox } from "./helpers/sandbox.mjs";
+import { mkdtempSync as bdrPrMkdtempSync, rmSync as bdrPrRmSync } from 'node:fs';
+import { validateRawPrices as bdrValidateRawPrices } from '../dist/pricing/validation.js';
+import { assertAllowedPricingFeedUrl, isOfficialPricingFeedUrl } from '../dist/usage/pricing-local.js';
+import { executeRemotePricingSync as bdrExecuteRemotePricingSync } from '../dist/usage/pricing-remote-sync.js';
+import { fileURLToPath as zPrFileURLToPath } from 'node:url';
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("费率与价格 · optimization-20261022", { concurrency: false }, async () => {
@@ -345,3 +350,117 @@ describeContractGroup("费率与价格 · remote-sync & provenance-bounds", { co
     assert.deepEqual(warnings, ['warn:invalidItem']);
   });
 });
+
+{
+  const mkdtempSync = bdrPrMkdtempSync, rmSync = bdrPrRmSync, validateRawPrices = bdrValidateRawPrices, executeRemotePricingSync = bdrExecuteRemotePricingSync;
+test('BD-05: pricing feed URL rules, redirect body cancellation, and interval/provenance validation', async (t) => {
+  const disallowed = [
+    'https://raw.githubusercontent.com:8443/Enzoo404/gravitybox/main/pricing.json',
+    'https://api.github.com/repos/Enzoo404/gravitybox/contents/..%2f..%2f..%2fattacker/evil/contents/pricing.json',
+    'https://cdn.jsdelivr.net/gh/Enzoo404/gravitybox@main/%2e%2e/evil@main/pricing.json',
+    'https://api.github.com/repos/Enzoo404/gravitybox/contents/pricing.json?ref=malicious-branch',
+    'https://raw.githubusercontent.com/Enzoo404/gravitybox/main/..\\evil.json',
+  ];
+  for (const url of disallowed) {
+    assert.equal(isOfficialPricingFeedUrl(url), false, `should reject ${url}`);
+    assert.throws(() => assertAllowedPricingFeedUrl(url, { allowLoopback: false }), `assertAllowed must reject ${url}`);
+  }
+  assert.equal(
+    isOfficialPricingFeedUrl(
+      'https://api.github.com/repos/Enzoo404/gravitybox/contents/assets/pricing-feed.json?ref=main',
+    ),
+    true,
+  );
+  assert.equal(
+    isOfficialPricingFeedUrl('https://raw.githubusercontent.com:443/Enzoo404/gravitybox/main/assets/pricing-feed.json'),
+    true,
+  );
+
+  // Interval inverted bounds & malformed provenance
+  assert.throws(() =>
+    validateRawPrices({
+      'test-model': [
+        { input: 1, output: 2, cached: 0.1, validFrom: '2026-12-31T00:00:00Z', validUntil: '2026-01-01T00:00:00Z' },
+      ],
+    }),
+  );
+  assert.throws(() =>
+    validateRawPrices({
+      'test-model-prov': { model: 'Test', input: 1, output: 2, cached: 0.1, provenance: 'not-an-object' },
+    }),
+  );
+  assert.throws(() =>
+    validateRawPrices({
+      'test-model-prov-huge': {
+        model: 'Test',
+        input: 1,
+        output: 2,
+        cached: 0.1,
+        provenance: { source: 'x'.repeat(600) },
+      },
+    }),
+  );
+
+  // Redirect response body cancellation in executeRemotePricingSync
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-bd05-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  let redirectCancelled = false;
+  const prevFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+  });
+  globalThis.fetch = async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('redirect'));
+      },
+      cancel() {
+        redirectCancelled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 302,
+      headers: { location: 'https://evil.example.test/pricing.json' },
+    });
+  };
+  const syncRes = await executeRemotePricingSync({
+    candidateUrls: ['https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json'],
+    remotePricingCachePath: join(workDir, 'remote_pricing.json'),
+    pricingSyncStatePath: join(workDir, 'pricing-sync-state.json'),
+    state: {
+      lastRemoteSyncAt: 0,
+      lastSyncSuccess: false,
+      lastCheckAt: 0,
+      lastCheckSuccess: false,
+      nextAutoSyncAt: 0,
+      lastSyncError: null,
+      lastSyncedSourceUrl: '',
+      lastSyncedVersion: '',
+    },
+    now: Date.now(),
+    allowLoopback: false,
+  });
+  assert.equal(syncRes.synced, false);
+  assert.equal(redirectCancelled, true);
+});
+}
+
+{
+  const ROOT = zPrFileURLToPath(new URL('../', import.meta.url));
+test('P1-11(F06核实): gemini-2.5-flash 维持 F06 既有本地核价边界契约', async () => {
+  const { resolvePricingForTimestamp } = await import('../dist/pricing/temporal-pricing.js');
+  const { readFileSync } = await import('node:fs');
+  const catalog = JSON.parse(readFileSync(join(ROOT, 'assets/model-catalog.json'), 'utf8'));
+  const before = resolvePricingForTimestamp(
+    catalog.prices['gemini-2.5-flash'],
+    Math.floor(Date.parse('2026-11-01T12:00:00Z') / 1000),
+  );
+  const after = resolvePricingForTimestamp(
+    catalog.prices['gemini-2.5-flash'],
+    Math.floor(Date.parse('2026-11-12T12:00:00Z') / 1000),
+  );
+  assert.equal(before, null);
+  assert.ok(after !== null);
+  assert.equal(after.input, 0.3);
+});
+}

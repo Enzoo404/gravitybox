@@ -20,7 +20,6 @@ export const WINDOWS_ONLY_PATHS = new Set([
   'tools/install-win.ps1',
   'tools/scoop/gravitybox.json.tmpl',
   'tools/scoop/README.md',
-  'tools/scoop/sync-scoop-bucket.yml.example',
   'tools/update-scoop-manifest.mjs',
   'test/windows-platform.test.mjs',
   '.github/workflows/ci-windows.yml',
@@ -77,7 +76,6 @@ export async function sourceDigest(root) {
     await walk('.github/workflows');
   }
   if (await exists(join(root, '.github/security-allowlist.json'))) files.push('.github/security-allowlist.json');
-  if (await exists(join(root, '.github/dependabot.yml'))) files.push('.github/dependabot.yml');
   const uniqueFiles = [...new Set(files)].sort();
   const hash = createHash('sha256'); for (const file of uniqueFiles) hash.update(file).update('\0').update(await readFile(join(root,file))).update('\0'); return hash.digest('hex');
 }

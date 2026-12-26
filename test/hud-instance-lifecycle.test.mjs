@@ -4,6 +4,10 @@ import { HudInstance } from '../runtime/hud-instance.js';
 import { AntigravityHudManager } from '../runtime/hud-manager.js';
 import { applyPopoverGeometry, resetPopoverGeometryCache } from '../runtime/hud-popover.js';
 import { HUD_STYLES_CSS } from '../runtime/hud-styles.js';
+import test from 'node:test';
+import { tickTurnClockStep } from '../runtime/hud-clock.js';
+import { resolveActivityPhaseFromDom } from '../runtime/hud-dom-activity-probe.js';
+import { hudInstanceApplyMetricsToDom } from '../runtime/hud-instance-render.js';
 
 class FakeStyleDeclaration {
   constructor() {
@@ -3799,4 +3803,159 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
     assert.equal(popSession.hasAttribute('hidden'), true);
     inst.dispose();
   });
+});
+
+test('L12: HUD 渲染边界（Infinity/负值/非法时间戳）与浮动输入框按钮隔离', () => {
+  const attrs = new Map();
+  const styles = new Map();
+  const makeEl = (id) => ({
+    textContent: '',
+    className: '',
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    style: new Proxy({}, {
+      set(_t, prop, val) {
+        styles.set(`${id}.${String(prop)}`, val);
+        return true;
+      },
+    }),
+    setAttribute(k, v) {
+      attrs.set(`${id}@${k}`, v);
+    },
+    removeAttribute(k) {
+      attrs.delete(`${id}@${k}`);
+    },
+  });
+  const els = new Map();
+  const q = (sel) => {
+    if (!els.has(sel)) els.set(sel, makeEl(sel));
+    return els.get(sel);
+  };
+
+  const inst = {
+    shadow: {},
+    locale: 'zh-Hans',
+    languageMode: 'zh-Hans',
+    activityPhase: 'idle',
+    isDark: true,
+    isStreaming: false,
+    hasActiveWork: false,
+    isSubagentRunning: false,
+    runningSubagentCount: 0,
+    turnClockAnchor: null,
+    contextPopoverNeedsWideLayout: false,
+    activePopoverId: null,
+    getShadowEl: q,
+    getShadowCapsules: () => [],
+    syncStreamingClass: () => {},
+    isAwaitingPostIdleNewTurnFlush: () => false,
+    isSameOrMigratedFirstTurn: () => false,
+    capPostIdleBackendTurnSec: (v) => v,
+    syncTurnClock: () => {},
+    formatCompactTurnDuration: () => '0s',
+    setTurnDurationText: () => {},
+    syncSubagentTagElement: () => {},
+    repositionActivePopover: () => {},
+    t: (k, params) => (params ? `${k}:${JSON.stringify(params)}` : k),
+    renderModelStagesList: () => {},
+    buildSessionReadoutForAria: () => '0t',
+    positionActivePopover: () => {},
+    syncToolbarTier: () => {},
+    getIsDark: () => true,
+  };
+
+  hudInstanceApplyMetricsToDom(inst, {
+    availability: 'partial',
+    observedAt: 'not-a-date',
+    session: {
+      turns: -3,
+      steps: Infinity,
+      compactionCount: Infinity,
+      modelDurationSeconds: Infinity,
+      toolDurationSeconds: -5,
+      averageTtftSeconds: Infinity,
+      outputTps: -99,
+    },
+    tokens: {
+      totalTokens: Infinity,
+      cacheWriteTokens: Infinity,
+      reasoningTokens: Infinity,
+      candidateTokens: -10,
+    },
+    context: {
+      usedTokens: 500,
+      capacityTokens: 1000,
+      usedRatio: 0.5,
+      breakdown: {
+        cachedContextRatio: Infinity,
+        uncachedContextRatio: -20,
+      },
+    },
+  });
+
+  const note = els.get('#hud-session-status-note')?.textContent || '';
+  assert.ok(!note.includes('Invalid Date'), `非法时间戳不得渲染 Invalid Date: ${note}`);
+  assert.equal(styles.get('#seg-sys.width'), '0.000%');
+  assert.equal(styles.get('#seg-tool.width'), '0.000%');
+  const exactSession = attrs.get('#hud-popover-session@data-exact-summary') || '';
+  const exactTokens = attrs.get('#hud-popover-tokens@data-exact-summary') || '';
+  assert.ok(!/Infinity|NaN|-\d/.test(exactSession), `session exact summary 不得含异常数: ${exactSession}`);
+  assert.ok(!/Infinity|NaN|-\d/.test(exactTokens), `tokens exact summary 不得含异常数: ${exactTokens}`);
+
+  // observedAt: 0 哨兵值不得渲染 1970-01-01 Epoch 时间
+  hudInstanceApplyMetricsToDom(inst, {
+    availability: 'cached',
+    observedAt: 0,
+    session: { turns: 1, steps: 1 },
+    tokens: { totalTokens: 10 },
+    context: { usedTokens: 10, capacityTokens: 100, usedRatio: 0.1 },
+  });
+  const zeroTsNote = els.get('#hud-session-status-note')?.textContent || '';
+  assert.ok(!zeroTsNote.includes('noteTimeParen'), `observedAt: 0 不得渲染时间戳: ${zeroTsNote}`);
+
+  // hud-clock.js tickTurnClockStep 同样防护 Infinity 与负值
+  const clockInst = {
+    ...inst,
+    isStreaming: true,
+    hasActiveWork: true,
+    host: { hasAttribute: () => false },
+    hostMountedInDom: false,
+    turnClockAnchor: { baseSeconds: 1, anchorMs: 0, turns: 1 },
+    modelClockAnchor: { baseSeconds: 2.5, anchorMs: 0 },
+    toolClockAnchor: null,
+    lastMetrics: {
+      session: {
+        turns: -2,
+        steps: Infinity,
+        compactionCount: Infinity,
+        modelDurationSeconds: 2.5,
+        toolDurationSeconds: -5,
+        averageTtftSeconds: Infinity,
+        outputTps: -99,
+      },
+    },
+    stopTurnClock: () => {},
+    updateSubClockDom: () => true,
+    getLiveClockSeconds: () => 2.5,
+    turnHighWaterMark: null,
+  };
+  tickTurnClockStep(clockInst);
+  const clockExactSession = attrs.get('#hud-popover-session@data-exact-summary') || '';
+  assert.ok(clockExactSession.includes('modelSec=2.50'), `hud-clock 应写入精确摘要: ${clockExactSession}`);
+  assert.ok(!/Infinity|NaN|-\d/.test(clockExactSession), `hud-clock exact summary 不得含异常数: ${clockExactSession}`);
+
+  // 浮动输入框里的 Stop 按钮不得触发前台生成态
+  const floatingStopBtn = {
+    getAttribute: (k) => (k === 'aria-label' ? 'Stop generating' : ''),
+    className: '',
+    textContent: 'Stop generating',
+    closest: (sel) => (sel.includes('aux-pane-floating-composer') ? {} : null),
+  };
+  const mockView = {
+    matches: () => false,
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel.includes('button') ? [floatingStopBtn] : []),
+  };
+  const phase = resolveActivityPhaseFromDom(mockView, null, { isSubpane: true, buttons: [floatingStopBtn] });
+  assert.equal(phase, 'idle', '浮动输入框内的 Stop 按钮不得触发活动态');
 });

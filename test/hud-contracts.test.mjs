@@ -15,6 +15,10 @@ import { HudInstance } from "../runtime/hud-instance.js";
 import { pickComposerCandidateFromDom, resolveActiveModelFromDom, resolveComposerElementFromDom } from "../runtime/hud-dom-probe.js";
 import { renderUnavailableOrRemoteFallback } from "../runtime/hud-templates.js";
 import { hudText } from "../runtime/hud-i18n.js";
+import * as contextStages from '../dist/hud/context-stages.js';
+import * as metricsBuilder from '../dist/hud/metrics-builder.js';
+import * as metricsEngine from '../dist/hud/metrics-engine.js';
+import * as stepParser from '../dist/hud/step-parser.js';
 const { computeTps, parseProtobufTimestamp, parseStepMetadataBlob, parseLatestGenMetadataBlob, ConversationMetricsEngine, buildConversationHudMetrics, resolveModelCapacity } = hudExports;
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
@@ -2369,3 +2373,37 @@ describeContractGroup("HUD 契约 · popover-geometry & privacy-mask & composer-
   });
 });
 
+test('v1.3.1: HUD metrics-engine 模块拆分保持全量导出兼容与单向子模块可用', () => {
+  const expectedExports = [
+    'formatTurnDurationCompact',
+    'parseProtobufTimestamp',
+    'parseModelUsageStatsField9',
+    'parseStepMetadataBlob',
+    'parseLatestGenMetadataBlob',
+    'parseExecutorMetadataBlob',
+    'mergeExecutorMetadataHistory',
+    'computeTps',
+    'formatCompactTokenNumber',
+    'formatThousandsTokens',
+    'formatDurationSeconds',
+    'formatTurnDurationCard',
+    'formatHudUsd',
+    'buildConversationHudMetrics',
+    'ConversationMetricsEngine',
+  ];
+  for (const name of expectedExports) {
+    assert.equal(typeof metricsEngine[name], 'function', `metrics-engine 必须保持导出 ${name}`);
+  }
+  assert.equal(typeof stepParser.parseStepMetadataBlob, 'function');
+  assert.equal(typeof contextStages.resolveContextStagesAndActiveSlot, 'function');
+  assert.equal(typeof metricsBuilder.buildConversationHudMetrics, 'function');
+  assert.equal(metricsEngine.buildConversationHudMetrics, metricsBuilder.buildConversationHudMetrics);
+  assert.equal(metricsEngine.parseStepMetadataBlob, stepParser.parseStepMetadataBlob);
+});
+
+test('v1.3.1: test/browser.mjs 缺少测试浏览器时提前给出 setup-test-browser.mjs 友好指引', async () => {
+  const browserSrc = await readFile(new URL('./browser.mjs', import.meta.url), 'utf8');
+  assert.match(browserSrc, /if\s*\(\s*!existsSync\(chromeBin\)\s*\)/);
+  assert.match(browserSrc, /node tools\/setup-test-browser\.mjs/);
+  assert.match(browserSrc, /CHROME_BIN/);
+});

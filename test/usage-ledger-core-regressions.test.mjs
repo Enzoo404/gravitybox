@@ -1087,11 +1087,6 @@ test('UsageLedger: empty-store short-circuit reads and migration/legacy artifact
   assert.deepEqual(await emptyLedger.loadQuotaCycleSnapshots(), []);
   assert.equal(emptyLedger.hasActiveWorkerForTest(), false);
 
-  // backfillEventIndexStep on empty store exits early without spawning worker
-  const emptyBackfill = await emptyLedger.backfillEventIndexStep({ batchSize: 10, timeBudgetMs: 10 });
-  assert.deepEqual(emptyBackfill, { done: true, processed: 0, ready: false, progressed: false });
-  assert.equal(emptyLedger.hasActiveWorkerForTest(), false);
-
   // 2) Synthetic .v3-swap.journal disables short-circuit and triggers worker dispatch
   const journalDir = sandbox.join('journal');
   await mkdir(journalDir, { recursive: true });
@@ -1215,7 +1210,7 @@ test('UsageLedger: save() normalization and public facade methods', async t => {
   assert.equal(state.archivedFileStamp, 'archive-stamp-v1');
   assert.equal(state.localSourceReceipts['local-conv-1']?.size, 4096);
 
-  // 3) Seed events and exercise prune, compact, review, revalue, aggregate, renew, events, backfill
+  // 3) Seed events and exercise prune, compact, review, revalue, aggregate, renew, events
   const mainEv = makeSimpleEvent({
     seed: 'facade-main-ev',
     db_file: 'main-conv.db',
@@ -1264,9 +1259,6 @@ test('UsageLedger: save() normalization and public facade methods', async t => {
     limit: 10,
   });
   assert.equal(eventPage.total, 2);
-
-  const backfillRes = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 25 });
-  assert.equal(typeof backfillRes.done, 'boolean');
 
   // 4) purgeForkedClones() normalization and deletion
   assert.deepEqual(await ledger.purgeForkedClones(null), { deleted: 0 });
@@ -2018,8 +2010,8 @@ test('P-R2-1 & P-R2-4: batched computeUsageEventsDigest parity, unified cold/war
   assert.equal(Object.keys(mirrorRaw.entries).length, 135);
 });
 
-test('v2 冻结账本 aggregate 自动触发后台 event_index 回填直至 ready，而 v3 账本收到 schemaVersion=3 后立即抑制后台回填', async (t) => {
-  const sandbox = await createSandbox(t, 'gb-v2-backfill-timer-');
+test('v2 冻结账本 aggregate 走只读兼容回退不触发后台 event_index 写回填且保持 user_version=2', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-v2-readonly-compat-');
   const dbPath = join(sandbox.dir, 'usage-ledger-v2.sqlite');
   const middaySec = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
   const rawDb = new DatabaseSync(dbPath);
@@ -2058,30 +2050,18 @@ test('v2 冻结账本 aggregate 自动触发后台 event_index 回填直至 read
     now: middaySec,
   });
   assert.equal(agg.all_time.totals.request_count, 1);
+  assert.equal(agg.all_time.totals.total_tokens, 150);
 
-  // 等待 300ms 后台 idle backfill 自动执行并将 v2 event_index 推进到最新 revision（Windows 并发构建负载下需放宽等待窗口）
-  const deadline = Date.now() + 15_000;
-  let ready = false;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 100));
-    let check;
-    try {
-      check = new DatabaseSync(dbPath, { readOnly: true });
-      const hasMeta = check.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='ledger_meta'").get();
-      if (hasMeta) {
-        const revRow = check.prepare("SELECT value FROM ledger_meta WHERE key='event_index_rev'").get();
-        if (Number(revRow?.value ?? 0) >= 1) {
-          ready = true;
-          break;
-        }
-      }
-    } catch (err) {
-      if (!/locked|busy/i.test(String(err))) throw err;
-    } finally {
-      try { check?.close(); } catch {}
-    }
+  // 等待超过旧 300ms backfill 窗口，确认 v2 冻结账本仍保持 user_version=2 且未建 event_index 表
+  await new Promise((r) => setTimeout(r, 450));
+  const check = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(Number(check.prepare('PRAGMA user_version').get()?.user_version), 2);
+    const hasEventIndex = check.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_index'").get();
+    assert.equal(hasEventIndex, undefined, 'v2 冻结账本在 aggregate 后不得再由后台定时器创建或回填 event_index');
+  } finally {
+    check.close();
   }
-  assert.equal(ready, true, 'v2 冻结账本在 aggregate 后应由后台定时器自动完成 event_index 回填');
 });
 
 

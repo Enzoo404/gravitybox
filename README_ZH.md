@@ -385,7 +385,7 @@ gravitybox/
 ├── windows/      # 同仓隔离 Windows x64 客户端（win-helper Rust Win32 + Tauri 2 / React）
 ├── runtime/      # CDP 隔离世界双语 HUD 注入脚本（checkJs 校验）
 ├── assets/       # 图标、应用与 HUD 双语 i18n、模型/定价目录与 Retina 截图
-├── test/         # 领域单测、4 路并行 Chromium E2E（browser/）、跨平台与 6 路并行 Swift UI（native-ui/）
+├── test/         # 领域单测、3 路并行 Chromium E2E（browser/）、跨平台与 6 路并行 Swift UI（native-ui/）
 └── tools/        # Swift 增量/开发、变更路由、门禁与打包发版工具
 ```
 

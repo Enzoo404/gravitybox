@@ -13,6 +13,8 @@ import {
   truncateReleaseChangelog,
 } from '../dist/release-update-checker.js';
 import { ReleaseUpdateDownloader } from '../dist/release-update-downloader.js';
+import { readFile as v132UpdReadFile } from 'node:fs/promises';
+import { fileURLToPath as v132UpdFileURLToPath } from 'node:url';
 
 function buildFakePeBuffer(size = 2048) {
   const buf = Buffer.alloc(size, 0x41);
@@ -367,3 +369,107 @@ test('release-update-downloader: sidecar SSRF/重定向/超限/404 与 symlink/P
     assert.ok(downloaded || s6.phase === 'failed');
   }
 });
+
+{
+  const readFile = v132UpdReadFile;
+  const repoRoot = v132UpdFileURLToPath(new URL('../', import.meta.url));
+test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、macOS 构建号与 Windows 亮色 Token', async () => {
+  const hudManager = await readFile(join(repoRoot, 'runtime/hud-manager.js'), 'utf8');
+  assert.match(hudManager, /if\s*\(globalThis\.__GRAVITYBOX_ATTACH_HUD__\s*===\s*attachGlobalHudController\)/);
+  assert.match(hudManager, /this\.externalRouteExcluded\s*\|\|\s*this\.internalRouteExcluded/);
+  assert.match(hudManager, /attr\s*===\s*'data-theme'/);
+
+  const macAssistant = await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8');
+  assert.equal(macAssistant.includes('hudToggle.isEnabled = reachable && statusValue.mode != "unsupported"'), false);
+
+  const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+  const [maj = 0, min = 0, pat = 0] = String(pkgJson.version || '').split('.').map(Number);
+  const expectedMacBuild = String(maj * 10000 + min * 100 + pat);
+  const macUpdate = (
+    await Promise.all([
+      readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps1.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps2.swift'), 'utf8'),
+    ])
+  ).join('\n');
+  assert.match(macUpdate, new RegExp(`return buildStr\\.isEmpty \\? "${expectedMacBuild}" : buildStr`));
+  assert.match(macUpdate, /func stripBalancedHtmlBlocks/);
+
+  const winTokensCss = await readFile(join(repoRoot, 'windows/app/src/styles/tokens.css'), 'utf8');
+  assert.match(winTokensCss, /\[data-backdrop\]\[data-theme="light"\]/);
+  assert.match(winTokensCss, /--tray-bg:\s*#f3f5f9/);
+});
+}
+
+{
+  const readFile = v132UpdReadFile;
+  const repoRoot = v132UpdFileURLToPath(new URL('../', import.meta.url));
+test('P1-10/11/12: 轮询单飞世代、三端 config.json.lock 跨进程锁与 macOS 更新白名单契约', async () => {
+  const appCtx = (
+    await Promise.all([
+      readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8'),
+      readFile(join(repoRoot, 'windows/app/src/context/useBackendQueries.ts'), 'utf8'),
+      readFile(join(repoRoot, 'windows/app/src/context/useAppLifecycle.ts'), 'utf8'),
+    ])
+  ).join('\n');
+  assert.match(appCtx, /statusReqSeqRef/);
+  assert.match(appCtx, /dashboardReqSeqRef/);
+  assert.match(appCtx, /accountsReqSeqRef/);
+  assert.match(appCtx, /let pollGeneration = 0;/);
+  assert.match(appCtx, /if \(!active \|\| gen !== pollGeneration\) return;/);
+
+  const bootstrapConfigTs =
+    (await readFile(join(repoRoot, 'src/bootstrap/cli-config.ts'), 'utf8')) +
+    '\n' +
+    (await readFile(join(repoRoot, 'src/bootstrap/runtime-preferences.ts'), 'utf8'));
+  const swiftCfg = await readFile(join(repoRoot, 'native/Configuration.swift'), 'utf8');
+  const rustCfg = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
+  assert.ok((bootstrapConfigTs.match(/config\.json\.lock/g) ?? []).length >= 2, 'bootstrap 两处 config.json 写入均需加锁');
+  assert.match(swiftCfg, /config\.json\.lock/);
+  assert.match(rustCfg, /config\.json\.lock/);
+
+  const macUpd = (
+    await Promise.all([
+      readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps1.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps2.swift'), 'utf8'),
+    ])
+  ).join('\n');
+  assert.match(macUpd, /isAllowedInitialReleaseAssetURL/);
+  assert.match(macUpd, /isAllowedUpdateDownloadURL/);
+  assert.match(macUpd, /isAllowedApiURL/);
+  assert.match(macUpd, /url\.port == nil \|\| url\.port == 443/);
+  assert.match(macUpd, /objects\.githubusercontent\.com/);
+});
+
+test('P2-04: checkLatestGitHubRelease 对超 512 KiB 的响应体在读取阶段立即截断拒绝', async () => {
+  const oversized = JSON.stringify({
+    tag_name: 'v9.9.9',
+    body: 'A'.repeat(600 * 1024),
+  });
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      const bytes = Buffer.from(oversized, 'utf8');
+      for (let off = 0; off < bytes.length; off += 64 * 1024) {
+        controller.enqueue(bytes.subarray(off, Math.min(bytes.length, off + 64 * 1024)));
+      }
+      controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const res = await checkLatestGitHubRelease({
+    currentVersion: '1.3.2',
+    webProbe: false,
+    fetchImpl: async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(cancelled, true, '超限响应体必须取消流读取');
+});
+}

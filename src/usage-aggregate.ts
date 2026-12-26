@@ -33,24 +33,15 @@ export {
 } from './usage/aggregate-identity.js';
 export {
     EVENT_INDEX_SCHEMA_VERSION,
-    UPSERT_EVENT_INDEX_SQL,
     buildEventIndexFilterWhere,
     buildInsightEventIndexSelectQuery,
     createLegacyRateLockVerifier,
-    ensureEventIndexSchema,
-    extractEventIndexTuple,
     hasLegacyEmailOnlyIndexRows,
     hasRequiredEventIndexColumns,
     isEventIndexCurrent,
-    runUpsertEventIndex,
     type EventIndexFilter,
     type LegacyRateLockVerifier,
 } from './usage/aggregate-index-query.js';
-export {
-    ensureEventIndexSynced,
-    markEventIndexSynced,
-    stepEventIndexBackfill,
-} from './usage/aggregate-index-backfill.js';
 export { aggregateLedger } from './usage/aggregate-ledger.js';
 export { createModelQueryMatcher } from './usage/model-query-matcher.js';
 export { ledgerEventPage } from './usage/aggregate-events-page.js';

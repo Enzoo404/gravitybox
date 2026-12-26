@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AccountsManager, projectAccountForIpc, computeAccountRevision } from "../dist/accounts.js";
-import { getGoogleClientId, getGoogleClientSecret } from "../dist/account-cloud.js";
+import { getGoogleClientId, getGoogleClientSecret } from "../dist/account-oauth.js";
 import { once } from "node:events";
 import { AccountSwitchService } from "../dist/account-switch.js";
 import { recoverFileSet, commitAccountAndIndex, recoverAccountCommit } from "../dist/files.js";
@@ -71,9 +71,7 @@ describeContractGroup("账号与事务 · audit-p2-accounts", { concurrency: fal
 process.env.GRAVITYBOX_PROBE_LS = 'false';
 
 async function sandbox(prefix = 'gb-p2-accounts-') {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  await mkdir(join(dir, '词典'), { recursive: true });
-  return dir;
+  return mkdtemp(join(tmpdir(), prefix));
 }
 
 async function accountFile(dir, id) {

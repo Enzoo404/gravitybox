@@ -31,6 +31,7 @@ import {
 } from '../dist/usage/ledger-migrate-v3-verify.js';
 import { createV3BaseTables, normalizeV2EventRowForV3 } from '../dist/usage/ledger-schema-v3.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
+import { computeSummaryDiskFingerprint } from '../dist/usage/summary-disk-fingerprint.js';
 
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
@@ -2494,4 +2495,123 @@ test('ledger-migrate-v3-verify: 非法类型/JSON payload、旧表缺失分支�
   writeFileSync(join(macTxRoot, 'install-staged', 'install-receipt.json'), JSON.stringify({ phase: 'installing' }));
   assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs), true);
   assert.equal(hasPendingAppUpdateTransaction(txDir, nowMs + 25 * 3600 * 1000), false);
+});
+
+test('BD-04: v2->v3 migration handles missing total_tokens, non-AUTOINCREMENT revisions, and rejects non-numeric token strings', (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-bd04-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  // Case A: omitted total_tokens
+  {
+    const dbPath = join(workDir, 'case-a.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0, created_seq INTEGER NOT NULL DEFAULT 0, updated_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO ledger_meta(key, value) VALUES('ledger_instance_id', 'inst-a');
+      INSERT INTO events VALUES('ev-1', 1700000000, 'acc-1', 'gemini-2.5-pro', '{"event_key":"ev-1","model":"gemini-2.5-pro","input_tokens":1000,"output_tokens":500,"cached_tokens":200,"timestamp_seconds":1700000000}', 1700000000, 1, 1);
+      INSERT INTO event_revisions VALUES(1, 'ev-1', 1700000000, '{"event_key":"ev-1","model":"gemini-2.5-pro","input_tokens":1000,"output_tokens":500,"cached_tokens":200,"timestamp_seconds":1700000000}');
+      PRAGMA user_version = 2;
+    `);
+    db.close();
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+    const check = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(Number(check.prepare('PRAGMA user_version').get()?.user_version), 3);
+    assert.equal(
+      Number(check.prepare("SELECT total_tokens FROM events WHERE event_key='ev-1'").get()?.total_tokens),
+      1700,
+    );
+    check.close();
+  }
+
+  // Case B: event_revisions without AUTOINCREMENT
+  {
+    const dbPath = join(workDir, 'case-b.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0, created_seq INTEGER NOT NULL DEFAULT 0, updated_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO ledger_meta(key, value) VALUES('ledger_instance_id', 'inst-b');
+      INSERT INTO events VALUES('ev-1', 1700000000, 'acc-1', 'gemini-2.5-pro', '{"event_key":"ev-1","model":"gemini-2.5-pro","input_tokens":100,"output_tokens":50,"cached_tokens":0,"total_tokens":150,"timestamp_seconds":1700000000}', 1700000000, 1, 1);
+      INSERT INTO event_revisions VALUES(7, 'ev-1', 1700000000, '{"event_key":"ev-1","model":"gemini-2.5-pro","input_tokens":100,"output_tokens":50,"cached_tokens":0,"total_tokens":150,"timestamp_seconds":1700000000}');
+      PRAGMA user_version = 2;
+    `);
+    db.close();
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+  }
+
+  // Case C: non-numeric token string rejected with clear diagnostic before copy
+  {
+    const dbPath = join(workDir, 'case-c.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0, created_seq INTEGER NOT NULL DEFAULT 0, updated_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO ledger_meta(key, value) VALUES('ledger_instance_id', 'inst-c');
+      INSERT INTO events VALUES('ev-1', 1700000000, 'acc-1', 'gemini-2.5-pro', '{"event_key":"ev-1","model":"gemini-2.5-pro","input_tokens":"corrupt","output_tokens":50,"cached_tokens":0,"total_tokens":50,"timestamp_seconds":1700000000}', 1700000000, 1, 1);
+      PRAGMA user_version = 2;
+    `);
+    db.close();
+    assert.throws(() => migrateLedgerV2ToV3(dbPath), /Invalid v2 ledger event token field "input_tokens"/);
+    const check = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(Number(check.prepare('PRAGMA user_version').get()?.user_version), 2);
+    check.close();
+  }
+});
+
+test('BD-07: computeSummaryDiskFingerprint reacts to external remote_pricing.json / pricing.json edits and temporal window transitions', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-bd07-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  const remotePricingPath = join(workDir, 'remote_pricing.json');
+  const customPricingPath = join(workDir, 'pricing.json');
+  writeFileSync(
+    remotePricingPath,
+    JSON.stringify({ prices: { 'demo-m': { model: 'demo-m', input: 1, output: 2, cached: 0.1 } } }),
+  );
+  writeFileSync(
+    customPricingPath,
+    JSON.stringify({
+      'temporal-m': [
+        { input: 1, output: 2, cached: 0.1, validFrom: '2026-01-01T00:00:00Z', validUntil: '2026-06-01T00:00:00Z' },
+        { input: 2, output: 4, cached: 0.2, validFrom: '2026-06-01T00:00:00Z' },
+      ],
+    }),
+  );
+
+  const fakeHost = {
+    ledger: { path: join(workDir, 'usage-ledger-v2.sqlite') },
+    archivedEventsPath: join(workDir, 'usage-archived.json'),
+    rateLocksPath: join(workDir, 'usage-rate-locks.json'),
+    calendarKey: () => '2026-06-01',
+    remoteSyncRevision: 1,
+    getPricingRevision: () => '1',
+    rateLocksRevision: 1,
+    onlineRemoteEnvSig: '[]',
+    discoveryErrors: [],
+    archivedUnavailable: false,
+    knownAccounts: [],
+    discoveredStats: new Map(),
+  };
+
+  const tBeforeBoundary = Math.floor(Date.parse('2026-05-31T23:59:00Z') / 1000);
+  const tAfterBoundary = Math.floor(Date.parse('2026-06-01T00:01:00Z') / 1000);
+  const fpWindowBefore = await computeSummaryDiskFingerprint(fakeHost, [], 1, tBeforeBoundary);
+  const fpWindowAfter = await computeSummaryDiskFingerprint(fakeHost, [], 1, tAfterBoundary);
+  assert.notEqual(fpWindowBefore, fpWindowAfter, 'crossing pricing interval boundary must bust disk fingerprint');
+
+  writeFileSync(
+    remotePricingPath,
+    JSON.stringify({ prices: { 'demo-m': { model: 'demo-m', input: 99, output: 199, cached: 9 } } }),
+  );
+  const fpAfterExternalEdit = await computeSummaryDiskFingerprint(fakeHost, [], 1, tAfterBoundary);
+  assert.notEqual(
+    fpWindowAfter,
+    fpAfterExternalEdit,
+    'external edit to remote_pricing.json must bust disk fingerprint',
+  );
 });

@@ -62,6 +62,7 @@ import {
   encodeUserStatusTopicPayload,
   replaceTopicRow,
 } from '../dist/upstream/state-vscdb-schema.js';
+import { MockKeychainAdapter as PreMockKeychainAdapter } from '../dist/accounts.js';
 
 const IS_WINDOWS = process.platform === 'win32';
 
@@ -1321,3 +1322,62 @@ test('switch-cli-and-reconcile: 补充覆盖 CLI 非常规文件/幂等/缺失�
   assert.equal(await readFile(accountsIndexPath, 'utf8'), origIdx);
   assert.equal(await exists(legalFlagPath), false);
 });
+
+{
+  const MockKeychainAdapter = PreMockKeychainAdapter;
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
+
+test('M2: 切号回滚与 restoreCliSnapshots 强制校验 cliSnapshots[].path 白名单', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-audit-m2-'));
+  t.after(() => rm(root, RM_OPTS));
+
+  const stateDir = join(root, 'state');
+  const geminiDir = join(root, 'gemini');
+  const profile = join(root, 'profile');
+  const evilTarget = join(root, 'evil-outside.txt');
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(join(profile, 'User', 'globalStorage'), { recursive: true });
+
+  const ctx = {
+    stateDir,
+    geminiDir,
+    getProfile: () => profile,
+    getTarget: () => ({ id: 'stable', appPath: '/Applications/Antigravity.app', dataDirName: 'antigravity' }),
+    getJournalPath: () => join(stateDir, 'switch-journal.json'),
+    getRollbackPath: () => join(stateDir, 'switch-rollback.json'),
+    keychain: new MockKeychainAdapter(),
+    database: () => { throw new Error('unexpected db open'); },
+    getAccount: async () => null,
+    invalidateRuntimeCaches: () => {},
+  };
+
+  assert.equal(isAllowedCliCredentialPath(ctx, evilTarget), false);
+  assert.equal(isAllowedCliCredentialPath(ctx, `${geminiDir}/evil-symlink/../antigravity-cli/antigravity-oauth-token`), false);
+  assert.equal(isAllowedCliCredentialPath(ctx, join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token')), true);
+
+  // 1) restoreCliSnapshots 跳过非法路径，绝不创建外部文件
+  const restoreRes = await restoreCliSnapshots(ctx, [
+    { path: evilTarget, existedBefore: true, deletedAfter: true, before: 'pwned' },
+  ]);
+  assert.deepEqual(restoreRes.syncedPaths, []);
+  assert.deepEqual(restoreRes.externalConflictPaths, [evilTarget]);
+  await assert.rejects(() => readFile(evilTarget, 'utf8'));
+
+  // 2) reconcileRollbackTransaction 拒绝非法 cliSnapshots 路径
+  const dbPath = join(profile, 'User', 'globalStorage', 'state.vscdb');
+  await writeFile(ctx.getRollbackPath(), JSON.stringify({
+    version: 1,
+    phase: 'committed',
+    databasePath: dbPath,
+    hadDatabase: false,
+    rowsBefore: {},
+    rowsAfter: {},
+    files: [],
+    keychainBefore: null,
+    keychainAfter: null,
+    cliSnapshots: [{ path: evilTarget, existedBefore: true, deletedAfter: true, before: 'pwned' }],
+    originalJournal: { version: 1, status: 'completed', files: [], rowsBefore: {}, rowsAfter: {} },
+  }));
+  await assert.rejects(() => reconcileRollbackTransaction(ctx));
+});
+}

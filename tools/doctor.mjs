@@ -153,7 +153,7 @@ try {
   const missingClis = [];
   for (const [name, meta] of Object.entries(tv?.externalSecurityClis ?? {})) {
     try {
-      execFileSync(meta.binary || name, ['--version'], { stdio: 'pipe', windowsHide: true });
+      execFileSync(meta.binary || name, meta.versionArgs ?? ['--version'], { stdio: 'pipe', windowsHide: true });
     } catch {
       missingClis.push(`${name} (${meta.installHint})`);
     }

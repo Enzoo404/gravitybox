@@ -420,6 +420,7 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
     initialWinDigest: null,
     strict: false,
     scope,
+    nativeUiTypechecked: true,
     installedApp: isolatedInstalledApp,
   });
   assert.equal(existsSync(stamped.verifiedPath), true);
@@ -427,6 +428,11 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
   assert.equal(written.stage, 'build_verified');
   assert.equal(written.manualAcceptanceVerified, false);
   assert.equal(written.strictConsistency, false);
+  assert.deepEqual(written.nativeUi, {
+    included: false,
+    typechecked: true,
+    command: 'npm run test:native-ui',
+  });
 
   // 3) Even after first-time build stamp exists, strict=true still rejects (no summary/DMG) and does NOT overwrite stamp
   const stampBeforeStrict = readFileSync(stamped.verifiedPath, 'utf8');

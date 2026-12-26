@@ -358,3 +358,163 @@ test('bootstrap/ipc-server: prepareIpcTransport prepares endpoint and cleanupIpc
   assert.ok(transport.socketPath.length > 0);
   await transport.cleanupIpc();
 });
+
+test('BIH-04: lightweight status/account_list bypass full 16-slot heavy read pool & insights_poster_svg forwards ctx.signal', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-bih04-'));
+  let ipcServer = null;
+  t.after(async () => {
+    if (ipcServer) {
+      ipcServer.server.closeAllConnections?.();
+      await new Promise((resolve) => ipcServer.server.close(resolve));
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  const sockPath = resolveIpcEndpoint(dir);
+
+  const releaseHolders = [];
+  let posterSignalSeen = false;
+  const mockIpcCtx = {
+    ipcMetrics: { statusRequests: 0, taskPayloadReplies: 0 },
+    syncAutoQuotaRefreshTimers: () => {},
+    syncActiveAccountToUsageManager: async () => {},
+    syncRemoteTargetStateAndMaybeTriggerSync: () => {},
+    refreshRemoteSessionsSnapshot: async () => [],
+    buildUnifiedEnvironmentSnapshot: () => ({
+      remoteSessions: [],
+      environments: [],
+      environmentsRevision: 1,
+      remoteSyncRevision: 0,
+      focusedEnvironmentId: 'local',
+    }),
+    environmentRegistry: {
+      instanceId: 'env-1',
+      matchesStatusRevision: () => false,
+    },
+    getSwitchService: async () => ({ recoveryInfo: async () => ({ available: false }) }),
+    getAccountSyncedAt: () => Date.now(),
+    hasLocalOAuthClientConfigured: () => false,
+    projectAccountForIpcNormalized: (x) => x,
+    controller: {
+      snapshot: () => ({ running: true, state: 'ready', hudEnabled: true }),
+      getRemoteSessionsSnapshot: () => [],
+    },
+    accountsManager: {
+      loadIndex: async () => ({ current_account_id: 'a1', accounts: [{ id: 'a1', email: 'test@example.com' }] }),
+      listAccounts: async () => ({ revision: '1', accounts: [{ id: 'a1', email: 'test@example.com' }] }),
+      getAccount: async (id) => ({ id, email: 'test@example.com' }),
+      detectCurrentAntigravityEmail: async () => null,
+      getAccountQuotaOverview: () => ({ fiveHourRemaining: 100, subscriptionTier: 'pro' }),
+    },
+    probeLiveCached: async () => null,
+    toRemoteQuotaCandidates: () => [],
+    usageManager: {
+      getPricingRevision: () => '1',
+      setKnownAccounts: () => {},
+      setCurrentAccountContext: () => {},
+      getInsightsSummary: async (opts) => {
+        if (opts && opts.signal instanceof AbortSignal) posterSignalSeen = true;
+        return new Promise((resolve) => {
+          releaseHolders.push(() => resolve({ ok: true }));
+        });
+      },
+    },
+    tasks: { cancel: () => {}, list: () => [], revision: 1 },
+    awaitWriteChain: async () => {},
+    stateDir: dir,
+    channel: 'stable',
+    target: { appPath: '/Applications/Antigravity.app', label: 'Antigravity', supportsAccountSwitch: true },
+  };
+
+  ipcServer = createIpcServer({
+    stateDir: dir,
+    transport: { socketPath: sockPath, windowsIpcSession: null, cleanupIpc: async () => {} },
+    ipcCtx: mockIpcCtx,
+    isStopping: () => false,
+  });
+  await ipcServer.listen();
+
+  const sendIpc = (payload, timeoutMs = 8000) =>
+    new Promise((resolve, reject) => {
+      const conn = createConnection(sockPath);
+      let buf = '';
+      let settled = false;
+      const finish = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        conn.destroy();
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => finish(new Error(`IPC timeout after ${timeoutMs}ms`)), timeoutMs);
+      timer.unref?.();
+      conn.on('connect', () => {
+        if (!conn.destroyed && !settled) conn.write(`${JSON.stringify(payload)}\n`);
+      });
+      conn.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+      });
+      conn.on('end', () => {
+        if (settled) return;
+        const trimmed = buf.trim();
+        if (!trimmed) {
+          finish(new Error('IPC connection closed without response'));
+          return;
+        }
+        try {
+          finish(null, JSON.parse(trimmed));
+        } catch (err) {
+          finish(err);
+        }
+      });
+      conn.on('close', () => {
+        if (!settled) finish(new Error('IPC connection closed before response'));
+      });
+      conn.on('error', (err) => finish(err));
+    });
+
+  // Occupy all 16 heavy read slots
+  const heavy = [];
+  for (let i = 0; i < 16; i++) {
+    heavy.push(
+      sendIpc({
+        id: `h-${i}`,
+        command: 'insights_summary',
+        range: '30d',
+        force: false,
+        accountId: 'all',
+        environmentId: 'all',
+      }),
+    );
+  }
+  for (let w = 0; w < 50 && releaseHolders.length < 16; w++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(releaseHolders.length, 16);
+
+  // Lightweight status & account_list must still succeed immediately via fast lane
+  const [statusRes, listRes] = await Promise.all([
+    sendIpc({ id: 'fast-status', command: 'status', includeAccounts: false }),
+    sendIpc({ id: 'fast-list', command: 'account_list' }),
+  ]);
+  assert.equal(statusRes.ok, true);
+  assert.equal(listRes.ok, true);
+
+  while (releaseHolders.length > 0) releaseHolders.pop()();
+  await Promise.all(heavy);
+
+  // Verify insights_poster_svg forwards ctx.signal
+  posterSignalSeen = false;
+  const posterConn = createConnection(sockPath);
+  posterConn.on('connect', () => {
+    posterConn.write(
+      `${JSON.stringify({ id: 'p-1', command: 'insights_poster_svg', kind: 'card', cardId: 'dev_profile' })}\n`,
+    );
+  });
+  for (let w = 0; w < 50 && releaseHolders.length < 1; w++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  posterConn.destroy();
+  while (releaseHolders.length > 0) releaseHolders.pop()();
+  assert.equal(posterSignalSeen, true);
+});

@@ -130,7 +130,7 @@ export function UsageMetricsAndModels({
   return (
     <>
       {/* Full-width Token Usage & Trend Card */}
-      <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="gb-card" style={{ padding: '11px 16px', display: 'flex', flexDirection: 'column', gap: 7 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
             <div className="gb-usage-token-title-row">
@@ -262,7 +262,7 @@ export function UsageMetricsAndModels({
             points={trendPoints}
             metric={chartMetric}
             locale={locale}
-            height={138}
+            height={82}
             ariaTitle={trendHeadingText}
             emptyTextOverride={
               isReadFailedNoData
@@ -278,7 +278,7 @@ export function UsageMetricsAndModels({
       {/* Middle 2-Column Row: API Cost Donut + Requests & Cache */}
       <div className="gb-usage-mid-grid">
         {/* Left: API Cost Estimation */}
-        <div className="gb-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+        <div className="gb-card" style={{ padding: '11px 15px', display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t('usage.section.cost')}</span>
@@ -315,6 +315,7 @@ export function UsageMetricsAndModels({
                 slices={donutSlices}
                 totalUsd={effectiveTotalUsd}
                 centerCaption={t('component.donut.equivalent_bill')}
+                size={98}
               />
               <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
                 {donutSlices.map((s, sliceIdx) => {
@@ -385,7 +386,7 @@ export function UsageMetricsAndModels({
         </div>
 
         {/* Right: Requests & Efficiency */}
-        <div className="gb-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+        <div className="gb-card" style={{ padding: '11px 15px', display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t('usage.section.requests_cache')}</span>
             <button
@@ -526,7 +527,7 @@ export function UsageMetricsAndModels({
       <div
         className="gb-card"
         data-testid="win-usage-model-breakdown-card"
-        style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}
+        style={{ padding: '11px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}
       >
         <div
           data-testid="win-usage-breakdown-header"
@@ -594,7 +595,7 @@ export function UsageMetricsAndModels({
             </span>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
             {modelRows.map((item, idx) => {
               const name = modelRowDisplayLabel(item, locale);
               const effortLabel = showEffortSplit ? thinkingEffortDisplayLabel(item.thinkingEffort) : null;
@@ -611,7 +612,7 @@ export function UsageMetricsAndModels({
 
               return (
                 <div key={`${item.model}::${item.thinkingEffort ?? ''}::${idx}`}>
-                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 9 }} />}
+                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 7 }} />}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
                       <div

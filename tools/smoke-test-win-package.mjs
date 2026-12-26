@@ -419,7 +419,6 @@ async function main() {
         GRAVITYBOX_APP_SUPPORT_DIR: appSupportDir,
         GRAVITYBOX_ANTIGRAVITY_DIR: antigravityDir,
         GRAVITYBOX_DISABLE_AUTO_PRICING_NETWORK: '1',
-        GRAVITYBOX_DISABLE_AUTO_DICTIONARY_NETWORK: '1',
         GRAVITYBOX_DISABLE_AUTO_QUOTA_REFRESH: '1',
       };
       desktopChild = spawn(desktopExe, ['--minimized', '--state-dir', stateDir], {

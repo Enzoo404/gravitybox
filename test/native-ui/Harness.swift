@@ -511,9 +511,9 @@ import Cocoa
             case "ssh-usage":
                 try ctx.runSshAndUsageSuite()
             case "ssh-privacy":
-                try ctx.runSshWaveAndPrivacySuite()
+                try ctx.runSshSessionsAndPrivacySuite()
             case "usage-quota":
-                try ctx.runUsageV13AndQuotaSuite()
+                try ctx.runUsageAndQuotaSuite()
             case "insights-annual":
                 try ctx.runInsightsAnnualSuite()
             default:

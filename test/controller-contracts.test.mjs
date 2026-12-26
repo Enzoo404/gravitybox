@@ -17,6 +17,8 @@ import { CdpSessionManager } from "../dist/controller/cdp-session-manager.js";
 import { resolveSessionRemoteEnvironmentId } from "../dist/remote-usage-sync.js";
 import { resolveHudBootContext } from "../runtime/hud-bootstrap.js";
 import { resolveOpensslBin } from "./test-ipc.mjs";
+import { enforceRemoteBundleCorroboration } from '../dist/controller/cdp-remote-verify.js';
+import { matchMainLogRemotePort, verifyRemotePageWindow } from '../dist/ssh-context.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -918,3 +920,133 @@ describeContractGroup("连接与控制 · cdp-isolated-world & remote-origin", {
   });
 });
 
+test('生产控制器不探测或挂载主进程 Inspector', async () => {
+  let requests = 0;
+  const server = createHttpServer((_request, response) => {
+    requests++;
+    response.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const controller = new Controller({
+    appPath: '/nonexistent',
+    profile: '/tmp/nonexistent-gravitybox-profile',
+    inspectPort: server.address().port,
+    onStatus: () => {},
+  });
+  try {
+    await controller.start();
+    assert.equal(requests, 0);
+  } finally {
+    await controller.stop();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('BIH-01: forbids SSH Host fallback log upgrade, degrades without mainLogSinceMs, and always enforces /main.js check', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-bih01-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  const fakeLogPath = join(dir, 'main.log');
+  await writeFile(
+    fakeLogPath,
+    '2026-12-25 06:00:00.000 [info] [SSH] Connected to prod-db-server at http://127.0.0.1:45678/\n',
+    'utf8',
+  );
+
+  // Generic 'SSH Host' fallback must NEVER match main.log even with fresh sinceMs
+  assert.equal(
+    await matchMainLogRemotePort('45678', 'SSH Host', {
+      logPath: fakeLogPath,
+      sinceMs: Date.parse('2026-12-25T05:00:00'),
+    }),
+    false,
+  );
+  // Invalid/non-positive sinceMs must be rejected
+  assert.equal(await matchMainLogRemotePort('45678', 'prod-db-server', { logPath: fakeLogPath, sinceMs: 0 }), false);
+
+  const spoofedCdp = {
+    async evaluate() {
+      return { ready: true, kind: 'ssh', currentHost: '' };
+    },
+    async send(method) {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-1' } } };
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+      return {};
+    },
+  };
+  const mockExecFile = async () => ({
+    stdout: '1001 1000 /usr/bin/ssh -D 127.0.0.1:59999 -N other-legit-host\n',
+    stderr: '',
+  });
+
+  const vSpoof = await verifyRemotePageWindow({
+    appVersion: '2.43.1',
+    antigravityPid: 1000,
+    url: 'http://127.0.0.1:45678/',
+    cdp: spoofedCdp,
+    browserContextId: 'ctx-isolated-spoof',
+    localBrowserContextIds: new Set(['ctx-local-main']),
+    deps: { execFile: mockExecFile, logPath: fakeLogPath, mainLogSinceMs: Date.parse('2026-12-25T05:00:00') },
+  });
+  assert.equal(vSpoof.status, 'verified');
+  assert.equal(vSpoof.identity.verifiedBy, 'process', 'empty currentHost fallback must stay process');
+
+  let bundleCalls = 0;
+  const host = {
+    verifyRemoteBundle: async () => {
+      bundleCalls += 1;
+      return false;
+    },
+  };
+  const enforced = await enforceRemoteBundleCorroboration(host, vSpoof, spoofedCdp, '2.43.1');
+  assert.deepEqual(enforced, { status: 'pending', reason: 'bridge_not_ready' });
+  assert.equal(bundleCalls, 1);
+
+  // Even an authentic 'process+log' identity must still undergo /main.js SHA-256 verification
+  const vLogMatched = await verifyRemotePageWindow({
+    appVersion: '2.43.1',
+    antigravityPid: 1000,
+    url: 'http://127.0.0.1:45678/',
+    cdp: { ...spoofedCdp, evaluate: async () => ({ ready: true, kind: 'ssh', currentHost: 'prod-db-server' }) },
+    browserContextId: 'ctx-isolated-real',
+    localBrowserContextIds: new Set(['ctx-local-main']),
+    deps: { execFile: mockExecFile, logPath: fakeLogPath, mainLogSinceMs: Date.parse('2026-12-25T05:00:00') },
+  });
+  assert.equal(vLogMatched.status, 'verified');
+  assert.equal(vLogMatched.identity.verifiedBy, 'process+log');
+
+  let bundleCalls2 = 0;
+  const enforced2 = await enforceRemoteBundleCorroboration(
+    {
+      verifyRemoteBundle: async () => {
+        bundleCalls2 += 1;
+        return false;
+      },
+    },
+    vLogMatched,
+    spoofedCdp,
+    '2.43.1',
+  );
+  assert.deepEqual(enforced2, { status: 'pending', reason: 'bridge_not_ready' });
+  assert.equal(bundleCalls2, 1, 'process+log must still verify /main.js SHA-256');
+});
+
+test('P1-17: RemoteBundleVerifier 严格比对本机 /main.js SHA-256 并拒绝未命中远端哈希', async () => {
+  const { RemoteBundleVerifier } = await import('../dist/controller/remote-bundle-verify.js');
+  const localHash = 'a'.repeat(64);
+  const foreignHash = 'b'.repeat(64);
+  let cachedSha;
+  const verifier = new RemoteBundleVerifier({
+    getLocalOrigins: () => ['http://127.0.0.1:19999'],
+    getCachedLocalBundleSha: () => cachedSha,
+    setCachedLocalBundleSha: (sha) => { cachedSha = sha; },
+    fetchLocalSha: async () => localHash,
+    fetchRemoteHash: async (_cdp, ctxId) => ({ hash: ctxId === 1 ? localHash : foreignHash, bytes: 1024 }),
+  });
+  const fakeCdp = { evaluate: async () => ({}) };
+  assert.equal(await verifier.verifyRemoteBundleHash(fakeCdp, 1), true);
+  assert.equal(cachedSha, localHash);
+  assert.equal(await verifier.verifyRemoteBundleHash(fakeCdp, 2), false);
+  verifier.clear();
+});

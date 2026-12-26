@@ -13,7 +13,7 @@ export {
 } from './poster/text-layout.js';
 export {
   renderAnnualLongPosterSvg,
-  renderAnnualPdfPageSvgs,
+  renderAnnualPageSvgs,
   renderAnnualSlidePosterSvg,
   renderAnnualSummaryPosterSvg,
 } from './poster/annual-render.js';

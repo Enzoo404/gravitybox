@@ -281,9 +281,6 @@ function createFullMockCtx(overrides = {}) {
     },
     resolveInstalledChannels: () => ({ bothInstalled: false, channels: ['stable'] }),
     refreshRemoteSessionsSnapshot: async () => [],
-    ensureDictionaryReady: async () => {
-      calls.push(['ensureDictionaryReady']);
-    },
     syncActiveOfficialModelsToUsageManager: async () => {},
     syncActiveAccountToUsageManager: async () => {
       calls.push(['syncActiveAccountToUsageManager']);
@@ -600,10 +597,6 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
     /INVALID_HIDE_EQUIVALENT_COST/,
   );
   assert.match(
-    (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { forPdf: 'no' }, ctx)).replyPayload.error,
-    /INVALID_FOR_PDF/,
-  );
-  assert.match(
     (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { nickname: 123 }, ctx)).replyPayload.error,
     /INVALID_NICKNAME/,
   );
@@ -724,7 +717,7 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
   assert.equal(cardOk.replyPayload.ok, true);
   assert.ok(String(cardOk.replyPayload.svg).includes('<svg'));
 
-  // Annual posters: expired snapshot, invalid slideId, annual_slide, annual_summary, annual_long, annual_pdf_pages
+  // Annual posters: expired snapshot, invalid slideId, annual_slide, annual_summary, annual_long, annual_pages
   const annExpired = await runHandler(
     handleInsightsReadCommand,
     'insights_poster_svg',
@@ -744,7 +737,7 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
     ['annual_slide', '3:4'],
     ['annual_summary', '4:5'],
     ['annual_long', '9:16'],
-    ['annual_pdf_pages', undefined],
+    ['annual_pages', undefined],
   ]) {
     const res = await runHandler(
       handleInsightsReadCommand,
@@ -754,10 +747,8 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
         snapshotId: kind === 'annual_slide' ? 'ann-snap-1' : undefined,
         year: 2026,
         aspect,
-        qrOnAllPages: true,
         hideProgressDots: true,
         hideEquivalentCost: true,
-        forPdf: kind === 'annual_pdf_pages',
       },
       ctx,
     );

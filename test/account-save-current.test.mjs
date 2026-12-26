@@ -414,12 +414,7 @@ test('refreshQuota: 当前桌面账号缺失 OAuth client 且 LS 不可用时抛
   });
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const providerContext = {
-    origin: 'https://cloudcode-pa.googleapis.com',
-    userAgent: 'antigravity/2.34.0',
-    appVersion: '2.34.0',
-  };
-  const mgr = new AccountsManager(root, { providerContext });
+  const mgr = new AccountsManager(root);
   mgr.probeLiveLanguageServer = async () => null;
   mgr.detectCurrentAntigravityEmail = async () => 'Active.Desktop@Example.Invalid';
 

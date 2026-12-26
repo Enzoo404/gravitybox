@@ -56,13 +56,6 @@ export class UsageLedger {
     readonly path: string;
     private worker: Worker | null = null;
     private idleTimer: NodeJS.Timeout | null = null;
-    private backfillTimer: NodeJS.Timeout | null = null;
-    private backfillPending = false;
-    private backfillQueued = false;
-    private backfillDeferredSinceMs: number | null = null;
-    private backfillRetryDelayMs = 120;
-    private backfillFailureCount = 0;
-    private knownV3 = false;
     private activeRequestCount = 0;
     private closed = false;
     private closedAndDrained = false;
@@ -137,16 +130,6 @@ export class UsageLedger {
             if (!active || result?.id !== active.id) return;
             this.inflight = null;
             clearTimeout(active.timer);
-            if (result.ok) {
-                if (result.schemaVersion === 3) {
-                    this.knownV3 = true;
-                    this.backfillPending = false;
-                    this.backfillDeferredSinceMs = null;
-                    this.cancelIdleBackfill();
-                } else if (result.schemaVersion === 2) {
-                    this.knownV3 = false;
-                }
-            }
             if (this.activeRequestCount === 0) {
                 this.scheduleIdlePark();
             }
@@ -176,82 +159,6 @@ export class UsageLedger {
         this.idleTimer.unref();
     }
 
-    private cancelIdleBackfill(): void {
-        if (this.backfillTimer) {
-            clearTimeout(this.backfillTimer);
-            this.backfillTimer = null;
-        }
-    }
-
-    private dispatchBackfillStep(): void {
-        if (this.closed || this.backfillQueued || !this.backfillPending) return;
-        if (!existsSync(this.stateDir) || !existsSync(this.path)) {
-            this.backfillPending = false;
-            this.backfillDeferredSinceMs = null;
-            this.cancelIdleBackfill();
-            return;
-        }
-        this.cancelIdleBackfill();
-        this.backfillQueued = true;
-        this.backfillDeferredSinceMs = null;
-        void this.backfillEventIndexStep({ batchSize: 2000, timeBudgetMs: 25 })
-            .then(step => {
-                this.backfillQueued = false;
-                if (this.closed) return;
-                if (!existsSync(this.stateDir) || !existsSync(this.path)) {
-                    this.backfillPending = false;
-                    this.backfillDeferredSinceMs = null;
-                    return;
-                }
-                if ((step as { schemaVersion?: number }).schemaVersion === 3) {
-                    this.knownV3 = true;
-                }
-                if (step.ready) {
-                    this.backfillPending = false;
-                    this.backfillDeferredSinceMs = null;
-                    this.backfillFailureCount = 0;
-                    this.backfillRetryDelayMs = 300;
-                    return;
-                }
-                this.backfillFailureCount = 0;
-                this.backfillRetryDelayMs = 300;
-                if (!step.done && step.processed > 0) {
-                    this.scheduleIdleBackfill(40);
-                } else if (this.backfillPending && existsSync(this.stateDir) && existsSync(this.path)) {
-                    this.scheduleIdleBackfill(250);
-                }
-            })
-            .catch(() => {
-                this.backfillQueued = false;
-                if (this.closed || !this.backfillPending || !existsSync(this.stateDir) || !existsSync(this.path)) {
-                    this.backfillPending = false;
-                    return;
-                }
-                this.backfillFailureCount += 1;
-                if (this.backfillFailureCount <= 5) {
-                    const backoff = Math.min(5000, this.backfillRetryDelayMs * 2);
-                    this.backfillRetryDelayMs = backoff;
-                    this.scheduleIdleBackfill(backoff);
-                }
-            });
-    }
-
-    private scheduleIdleBackfill(delayMs = 300): void {
-        if (this.closed || !this.backfillPending || this.backfillQueued) return;
-        if (!existsSync(this.stateDir) || !existsSync(this.path)) {
-            this.backfillPending = false;
-            this.cancelIdleBackfill();
-            return;
-        }
-        this.cancelIdleBackfill();
-        this.backfillTimer = setTimeout(() => {
-            this.backfillTimer = null;
-            if (this.closed || this.inflight || this.backfillQueued || !this.backfillPending || !existsSync(this.stateDir) || !existsSync(this.path)) return;
-            this.dispatchBackfillStep();
-        }, delayMs);
-        this.backfillTimer.unref?.();
-    }
-
     private request<T>(operation: UsageLedgerOperation, events?: LedgerEvent[], options?: unknown, control?: LedgerRequestControl): Promise<T> {
         if (this.closed) {
             return Promise.reject(new Error('UsageLedger is closed'));
@@ -269,12 +176,6 @@ export class UsageLedger {
         }
         if (effectiveDeadlineMs !== undefined && Date.now() >= effectiveDeadlineMs) {
             return Promise.reject(new Error(bt('ledger.err.timeout')));
-        }
-        if (operation !== 'backfill-index-step') {
-            if (this.backfillPending && !this.backfillQueued && this.backfillDeferredSinceMs === null) {
-                this.backfillDeferredSinceMs = Date.now();
-            }
-            this.cancelIdleBackfill();
         }
         let cancelledBeforeDispatch = false;
         let startedInWorker = false;
@@ -305,22 +206,6 @@ export class UsageLedger {
             }
             this.activeRequestCount += 1;
             try {
-                if (operation === 'backfill-index-step') {
-                    this.backfillDeferredSinceMs = null;
-                    if (this.closed || !existsSync(this.stateDir) || (!existsSync(this.path) && !hasPendingV3MigrationArtifacts(this.path))) {
-                        this.backfillPending = false;
-                        return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
-                    }
-                    try {
-                        return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
-                    } catch (error) {
-                        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && (!existsSync(this.stateDir) || !existsSync(this.path))) {
-                            this.backfillPending = false;
-                            return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
-                        }
-                        throw error;
-                    }
-                }
                 const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
                 if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
                     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
@@ -336,38 +221,6 @@ export class UsageLedger {
         };
         const next = this.workerQueue.catch(() => {}).then(execute);
         this.workerQueue = next.catch(() => {});
-        if (!this.knownV3 && (operation === 'aggregate' || operation === 'save' || operation === 'import-legacy-baseline')) {
-            this.backfillPending = true;
-            this.backfillFailureCount = 0;
-            this.backfillRetryDelayMs = 300;
-        }
-        if (operation !== 'backfill-index-step') {
-            const starvedNow =
-                !this.closed &&
-                this.backfillPending &&
-                !this.backfillQueued &&
-                this.backfillDeferredSinceMs !== null &&
-                Date.now() - this.backfillDeferredSinceMs >= 1500 &&
-                existsSync(this.path);
-            if (starvedNow) {
-                this.dispatchBackfillStep();
-            } else {
-                void next.then(
-                    () => {
-                        if (!this.closed && this.backfillPending && !this.backfillQueued && !this.inflight) {
-                            const starved = this.backfillDeferredSinceMs !== null && (Date.now() - this.backfillDeferredSinceMs >= 1500);
-                            this.scheduleIdleBackfill(starved ? 20 : 300);
-                        }
-                    },
-                    () => {
-                        if (!this.closed && this.backfillPending && !this.backfillQueued && !this.inflight) {
-                            const starved = this.backfillDeferredSinceMs !== null && (Date.now() - this.backfillDeferredSinceMs >= 1500);
-                            this.scheduleIdleBackfill(starved ? 50 : 350);
-                        }
-                    }
-                );
-            }
-        }
         if (!cancellable || (!signal && effectiveDeadlineMs === undefined)) {
             return next;
         }
@@ -545,12 +398,6 @@ export class UsageLedger {
             eventsCount: number;
         } | null;
     }> { return this.request('import-legacy-baseline'); }
-    backfillEventIndexStep(options?: { batchSize?: number; timeBudgetMs?: number }): Promise<{
-        done: boolean;
-        processed: number;
-        ready: boolean;
-        progressed?: boolean;
-    }> { return this.request('backfill-index-step', undefined, options); }
     events(options: {
         snapshot: LedgerSnapshot;
         period: string;
@@ -652,10 +499,6 @@ export class UsageLedger {
         if (markClosed) {
             this.closed = true;
         }
-        this.backfillPending = false;
-        this.backfillQueued = false;
-        this.backfillDeferredSinceMs = null;
-        this.cancelIdleBackfill();
         const waitMs = Math.max(0, Math.floor(timeoutMs));
         let queueTimer: NodeJS.Timeout | undefined;
         try {

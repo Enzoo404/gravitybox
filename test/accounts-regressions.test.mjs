@@ -22,6 +22,15 @@ import {
 } from '../dist/upstream/state-vscdb-schema.js';
 import { setActiveLocale } from '../dist/i18n.js';
 import { createSandbox } from './helpers/sandbox.mjs';
+import { mkdtempSync as bdrAccMkdtempSync, rmSync as bdrAccRmSync } from 'node:fs';
+import { tmpdir as bdrAccTmpdir } from 'node:os';
+import { createCoreDataServices } from '../dist/bootstrap/data-services.js';
+import { handleAccountsReadCommand } from '../dist/ipc/handlers/read-accounts.js';
+import { handleSystemReadCommand } from '../dist/ipc/handlers/read-system.js';
+import { mkdtemp as preAccMkdtemp } from 'node:fs/promises';
+import { readdir as v132AccReaddir } from 'node:fs/promises';
+import { readSafeLocalFile, setWindowsFileOwnerCheckerForTest } from '../dist/account-backup.js';
+import { recoverFileSet } from '../dist/files.js';
 
 async function fileExists(p) {
   try {
@@ -1387,3 +1396,495 @@ describe('账号与切号回归 · 事务锁竞争与提交回执丢失', { conc
     assert.equal(await readFile(indexPath, 'utf8'), beforeIdx);
   });
 });
+
+{
+  const mkdtempSync = bdrAccMkdtempSync, rmSync = bdrAccRmSync, tmpdir = bdrAccTmpdir;
+test('XCORE-02: dashboard_summary/write/quota_refresh update local snapshot & syncActiveAccountToUsageManager(true) re-runs after in-flight', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-xcore02-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  // 9a) syncActiveAccountToUsageManager(true) awaits stale in-flight and executes a fresh pass
+  const services = createCoreDataServices({
+    config: {
+      stateDir: workDir,
+      channelStateDir: workDir,
+      geminiDir: join(workDir, 'gemini'),
+      homeDir: workDir,
+      profile: join(workDir, 'profile'),
+      channel: 'stable',
+      appPath: '/Applications/Antigravity.app',
+      target: {
+        appPath: '/Applications/Antigravity.app',
+        label: 'Antigravity',
+        channel: 'stable',
+        profile: join(workDir, 'profile'),
+        supportsAccountSwitch: true,
+      },
+    },
+    maybeScheduleAutoPricingSync: () => {},
+  });
+  let probeCallCount = 0;
+  let releaseFirstProbe = null;
+  services.accountsManager.probeLiveLanguageServer = async () => {
+    probeCallCount += 1;
+    if (probeCallCount === 1) {
+      await new Promise((resolve) => {
+        releaseFirstProbe = resolve;
+      });
+      return { email: 'old@example.com', name: 'Old', quota: null };
+    }
+    return { email: 'new@example.com', name: 'New', quota: null };
+  };
+  services.accountsManager.listAccounts = async () => ({
+    revision: '1',
+    accounts: [
+      { id: 'acc-old', email: 'old@example.com', name: 'Old' },
+      { id: 'acc-new', email: 'new@example.com', name: 'New' },
+    ],
+    active_account: null,
+    active_account_id: 'acc-new',
+  });
+  const seenEmails = [];
+  const origSetCurrent = services.usageManager.setCurrentAccountContext.bind(services.usageManager);
+  services.usageManager.setCurrentAccountContext = (ctx) => {
+    seenEmails.push(ctx?.email ?? null);
+    return origSetCurrent(ctx);
+  };
+
+  const firstRun = services.syncActiveAccountToUsageManager(true);
+  for (let i = 0; i < 20 && !releaseFirstProbe; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const secondForcedRun = services.syncActiveAccountToUsageManager(true);
+  releaseFirstProbe();
+  await Promise.all([firstRun, secondForcedRun]);
+  assert.equal(probeCallCount, 2, 'forceSync must run a fresh pass after awaiting stale in-flight');
+  assert.equal(seenEmails.at(-1), 'new@example.com');
+
+  // 9b) dashboard_summary backfills cachedLocalAccountSnapshot before buildUnifiedEnvironmentSnapshot
+  const snapshotsSet = [];
+  let snapshotWhenEnvBuilt = 'unset';
+  let dashReply = null;
+  await handleSystemReadCommand(
+    'dashboard_summary',
+    {},
+    (v) => {
+      dashReply = v;
+    },
+    {
+      probeLiveCached: async () => ({ email: 'fresh@example.com', name: 'Fresh', quota: null }),
+      syncActiveOfficialModelsToUsageManager: async () => {},
+      syncActiveAccountToUsageManager: async () => {},
+      accountsManager: {
+        listAccounts: async () => ({
+          revision: 'r2',
+          accounts: [{ id: 'a1', email: 'fresh@example.com', name: 'Fresh' }],
+          active_account: { id: 'a1', email: 'fresh@example.com', name: 'Fresh', quota: null },
+          active_account_id: 'a1',
+        }),
+        getAutoSwitchConfig: async () => ({ enabled: false }),
+        getAccount: async () => ({ id: 'a1', email: 'fresh@example.com', name: 'Fresh', quota: null }),
+        getAccountQuotaOverview: () => ({ subscriptionTier: 'PRO', fiveHourRemaining: 80 }),
+      },
+      syncRemoteTargetStateAndMaybeTriggerSync: () => {},
+      usageManager: {
+        getUsageSummary: async () => ({
+          today: { totals: { total_tokens: 0, request_count: 0 }, estimated_usd: 0 },
+          all_time: { totals: { total_tokens: 0, request_count: 0 }, estimated_usd: 0 },
+          available_environments: [],
+        }),
+        getActivePricingTable: async () => ({}),
+      },
+      toRemoteQuotaCandidates: () => [],
+      controller: {
+        getRemoteSessionsSnapshot: () => [],
+        snapshot: () => ({ focusedContextKey: 'local' }),
+      },
+      setCachedLocalAccountSnapshot: (snap) => {
+        snapshotsSet.push(snap);
+      },
+      buildUnifiedEnvironmentSnapshot: () => {
+        snapshotWhenEnvBuilt = snapshotsSet.at(-1);
+        return {
+          remoteSessions: [],
+          environments: [],
+          environmentsRevision: 1,
+          remoteSyncRevision: 0,
+          focusedEnvironmentId: 'local',
+        };
+      },
+    },
+  );
+  assert.equal(dashReply?.ok, true);
+  assert.equal(snapshotWhenEnvBuilt?.email, 'fresh@example.com');
+
+  // 9c) quota_refresh updates local snapshot for active account
+  let refreshedSnap = null;
+  let refreshReply = null;
+  await handleAccountsReadCommand(
+    'quota_refresh',
+    { id: 'a1' },
+    (v) => {
+      refreshReply = v;
+    },
+    {
+      hasLocalOAuthClientConfigured: () => true,
+      resolveActiveIdentityForIpc: async () => ({ activeId: 'a1', activeEmailLower: 'fresh@example.com' }),
+      isIdentityActiveAccount: (_id, acc) => acc?.id === 'a1',
+      accountsManager: {
+        loadIndex: async () => ({ current_account_id: 'a1', accounts: [] }),
+        getAccount: async () => ({ id: 'a1', email: 'fresh@example.com', name: 'Fresh', quota: null }),
+        refreshQuota: async () => ({
+          id: 'a1',
+          email: 'fresh@example.com',
+          name: 'Fresh',
+          quota: { models: [], last_updated: 1700000123 },
+        }),
+        getAccountQuotaOverview: () => ({ subscriptionTier: 'ULTRA', fiveHourRemaining: 95 }),
+      },
+      controller: {
+        getRemoteSessionsSnapshot: () => [],
+        snapshot: () => ({}),
+      },
+      toRemoteQuotaCandidates: () => [],
+      projectAccountForIpcNormalized: (acc) => ({ ...acc, subscription_tier: 'ULTRA' }),
+      setCachedLocalAccountSnapshot: (snap) => {
+        refreshedSnap = snap;
+      },
+    },
+  );
+  assert.equal(refreshReply?.ok, true);
+  assert.equal(refreshedSnap?.email, 'fresh@example.com');
+  assert.equal(refreshedSnap?.tier, 'ULTRA');
+  assert.equal(refreshedSnap?.observedAtSec, 1700000123);
+});
+}
+
+{
+  const mkdtemp = preAccMkdtemp, tmpdir = bdrAccTmpdir;
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
+
+test('H1 + L3: 2.40 unified OAuth 备份导出/导入往返保留 unified 标记，且邮箱校验拒绝超长与控制字符', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-audit-h1-'));
+  t.after(() => rm(root, RM_OPTS));
+
+  const srcState = join(root, 'src-state');
+  const dstState = join(root, 'dst-state');
+  const exportDir = join(root, 'export');
+  await mkdir(exportDir, { recursive: true });
+  const backupPath = join(exportDir, 'accounts-backup.json');
+
+  const srcMgr = new AccountsManager(srcState);
+  await srcMgr.init();
+  await srcMgr.upsertAccount({
+    email: 'unified-user@example.test',
+    refreshToken: 'refresh-unified-1',
+    accessToken: 'access-unified-1',
+    expiresIn: 3600,
+    unified: true,
+  });
+  await srcMgr.upsertAccount({
+    email: 'legacy-user@example.test',
+    refreshToken: 'refresh-legacy-1',
+    accessToken: 'access-legacy-1',
+    expiresIn: 3600,
+    unified: false,
+  });
+
+  const exported = await srcMgr.exportAccountsBackup(backupPath, true);
+  assert.equal(exported.count, 2);
+  const rawBackup = JSON.parse(await readFile(backupPath, 'utf8'));
+  const expUnified = rawBackup.accounts.find((a) => a.email === 'unified-user@example.test');
+  const expLegacy = rawBackup.accounts.find((a) => a.email === 'legacy-user@example.test');
+  assert.equal(expUnified?.token?.unified, true, '导出备份必须保留 2.40 unified: true 标记');
+  assert.equal(expLegacy?.token?.unified, undefined, 'Legacy 账号不应误写 unified: true');
+
+  const dstMgr = new AccountsManager(dstState);
+  await dstMgr.init();
+  const imported = await dstMgr.importAccountsFromJson([backupPath]);
+  assert.equal(imported.imported, 2);
+  const idx = await dstMgr.loadIndex();
+  const impUnified = await dstMgr.getAccount(idx.accounts.find((a) => a.email === 'unified-user@example.test').id);
+  const impLegacy = await dstMgr.getAccount(idx.accounts.find((a) => a.email === 'legacy-user@example.test').id);
+  assert.equal(impUnified?.token?.unified, true, '导入后必须还原 unified: true');
+  assert.equal(impLegacy?.token?.unified, undefined, '导入 Legacy 账号不应带 unified');
+
+  // 更新账号显式切回 legacy 时必须清除粘滞 unified
+  const downgradePath = join(exportDir, 'downgrade.json');
+  await writeFile(downgradePath, JSON.stringify({
+    accounts: [
+      {
+        email: 'unified-user@example.test',
+        token: { refresh_token: 'refresh-unified-1', access_token: 'access-legacy-2', unified: false },
+      },
+    ],
+  }));
+  const updated = await dstMgr.importAccountsFromJson([downgradePath]);
+  assert.equal(updated.updated, 1);
+  const afterDowngrade = await dstMgr.getAccount(impUnified.id);
+  assert.equal(afterDowngrade?.token?.unified, undefined, '显式导入 unified: false 必须清除粘滞标记');
+
+  // L3: 超长邮箱与含控制字符邮箱必须被跳过
+  const badPath = join(exportDir, 'bad-emails.json');
+  await writeFile(badPath, JSON.stringify({
+    accounts: [
+      { email: `${'a'.repeat(315)}@example.test`, refresh_token: 'tok-long' },
+      { email: 'bad\x07ctrl@example.test', refresh_token: 'tok-ctrl' },
+    ],
+  }));
+  const badResult = await dstMgr.importAccountsFromJson([badPath]);
+  assert.equal(badResult.imported, 0);
+  assert.equal(badResult.skipped.length, 2);
+});
+
+test('L1: 配额刷新收割本机 Legacy 会话时清除粘滞 unified: true', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-audit-l1-'));
+  t.after(() => rm(root, RM_OPTS));
+
+  const mgr = new AccountsManager(join(root, 'state'));
+  await mgr.init();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const saved = await mgr.upsertAccount({
+    email: 'slot-flip@example.test',
+    refreshToken: 'refresh-unified-old',
+    accessToken: 'access-unified-old',
+    expiryTimestamp: nowSec + 3600,
+    unified: true,
+  });
+  assert.equal(saved.token.unified, true);
+
+  mgr.probeLiveLanguageServer = async () => ({
+    email: 'slot-flip@example.test',
+    name: 'Slot Flip',
+    accountType: 'consumer',
+    quota: {
+      models: [{ name: 'gemini-test', percentage: 88, percentage_known: true, reset_time: '' }],
+      quota_groups: [],
+      last_updated: nowSec + 10,
+      is_forbidden: false,
+      model_forwarding_rules: {},
+      refresh_state: { complete: true },
+    },
+  });
+  mgr.harvestActiveSessionTokenIfMatched = async () => ({
+    email: 'slot-flip@example.test',
+    token: {
+      access_token: 'access-legacy-new',
+      refresh_token: 'refresh-legacy-new',
+      expires_in: 3600,
+      expiry_timestamp: nowSec + 3600,
+      token_type: 'Bearer',
+      email: 'slot-flip@example.test',
+      project_id: null,
+      oauth_client_key: null,
+      is_gcp_tos: false,
+      id_token: null,
+    },
+  });
+
+  await mgr.refreshQuota(saved.id, { force: true });
+  const reloaded = await mgr.getAccount(saved.id, { bypassCache: true });
+  assert.equal(reloaded?.token?.refresh_token, 'refresh-legacy-new');
+  assert.equal(reloaded?.token?.unified, undefined, '收割 Legacy 会话并落盘后不得保留粘滞 unified: true');
+});
+}
+
+{
+  const mkdtemp = preAccMkdtemp, tmpdir = bdrAccTmpdir;
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-remediation-'));
+  const closables = [];
+  t.after(async () => {
+    await Promise.allSettled(closables.splice(0).map(item => (
+      typeof item?.shutdown === 'function' ? item.shutdown(5000) : typeof item?.close === 'function' ? item.close(5000) : Promise.resolve()
+    )));
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  const track = (item) => { closables.push(item); return item; };
+  const state = join(dir, 'state'), gemini = join(dir, 'gemini'), conv = join(gemini, 'antigravity', 'conversations');
+  const profile = join(dir, 'profile'), trash = join(dir, 'trash');
+  for (const path of [state, conv, profile, trash]) await mkdir(path, { recursive: true });
+  return { dir, state, gemini, conv, profile, trash, track };
+}
+
+test('F14: validate the full policy patch before the first mutation', async t => {
+  const f = await fixture(t), m = new AccountsManager(f.state);
+  await m.setAutoSwitchConfig({ enabled: true });
+  const previous = await readFile(join(f.state, 'auto_switch.json'), 'utf8');
+  for (const bad of [{ monitored_model: 42 }, { candidate_account_ids: 'broken' }, { enabled: 'yes' }, { candidate_account_ids: ['a', 'a'] }, { reserve_percentage: null }]) {
+    await assert.rejects(m.setAutoSwitchConfig(bad));
+    assert.equal(await readFile(join(f.state, 'auto_switch.json'), 'utf8'), previous);
+  }
+});
+}
+
+{
+  const mkdtemp = preAccMkdtemp, readdir = v132AccReaddir, tmpdir = bdrAccTmpdir;
+function makeTempSandbox(t, prefix) {
+  const cleanups = [];
+  const promise = mkdtemp(join(tmpdir(), prefix));
+  t.after(async () => {
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      await cleanups[i]();
+    }
+    const dir = await promise;
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return promise.then(dir => ({
+    dir,
+    defer(fn) {
+      cleanups.push(fn);
+    },
+  }));
+}
+
+test('P1-01: 批量导入最终索引写入失败时自动回滚，零孤儿账号文件且索引一致', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-p101-');
+  const stateDir = join(sandbox.dir, 'state');
+  const accountsDir = join(stateDir, 'accounts');
+  const mgr = new AccountsManager(stateDir);
+  await mgr.init();
+
+  const importFile = join(sandbox.dir, 'import.json');
+  await writeFile(
+    importFile,
+    JSON.stringify({
+      accounts: [
+        {
+          email: 'rollback-test@example.invalid',
+          name: 'Rollback Tester',
+          refresh_token: '1//synthetic-refresh-token-p101-abcdef',
+        },
+      ],
+    }),
+    'utf8',
+  );
+
+  // 制造 accounts.json 写入失败：把 accounts.json 预先替换为同名目录，使 commitFileSet 在写索引阶段必定失败
+  await rm(join(stateDir, 'accounts.json'), { force: true });
+  await mkdir(join(stateDir, 'accounts.json'), { recursive: true });
+
+  await assert.rejects(
+    () => mgr.importAccountsFromJson(importFile),
+    '最终索引写入失败时 importAccountsFromJson 必须抛错',
+  );
+
+  // 校验回滚结果：accounts/ 目录下不得残留孤儿账号 JSON 文件
+  const remaining = await readdir(accountsDir).catch(() => []);
+  assert.deepEqual(remaining, [], `导入失败后不得残留孤儿账号文件，实际残留: ${JSON.stringify(remaining)}`);
+});
+
+test('P1-02: readSafeLocalFile 单句柄限长读取、拒软链并执行 Windows 属主校验钩子', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-p102-');
+  const okFile = join(sandbox.dir, 'ok.json');
+  const bigFile = join(sandbox.dir, 'big.json');
+  const linkFile = join(sandbox.dir, 'link.json');
+  await writeFile(okFile, JSON.stringify({ hello: 'world' }), 'utf8');
+  await writeFile(bigFile, 'x'.repeat(2048), 'utf8');
+  await symlink(okFile, linkFile);
+
+  const st = await lstat(okFile);
+  const buf = await readSafeLocalFile(okFile, 1024, { dev: st.dev, ino: st.ino });
+  assert.equal(JSON.parse(buf.toString('utf8')).hello, 'world');
+
+  // 超限拒绝
+  await assert.rejects(() => readSafeLocalFile(bigFile, 1024), err => err?.reasonCode === 'file_too_large');
+  // 软链拒绝
+  await assert.rejects(() => readSafeLocalFile(linkFile, 1024), err => err?.reasonCode === 'unsafe_file');
+  // Windows 属主校验钩子返回 false 时拒绝
+  setWindowsFileOwnerCheckerForTest(async () => false);
+  sandbox.defer(() => setWindowsFileOwnerCheckerForTest(null));
+  await assert.rejects(() => readSafeLocalFile(okFile, 1024), err => err?.reasonCode === 'unsafe_file');
+});
+
+test('P1-07: addAccountWithRefreshToken 在中止信号触发后不得写入账号文件', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-p107-');
+  const mgr = new AccountsManager(join(sandbox.dir, 'state'));
+  await mgr.init();
+
+  const ac = new AbortController();
+  const prevFetch = globalThis.fetch;
+  sandbox.defer(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    if (fetchCount === 1) {
+      return new Response(
+        JSON.stringify({ access_token: 'ya29.fake', expires_in: 3600, token_type: 'Bearer' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    // 模拟 userinfo 返回的同时任务被取消
+    ac.abort(new Error('cancelled'));
+    return new Response(
+      JSON.stringify({ email: 'cancelled-user@example.invalid', name: 'Cancelled' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  await assert.rejects(
+    () =>
+      mgr.addAccountWithRefreshToken('1//synthetic-token-p107', {
+        signal: ac.signal,
+        beforeCommit: () => {
+          if (ac.signal.aborted) throw new Error('aborted-before-commit');
+        },
+      }),
+  );
+
+  const list = await mgr.listAccounts();
+  assert.equal(list.accounts.length, 0, '已取消任务绝不得将账号落盘');
+});
+
+test('R2 / P1-01: recoverFileSet 按持久化 phase="rolling-back" 逆向收敛，绝不重做已回滚批次', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r2-p101-');
+  const f1 = join(sandbox.dir, 'a.json');
+  const f2 = join(sandbox.dir, 'b.json');
+  const journalPath = join(sandbox.dir, 'account-import-commit.json');
+  await writeFile(f1, '{"v":2}', 'utf8');
+  // 模拟补偿阶段已持久化 phase='rolling-back' 但进程在恢复前崩溃
+  await writeFile(
+    journalPath,
+    JSON.stringify({
+      schema: 1,
+      phase: 'rolling-back',
+      changes: [
+        { path: f1, before: '{"v":1}', after: '{"v":2}' },
+        { path: f2, before: null, after: '{"new":true}' },
+      ],
+    }),
+    'utf8',
+  );
+  await recoverFileSet(journalPath, [f1, f2]);
+  assert.equal(await readFile(f1, 'utf8'), '{"v":1}', '必须按 rolling-back 方向恢复 before');
+  await assert.rejects(() => readFile(f2, 'utf8'), { code: 'ENOENT' }, '新建文件必须保持不存在');
+  await assert.rejects(() => readFile(journalPath, 'utf8'), { code: 'ENOENT' }, '收敛完成后应清理 journal');
+});
+
+test('R3-P1-01: recoverFileSet 拒绝非法 schema 与重复目标路径', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r3-p101-');
+  const f1 = join(sandbox.dir, 'a.json');
+  const journalPath = join(sandbox.dir, 'commit.journal.json');
+  await writeFile(f1, 'v0');
+
+  await writeFile(journalPath, JSON.stringify({
+    schema: 2,
+    phase: 'committing',
+    changes: [{ path: f1, before: 'v0', after: 'v1' }],
+  }));
+  await assert.rejects(() => recoverFileSet(journalPath, [f1]));
+
+  await writeFile(journalPath, JSON.stringify({
+    schema: 1,
+    phase: 'committing',
+    changes: [
+      { path: f1, before: 'v0', after: 'v1' },
+      { path: f1, before: 'v1', after: 'v2' },
+    ],
+  }));
+  await assert.rejects(() => recoverFileSet(journalPath, [f1]));
+});
+}

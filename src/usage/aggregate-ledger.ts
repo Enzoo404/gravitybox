@@ -421,7 +421,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         : null;
 
     // Fast path: customRange query when base 4-period summary for the same scope/revision is already cached.
-    // Streams only the target time window directly from SQLite indexes (event_index_time or events_time), keeping Worker memory O(1).
+    // Streams only the target time window directly from SQLite indexes (events_active_* / event_index_* or events_time), keeping Worker memory O(1).
     const cachedBase = baseSummaryKey && customRange && indexedCache
         ? indexedCache.baseSummaryCache.get(baseSummaryKey)
         : undefined;

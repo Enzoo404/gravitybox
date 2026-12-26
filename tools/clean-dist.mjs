@@ -5,7 +5,7 @@ import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
 
 /**
  * dist 孤儿清理：删除 `dist/**` 中「没有同名 src/**\/*.ts 对应」且不在白名单里的 TypeScript 编译产物（.js / .js.map / .d.ts / .d.ts.map）。
- * - 白名单只放构建期生成物（engine.js 由 tools/copy-runtime.mjs 生成），非编译期资源文件不会被触碰。
+ * - 白名单只放构建期生成物（hud-runtime.js 由 tools/copy-runtime.mjs 生成），非编译期资源文件不会被触碰。
  * - 默认 dry-run 之外的行为只有删除孤儿；缺失 src/dist 目录时视为无孤儿，不报错。
  */
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));

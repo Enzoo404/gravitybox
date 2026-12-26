@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -203,12 +203,11 @@ test('macOS 无 LANG 环境或遵循 AppleLanguages 时 system 语言解析与�
     else process.env.LC_MESSAGES = prevLcMsg;
   }
 
-  // 验证真实后端进程在无 LANG 环境下通过 --locale system + --system-locales 与 language_set 正确启用中文翻译
+  // 验证真实后端进程在无 LANG 环境下通过 --locale system + --system-locales 与 language_set 正确启用中文界面语言
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rpc = (directory, payload) => sendBackendRpc(directory, payload, { timeoutMs: 8000 });
 
   const directory = await mkdtemp(join(tmpdir(), 'gb-i18n-ipc-'));
-  await mkdir(join(directory, '词典'), { recursive: true });
   const env = { ...process.env, GRAVITYBOX_PROBE_LS: 'false' };
   delete env.LANG;
   delete env.LC_ALL;
@@ -338,7 +337,7 @@ test('P2 i18n 清理：files.optional_json_read_failed 双语可用，且 12 个
   }
 });
 
-test('P1-13 & P1-14 & P2-19: app/backend 命名空间禁绝占位符冲突重名键，中文模式暂停网页翻译时保持状态与深度扫描中文语境', async () => {
+test('P1-13 & P1-14 & P2-19: app/backend 命名空间禁绝占位符冲突重名键，中文模式关闭 HUD 时保持中文语境', async () => {
   const [zhPack, enPack] = await Promise.all([
     readFile(join(i18nDir, 'zh-Hans.json'), 'utf8').then((raw) => JSON.parse(raw)),
     readFile(join(i18nDir, 'en.json'), 'utf8').then((raw) => JSON.parse(raw)),
@@ -495,7 +494,7 @@ test('B06-08: Windows 启动后端始终传 --locale 与 --system-locales，英�
   assert.deepEqual(resolvedZh, { configuredLanguage: 'system', resolvedLocale: 'zh-Hans' });
 });
 
-test('B06-09: 汉化命令绝不改写显示语言，且 main.ts 正确透传 applyLocalePreference 选项参数', async (t) => {
+test('B06-09: 已退役控制命令绝不改写显示语言，且 main.ts 正确透传 applyLocalePreference 选项参数', async (t) => {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const prevLocale = getActiveLocale();
   t.after(() => setActiveLocale(prevLocale));

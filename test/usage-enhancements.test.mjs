@@ -694,7 +694,6 @@ test('UsageStatsManager.getUsageEvents & main.ts IPC support custom period and e
     const mockHomeDir = join(dir, 'home');
     const mockAppSupportDir = join(dir, 'app-support');
     const convDir = join(mockGeminiDir, 'antigravity', 'conversations');
-    await mkdir(join(dir, '词典'), { recursive: true });
     await mkdir(convDir, { recursive: true });
     await mkdir(mockHomeDir, { recursive: true });
     await mkdir(mockAppSupportDir, { recursive: true });

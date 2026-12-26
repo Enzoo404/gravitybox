@@ -247,7 +247,7 @@ test('P0 AnnualReportAccumulator isolates accounts and environments across avail
   assert.equal(aliceSsh.monthly_top_models[0].model, 'gemini-3-pro');
 });
 
-test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annual_report, and poster params (qrOnAllPages/aspect/validation)', async () => {
+test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annual_report, and poster params (aspect/validation)', async () => {
   assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.has('insights_summary'), true);
   assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.has('annual_report'), true);
 
@@ -279,7 +279,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(annual.slides.length, 6);
     assert.equal(annual.totals.total_tokens, 100_000);
 
-    // Verify IPC handler dispatches cleanly including all_time, qrOnAllPages, aspect, and filter sanitization
+    // Verify IPC handler dispatches cleanly including all_time, aspect, and filter sanitization
     const replies = [];
     const fakeCtx = {
       getAccountSyncedAt: () => Date.now(),
@@ -297,12 +297,11 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     const handled1 = await handleInsightsReadCommand('insights_summary', { range: '30d', accountId: 'all', locale: 'en-US' }, v => replies.push(v), fakeCtx);
     const handled2 = await handleInsightsReadCommand('annual_report', { year: 'all_time' }, v => replies.push(v), fakeCtx);
     const handled3 = await handleInsightsReadCommand('insights_poster_svg', {
-      kind: 'annual_pdf_pages',
+      kind: 'annual_pages',
       year: 2026,
       theme: 'dark',
       aspect: '9:16',
       showQrCode: true,
-      qrOnAllPages: true,
     }, v => replies.push(v), fakeCtx);
     const handled4 = await handleInsightsReadCommand('unknown_cmd', {}, v => replies.push(v), fakeCtx);
 
@@ -379,7 +378,7 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(typeof journey.data.top_model_avg_tps, 'number');
   assert.notEqual(journey.data.top_model_avg_tps, report.totals.avg_tps);
   const mixSvg = renderAnnualSlidePosterSvg(report, 'model_journey', { theme: 'dark' }).svg;
-  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('全年算力占比'));
+  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('年度主力模型'));
   assert.equal(mixSvg.includes('tok/s'), false, 'annual model_journey story poster omits noisy tok/s telemetry');
 
   // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样
@@ -400,11 +399,13 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(compute.title.includes('实付'), false);
   assert.equal(compute.caption.includes('实付'), false);
   const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_alchemy', { theme: 'dark' }).svg;
-  assert.ok(computeSvg.includes('API 费率折算的等效价'));
+  assert.ok(computeSvg.includes('缓存命中率'));
   assert.equal(computeSvg.includes('实付'), false);
+  assert.equal(computeSvg.includes('$'), false);
   const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
   const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_alchemy', { theme: 'dark' }).svg;
-  assert.ok(/API-Equiv|API Rates|API list rates/i.test(enComputeSvg));
+  assert.ok(enComputeSvg.includes('Cache hit rate'));
+  assert.equal(enComputeSvg.includes('$'), false);
 
   // A7: 年度总览不再展示「等效代码行数」估算
   const profileSvg = renderAnnualSlidePosterSvg(report, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;
@@ -720,7 +721,6 @@ test('D08 & D26: SQLite index vs fallback normalized prev_top_model parity and a
     await ledger.save(events);
 
     const beforeIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
-    while (!(await ledger.backfillEventIndexStep({ batchSize: 2000, timeBudgetMs: 5000 })).ready) {}
     const afterIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
 
     assert.deepEqual(afterIndex.yoy_comparison, beforeIndex.yoy_comparison);

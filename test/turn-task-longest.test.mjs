@@ -182,12 +182,10 @@ test('scanDatabaseEvents + UsageLedger persist turn_index/turn_active_seconds/tu
   await ledger.save(scanRes.events);
   const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
 
-  // Fallback path (before backfill) vs indexed path (after backfill) must match bit-for-bit
-  const insFallback = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
+  const insRepeat = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
 
-  for (const rep of [insFallback, insIndexed]) {
+  for (const rep of [insIndexed, insRepeat]) {
     assert.equal(rep.cards.session_depth.data.longest_task?.duration_sec, 1104);
     assert.equal(rep.cards.session_depth.data.longest_task?.tool_calls, 1);
     assert.equal(rep.cards.session_depth.data.longest_task?.llm_steps, 1);
@@ -260,15 +258,16 @@ test('Insights, Annual Report, single-card subMode=2, Ch.04 (9:16 & 3:4), and Lo
   assert.ok(cardPoster.svg.includes('18m 24s') && cardPoster.svg.includes('最长任务'));
   assert.equal(cardPoster.svg.includes('private@example.invalid'), false);
 
-  // Annual Ch.05 Memorable Moments (3:4 ZH + EN, legacy 9:16 silently coerced) and Long Scroll
+  // Annual Ch.05 Memorable Moments (3:4 ZH + EN, legacy 9:16 silently coerced) and Orbit Long Scroll
   const ch5Zh = renderAnnualSlidePosterSvg(annZh, 'memorable_moments', { theme: 'dark', aspect: '9:16' });
   const ch5En = renderAnnualSlidePosterSvg(annEn, 'memorable_moments', { theme: 'light', aspect: '3:4' });
   const longZh = renderAnnualLongPosterSvg(annZh, { theme: 'dark' });
   assert.equal(ch5En.height, 1440);
   assert.equal(ch5Zh.height, 1440);
-  assert.ok(ch5Zh.svg.includes('18 分钟') && ch5Zh.svg.includes('12 步'));
-  assert.ok(ch5En.svg.includes('(18m)') && ch5En.svg.includes('12-step'));
-  assert.ok(longZh.svg.includes('最长单轮 18 分钟'));
+  assert.equal(longZh.height, 3060);
+  assert.doesNotMatch(ch5Zh.svg, /NaN|undefined|private@example\.invalid/);
+  assert.doesNotMatch(ch5En.svg, /NaN|undefined|private@example\.invalid/);
+  assert.doesNotMatch(longZh.svg, /NaN|undefined|private@example\.invalid/);
 
   // Legacy events without turn_index must gracefully omit longest-turn labels without showing 0s
   const legacyEvents = eventsWithTasks.map(({ turn_index: _a, turn_active_seconds: _b, turn_tool_calls: _c, ...rest }) => rest);

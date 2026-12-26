@@ -26,6 +26,11 @@ import {
   V3_SECONDARY_TABLES_SQL,
 } from '../dist/usage/ledger-schema-v3.js';
 import { rmRetry } from './helpers/sandbox.mjs';
+import { existsSync as remDataExistsSync } from 'node:fs';
+import { mkdir as remDataMkdir, mkdtemp as remDataMkdtemp, readFile as remDataReadFile, rename as remDataRename, rm as remDataRm, writeFile as remDataWriteFile } from 'node:fs/promises';
+import { DEFAULT_API_PRICES as remDataDefaultPrices, resolvePricingForTimestamp as remDataResolvePricing } from '../dist/pricing.js';
+import { ProtobufWriter as RemDataW } from '../dist/protobuf.js';
+import { aggregateLedger as v132AggregateLedger } from '../dist/usage-aggregate.js';
 
 const createdTempDirs = [];
 after(async () => {
@@ -103,7 +108,6 @@ test('P0-01: purgeForkedClones preserves independent canonical event sharing the
     },
   ], { billingPrices: prices });
 
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   // Purge only forked.db generation 3
   const purge1 = await ledger.purgeForkedClones([{ dbFile: 'forked.db', excludedGenIndices: [3] }]);
@@ -198,7 +202,6 @@ test('P0-02: conflicting independent events sharing legacy_event_key never cross
     },
   ], { billingPrices: newPrices });
 
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -348,7 +351,6 @@ test('P0-03: account filtering matches across aggregate, event page, insights, a
   await checkAllViews('fallback_no_index');
 
   // 2) After index backfill completes (columnar index scan)
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await checkAllViews('columnar_index_ready');
 });
 
@@ -573,7 +575,6 @@ test('P1-03: account+email filter keeps event_index_synth_acc_time composite ind
       environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -677,7 +678,6 @@ test('P0-05: streaming grouped insights & annual queries handle 50k distinct ses
     environment_kind: 'local',
     environment_id: 'local',
   }]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await ledger.close(1000);
 
   const db = new DatabaseSync(ledger.path);
@@ -807,7 +807,6 @@ test('R2-P0-B: pinned snapshot event page & cursor stay stable after appending a
       account_confidence: 'legacy', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const aggBefore = await ledger.aggregate({
     prices: {},
@@ -888,7 +887,6 @@ test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbin
       account_confidence: 'observed', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await ledger.close(1000);
 
   // Simulate historical bug from previous version: event_aliases pointed legacy_indep_key -> canon_fork_key (trigger marks is_superseded=1)
@@ -946,7 +944,6 @@ test('R2-P0-D: SQL streaming session grouping matches canonical case-folded traj
   ]);
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_d', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_d', nowMs, locale: 'en' });
 
   assert.equal(insFallback.cards.session_depth.data.total_sessions, 2);
@@ -1030,7 +1027,6 @@ test('R2-P1-03: account+email query with existing email-only legacy rows uses UN
       account_confidence: 'legacy', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -1318,7 +1314,6 @@ test('R3-P0-2: all-account snapshot drill-down preserves quota-based email confl
       }],
     },
   }));
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   // Create an ALL-ACCOUNT snapshot, then drill down to account A.
   const aggAll = await ledger.aggregate({
@@ -1399,7 +1394,6 @@ test('R3-P0-3: legacy label-only SSH row and newer id-bearing SSH row stay unifi
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_ssh', nowMs, locale: 'en' });
   const annFallback = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_ssh', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_ssh', nowMs, locale: 'en' });
   const annIndexed = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_ssh', nowMs, locale: 'en' });
 
@@ -1437,7 +1431,6 @@ test('R3-Edge-1: pre-window warm-session detection matches across trajectory cas
   ]);
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_cold', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_cold', nowMs, locale: 'en' });
 
   assert.equal(insFallback.cards.cache_hit.data.cold_start_request_pct, 0);
@@ -2149,3 +2142,777 @@ test('F06: getUsageEvents only retains snapshot pins on successful queries and n
   assert.equal(memSnap.pins, 0);
   assert.equal(memSnap.expires, memExpires);
 });
+
+{
+  const existsSync = remDataExistsSync, mkdir = remDataMkdir, mkdtemp = remDataMkdtemp, readFile = remDataReadFile, rename = remDataRename, rm = remDataRm, writeFile = remDataWriteFile;
+  const DEFAULT_API_PRICES = remDataDefaultPrices, resolvePricingForTimestamp = remDataResolvePricing, W = RemDataW;
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-remediation-'));
+  const closables = [];
+  t.after(async () => {
+    await Promise.allSettled(closables.splice(0).map(item => (
+      typeof item?.shutdown === 'function' ? item.shutdown(5000) : typeof item?.close === 'function' ? item.close(5000) : Promise.resolve()
+    )));
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  const track = (item) => { closables.push(item); return item; };
+  const state = join(dir, 'state'), gemini = join(dir, 'gemini'), conv = join(gemini, 'antigravity', 'conversations');
+  const profile = join(dir, 'profile'), trash = join(dir, 'trash');
+  for (const path of [state, conv, profile, trash]) await mkdir(path, { recursive: true });
+  return { dir, state, gemini, conv, profile, trash, track };
+}
+function blob(input, output, timestamp = Math.floor(Date.now() / 1000) - 3) {
+  return W.encodeLengthDelimited(1, Buffer.concat([W.encodeString(19, 'gemini-2.5-flash'),
+    W.encodeLengthDelimited(4, Buffer.concat([W.encodeVarintField(2, input), W.encodeVarintField(3, output)])),
+    ...(timestamp ? [W.encodeLengthDelimited(9, W.encodeLengthDelimited(4, W.encodeVarintField(1, timestamp)))] : [])]));
+}
+function database(path, data) {
+  const db = new DatabaseSync(path);
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB,status INTEGER)');
+  db.prepare('INSERT INTO gen_metadata VALUES(1,?)').run(data); db.close();
+}
+
+test('F01: amount receipts never manufacture requests, tokens or dates; legacy evidence stays unchanged', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.state, 'usage-rate-locks.json'), JSON.stringify({ version: 1, profiles: [{ model: 'gemini-4-carbon', input: 2, output: 10, cached: .1 }], entries: { ['a'.repeat(64)]: { usd: .05, p: 0 } } }));
+  const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  const summary = await m.getUsageSummary(true);
+  assert.equal(summary.all_time.totals.total_tokens, 0);
+  assert.equal(summary.all_time.totals.request_count, 0);
+  assert.deepEqual(summary.historical_amount_receipts, { unmatchedCount: 1, unmatchedUsd: .05 });
+  assert.equal(summary.availability, 'partial');
+  assert.equal(summary.has_error, false, 'legacy unmatched receipts alone must not set has_error when all DB reads succeed');
+  assert.equal(existsSync(join(f.state, 'usage-ledger.json')), false);
+});
+
+test('F02/F18: evolving rows upsert once, backfilled timestamps survive offline reads, unknown ownership stays unknown', async t => {
+  const realDateNow = Date.now;
+  const anchorBaseMs = new Date(2026, 5, 15, 12, 0, 0, 0).getTime();
+  const realStartMs = realDateNow();
+  Date.now = () => anchorBaseMs + (realDateNow() - realStartMs);
+  t.after(() => { Date.now = realDateNow; });
+  const f = await fixture(t), path = join(f.conv, '11111111-1111-4111-8111-111111111111.db');
+  database(path, blob(100, 50, 0));
+  const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  m.setCurrentAccountContext({ id: 'current', email: 'current@example.invalid' });
+  const first = await m.getUsageSummary(true);
+  assert.equal(first.all_time.totals.total_tokens, 150);
+  assert.equal((await m.getUsageEvents('all')).rows[0].account_id, undefined);
+  let db = new DatabaseSync(path); db.prepare('UPDATE gen_metadata SET data=?').run(blob(100, 100)); db.close();
+  const second = await m.getUsageSummary(true);
+  assert.equal(second.all_time.totals.total_tokens, 200);
+  assert.equal(second.all_time.totals.request_count, 1);
+  await rename(path, path + '.offline');
+  const restarted = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  const offline = await restarted.getUsageSummary(true);
+  assert.equal(offline.today.totals.total_tokens, 200);
+  assert.equal(offline.unknown_time_records, 0);
+  assert.equal((await f.track(new UsageLedger(f.state)).load()).length, 1);
+});
+
+test('F03: corrupt/future legacy ledgers remain byte-for-byte intact with a persistent warning', async t => {
+  for (const legacy of ['{broken', JSON.stringify({ version: 999, events: [] })]) {
+    const f = await fixture(t); await writeFile(join(f.state, 'usage-ledger.json'), legacy);
+    database(join(f.conv, '22222222-2222-4222-8222-222222222222.db'), blob(100, 50));
+    const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+    const summary = await m.getUsageSummary(true);
+    assert.equal(await readFile(join(f.state, 'usage-ledger.json'), 'utf8'), legacy);
+    assert.equal(existsSync(join(f.state, 'usage-ledger-v2.sqlite')), false);
+    assert.ok(summary.pricing_warnings.some(w => w.includes('总账')));
+    assert.equal(summary.has_error, true);
+  }
+});
+
+test('F06/F07: verified Flash rate has a documented local validity boundary; stale archive blocks cleanup', async t => {
+  const price = resolvePricingForTimestamp(DEFAULT_API_PRICES['gemini-2.5-flash'], Date.parse('2026-11-12T12:00:00Z') / 1000);
+  assert.deepEqual([price.input, price.output, price.cached], [.3, 2.5, .03]);
+  assert.equal(resolvePricingForTimestamp(DEFAULT_API_PRICES['gemini-2.5-flash'], Date.parse('2026-11-01T12:00:00Z') / 1000), null);
+  const f = await fixture(t), path = join(f.conv, '77777777-7777-4777-8777-777777777777.db'); database(path, blob(10, 1));
+  const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  m.scanDatabaseEvents = async () => ({ events: [], generationsScanned: 0, skippedLargeRecords: 0, hasError: true, usedCached: true });
+  await assert.rejects(m.archiveDatabasesBeforeClear([path]), /中止清理/);
+});
+
+test('F06: published historical pricing stays locked across price table updates',async t=>{
+ const f=await fixture(t),m=f.track(new UsageStatsManager({stateDir:f.state,geminiDir:f.gemini}));
+ const timestamp=Math.floor(Date.now()/1000)-5;
+ m.discoverDatabaseFiles=async()=>['synthetic'];
+ m.scanDatabaseEvents=async()=>({events:[{event_key:'b'.repeat(64),model:'review-model',input_tokens:1000000,output_tokens:0,cached_tokens:0,total_tokens:1000000,timestamp_seconds:timestamp}],generationsScanned:1,skippedLargeRecords:0});
+ await m.savePricingTable({'review-model':{model:'review-model',input:1,output:2,cached:.1}});
+ assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1);
+ await m.savePricingTable({'review-model':{model:'review-model',input:2,output:3,cached:.1}});
+ assert.equal((await m.getUsageSummary(true)).all_time.estimated_usd,1,'Published history stays locked across price table updates');
+});
+
+test('F15: indexed aggregation pins a revision and streams large history without a main-process history array',async t=>{
+ const f=await fixture(t),ledger=f.track(new UsageLedger(f.state)),timestamp=Math.floor(Date.now()/1000)-5;
+ const count=50001;
+ for(let offset=0;offset<count;offset+=5000)await ledger.save(Array.from({length:Math.min(5000,count-offset)},(_,i)=>({event_key:(offset+i).toString(16).padStart(64,'0'),source_id:'large-fixture',generation_index:offset+i,model:'review-model',input_tokens:1,output_tokens:2,cached_tokens:3,total_tokens:6,timestamp_seconds:timestamp})));
+ const m=f.track(new UsageStatsManager({stateDir:f.state,geminiDir:f.gemini}));await m.savePricingTable({'review-model':{model:'review-model',input:1,output:2,cached:.1}});
+ const report=await m.getUsageSummary(true);assert.equal(report.all_time.totals.total_tokens,count*6);assert.equal(m.usageLedgerEvents.size,0);
+ const snapshot=report.snapshot_id;assert.equal((await m.getUsageEvents('all','',0,5,snapshot)).total,count);
+ await ledger.save([{event_key:'e'.repeat(64),source_id:'large-fixture',model:'review-model',input_tokens:1,output_tokens:2,cached_tokens:3,total_tokens:6,timestamp_seconds:timestamp}]);
+ assert.equal((await m.getUsageEvents('all','',0,5,snapshot)).total,count,'Appending new events must not change the pinned export');
+});
+
+test('F02/F15: later observations reject stale writes without appending a revision for unchanged facts',async t=>{
+ const f=await fixture(t),ledger=f.track(new UsageLedger(f.state));
+ const event={event_key:'c'.repeat(64),source_id:'ordered-fixture',source_observed_at:100,model:'review-model',input_tokens:100,output_tokens:50,cached_tokens:0,total_tokens:150,timestamp_seconds:Math.floor(Date.now()/1000)-5};
+ await ledger.save([event]);const before=await ledger.version();
+ await ledger.save([{...event,source_observed_at:200}]);assert.equal(await ledger.version(),before,'Observation-only renewal must not duplicate request revisions');
+ await ledger.save([{...event,source_observed_at:150,input_tokens:1,total_tokens:51}]);const rows=await ledger.load();assert.equal(rows[0].total_tokens,150);assert.equal(rows[0].source_observed_at,200);
+});
+
+test('usage calibration: gemini-3.8-flash-control priced, event_aliases prevents double-counting, and largeLedger fallback never returns 0', async t => {
+  const f = await fixture(t);
+  const price = resolvePricingForTimestamp(DEFAULT_API_PRICES['gemini-3.8-flash-control'], Math.floor(Date.parse('2026-11-12T12:00:00Z') / 1000));
+  assert.deepEqual([price.input, price.output, price.cached], [0.75, 3.75, 0.075]);
+
+  const ts = Math.floor(Date.now() / 1000) - 60;
+  const legacyKey = 'f'.repeat(64);
+  const v2Key = 'e'.repeat(64);
+  const ledger = new UsageLedger(f.state);
+  const m = f.track(new UsageStatsManager({ stateDir: f.state, geminiDir: f.gemini }));
+  let firstMgr;
+  let secondMgr;
+  try {
+    // Seed legacy duplicate without db_file + upgraded v2 event linked via legacy_event_key
+    await ledger.save([
+      { event_key: legacyKey, model: 'gemini-3.8-flash-control', input_tokens: 1000, output_tokens: 500, cached_tokens: 0, total_tokens: 1500, timestamp_seconds: ts },
+      { event_key: v2Key, source_id: 'src-1', generation_index: 1, legacy_event_key: legacyKey, model: 'gemini-3.8-flash-control', input_tokens: 1000, output_tokens: 500, cached_tokens: 0, total_tokens: 1500, timestamp_seconds: ts },
+    ]);
+
+    const count50k = Array.from({ length: 50001 }, (_, i) => ({
+      event_key: (i + 100).toString(16).padStart(64, '0'),
+      source_id: 'pad',
+      generation_index: i + 100,
+      model: 'gemini-3.8-flash-control',
+      input_tokens: 1,
+      output_tokens: 0,
+      cached_tokens: 0,
+      total_tokens: 1,
+      timestamp_seconds: ts,
+    }));
+    for (let i = 0; i < count50k.length; i += 5000) await ledger.save(count50k.slice(i, i + 5000));
+
+    const s = await m.getUsageSummary(true);
+    assert.equal(s.all_time.totals.total_tokens, 50001 + 1500, 'event_aliases must deduplicate upgraded legacy rows without db_file');
+    assert.equal(s.unpriced_models, 0);
+    assert.equal(s.priced_models, 1);
+
+    // Verify same-email context update keeps observation floor across both consumer and enterprise_vertex
+    m.setCurrentAccountContext({ id: 'user@example.invalid', email: 'user@example.invalid', account_type: 'consumer' });
+    const beforeSec = m.accountContextObservedAtSec;
+    await new Promise(r => setTimeout(r, 1100));
+    m.setCurrentAccountContext({ id: 'uuid-1234', email: 'user@example.invalid', account_type: 'consumer' });
+    assert.equal(m.accountContextObservedAtSec, beforeSec);
+    m.setCurrentAccountContext({ id: 'uuid-1234', email: 'user@example.invalid', account_type: 'enterprise_vertex' });
+    assert.equal(m.accountContextObservedAtSec, beforeSec, 'same email switching between consumer and enterprise_vertex must keep observation floor');
+
+    // Verify persisted observation timeline survives manager restart for events after observation
+    const f2 = await fixture(t);
+    firstMgr = new UsageStatsManager({ stateDir: f2.state, geminiDir: f2.gemini });
+    firstMgr.setCurrentAccountContext({ id: 'acc-live', email: 'live@example.invalid', account_type: 'enterprise_vertex' });
+    await new Promise(r => setTimeout(r, 1100));
+    const eventTs = Math.floor(Date.now() / 1000);
+    database(join(f2.conv, '33333333-3333-4333-8333-333333333333.db'), blob(100, 50, eventTs));
+    secondMgr = new UsageStatsManager({ stateDir: f2.state, geminiDir: f2.gemini });
+    const resAfterRestart = await secondMgr.getUsageSummary(true, 'acc-live');
+    assert.equal(resAfterRestart.all_time.totals.total_tokens, 150);
+    assert.equal(resAfterRestart.all_time.totals.request_count, 1);
+  } finally {
+    await Promise.allSettled([
+      ledger.close(5000),
+      m.shutdown(5000),
+      firstMgr?.shutdown(5000),
+      secondMgr?.shutdown(5000),
+    ]);
+  }
+});
+}
+
+{
+  const readFile = remDataReadFile, rm = remDataRm;
+function registerDirCleanup(t, dir) {
+ const closables = [];
+ t.after(async () => {
+  await Promise.allSettled(closables.splice(0).map(item => (
+   typeof item?.shutdown === 'function' ? item.shutdown(5000) : typeof item?.close === 'function' ? item.close(5000) : Promise.resolve()
+  )));
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+ });
+ return (item) => { closables.push(item); return item; };
+}
+
+test('P1-Batch2: 归档容量裁剪、只读 StateDb 与四档套餐权重验证',async t=>{
+ const {mkdtemp,readdir}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {AccountsManager}=await import('../dist/accounts.js');
+ const {readAntigravityStateDb}=await import('../dist/account-probe.js');
+ const {UsageLedger}=await import('../dist/usage-ledger.js');
+ const {stripModelProviderPrefix}=await import('../dist/model-identity.js');
+ const {formatTurnDurationCompact}=await import('../dist/metric-format.js');
+ const dir=await mkdtemp(join(tmpdir(),'gb-p1-batch2-'));
+ const track=registerDirCleanup(t,dir);
+
+ // 1) 删除账号不生成 accounts-removed 快照副本
+ const mgr=new AccountsManager(dir);
+ for(let i=0;i<13;i++){
+  const acc=await mgr.upsertAccount({email:`u${i}@example.invalid`,refreshToken:`rt-${i}`});
+  await mgr.deleteAccount(acc.id);
+ }
+ const removedFiles=await readdir(join(dir,'accounts-removed')).catch(()=>[]);
+ assert.equal(removedFiles.length,0,`accounts-removed 不应写入留档副本，实际 ${removedFiles.length}`);
+
+ // 2) 四档套餐等级权重：ULTRA > PRO > 待确认 > FREE（真实 PRO 严格优先于等级未确认账号）
+ const makeQuota=(rem,tier)=>({...mgr.fuseQuota(
+  {models:{'gemini-3.8-flash':{quotaInfo:{remainingFraction:rem}}}},
+  {groups:[{displayName:'Gemini Models',buckets:[{window:'5h',remainingFraction:rem}]}]}
+ ),subscription_tier:tier});
+ const accPro=await mgr.upsertAccount({email:'pro@example.invalid',refreshToken:'rt-pro',accessToken:'at-pro',expiresIn:3600});
+ const accUnknown=await mgr.upsertAccount({email:'unk@example.invalid',refreshToken:'rt-unk',accessToken:'at-unk',expiresIn:3600});
+ const accCur=await mgr.upsertAccount({email:'cur@example.invalid',refreshToken:'rt-cur',accessToken:'at-cur',expiresIn:3600});
+ accPro.quota=makeQuota(0.8,'PRO');
+ accUnknown.quota=makeQuota(0.95,'');
+ accCur.quota=makeQuota(0.05,'PRO');
+ await mgr.saveAccount(accPro);await mgr.saveAccount(accUnknown);await mgr.saveAccount(accCur);
+ const rec=await mgr.selectBestAccount(
+  {enabled:true,strategy:'priority',reserve_percentage:20,candidate_min_percentage:30,monitored_model:'gemini',candidate_account_ids:[accUnknown.id,accPro.id]},
+  {currentId:accCur.id,currentEmail:accCur.email,currentQuota:accCur.quota}
+ );
+ assert.equal(rec.bestCandidate?.id,accPro.id,'真实 PRO 账号优先级必须高于等级未确认账号');
+
+ // 3) 池化 UsageLedger Worker 连续写入与占位符模型汇总稳定
+ const ledger=track(new UsageLedger(dir));
+ const nowTs=Math.floor(Date.now()/1000);
+ await ledger.save([
+  {event_key:'ev-1',source_id:'s1',model:'gemini-3.8-flash',input_tokens:100,output_tokens:50,cached_tokens:0,total_tokens:150,timestamp_seconds:nowTs},
+  {event_key:'ev-placeholder',source_id:'s2',model:'MODEL_PLACEHOLDER_M669',input_tokens:1000000,output_tokens:0,cached_tokens:0,total_tokens:1000000,timestamp_seconds:nowTs},
+ ]);
+ const placeholderAgg=await ledger.aggregate({prices:{'gemini-3.8-flash':{input:0.5,output:1.5,cached:0.05}},accountId:'all',accounts:[],now:nowTs});
+ assert.ok(placeholderAgg.all_time.estimated_usd>=0.5,'MODEL_PLACEHOLDER_M669 应在聚合中归一化至 gemini-3.8-flash 并命中定价');
+
+ // 4) Worker 隔离只读 readAntigravityStateDb 与公共格式化工具核验
+ const vscdbPath=join(dir,'state.vscdb');
+ const vdb=new DatabaseSync(vscdbPath);
+ vdb.exec('CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT);');
+ vdb.prepare('INSERT INTO ItemTable VALUES(?,?)').run('antigravityAuthStatus','{"email":"test@example.com"}');
+ vdb.close();
+ const stateMap=await readAntigravityStateDb(vscdbPath,['antigravityAuthStatus']);
+ assert.equal(stateMap.get('antigravityAuthStatus'),'{"email":"test@example.com"}');
+ assert.equal(stripModelProviderPrefix('publishers/google/models/gemini-4-carbon:generateContent'),'gemini-4-carbon');
+ assert.equal(formatTurnDurationCompact(125,'zh'),'本轮 2m');
+});
+
+test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧与移除账号凭据脱敏',async t=>{
+ const {mkdtemp,mkdir,readdir}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {UsageStatsManager}=await import('../dist/usage.js');
+ const {AccountsManager}=await import('../dist/accounts.js');
+ const {ProtobufWriter:W}=await import('../dist/protobuf.js');
+ const {buildConversationHudMetrics,parseLatestGenMetadataBlob,resolveModelCapacity}=await import('../dist/hud.js');
+ const dir=await mkdtemp(join(tmpdir(),'gb-release-p0-'));
+ const track=registerDirCleanup(t,dir);
+
+ // 1) 历史费率锁在价格表更新后保持不可变（usage-rate-locks.json 持久化完整保留）
+ const convDir=join(dir,'antigravity','conversations');
+ await mkdir(convDir,{recursive:true});
+ const nowSec=Math.floor(Date.now()/1000)-30;
+ const revDb=new DatabaseSync(join(convDir,'revalue-sync.db'));
+ revDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);');
+ const mkUsageGen=(model,cacheWrite=0)=>W.encodeLengthDelimited(1,Buffer.concat([
+  W.encodeString(19,model),
+  W.encodeLengthDelimited(4,Buffer.concat([W.encodeVarintField(2,1000000),W.encodeVarintField(3,0),...(cacheWrite?[W.encodeVarintField(4,cacheWrite)]:[])])),
+  W.encodeLengthDelimited(9,W.encodeLengthDelimited(4,W.encodeVarintField(1,nowSec))),
+ ]));
+ revDb.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(mkUsageGen('model-keep'));
+ revDb.prepare('INSERT INTO gen_metadata VALUES(1,?)').run(mkUsageGen('model-drop',1000000));
+ revDb.close();
+
+ const usageMgr=track(new UsageStatsManager({geminiDir:dir,stateDir:dir}));
+ await usageMgr.savePricingTable({
+  'model-keep':{model:'model-keep',input:1,output:1,cached:0},
+  'model-drop':{model:'model-drop',input:1,output:1,cached:0,cacheWrite:1},
+ });
+ assert.equal((await usageMgr.getUsageSummary(true)).all_time.estimated_usd,3);
+ const beforeJson=await readFile(join(dir,'usage-rate-locks.json'),'utf8');
+ assert.equal(Object.keys(JSON.parse(beforeJson).entries).length,2);
+
+ // 更新价格表后历史已锁费率保持原值 $3，重启新实例后依旧严格一致
+ await usageMgr.savePricingTable({
+  'model-keep':{model:'model-keep',input:5,output:1,cached:0},
+  'model-drop':{model:'model-drop',input:1,output:1,cached:0},
+ });
+ assert.equal((await track(new UsageStatsManager({geminiDir:dir,stateDir:dir})).getUsageSummary(true)).all_time.estimated_usd,3);
+ assert.equal(Object.keys(JSON.parse(await readFile(join(dir,'usage-rate-locks.json'),'utf8')).entries).length,2);
+
+ // 2) HUD Orchestrator (Carbon / Hydrogen / Argon) 容量解析与按步 API 计费消歧
+ assert.equal(resolveModelCapacity('Orchestrator (Carbon)').modelId,'gemini-4-carbon');
+ assert.equal(resolveModelCapacity('Orchestrator (Carbon)').isFallback,false);
+ assert.equal(resolveModelCapacity('Orchestrator (Hydrogen)').modelId,'gemini-4-hydrogen');
+ assert.equal(resolveModelCapacity('Orchestrator (Hydrogen)').isFallback,false);
+ assert.equal(resolveModelCapacity('gemini-flash-worker-agy').modelId,'gemini-3.8-flash');
+
+ const carbonEnumGen=parseLatestGenMetadataBlob(W.encodeLengthDelimited(1,Buffer.concat([
+  W.encodeVarintField(3,1667),
+  W.encodeString(19,'gemini-pro-orchestrator-g1-pro'),
+ ])));
+ assert.equal(carbonEnumGen.modelEnum,1667);
+
+ const novTs=Math.floor(Date.parse('2026-11-14T12:00:00Z')/1000);
+ const hudHydrogen=buildConversationHudMetrics({
+  conversationId:'orch-hydrogen',
+  steps:[{
+   idx:0,stepType:15,status:3,hasUsage:true,startTimeSeconds:novTs,endTimeSeconds:novTs+2,
+   rawInputTokens:1_000_000,outputTokens:0,cachedReadTokens:0,cacheWriteTokens:0,reasoningTokens:0,candidateTokens:0,
+   generation:{responseModel:'gemini-pro-orchestrator-g1-pro',modelDisplayName:'Orchestrator (Hydrogen)'},
+  }],
+ });
+ assert.equal(hudHydrogen.context.modelId,'gemini-4-hydrogen');
+ assert.equal(hudHydrogen.context.modelDisplayName,'Orchestrator (Hydrogen)');
+ assert.equal(hudHydrogen.context.capacitySource,'reference');
+ assert.equal(hudHydrogen.tokens.estimatedCostUsd,1.5,'Orchestrator (Hydrogen) 应按 Hydrogen $1.5/1M 计费而非 Argon $2.0/1M');
+
+ // 3) deleteAccount 删除账号后不保留 accounts-removed 留档且彻底清除原账号文件与令牌
+ const accMgr=new AccountsManager(dir);
+ const victim=await accMgr.upsertAccount({email:'sec@example.invalid',refreshToken:'1//secret-rt',accessToken:'ya29.secret-at',idToken:'eyJ.secret-id'});
+ await accMgr.deleteAccount(victim.id);
+ const removedSnapFiles=await readdir(join(dir,'accounts-removed')).catch(()=>[]);
+ assert.equal(removedSnapFiles.length,0);
+ assert.equal(await readFile(join(dir,'accounts',`${victim.id}.json`),'utf8').catch(()=>null),null);
+});
+
+test('Release-Audit-P1: 大账本模型归一化搜索、starter 套餐映射、OAuth 未配置提示、日志脱敏与价格源白名单',async t=>{
+ const {mkdtemp,mkdir,writeFile}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {UsageStatsManager}=await import('../dist/usage.js');
+ const {UsageLedger}=await import('../dist/usage-ledger.js');
+ const {AccountsManager}=await import('../dist/accounts.js');
+ const {buildAccountQuotaOverview,localizeStoredQuotaError,cleanAndLocalizeRefreshError,accountCredentialReadiness}=await import('../dist/account-quota.js');
+ const {bt,getActiveLocale,setActiveLocale}=await import('../dist/i18n.js');
+ const {normalizeSubscriptionTier}=await import('../dist/ipc-projections.js');
+ const {DEFAULT_API_PRICES,priceStatus}=await import('../dist/pricing.js');
+ const {assertAllowedPricingFeedUrl}=await import('../dist/usage-pricing.js');
+ const {Tasks}=await import('../dist/tasks.js');
+ const {CacheMaintenance}=await import('../dist/maintenance.js');
+ const {ProtobufWriter:W}=await import('../dist/protobuf.js');
+ const dir=await mkdtemp(join(tmpdir(),'gb-release-p1-'));
+ const track=registerDirCleanup(t,dir);
+
+ // 1) 大账本 ledgerEventPage 支持按归一化模型名检索历史占位符并返回归一化名称
+ const ledger=track(new UsageLedger(dir));
+ const nowSec=Math.floor(Date.now()/1000)-20;
+ await ledger.save([
+  {event_key:'p1-m668',source_id:'s1',model:'MODEL_PLACEHOLDER_M668',input_tokens:100,output_tokens:20,cached_tokens:0,total_tokens:120,timestamp_seconds:nowSec},
+  {event_key:'p1-worker',source_id:'s2',model:'gemini-flash-worker-agy',input_tokens:50,output_tokens:10,cached_tokens:0,total_tokens:60,timestamp_seconds:nowSec+1},
+ ]);
+ const agg=await ledger.aggregate({prices:DEFAULT_API_PRICES,accountId:'all',accounts:[],snapshotId:'snap-p1'});
+ const argonPage=await ledger.events({snapshot:agg.ledger_snapshot,period:'all',query:'gemini-4-argon',offset:0,limit:10});
+ assert.equal(argonPage.total,1);
+ assert.equal(argonPage.rows[0].model,'gemini-4-argon');
+ const flashPage=await ledger.events({snapshot:agg.ledger_snapshot,period:'all',query:'3.8-flash',offset:0,limit:10});
+ assert.equal(flashPage.total,1);
+ assert.equal(flashPage.rows[0].model,'gemini-3.8-flash');
+
+ // 2) Carbon 模型配额在未显式标记 is_carbon 的旧快照上自动对齐 family === 'carbon'，且新套餐枚举精确归一化
+ const carbonOverview=buildAccountQuotaOverview({quota:{models:[{name:'gemini-4-carbon',percentage:80,reset_time:''}],quota_groups:[],is_forbidden:false,subscription_tier:'PRO',last_updated:nowSec,model_forwarding_rules:{}}});
+ assert.equal(carbonOverview.models[0].is_carbon,true);
+ assert.equal(normalizeSubscriptionTier('starter'),'FREE');
+ assert.equal(normalizeSubscriptionTier('Google One AI Plus'),'PLUS');
+ assert.equal(normalizeSubscriptionTier('Workspace Team'),'TEAM');
+ assert.equal(normalizeSubscriptionTier('Cloud Enterprise'),'ENTERPRISE');
+ assert.equal(normalizeSubscriptionTier('unknown-plan'),'待确认');
+
+ // 3) 小账本单账号快照在 getUsageEvents 中继承账号范围并拒绝越权混读；gemini-4-carbon-trial 优惠期边界受 priceStatus 识别
+ const convDir=join(dir,'antigravity','conversations');
+ await mkdir(convDir,{recursive:true});
+ const uDb=new DatabaseSync(join(convDir,'p1-scope.db'));
+ uDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);');
+ uDb.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(W.encodeLengthDelimited(1,Buffer.concat([
+  W.encodeString(19,'gemini-3.8-flash'),
+  W.encodeLengthDelimited(4,Buffer.concat([W.encodeVarintField(2,100),W.encodeVarintField(3,20)])),
+  W.encodeLengthDelimited(9,W.encodeLengthDelimited(4,W.encodeVarintField(1,nowSec))),
+ ])));
+ uDb.close();
+ const uMgr=track(new UsageStatsManager({geminiDir:dir,stateDir:join(dir,'small-state')}));
+ uMgr.setKnownAccounts([{id:'acc-a',email:'a@example.invalid'},{id:'acc-b',email:'b@example.invalid'}]);
+ uMgr.setCurrentAccountContext({id:'acc-a',email:'a@example.invalid'});
+ uMgr.accountContextObservedAtSec=nowSec-100;
+ const sumB=await uMgr.getUsageSummary(true,'acc-b');
+ assert.equal((await uMgr.getUsageEvents('all','',0,10,sumB.snapshot_id)).total,0,'省略 accountId 时应继承单账号快照范围');
+ await assert.rejects(uMgr.getUsageEvents('all','',0,10,sumB.snapshot_id,false,false,'acc-a'),/范围不匹配/);
+ assert.equal(priceStatus(DEFAULT_API_PRICES['gemini-4-carbon-trial'],Date.parse('2027-01-01T00:00:00Z')),'historical');
+ assert.equal(priceStatus({model:'promo-only-test',input:2,output:10,cached:0.1,provenance:{validUntil:'2026-11-30T23:59:59Z',verification:'confirmed'}},Date.parse('2027-01-01T00:00:00Z')),'expired');
+
+ // 4) 未配置可选 Google OAuth 环境变量时给出明确提示而非误报凭据失效，且兼容新旧落盘错误文案归一化
+ const prevCid=process.env.GRAVITYBOX_GOOGLE_CLIENT_ID,prevSec=process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
+ const prevLocale=getActiveLocale();
+ delete process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;delete process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
+ try{
+  const accMgr=new AccountsManager(join(dir,'oauth-state'));
+  await assert.rejects(accMgr.addAccountWithRefreshToken('1//valid-token'),/未配置 Google OAuth 凭据/);
+
+  const missingOAuthVariants=[
+   'Google OAuth credentials are not configured, so standby accounts cannot refresh tokens in the background (optional credentials can be set in .env)',
+   '未配置 Google OAuth 凭据，备用账号无法后台刷新 Token（可在 .env 中配置可选凭据）',
+   'Credentials expired without background auto-refresh; switch to this account or re-save the current account to refresh quota',
+   '登录凭据已过期（未配置后台自动续期），请切换至此账号或重新「保存当前账号」刷新配额',
+  ];
+  for(const locale of ['zh-Hans','en']){
+   setActiveLocale(locale);
+   const expected=bt('account_cloud.err.missing_oauth_client');
+   for(const variant of missingOAuthVariants){
+    assert.equal(localizeStoredQuotaError(variant),expected);
+    assert.equal(cleanAndLocalizeRefreshError(variant),expected);
+    assert.equal(accountCredentialReadiness({
+     id:'oauth-missing-test',email:'oauth-missing@example.invalid',
+     token:{access_token:'expired-access',refresh_token:'1//valid',expires_in:3600,expiry_timestamp:nowSec-600,token_type:'Bearer',is_gcp_tos:false},
+     quota_refresh_error:variant,
+    },nowSec).state,'needs_refresh');
+   }
+  }
+ }finally{
+  setActiveLocale(prevLocale);
+  if(prevCid!==undefined)process.env.GRAVITYBOX_GOOGLE_CLIENT_ID=prevCid;
+  if(prevSec!==undefined)process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET=prevSec;
+ }
+
+ // 5) Tasks 后台异常脱敏与远程价格源 URL 安全白名单校验
+ const tasks=new Tasks(join(dir,'tasks-state'),()=>{});
+ tasks.begin('test-redact','脱敏测试',async()=>{throw new Error('上游返回异常 token=ya29.superSecretAccessToken123456');});
+ await tasks.stop();
+ assert.equal(tasks.list()[0].message.includes('ya29.'),false,'后台任务错误消息必须脱敏');
+ assert.match(assertAllowedPricingFeedUrl('https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json'),/^https:/);
+ assert.equal(assertAllowedPricingFeedUrl('http://127.0.0.1:8080/feed.json'),'http://127.0.0.1:8080/feed.json');
+ assert.throws(()=>assertAllowedPricingFeedUrl('file:///etc/passwd'),/仅允许 HTTPS/);
+ assert.throws(()=>assertAllowedPricingFeedUrl('http://example.com/feed.json'),/仅允许 HTTPS/);
+
+ // 6) Maintenance 受保护对话统计前置排除浏览器缓存目录，保留精确对话与 Cookies 体积
+ const maintProfile=join(dir,'maint-profile'),maintTrash=join(dir,'maint-trash');
+ const bpDefault=join(dir,'antigravity','browser_profile','Default');
+ await mkdir(join(bpDefault,'Cache'),{recursive:true});
+ await mkdir(maintProfile,{recursive:true});await mkdir(maintTrash,{recursive:true});
+ await writeFile(join(bpDefault,'Cache','big.bin'),Buffer.alloc(4096,1));
+ await writeFile(join(bpDefault,'Cookies'),'protected-cookie-bytes');
+ const maint=new CacheMaintenance(maintProfile,maintTrash,async()=>false,{geminiDir:dir});
+ const scan=await maint.scan();
+ const convProtected=scan.protectedEntries.find(e=>e.id==='conversations');
+ assert.ok(convProtected && convProtected.bytes>=22,'受保护对话与站点 Cookies 体积不得被浏览器缓存抵扣归零');
+});
+}
+
+{
+  const mkdtemp = remDataMkdtemp, rm = remDataRm, aggregateLedger = v132AggregateLedger;
+test('v1.3.2 审计 P1-4: usage-aggregate SQL 下推不得放行含 contextTiers 但缺 cacheWrite 的 cache_write_tokens 事件', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp_seconds INTEGER, account_id TEXT, model TEXT, payload TEXT, source_observed_at INTEGER);
+    CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT, timestamp_seconds INTEGER, payload TEXT);
+    CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY, canonical_key TEXT, created_seq INTEGER);
+    CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY, usd REAL, unit_price TEXT);
+    CREATE TABLE rate_changes(version INTEGER PRIMARY KEY, min_seq INTEGER);
+    CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE event_index(
+      event_key TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      timestamp_seconds INTEGER NOT NULL,
+      account_id TEXT NOT NULL,
+      account_email_lower TEXT NOT NULL,
+      model TEXT NOT NULL,
+      thinking_effort TEXT NOT NULL,
+      env_kind TEXT NOT NULL,
+      environment_id TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      cached_tokens INTEGER NOT NULL,
+      cache_write_tokens INTEGER NOT NULL,
+      total_tokens INTEGER NOT NULL,
+      streaming_duration_seconds REAL,
+      ttft_seconds REAL,
+      has_source_id INTEGER NOT NULL,
+      db_file TEXT NOT NULL,
+      is_synthetic_recovered INTEGER NOT NULL
+    );
+  `);
+  const middaySec = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
+  const nowSec = middaySec - 60;
+  const payload = JSON.stringify({
+    event_key: 'k-tier-cw',
+    source_id: 'src-1',
+    model: 'gemini-3.1-pro',
+    input_tokens: 1000,
+    output_tokens: 200,
+    cached_tokens: 0,
+    cache_write_tokens: 500,
+    total_tokens: 1700,
+    timestamp_seconds: nowSec,
+  });
+  db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run('k-tier-cw', nowSec, null, 'gemini-3.1-pro', payload, nowSec);
+  db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp_seconds, payload) VALUES(1,?,?,?)').run('k-tier-cw', nowSec, payload);
+  db.prepare(`INSERT INTO event_index VALUES('k-tier-cw',1,?,'','','gemini-3.1-pro','','local','local',1000,200,0,500,1700,NULL,NULL,1,'a.db',0)`).run(nowSec);
+  db.prepare(`INSERT INTO rate_locks VALUES('k-tier-cw', 0.01, ?)`).run(JSON.stringify({
+    input: 2,
+    output: 12,
+    cached: 0.2,
+    contextTiers: [{ maxInputTokens: 200000, input: 2, output: 12, cached: 0.2 }, { input: 4, output: 18, cached: 0.4 }],
+  }));
+  db.prepare(`INSERT INTO meta VALUES('event_index_status', 'ready')`).run();
+  db.prepare(`INSERT INTO meta VALUES('event_index_synced_seq', '1')`).run();
+  db.prepare(`INSERT INTO meta VALUES('rates_reconciled_rev', '1')`).run();
+
+  const res = aggregateLedger(db, {
+    prices: {
+      'gemini-3.1-pro': {
+        input: 2,
+        output: 12,
+        cached: 0.2,
+        contextTiers: [{ maxInputTokens: 200000, input: 2, output: 12, cached: 0.2 }, { input: 4, output: 18, cached: 0.4 }],
+      },
+    },
+    accounts: [],
+    now: nowSec + 60,
+    period: 'today',
+  });
+  db.close();
+  // 若被 SQL 下推误放行，estimated_usd 会是 0.01 且 priced_status='priced'；正确回退逐行后因缺 cacheWrite 单价不得盲信旧锁
+  assert.equal(res.today.totals.request_count, 1, '目标事件必须命中 today 区间，避免空结果虚空通过');
+  assert.notEqual(res.today.totals.pricing_status, 'priced', '含 contextTiers 但无 cacheWrite 的 cache_write_tokens 事件不得走 SQL 下推盲信旧锁');
+});
+
+test('v1.3.2 审计 P1-5 & P2-20: applyIncrementalWrittenLocks 键级脏检查并递增 rateLocksRevision；getSyncReceipts 抗并发陈旧回写', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-v132-usage-'));
+  let mgr;
+  t.after(async () => {
+    await mgr?.shutdown(2000).catch(() => {});
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  mgr = new UsageStatsManager({ geminiDir: join(root, 'gemini'), stateDir: join(root, 'state') });
+
+  // P1-5: 其他键 k1 脏时，非脏键 k2 仍应被 writtenLocks 更新且 rateLocksRevision 递增
+  const price = { input: 1, output: 2, cached: 0.1 };
+  mgr.rateLocksDirty = true;
+  mgr.dirtyRateLockKeys.add('k1');
+  mgr.rateLocks['k1'] = { usd: 0.1, price };
+  mgr.rateLocks['k2'] = { usd: 0.2, price };
+  const revBefore = mgr.rateLocksRevision;
+  mgr.applyIncrementalWrittenLocks({
+    k1: { usd: 0.99, price },
+    k2: { usd: 0.55, price },
+  });
+  assert.equal(mgr.rateLocks['k1'].usd, 0.1, '本地未落盘脏键 k1 保持本地值');
+  assert.equal(mgr.rateLocks['k2'].usd, 0.55, '非脏键 k2 必须接受 worker 写回的新锁金额');
+  assert.equal(mgr.rateLocksRevision, revBefore + 1, 'rateLocksRevision 必须递增');
+
+  // P2-20: getSyncReceipts 在途期间若 syncReceiptsEpoch 推进，旧快照不得钉死 syncReceiptsCache
+  let resolveOld;
+  const oldPromise = new Promise(resolve => { resolveOld = resolve; });
+  mgr.ledger.receipts = () => oldPromise;
+  const inflight = mgr.getSyncReceipts({ force: true });
+  mgr.syncReceiptsEpoch += 1;
+  resolveOld({ stale: { source_id: 'stale', environment_id: 'ssh:x', cursor_offset: 1, step_offset: 1, last_modified_sec: 1, step_count: 1, committed_at: 1 } });
+  await inflight;
+  assert.equal(mgr.syncReceiptsCache, undefined, '过期的 receipts 快照不得写回 syncReceiptsCache');
+});
+}
+
+{
+  const mkdtemp = remDataMkdtemp, rm = remDataRm;
+function makeTempSandbox(t, prefix) {
+  const cleanups = [];
+  const promise = mkdtemp(join(tmpdir(), prefix));
+  t.after(async () => {
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      await cleanups[i]();
+    }
+    const dir = await promise;
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return promise.then(dir => ({
+    dir,
+    defer(fn) {
+      cleanups.push(fn);
+    },
+  }));
+}
+
+test('P2-02: recordQuotaCycleObservation 落盘失败时仅回滚未被并发更新覆盖的去重项', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-p202-');
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
+  sandbox.defer(() => mgr.shutdown());
+
+  let callIdx = 0;
+  let releaseFirst;
+  const firstGate = new Promise(r => {
+    releaseFirst = r;
+  });
+  // 替换 ledger.recordQuotaCycleSnapshots：第 1 次延迟后失败，第 2 次立即成功
+  mgr.ledger.recordQuotaCycleSnapshots = async () => {
+    callIdx += 1;
+    if (callIdx === 1) {
+      await firstGate;
+      throw new Error('injected-sqlite-failure');
+    }
+    return { recorded: 1 };
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const resetIso = new Date((nowSec + 3600) * 1000).toISOString();
+  const baseQuota = pct => ({
+    models: [
+      {
+        model_id: 'claude-sonnet-4-6',
+        name: 'claude-sonnet-4-6',
+        display_name: 'Claude Sonnet 4.6',
+        percentage: pct,
+        percentage_known: true,
+        reset_time: resetIso,
+        quota_source: 'live',
+      },
+    ],
+    quota_groups: [
+      {
+        group_id: 'group_claude',
+        display_name: 'Claude',
+        family: 'claude',
+        observed_at: nowSec,
+        stale: false,
+        source: 'live',
+        buckets: [
+          {
+            bucket_id: 'b_claude_5h',
+            window: '5h',
+            remaining_fraction: pct / 100,
+            remaining_fraction_known: true,
+            reset_time: resetIso,
+            observed_at: nowSec,
+            stale: false,
+            source: 'live',
+          },
+        ],
+      },
+    ],
+    last_updated: nowSec,
+    quota_source: 'live',
+  });
+
+  const p1 = mgr.recordQuotaCycleObservation({
+    accountId: 'acc-1',
+    accountEmail: 'p202@example.invalid',
+    quota: baseQuota(80),
+  });
+  const p2 = mgr.recordQuotaCycleObservation({
+    accountId: 'acc-1',
+    accountEmail: 'p202@example.invalid',
+    quota: baseQuota(60),
+  });
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.recorded, 0);
+  assert.equal(r2.recorded, 1);
+
+  // 第 2 次已将缓存更新为 60%；若第 1 次失败错误回滚清除了缓存，第 3 次同样 60% 将无法命中去重而再次写库
+  const r3 = await mgr.recordQuotaCycleObservation({
+    accountId: 'acc-1',
+    accountEmail: 'p202@example.invalid',
+    quota: baseQuota(60),
+  });
+  assert.equal(r3.recorded, 0);
+  assert.equal(r3.skipped, 1, '第 1 次失败回滚绝不得抹掉第 2 次并发成功的去重缓存');
+});
+
+test('R2-P2-01: 两次并发快照写均失败后，不得将未提交值残留为去重基线', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r2-p201-');
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
+  sandbox.defer(() => mgr.shutdown());
+
+  let writeCalls = 0;
+  let releaseFirst;
+  const gate = new Promise(r => { releaseFirst = r; });
+  mgr.ledger.recordQuotaCycleSnapshots = async () => {
+    writeCalls += 1;
+    if (writeCalls === 1) {
+      await gate;
+      throw new Error('fail-1');
+    }
+    if (writeCalls === 2) {
+      throw new Error('fail-2');
+    }
+    return { recorded: 1 };
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const resetIso = new Date((nowSec + 3600) * 1000).toISOString();
+  const makeQuota = pct => ({
+    models: [{ model_id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6', percentage: pct, percentage_known: true, reset_time: resetIso, quota_source: 'live' }],
+    quota_groups: [{
+      group_id: 'group_claude', display_name: 'Claude', family: 'claude', observed_at: nowSec, stale: false, source: 'live',
+      buckets: [{ bucket_id: 'b_claude_5h', window: '5h', remaining_fraction: pct / 100, remaining_fraction_known: true, reset_time: resetIso, observed_at: nowSec, stale: false, source: 'live' }],
+    }],
+    last_updated: nowSec,
+    quota_source: 'live',
+  });
+
+  const p1 = mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r2p201@example.invalid', quota: makeQuota(80) });
+  const p2 = mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r2p201@example.invalid', quota: makeQuota(60) });
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.recorded, 0);
+  assert.equal(r2.recorded, 0);
+
+  // 第 3 次观察 80%（与首次失败值相同）绝不可被误去重，必须真正触发第 3 次写库
+  const r3 = await mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r2p201@example.invalid', quota: makeQuota(80) });
+  assert.equal(writeCalls, 3, '两次失败后再次观察 80% 必须重新尝试写库');
+  assert.equal(r3.recorded, 1);
+});
+
+test('R3-P2-01: 前一次观测写失败、紧接下一次成功时，已提交基线不得继承前一次失败的更低值', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r3-p201-');
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
+  sandbox.defer(() => mgr.shutdown());
+
+  let writeCalls = 0;
+  let releaseFirst;
+  const gate = new Promise(r => { releaseFirst = r; });
+  mgr.ledger.recordQuotaCycleSnapshots = async () => {
+    writeCalls += 1;
+    if (writeCalls === 1) {
+      await gate;
+      throw new Error('fail-first');
+    }
+    return { recorded: 1 };
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const resetIso = new Date((nowSec + 3600) * 1000).toISOString();
+  const makeQuota = (pct, tier) => ({
+    models: [{ model_id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6', percentage: pct, percentage_known: true, reset_time: resetIso, quota_source: 'live' }],
+    quota_groups: [{
+      group_id: 'group_claude', display_name: 'Claude', family: 'claude', observed_at: nowSec, stale: false, source: 'live',
+      buckets: [{ bucket_id: 'b_claude_5h', window: '5h', remaining_fraction: pct / 100, remaining_fraction_known: true, reset_time: resetIso, observed_at: nowSec, stale: false, source: 'live' }],
+    }],
+    last_updated: nowSec,
+    quota_source: 'live',
+    subscription_tier: tier,
+  });
+
+  // 第 1 次观测 60.000% 入队并失败；第 2 次观测 60.007% 因档位变化入队并成功
+  const p1 = mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r3p201@example.invalid', quota: makeQuota(60.0, 'PRO') });
+  const p2 = mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r3p201@example.invalid', quota: makeQuota(60.007, 'ULTRA') });
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.recorded, 0);
+  assert.equal(r2.recorded, 1);
+
+  // 第 3 次再观测 60.000% (低于已提交的 60.007% 超过 0.005%) 必须触发写库，不得被前一次失败的 60.000% 误去重
+  const r3 = await mgr.recordQuotaCycleObservation({ accountId: 'acc-1', accountEmail: 'r3p201@example.invalid', quota: makeQuota(60.0, 'ULTRA') });
+  assert.equal(writeCalls, 3, '已提交缓存不得继承前一次失败的 60.000% 最小值');
+  assert.equal(r3.recorded, 1);
+});
+}

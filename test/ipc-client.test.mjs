@@ -308,3 +308,65 @@ test('sendBackendRpc 在对端提前 EOF 且无换行符时立即 fail-fast，�
   const elapsedMs = Date.now() - startedAt;
   assert.ok(elapsedMs < 2000, `EOF 应立即失败，实际耗时 ${elapsedMs}ms`);
 });
+
+{
+  const sendCliIpcRequest = request;
+test('P1-04: Windows Node CLI 走 sendAuthenticatedPipeRequest 单句柄通道，不走第二次 createConnection', async () => {
+  const pipeCalls = [];
+  let endpointCalls = 0;
+  const fakeSession = {
+    schema: 1,
+    pipeName: '\\\\.\\pipe\\gravitybox-0123456789abcdef-fedcba9876543210',
+    authToken: 'a'.repeat(64),
+    pid: 4242,
+    createdAt: new Date().toISOString(),
+  };
+
+  const reply = await sendCliIpcRequest('status', {
+    platform: 'win32',
+    stateDir: '/tmp/fake-win-state',
+    resolveClientIpcTargetImpl: async (_dir, opts) => {
+      assert.equal(opts?.deferPipeVerification, true, 'Windows 单句柄路径应跳过前置独立 verifyPipeServer 连接');
+      return {
+        endpoint: fakeSession.pipeName,
+        authToken: fakeSession.authToken,
+        session: fakeSession,
+      };
+    },
+    sendAuthenticatedPipeRequestImpl: async opts => {
+      pipeCalls.push(opts);
+      return JSON.stringify({ ok: true, mode: 'connected' });
+    },
+    sendIpcRequestToEndpointImpl: async () => {
+      endpointCalls += 1;
+      return { ok: false };
+    },
+  });
+
+  assert.equal(reply.ok, true);
+  assert.equal(pipeCalls.length, 1);
+  assert.equal(endpointCalls, 0);
+  assert.equal(pipeCalls[0].pipeName, fakeSession.pipeName);
+  assert.equal(pipeCalls[0].expectedPid, 4242);
+  assert.equal(pipeCalls[0].expectedExe, 'node.exe');
+  assert.equal(pipeCalls[0].requestPayload.authToken, fakeSession.authToken);
+
+  // PIPE_IDENTITY_MISMATCH 必须映射为 socket_mismatch 拒绝
+  await assert.rejects(
+    () =>
+      sendCliIpcRequest('status', {
+        platform: 'win32',
+        stateDir: '/tmp/fake-win-state',
+        resolveClientIpcTargetImpl: async () => ({
+          endpoint: fakeSession.pipeName,
+          authToken: fakeSession.authToken,
+          session: fakeSession,
+        }),
+        sendAuthenticatedPipeRequestImpl: async () => {
+          throw new Win32HelperError('PIPE_IDENTITY_MISMATCH', 'pid mismatch');
+        },
+      }),
+    /异常|不匹配|mismatch/i,
+  );
+});
+}

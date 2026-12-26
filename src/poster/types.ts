@@ -1,10 +1,8 @@
 export type PosterTheme = 'dark' | 'light';
 export type PosterAspect = '3:4' | '4:5' | '9:16';
-export type PosterKind = 'card' | 'annual_slide' | 'annual_summary' | 'annual_long' | 'annual_pdf_pages';
+export type PosterKind = 'card' | 'annual_slide' | 'annual_summary' | 'annual_long' | 'annual_pages';
 
 export interface PosterRenderOptions {
-  /** Shared annual artwork. Keep the editorial renderer available for existing library consumers. */
-  annualStyle?: 'orbit' | 'editorial';
   theme?: PosterTheme;
   /** Applies to single-card Insight posters (annual posters use a clean 48px colophon without QR). */
   showQrCode?: boolean;
@@ -12,14 +10,10 @@ export interface PosterRenderOptions {
   aspect?: PosterAspect;
   subMode?: number;
   seriesId?: string;
-  /** Legacy compatibility option (annual 5.0 posters always omit QR for clean editorial framing). */
-  qrOnAllPages?: boolean;
   /** In-app preview mode: hide SVG masthead progress dots when native window renders top progress bars. */
   hideProgressDots?: boolean;
   /** Hide all API-equivalent dollar figures across annual posters, replacing them with reuse/hit-rate metrics. */
   hideEquivalentCost?: boolean;
-  /** Disable subtle raster film-grain overlay when generating multi-page vector PDF exports. */
-  forPdf?: boolean;
 }
 
 export interface PosterRenderResult {

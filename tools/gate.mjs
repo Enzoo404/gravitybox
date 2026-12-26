@@ -38,8 +38,6 @@ export function parseGateArgs(argv = []) {
   let strict = false;
   let online = false;
   let requireExternal = false;
-  let noVendor = process.env.GRAVITYBOX_NO_VENDOR === '1';
-  let fullVendor = process.env.GRAVITYBOX_FULL_VENDOR === '1';
   let forceSwift = process.env.GRAVITYBOX_FORCE_SWIFT === '1';
   let skipBuild = false;
   let withBrowser = false;
@@ -49,9 +47,6 @@ export function parseGateArgs(argv = []) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--auto-extract') {
-      throw new Error('验证不修改适配输入；请先显式运行 i18n:extract -- --register-bundle，审阅后再验证');
-    }
     if (!arg.startsWith('-') && VALID_PROFILES.has(arg)) {
       if (profileSet) throw new Error(`只能指定一个档位：${profile} / ${arg}`);
       profile = arg;
@@ -150,14 +145,6 @@ export function parseGateArgs(argv = []) {
       requireExternal = true;
       continue;
     }
-    if (arg === '--no-vendor') {
-      noVendor = true;
-      continue;
-    }
-    if (arg === '--full-vendor') {
-      fullVendor = true;
-      continue;
-    }
     if (arg === '--force-swift') {
       forceSwift = true;
       continue;
@@ -201,8 +188,6 @@ export function parseGateArgs(argv = []) {
     strict,
     online,
     requireExternal,
-    noVendor,
-    fullVendor,
     forceSwift,
     skipBuild,
     withBrowser,
@@ -238,7 +223,6 @@ function printHelp() {
   --online                    启用联网依赖漏洞审计（CI=true 默认开启）
   --require-external          强制外部安全 CLI（actionlint / zizmor / cargo-deny）存在并通过
   --target-app-version <v>    定向校验指定受支持 Antigravity 版本
-  --no-vendor / --full-vendor 控制本地 vendor 官方包校验模式
 `);
 }
 
@@ -310,7 +294,6 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
     changedFiles,
     ...pushCtx,
     validationScope: null,
-    shouldVerifyLatestVendor: false,
   };
 
   const dagResult = await executeGateDag({
@@ -339,8 +322,8 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
   let releaseMeta = null;
   if (dagResult.ok && options.profile === 'release' && options.only.length === 0) {
     const scope = context.validationScope ?? resolveValidationScope(options.scopeArgv);
-    const nativeUiIncluded = dagResult.results.some(
-      (r) => r.id === 'native-ui' && (r.status === 'passed' || r.status === 'cached'),
+    const nativeUiTypechecked = dagResult.results.some(
+      (r) => r.id === 'swift-ui-typecheck' && (r.status === 'passed' || r.status === 'cached'),
     );
     releaseMeta = await finalizeReleaseStamp({
       root,
@@ -349,7 +332,7 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
       initialWinDigest,
       strict: options.strict,
       scope,
-      nativeUiIncluded,
+      nativeUiTypechecked,
     });
   }
 

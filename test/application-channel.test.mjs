@@ -22,7 +22,7 @@ import {
 import { ProtobufWriter as W } from '../dist/protobuf.js';
 import { defaultAntigravityProfileDir } from '../dist/platform/index.js';
 import { UsageStatsManager } from '../dist/usage.js';
-import { AccountsManager, MockKeychainAdapter, cloudProviderContextFromCommand, validCachedCloudProviderContext } from '../dist/accounts.js';
+import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
 import { AccountSwitchService } from '../dist/account-switch.js';
 import { sendBackendRpc, stopBackendChild, waitForBackendReady } from './test-ipc.mjs';
 
@@ -310,32 +310,21 @@ test('旧共享恢复记录原样保留，不能被正式版自动回滚', async
   assert.equal(await readFile(legacyPath, 'utf8'), legacy);
 });
 
-test('语言服务只匹配正式版并保留 WCV hub 身份，拒绝 Insiders 进程', () => {
+test('语言服务只匹配正式版，拒绝 Insiders 进程', () => {
   const target = applicationTarget('stable');
   const version = '2.29.0';
   const lsPath = resolveBundleLayout(target.appPath).languageServerPath;
   const lsPrefix = /\s/.test(lsPath) ? `"${lsPath}"` : lsPath;
-  const command = lsPrefix + ' --cloud_code_endpoint https://daily-cloudcode-pa.googleapis.com --subclient_type hub --override_ide_version ' + version;
+  const command = lsPrefix + ' --subclient_type hub --override_ide_version ' + version;
   assert.equal(matchingTargetForLanguageServerCommand(command)?.channel, 'stable');
-  const context = cloudProviderContextFromCommand(command, version, target);
-  assert.equal(cloudProviderContextFromCommand(command + ' --app_data_dir antigravity-insiders', version, target), null);
-  assert.equal(cloudProviderContextFromCommand(command + ' --app_data_dir antigravity-cli', version, target), null);
-  assert.equal(context.userAgent, 'antigravity/hub/' + version);
-  assert.equal(validCachedCloudProviderContext(context, version, target), true);
   const unsupported = command.includes('Antigravity.app')
     ? command.replace('Antigravity.app', 'Antigravity - Insiders.app')
     : command.replace(/antigravity/i, 'Antigravity - Insiders');
   assert.equal(matchingTargetForLanguageServerCommand(unsupported), null);
-  assert.equal(cloudProviderContextFromCommand(unsupported, version), null);
 });
 
-test('历史 Insiders 配额原样保留但不作为正式版配额展示', async t => {
+test('用量统计仅支持正式版目录，拒绝 Insiders 与非正式目录', async t => {
   const state = await temporary(t);
-  const manager = new AccountsManager(state);
-  await manager.saveAccount({ ...account, insiders_quota: quota('ULTRA') });
-  const loaded = await manager.getAccount(account.id);
-  assert.equal(loaded.quota ?? null, null);
-  assert.equal(loaded.insiders_quota.subscription_tier, 'ULTRA');
   assert.throws(() => new UsageStatsManager({ stateDir: state, dataDirectoryName: 'antigravity-insiders' }), /仅统计/);
   assert.throws(() => new UsageStatsManager({ stateDir: state, dataDirectoryName: 'antigravity-ide' }), /仅统计/);
   const usage = new UsageStatsManager({ stateDir: state });

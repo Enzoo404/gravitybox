@@ -36,10 +36,7 @@
   "i18nPlatformSuffixes": [
     ".win"
   ],
-  "i18nAllowedKeys": [
-    "usage.quota_est.badge.rough",
-    "usage.quota_est.rough_cue"
-  ],
+  "i18nAllowedKeys": [],
   "fileLineLimits": {},
   "explicitAnyLimits": {}
 }

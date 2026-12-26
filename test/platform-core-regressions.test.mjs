@@ -1153,3 +1153,21 @@ test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁
   assert.equal(stopRes2.ok, true);
   await child2Exit;
 });
+
+test('BIH-05: src/main.ts cancels tasks/schedulers, bounds awaitCommandChain, and force-exits on second signal', async () => {
+  const mainSrc = await readFile(join(process.cwd(), 'src', 'main.ts'), 'utf8');
+  assert.match(mainSrc, /SHUTDOWN_COMMAND_CHAIN_TIMEOUT_MS\s*=\s*5_000/);
+  assert.match(mainSrc, /runtime\.tasks\.cancel\(\)/);
+  assert.match(mainSrc, /schedulersHandle\?\.disposeAll\(\)/);
+  assert.match(mainSrc, /if\s*\(options\?\.fromSignal\)\s*\{\s*backendLease\.releaseSync\(\);\s*process\.exit\(/);
+});
+
+{
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+test('P2-05: src/bootstrap 在显式指定 --app 与 --profile 时跳过 detectInstalledChannels 宿主探测', async () => {
+  const cliConfigSrc = await readFile(join(repoRoot, 'src/bootstrap/cli-config.ts'), 'utf8');
+  const runtimeServicesSrc = await readFile(join(repoRoot, 'src/bootstrap/runtime-services.ts'), 'utf8');
+  assert.match(cliConfigSrc, /const hasExplicitAppAndProfile = Boolean\(explicitAppArg && explicitProfileArg\);/);
+  assert.match(runtimeServicesSrc, /const installState = explicitInstallState \?\? detectInstalledChannels\(channel\);/);
+});
+}

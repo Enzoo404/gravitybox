@@ -1,15 +1,13 @@
 #!/usr/bin/env node
-// 草稿发版辅助：下载 Windows 打包产物 → 校验 SHA-256 sidecar → 无 --clobber 上传到草稿 → 全平台 inspect → 生成双语说明骨架。
+// 草稿发版说明辅助：基于 release.yml 已汇聚的双端 8 附件草稿生成双语说明骨架，或校验说明文本。
 // 用法：
-//   node tools/release-prepare.mjs prepare vX.Y.Z [--dir <目录>] [--prev vA.B.C] [--win-run-id <runId>] [--dry-run]
+//   node tools/release-prepare.mjs prepare vX.Y.Z [--dir <目录>] [--prev vA.B.C]
 //   node tools/release-prepare.mjs lint <notes.md> vX.Y.Z      # 校验说明：占位符、SHA、更新弹窗块、英文受众隔离
-// 永不公开 Release，永不使用 --clobber；公开仍须走 publish-release.yml。
-import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// 永不上传或覆盖附件，永不公开 Release；公开仍须走 publish-release.yml。
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSha256Sidecar as parseStrictSha256Sidecar } from './release-integrity.mjs';
 
 const TAG_RE = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
 const TODO_MARK = 'TODO(release-notes)';
@@ -20,87 +18,6 @@ export function parseTag(tag) {
   const m = TAG_RE.exec(tag || '');
   if (!m) throw new Error(`标签格式应为 vX.Y.Z（不含前导零），收到: ${tag}`);
   return m[1];
-}
-
-export function windowsAssetNames(version) {
-  const zip = `GravityBox-${version}-win-x64.zip`;
-  const exe = `GravityBox-${version}-win-x64-setup.exe`;
-  return [zip, `${zip}.sha256`, exe, `${exe}.sha256`, 'release-manifest-win.json'];
-}
-
-export function parseSha256Sidecar(text, fileName) {
-  if (!fileName || String(fileName).includes('/') || String(fileName).includes('\\')) {
-    throw new Error(`无效的目标文件名: ${fileName}`);
-  }
-  const parsed = parseStrictSha256Sidecar(text, fileName);
-  if (parsed.fileName.includes('/') || parsed.fileName.includes('\\')) {
-    throw new Error(`sidecar 文件名不得包含路径: ${parsed.fileName}`);
-  }
-  return parsed.hash;
-}
-
-export function sha256File(file) {
-  return createHash('sha256').update(readFileSync(file)).digest('hex');
-}
-
-export function verifyWindowsAssets(dir, version, opts = {}) {
-  const result = {};
-  const [zipName, , exeName, , manifestName] = windowsAssetNames(version);
-  for (const name of windowsAssetNames(version)) {
-    if (!existsSync(join(dir, name))) throw new Error(`缺少产物: ${name}`);
-  }
-  for (const name of [zipName, exeName]) {
-    const expected = parseSha256Sidecar(readFileSync(join(dir, `${name}.sha256`), 'utf8'), name);
-    const actual = sha256File(join(dir, name));
-    if (expected !== actual) throw new Error(`SHA-256 不一致: ${name}\n  sidecar ${expected}\n  实际    ${actual}`);
-    result[name.endsWith('.zip') ? 'zip' : 'exe'] = actual;
-  }
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(join(dir, manifestName), 'utf8'));
-  } catch (err) {
-    throw new Error(`${manifestName} 无法解析为 JSON: ${err.message}`);
-  }
-  if (!manifest || typeof manifest !== 'object') {
-    throw new Error(`${manifestName} 内容无效`);
-  }
-  if (manifest.schema !== 1 || manifest.version !== version) {
-    throw new Error(`${manifestName} schema 或 version 不匹配（期望 schema=1, version=${version}）`);
-  }
-  if (manifest.arch !== 'x64') {
-    throw new Error(`${manifestName} 架构必须为 x64（收到 ${manifest.arch ?? '<empty>'}）`);
-  }
-  if (opts.expectedCommit && manifest.commit !== opts.expectedCommit) {
-    throw new Error(`${manifestName} 构建提交 ${manifest.commit ?? '<empty>'} 与标签提交 ${opts.expectedCommit} 不一致`);
-  }
-  if (!/^[0-9a-f]{40}$/i.test(String(manifest.commit ?? ''))) {
-    throw new Error(`${manifestName} 缺少有效的 40 位构建 commit`);
-  }
-  if (!/^[0-9a-f]{64}$/.test(String(manifest.windowsDigest ?? ''))) {
-    throw new Error(`${manifestName} 缺少有效的 windowsDigest`);
-  }
-  if (!/^[0-9a-f]{64}$/.test(String(manifest.sourceDigest ?? ''))) {
-    throw new Error(`${manifestName} 缺少有效的 sourceDigest`);
-  }
-  if (manifest.smokeTest?.executed !== true || manifest.smokeTest?.installerSmokePassed !== true || manifest.smokeTest?.zipSmokePassed !== true) {
-    throw new Error(`${manifestName} 未记录完整的双包冒烟通过证据（executed / zipSmokePassed / installerSmokePassed !== true）`);
-  }
-  if (manifest.smokeTest?.peArchVerified !== true) {
-    throw new Error(`${manifestName} 未记录 x64 PE 架构校验通过证据（peArchVerified !== true）`);
-  }
-  if (manifest.smokeTest?.zipSha256 !== result.zip) {
-    throw new Error(`${manifestName} 记录的 smokeTest.zipSha256 与实际 ZIP 附件不一致`);
-  }
-  if (manifest.smokeTest?.installerSha256 !== result.exe) {
-    throw new Error(`${manifestName} 记录的 smokeTest.installerSha256 与实际安装器附件不一致`);
-  }
-  if (manifest.assets?.zip?.name !== zipName || manifest.assets?.zip?.sha256 !== result.zip) {
-    throw new Error(`${manifestName} 记录的 zip 文件名或 SHA-256 与实际附件不一致`);
-  }
-  if (manifest.assets?.installer?.name !== exeName || manifest.assets?.installer?.sha256 !== result.exe) {
-    throw new Error(`${manifestName} 记录的 installer 文件名或 SHA-256 与实际附件不一致`);
-  }
-  return result;
 }
 
 export function renderReleaseNotes({ version, repo, prevTag, dmgSha, zipSha, exeSha }) {
@@ -293,45 +210,12 @@ export function lintReleaseNotes(text, { version, shas }) {
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }).trim();
 
-function latestSuccessfulRun(workflow, tag) {
-  const out = sh('gh', ['run', 'list', '--workflow', workflow, '--branch', tag, '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha']);
-  const run = JSON.parse(out)[0];
-  if (!run) throw new Error(`未找到 ${workflow} 在 ${tag} 上的成功运行`);
-  return run;
-}
-
-function listCandidateWindowsRuns(tag, explicitRunId) {
-  if (explicitRunId) {
-    const id = Number(explicitRunId);
-    if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`无效的 --win-run-id: ${explicitRunId}`);
-    return [{ databaseId: id }];
-  }
-  const seen = new Set();
-  const candidates = [];
-  // 兼容直接从 tag 派发与从 main 派发（-f ref=vX.Y.Z 时 GitHub 记录 headBranch=main）
-  for (const args of [
-    ['run', 'list', '--workflow', 'package-windows.yml', '--branch', tag, '--status', 'success', '--limit', '5', '--json', 'databaseId,headSha,headBranch'],
-    ['run', 'list', '--workflow', 'package-windows.yml', '--status', 'success', '--limit', '10', '--json', 'databaseId,headSha,headBranch'],
-  ]) {
-    const list = JSON.parse(sh('gh', args));
-    for (const r of list) {
-      if (r?.databaseId && !seen.has(r.databaseId)) {
-        seen.add(r.databaseId);
-        candidates.push(r);
-      }
-    }
-  }
-  if (!candidates.length) throw new Error(`未找到 package-windows.yml 的成功运行`);
-  return candidates;
-}
-
 function repoName() {
   return process.env.GITHUB_REPOSITORY || sh('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']);
 }
 
 function releaseAssets(tag) {
-  const r = JSON.parse(sh('gh', ['release', 'view', tag, '--json', 'isDraft,assets']));
-  return r;
+  return JSON.parse(sh('gh', ['release', 'view', tag, '--json', 'isDraft,assets']));
 }
 
 function digestOf(assets, name) {
@@ -347,61 +231,19 @@ function prevTagOf(tag) {
   return (i >= 0 ? tags[i + 1] : tags[0]) || tag;
 }
 
-function downloadMatchingWindowsRun(dir, version, commit, tag, explicitRunId) {
-  const candidates = listCandidateWindowsRuns(tag, explicitRunId);
-  let lastError = null;
-  for (const run of candidates) {
-    // 每次下载前清除当前版本可能残留的旧 Windows 产物，严禁复用陈旧文件污染草稿
-    for (const name of windowsAssetNames(version)) {
-      rmSync(join(dir, name), { force: true });
-    }
-    try {
-      sh('gh', ['run', 'download', String(run.databaseId), '-n', 'gravitybox-windows-x64', '-D', dir], { stdio: 'inherit' });
-      const winShas = verifyWindowsAssets(dir, version, { expectedCommit: commit });
-      return { winRun: run, winShas };
-    } catch (err) {
-      lastError = err;
-      if (explicitRunId) throw err;
-    }
-  }
-  throw new Error(`在最近的 package-windows.yml 成功运行中未找到匹配 ${tag} (${commit.slice(0, 7)}) 的有效 Windows 产物：${lastError?.message ?? 'unknown'}`);
-}
-
-async function prepare(tag, opts) {
+function prepare(tag, opts) {
   const version = parseTag(tag);
   const repo = repoName();
   const dir = resolve(opts.dir || join('成品', `release-${tag}`));
-  mkdirSync(dir, { recursive: true });
-  const commit = sh('git', ['rev-list', '-n', '1', tag]);
-  const macRun = latestSuccessfulRun('release.yml', tag);
-  if (macRun.headSha !== commit) {
-    throw new Error(`Release 运行的提交 ${macRun.headSha} 与标签 ${tag} (${commit}) 不一致`);
-  }
-  const { winRun, winShas } = downloadMatchingWindowsRun(dir, version, commit, tag, opts.winRunId);
-  console.log(`[prepare] ${tag} @ ${commit.slice(0, 7)}  Windows run ${winRun.databaseId} / Release run ${macRun.databaseId}`);
-  console.log(`[prepare] Windows 产物 SHA-256 与清单已校验: zip=${winShas.zip.slice(0, 12)}… exe=${winShas.exe.slice(0, 12)}…`);
-
   const rel = releaseAssets(tag);
-  if (!rel.isDraft) throw new Error(`${tag} 已公开，拒绝上传（草稿发版流程仅限草稿）`);
-  const have = new Set(rel.assets.map((a) => a.name));
-  const missing = windowsAssetNames(version).filter((n) => !have.has(n));
-  if (!opts.dryRun && missing.length) {
-    sh('gh', ['release', 'upload', tag, ...missing.map((n) => join(dir, n))], { stdio: 'inherit' });
-    console.log(`[prepare] 已上传 ${missing.length} 个附件（未使用 --clobber）`);
-  } else {
-    console.log(opts.dryRun ? `[prepare] --dry-run: 跳过上传（待传 ${missing.length} 个）` : '[prepare] 草稿已包含全部 Windows 附件');
-  }
+  if (!rel.isDraft) throw new Error(`${tag} 已公开，仅支持为草稿生成发布说明骨架`);
 
-  if (!opts.dryRun) {
-    const env = { ...process.env, GH_TOKEN: process.env.GH_TOKEN || sh('gh', ['auth', 'token']), GITHUB_REPOSITORY: repo, RELEASE_TAG: tag };
-    const r = spawnSync(process.execPath, [fileURLToPath(new URL('./release-control.mjs', import.meta.url)), 'inspect', '--require-all-platforms'], { env, stdio: 'inherit' });
-    if (r.status !== 0) throw new Error('release-control inspect 失败');
-  }
-
-  const assets = releaseAssets(tag).assets;
-  const dmgSha = assets.some((a) => a.name === `GravityBox-${version}-arm64.dmg`) ? digestOf(assets, `GravityBox-${version}-arm64.dmg`) : null;
-  if (!dmgSha) throw new Error('草稿缺少 macOS DMG');
-  const notes = renderReleaseNotes({ version, repo, prevTag: opts.prev || prevTagOf(tag), dmgSha, zipSha: winShas.zip, exeSha: winShas.exe });
+  const assets = rel.assets ?? [];
+  const dmgSha = digestOf(assets, `GravityBox-${version}-arm64.dmg`);
+  const zipSha = digestOf(assets, `GravityBox-${version}-win-x64.zip`);
+  const exeSha = digestOf(assets, `GravityBox-${version}-win-x64-setup.exe`);
+  mkdirSync(dir, { recursive: true });
+  const notes = renderReleaseNotes({ version, repo, prevTag: opts.prev || prevTagOf(tag), dmgSha, zipSha, exeSha });
   const notesPath = join(dir, 'release-notes.md');
   writeFileSync(notesPath, notes);
   console.log(`[prepare] 说明骨架已生成: ${notesPath}\n  填写所有 ${TODO_MARK} 后运行: node tools/release-prepare.mjs lint "${notesPath}" ${tag}\n  再应用: gh release edit ${tag} --draft --notes-file "${notesPath}"`);
@@ -409,7 +251,7 @@ async function prepare(tag, opts) {
 
 function lint(file, tag) {
   const version = parseTag(tag);
-  const assets = releaseAssets(tag).assets;
+  const assets = releaseAssets(tag).assets ?? [];
   const shas = {
     dmg: digestOf(assets, `GravityBox-${version}-arm64.dmg`),
     zip: digestOf(assets, `GravityBox-${version}-win-x64.zip`),
@@ -424,21 +266,19 @@ function lint(file, tag) {
 }
 
 export function parsePrepareCliOptions(args) {
-  const opts = { dir: undefined, prev: undefined, winRunId: undefined, dryRun: false };
+  const opts = { dir: undefined, prev: undefined };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--dry-run') {
-      opts.dryRun = true;
-    } else if (a === '--dir' || a === '--prev' || a === '--win-run-id') {
+    if (a === '--dir' || a === '--prev') {
       const val = args[i + 1];
       if (!val || val.startsWith('--')) {
         throw new Error(`选项 ${a} 缺少参数值`);
       }
       if (a === '--dir') opts.dir = val;
-      else if (a === '--prev') {
+      else {
         parseTag(val);
         opts.prev = val;
-      } else if (a === '--win-run-id') opts.winRunId = val;
+      }
       i += 1;
     } else {
       throw new Error(`未知选项: ${a}`);
@@ -453,12 +293,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     if (mode === 'prepare') {
       if (!a) throw new Error('缺少版本标签（例如 v1.4.1）');
       const args = [b, ...rest].filter((v) => v !== undefined);
-      await prepare(a, parsePrepareCliOptions(args));
+      prepare(a, parsePrepareCliOptions(args));
     } else if (mode === 'lint') {
       if (!a || !b || rest.length > 0) throw new Error('用法: release-prepare.mjs lint <notes.md> vX.Y.Z');
       lint(a, b);
     } else {
-      console.error('用法: release-prepare.mjs prepare vX.Y.Z [--dir D] [--prev vA.B.C] [--win-run-id ID] [--dry-run] | lint <notes.md> vX.Y.Z');
+      console.error('用法: release-prepare.mjs prepare vX.Y.Z [--dir D] [--prev vA.B.C] | lint <notes.md> vX.Y.Z');
       process.exit(2);
     }
   } catch (e) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
-import { renderAnnualLongPosterSvg, renderAnnualPdfPageSvgs, renderAnnualSlidePosterSvg } from '../dist/poster/annual-render.js';
+import { renderAnnualLongPosterSvg, renderAnnualPageSvgs, renderAnnualSlidePosterSvg } from '../dist/poster/annual-render.js';
 import {
   renderAnnualSummaryPosterSvg,
   sanitizePosterNickname,
@@ -14,13 +14,12 @@ import { ARCHETYPE_THEMES } from '../dist/poster/tokens.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
 
 const samples = buildPosterAuditFixtures();
-const orbit = { annualStyle: 'orbit' };
-const render = (annual, id, opts = {}) => renderAnnualSlidePosterSvg(annual, id, { ...orbit, ...opts }).svg;
+const render = (annual, id, opts = {}) => renderAnnualSlidePosterSvg(annual, id, opts).svg;
 
-test('Orbit IPC uses the same artwork for slides, passport and PDF, preserving the empty guide', async () => {
+test('Orbit IPC uses the same artwork for slides, passport and pages, preserving the empty guide', async () => {
   const annual = samples['rich-zh'];
   const ctx = { usageManager: { getAnnualReport: async () => annual } };
-  for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages']) {
+  for (const kind of ['annual_slide', 'annual_summary', 'annual_pages']) {
     let result;
     await handleInsightsReadCommand('insights_poster_svg',
       { kind, theme: 'dark', year: 2026, slideId: 'dev_profile' }, reply => { result = reply; }, ctx);
@@ -30,14 +29,15 @@ test('Orbit IPC uses the same artwork for slides, passport and PDF, preserving t
     assert.equal(page, render(annual, 'dev_profile'));
   }
   const empty = samples['empty-zh'];
-  assert.deepEqual(renderAnnualPdfPageSvgs(empty, orbit).pages, renderAnnualPdfPageSvgs(empty).pages);
+  assert.equal(renderAnnualPageSvgs(empty).pages.length, 1);
+  assert.equal(renderAnnualPageSvgs(empty).pages[0], renderAnnualSlidePosterSvg(empty, 'cover').svg);
 });
 
 test('Orbit renders the fixture matrix without missing values, personal names or hidden prices', () => {
   for (const annual of Object.values(samples)) {
     for (const theme of ['light', 'dark']) {
-      const opts = { ...orbit, theme, forPdf: true, hideEquivalentCost: true, nickname: 'user@example.invalid' };
-      const pages = renderAnnualPdfPageSvgs(annual, opts).pages;
+      const opts = { theme, hideEquivalentCost: true, nickname: 'user@example.invalid' };
+      const pages = renderAnnualPageSvgs(annual, opts).pages;
       assert.equal(pages.length, annual.has_data ? 6 : 1);
       for (const svg of pages) {
         assert.doesNotMatch(svg, /NaN|undefined|Infinity|example\.invalid|\$|<script|foreignObject/);
@@ -61,8 +61,8 @@ test('Orbit responds to sparse, one-month, historical and unpriced data without 
   annual.totals.total_cache_saved_usd = -18.9;
   // Orbit posters keep a pure usage focus without dollar estimates.
   assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
-  assert.doesNotMatch(renderAnnualLongPosterSvg(annual, orbit).svg, /\$/);
-  assert.doesNotMatch(renderAnnualLongPosterSvg(annual, { ...orbit, hideEquivalentCost: true }).svg, /额外成本|\$/);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(annual).svg, /\$/);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(annual, { hideEquivalentCost: true }).svg, /额外成本|\$/);
   assert.doesNotMatch(render(annual, 'compute_alchemy', { hideEquivalentCost: true }), /额外成本|\$/);
 });
 
@@ -101,9 +101,9 @@ test('Orbit long export uses the shared IPC route and preserves cost, attributio
     assert.ok(result.svg.includes(label), label);
   }
   assert.doesNotMatch(result.svg, /\$|rgba\(|undefined|NaN/);
-  const normal = renderAnnualLongPosterSvg(annual, orbit);
+  const normal = renderAnnualLongPosterSvg(annual);
   assert.doesNotMatch(normal.svg, /\$/);
-  assert.equal(normal.svg, renderAnnualLongPosterSvg(annual, orbit).svg);
+  assert.equal(normal.svg, renderAnnualLongPosterSvg(annual).svg);
 });
 
 test('Orbit long export handles multi-year, private, sparse and empty activity', () => {
@@ -113,14 +113,14 @@ test('Orbit long export handles multi-year, private, sparse and empty activity',
       const journey = annual.slides.find(s => s.id === 'model_journey');
       if (journey?.data.top_models?.length) journey.data.top_models[0].display_name = 'test@example.invalid';
       const result = renderAnnualLongPosterSvg(annual, {
-        ...orbit, theme, hideEquivalentCost: true, nickname: 'test@example.invalid',
+        theme, hideEquivalentCost: true, nickname: 'test@example.invalid',
       });
       assert.equal(result.height, annual.has_data ? ORBIT_LONG_HEIGHT : 1440);
       assert.doesNotMatch(result.svg, /NaN|Infinity|undefined|\$|example\.invalid|<script/);
       if (!annual.has_data) assert.equal(result.svg, renderAnnualLongPosterSvg(annual, { theme }).svg);
     }
   }
-  const all = renderAnnualLongPosterSvg(samples['all-time-en'], orbit);
+  const all = renderAnnualLongPosterSvg(samples['all-time-en']);
   assert.match(all.svg, /\d{4}-\d\d — \d{4}-\d\d/);
 });
 
@@ -151,7 +151,7 @@ test('Orbit journey focuses footer copy on the leading model and aligns the star
   assert.doesNotMatch(enJourney, /took the lead|Model change|→/);
 
   // 年度长卷第 2 段与单页保持一致：聚焦主力模型累计量级且不显示月份数字坐标轴
-  const longZh = renderAnnualLongPosterSvg(samples['rich-zh'], orbit).svg;
+  const longZh = renderAnnualLongPosterSvg(samples['rich-zh']).svg;
   assert.match(longZh, /累计陪你走过 [\d.]+[KMB]? Tokens · [\d,]+ 次调用/);
   assert.doesNotMatch(longZh, /font-size="36"[^>]*>06<\/text>/);
 
@@ -166,10 +166,8 @@ test('Orbit journey focuses footer copy on the leading model and aligns the star
 
 test('Orbit omits raw month-number ticks under monthly waves while keeping heatmap labels', () => {
   const annual = samples['rich-zh'];
-  const mobile = renderAnnualLongPosterSvg(annual, orbit).svg;
-  const editorial = renderAnnualLongPosterSvg(annual).svg;
+  const mobile = renderAnnualLongPosterSvg(annual).svg;
   assert.match(mobile, /font-size="34"[^>]*>1月<\/text>/);
-  assert.match(editorial, /font-size="16"[^>]*>1月<\/text>/);
   assert.doesNotMatch(render(annual, 'model_journey'), /font-size="34"[^>]*>06<\/text>/);
   assert.doesNotMatch(mobile, /font-size="36"[^>]*>06<\/text>/);
 });
@@ -192,20 +190,20 @@ test('Every standalone Orbit export pairs Antigravity header with GravityBox cre
     const annual = samples['rich-' + locale];
     const ctx = { usageManager: { getAnnualReport: async () => annual } };
     for (const theme of ['light', 'dark']) {
-      for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages', 'annual_long']) {
+      for (const kind of ['annual_slide', 'annual_summary', 'annual_pages', 'annual_long']) {
         let reply;
-        const request = { kind, year: 2026, theme, nickname: 'Replay', hideProgressDots: true, forPdf: kind === 'annual_pdf_pages' };
+        const request = { kind, year: 2026, theme, nickname: 'Replay', hideProgressDots: true };
         await handleInsightsReadCommand('insights_poster_svg', request, r => { reply = r; }, ctx);
         assert.ok(reply.ok);
         const pages = reply.pages ?? [reply.svg];
-        assert.equal(pages.length, kind === 'annual_pdf_pages' ? 6 : 1);
+        assert.equal(pages.length, kind === 'annual_pages' ? 6 : 1);
         for (const [idx, svg] of pages.entries()) {
           const labels = extractText(svg);
           assert.equal(labels.filter(label => label === 'Antigravity · GravityBox').length, 1, kind);
           assert.ok(labels.includes('REPLAY / 2026'), kind);
           assert.ok(labels.includes('@Replay'), kind);
           assert.doesNotMatch(svg, /Antigravity 用量回顾|Antigravity Usage|by GravityBox|github\.com/);
-          if (kind === 'annual_long' || (kind === 'annual_pdf_pages' && idx === 0)) {
+          if (kind === 'annual_long' || (kind === 'annual_pages' && idx === 0)) {
             assert.ok(labels.some(label => label.includes('01.01 — 12.21')), kind);
             assert.doesNotMatch(svg, /2026\.01\.01 — 2026\.12\.21/);
           }
@@ -230,7 +228,7 @@ test('Orbit passport reasons express long-thread, late-night and remote habits a
   ];
   annual.profile.archetype_id = 'marathon_debugger';
   assert.match(render(annual, 'dev_profile'), /难题从不浅尝辄止，72\.6% 的对话超过 20 步/);
-  const longMarathon = renderAnnualLongPosterSvg(annual, orbit).svg;
+  const longMarathon = renderAnnualLongPosterSvg(annual).svg;
   assert.match(longMarathon, /难题从不浅尝辄止，/);
   assert.match(longMarathon, /72\.6% 的对话超过 20 步/);
   assert.doesNotMatch(longMarathon, /超过 20\.\.\.|超过 20…/);
@@ -301,30 +299,31 @@ test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII n
   const cover = renderAnnualSlidePosterSvg(repAll, 'cover', { aspect: '9:16', theme: 'light' });
   assert.equal(cover.svg.includes('全年 '), false);
   const passportAll = renderAnnualSlidePosterSvg(repAll, 'dev_profile', { aspect: '9:16', theme: 'light' });
-  assert.equal(passportAll.svg.includes('全历史编码热力图'), true);
+  assert.equal(passportAll.svg.includes('REPLAY / ALL TIME'), true);
 
   const ch02 = renderAnnualSlidePosterSvg(repAll, 'model_journey', { aspect: '3:4', theme: 'dark' });
   assert.equal(ch02.height, 1440);
   assert.equal(ch02.suggestedFilename.includes('-3x4'), false);
-  assert.equal(ch02.svg.includes('★ '), true, 'visible 12-month window must highlight its own peak');
-  assert.equal(ch02.svg.includes('近 12 个活跃月'), true);
+  assert.equal(ch02.svg.includes('aria-label="月用量峰值"'), true, 'multi-month Orbit journey must highlight peak month');
+  assert.equal(ch02.svg.includes('月峰值 '), true);
   assert.equal(ch02.svg.includes('全年巅峰'), false);
 
   const rep100k = computeAnnualReport([sampleList[2], sampleList[3]], { year: 2025, locale: 'zh-Hans', nowMs: Date.UTC(2025, 11, 20) });
   const ch05 = renderAnnualSlidePosterSvg(rep100k, 'memorable_moments', { aspect: '3:4', theme: 'dark' });
   assert.equal(ch05.height, 1440);
-  assert.equal(ch05.svg.includes('三帧值得记住的时间切片'), true);
   assert.equal(ch05.svg.includes('年度荣耀勋章柜'), false);
 
-  const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false, qrOnAllPages: true });
+  const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false });
   assert.equal(sumNoQr.svg.includes('aria-label="QR Code"'), false);
-  assert.equal(sumNoQr.svg.includes('github.com/'), false);
-  const pdfNoQr = renderAnnualPdfPageSvgs(repAll, { showQrCode: false, qrOnAllPages: true });
-  assert.equal(pdfNoQr.pages.length, 6);
-  assert.equal(pdfNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('github.com/')), true);
+  assert.equal(sumNoQr.svg.includes('Enzoo404/gravitybox'), false);
+  const pagesNoQr = renderAnnualPageSvgs(repAll, { showQrCode: false });
+  assert.equal(pagesNoQr.kind, 'annual_pages');
+  assert.equal(pagesNoQr.suggestedFilename.endsWith('.png'), true);
+  assert.equal(pagesNoQr.pages.length, 6);
+  assert.equal(pagesNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('Enzoo404/gravitybox')), true);
   const longNoQr = renderAnnualLongPosterSvg(repAll, { showQrCode: false });
   assert.equal(longNoQr.svg.includes('aria-label="QR Code"'), false);
-  assert.equal(longNoQr.svg.includes('github.com/'), false);
+  assert.equal(longNoQr.svg.includes('Enzoo404/gravitybox'), false);
 
   let ipcReply = null;
   await handleInsightsReadCommand(
@@ -356,23 +355,23 @@ test('T3-08: Orbit 引擎修复 NaN 缓存命中、0 节省、23:00–00:00、�
   rhythmSlide.data.hourly_requests = Array.from({ length: 24 }, (_, h) => (h === 23 ? 500 : 1));
   annual.night_moment = null;
 
-  const longSvg = renderAnnualLongPosterSvg(annual, { annualStyle: 'orbit', nickname: '@' }).svg;
+  const longSvg = renderAnnualLongPosterSvg(annual, { nickname: '@' }).svg;
   assert.doesNotMatch(longSvg, /NaN%|节省 \$0\.00|saved \$0\.00|">@</);
   assert.ok(longSvg.includes('1,234 场对话'), '长卷对话数应格式化千分位');
   assert.ok(longSvg.includes('Segoe UI') && longSvg.includes('Microsoft YaHei'), '应包含 Windows 字体回退');
 
-  const rhythmSvg = renderAnnualSlidePosterSvg(annual, 'rhythm_and_depth', { annualStyle: 'orbit' }).svg;
+  const rhythmSvg = renderAnnualSlidePosterSvg(annual, 'rhythm_and_depth').svg;
   assert.ok(rhythmSvg.includes('23:00–00:00'), 'peak=23 应显示 23:00–00:00');
   assert.ok(!rhythmSvg.includes('23:00–24:00'));
 
-  const momentsSvg = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { annualStyle: 'orbit' }).svg;
+  const momentsSvg = renderAnnualSlidePosterSvg(annual, 'memorable_moments').svg;
   assert.ok(!momentsSvg.includes('letter-spacing="-8"'), 'night_moment 缺失回退日期不得套用 letter-spacing="-8"');
 });
 
 test('poster/annual-render: Orbit 单页 SVG 输出规范化 rgba() 属性，零残留 rgba(', () => {
   const annual = samples['rich-zh'];
   for (const slideId of ['cover', 'year_in_numbers', 'model_journey', 'rhythm_and_depth', 'memorable_moments', 'dev_profile']) {
-    const { svg } = renderAnnualSlidePosterSvg(annual, slideId, { annualStyle: 'orbit', theme: 'dark' });
+    const { svg } = renderAnnualSlidePosterSvg(annual, slideId, { theme: 'dark' });
     assert.doesNotMatch(
       svg,
       /\b(?:fill|stroke|stop-color|color)="rgba\(/,

@@ -22,7 +22,6 @@ import {
 } from '../dist/remote-observation-store.js';
 import {
   buildInsightEventIndexSelectQuery,
-  ensureEventIndexSchema,
   EVENT_INDEX_SCHEMA_VERSION,
   hasRequiredEventIndexColumns,
   isEventIndexCurrent,
@@ -872,11 +871,6 @@ test('B03-10: 两条安全整数大值事件求和超过 MAX_SAFE_INTEGER 时 SQ
         { billingPrices }
       );
 
-      for (let i = 0; i < 10; i++) {
-        const step = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 1000 });
-        if (step.ready) break;
-      }
-
       // 预热基础四区间缓存以使随后的 customRange 查询走入 SQL 索引快路径 (TOTAL())
       await ledger.aggregate({ prices: billingPrices, accountId: 'all', accounts: [], now });
 
@@ -1052,7 +1046,7 @@ test('B07-03: SSH 同键冲突观测（异账号异 Token）在 A→B 与 B→A 
   assert.equal(ba.allTokens, 440);
 });
 
-test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）冷只读安全回退不改写主库，写端自动补齐列', async (t) => {
+test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）冷只读安全回退不改写主库', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-b0705-'));
   let roLedger = null;
   t.after(async () => {
@@ -1176,17 +1170,6 @@ test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）�
   await roLedger.close(2000);
   const bytesAfter = await readFile(dbPath);
   assert.equal(Buffer.compare(bytesBefore, bytesAfter), 0, '只读冷查询不得改写混合结构主库字节');
-
-  // 3) 写端 ensureEventIndexSchema 修复后补齐列并保持 user_version=2
-  const rwDb = new DatabaseSync(dbPath);
-  try {
-    ensureEventIndexSchema(rwDb);
-    assert.equal(hasRequiredEventIndexColumns(rwDb), true);
-    const uv = rwDb.prepare('PRAGMA user_version').get();
-    assert.equal(uv.user_version, 2);
-  } finally {
-    rwDb.close();
-  }
 });
 
   test('B02-10: 设置 GRAVITYBOX_DISABLE_AUTO_PRICING_NETWORK=1 时，用量汇总零自动请求而手动检查仍正常', async () => {
@@ -1685,7 +1668,6 @@ test('P1-11, P1-12, P1-13 & P2-04: Set ownership transfer, SQL pushdown with zer
       account_confidence: 'observed',
     },
   ], { billingPrices });
-  await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 5000 });
   const localDate = new Date(nowSec * 1000);
   const dayStr = `${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, '0')}-${String(localDate.getDate()).padStart(2, '0')}`;
   const agg = await ledger.aggregate({
@@ -2059,7 +2041,6 @@ test('P1-02 R2, P1-04 R2, P1-05 R2, P1-07 R2 & P1-12 R2: same-sec quota MIN, per
     timestamp_seconds: nowSec,
     account_confidence: 'observed',
   }], { billingPrices: pricesInherit });
-  await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 5000 });
   const localDate = new Date(nowSec * 1000);
   const dayStr = `${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, '0')}-${String(localDate.getDate()).padStart(2, '0')}`;
   const aggInherit = await ledger.aggregate({

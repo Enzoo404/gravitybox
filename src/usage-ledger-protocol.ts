@@ -28,7 +28,6 @@ export type UsageLedgerWriteOperation =
   | 'compact'
   | 'purge-forked-clones'
   | 'import-legacy-baseline'
-  | 'backfill-index-step'
   | 'record-quota-snapshots';
 
 export type UsageLedgerOperation = UsageLedgerReadOperation | UsageLedgerWriteOperation;
@@ -91,5 +90,5 @@ export interface UsageLedgerWorkerMessage extends UsageLedgerWorkerRequestPayloa
 }
 
 export type UsageLedgerWorkerResponse =
-  | { id?: string; ok: true; value: unknown; schemaVersion?: number }
+  | { id?: string; ok: true; value: unknown }
   | { id?: string; ok: false; error: string };
