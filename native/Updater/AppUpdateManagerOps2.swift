@@ -271,7 +271,7 @@ extension AppUpdateManager {
     /// 显式下载并校验更新包，完成后停留在 .readyToInstall 由用户确认「重启并安装」。
     /// 命中本地缓存时亦交由 preDownloadRelease 后台实用队列完成 SHA-256 校验，避免阻塞主线程。
     func downloadRelease(_ release: AppReleaseInfo) {
-        guard !installationInFlight else { return }
+        guard !isInstallLocked, !downloadCancelling else { return }
         if downloadInFlight {
             downloadIsSilent = false
             transition(.downloading(release))
@@ -282,7 +282,7 @@ extension AppUpdateManager {
     }
 
     func installRelease(_ release: AppReleaseInfo) {
-        guard !installationInFlight else { return }
+        guard !isInstallLocked, !downloadCancelling else { return }
         if downloadInFlight {
             downloadIsSilent = false
             pendingInstallAfterDownload = true

@@ -68,11 +68,14 @@ final class BackendBridge {
         #if NATIVE_UI_TEST
         completion?(.success(()))
         #else
+        let launchGen = generation
         isLaunching = true
         queue.async { [self] in
-            let result = Result { try startChildProcess() }
+            let result = Result { try startChildProcess(expectedGeneration: launchGen) }
             DispatchQueue.main.async {
-                self.isLaunching = false
+                if self.generation == launchGen {
+                    self.isLaunching = false
+                }
                 completion?(result)
             }
         }
@@ -106,10 +109,17 @@ final class BackendBridge {
     }
 
     func stop() {
+        generation += 1
         closeStdinLifeline()
         if let child, child.isRunning {
             child.terminate()
-            child.waitUntilExit()
+            let deadline = Date().addingTimeInterval(1.5)
+            while child.isRunning && Date() < deadline {
+                usleep(25_000)
+            }
+            if child.isRunning && child.processIdentifier > 0 {
+                _ = Darwin.kill(child.processIdentifier, SIGKILL)
+            }
         }
     }
 
@@ -229,8 +239,11 @@ final class BackendBridge {
         }
     }
 
-    private func closeStdinLifeline() {
+    private func closeStdinLifeline(matching expectedPipe: Pipe? = nil) {
         let pipe = stateLock.withLock { () -> Pipe? in
+            if let expectedPipe, _stdinLifelinePipe !== expectedPipe {
+                return nil
+            }
             let current = _stdinLifelinePipe
             _stdinLifelinePipe = nil
             return current
@@ -256,7 +269,8 @@ final class BackendBridge {
         return fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/GravityBox", isDirectory: true)
     }
 
-    private func startChildProcess() throws {
+    private func startChildProcess(expectedGeneration: Int? = nil) throws {
+        if let expectedGeneration, generation != expectedGeneration { return }
         if child?.isRunning == true { return }
         let node = resources.appendingPathComponent("runtime/node")
         Self.clearQuarantineIfNeeded(at: Bundle.main.bundleURL)
@@ -308,28 +322,44 @@ final class BackendBridge {
         process.standardInput = lifelinePipe.fileHandleForReading
         process.standardOutput = FileHandle.nullDevice; process.standardError = handle
         process.terminationHandler = { [weak self] process in
-            self?.closeStdinLifeline()
+            self?.closeStdinLifeline(matching: lifelinePipe)
             DispatchQueue.main.async {
                 guard let self, !self.isRestarting, self.child?.processIdentifier == process.processIdentifier else { return }
                 self.onExit?(L10n.t("backend.error.service_stopped", ["code": process.terminationStatus]))
             }
         }
-        child = process
-        stateLock.withLock {
+        let stillValid: Bool = stateLock.withLock {
+            if let expectedGeneration, _generation != expectedGeneration {
+                return false
+            }
+            _child = process
             try? _stdinLifelinePipe?.fileHandleForWriting.close()
             _stdinLifelinePipe = lifelinePipe
+            return true
+        }
+        guard stillValid else {
+            try? lifelinePipe.fileHandleForReading.close()
+            try? lifelinePipe.fileHandleForWriting.close()
+            try? handle.close()
+            return
         }
         do {
             try process.run()
         } catch {
-            if child === process { child = nil }
             stateLock.withLock {
+                if _child === process { _child = nil }
                 if _stdinLifelinePipe === lifelinePipe { _stdinLifelinePipe = nil }
             }
             try? lifelinePipe.fileHandleForReading.close()
             try? lifelinePipe.fileHandleForWriting.close()
             try? handle.close()
             throw error
+        }
+        if let expectedGeneration, generation != expectedGeneration {
+            closeStdinLifeline(matching: lifelinePipe)
+            if process.isRunning {
+                process.terminate()
+            }
         }
         try? lifelinePipe.fileHandleForReading.close()
         try? handle.close()
@@ -371,7 +401,12 @@ final class BackendBridge {
 
     func send(_ payload: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
         let requestGeneration = generation
-        guard !isRestarting else { completion(.failure(BackendFailure(message: L10n.t("backend.error.switching_target")))); return }
+        guard !isRestarting else {
+            DispatchQueue.main.async {
+                completion(.failure(BackendFailure(message: L10n.t("backend.error.switching_target"))))
+            }
+            return
+        }
         #if NATIVE_UI_TEST
         if let fixtureReply { let reply = fixtureReply(payload); DispatchQueue.main.async { if reply["ok"] as? Bool == false { completion(.failure(BackendFailure(message: reply["error"] as? String ?? L10n.t("assistant.action_incomplete", fallback: "操作未完成")))) } else { completion(.success(reply)) } }; return }
         #endif
@@ -556,6 +591,7 @@ final class BackendBridge {
     /// and `completion` callback on the main thread within `timeout` seconds.
     func forceStop(timeout: TimeInterval = 2.0, completion: @escaping () -> Void) {
         generation += 1
+        isLaunching = false
         isRestarting = true
         #if NATIVE_UI_TEST
         DispatchQueue.main.async {

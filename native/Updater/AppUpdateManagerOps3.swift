@@ -76,7 +76,12 @@ extension AppUpdateManager {
         }
         let backupURL = URL(fileURLWithPath: receipt.backupPath)
         let targetURL = URL(fileURLWithPath: receipt.targetPath)
-        if backupURL != targetURL,
+        let backupIsSymlink = (try? backupURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        let currentBundlePath = Bundle.main.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let backupResolved = backupURL.standardizedFileURL.resolvingSymlinksInPath().path
+        if !backupIsSymlink,
+           backupURL != targetURL,
+           backupResolved != currentBundlePath,
            backupURL.deletingLastPathComponent() == targetURL.deletingLastPathComponent(),
            backupURL.lastPathComponent.hasPrefix(".GravityBox-backup-") {
             try? fileManager.removeItem(at: backupURL)
@@ -215,38 +220,46 @@ extension AppUpdateManager {
                 guard fm.fileExists(atPath: receipt.path) else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.receipt_save_failed", fallback: "更新恢复记录未能保存。")) }
                 DispatchQueue.main.async {
                     self.app.suppressLifecycleAutoQuit(seconds: 60)
-                    let myPid = getpid()
-                    let script = Self.buildDetachedUpdaterScript(
-                        myPid: myPid,
-                        stagedAppPath: stagedApp.path,
-                        targetAppPath: targetAppPath,
-                        workDirPath: workDir.path,
-                        dmgFilePath: dmgFile.path,
-                        i18nDirPath: stagedI18n.path,
-                        appLanguage: configuredLang
-                    )
-                    let updater = Process()
-                    updater.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    updater.arguments = ["-c", script]
-                    Self.configureSilentProcess(updater)
-                    do {
-                        try updater.run()
-                        updater.waitUntilExit()
-                        guard updater.terminationStatus == 0 else {
-                            Self.cleanupPreparedInstallArtifactsIfUnexchanged(workDir: workDir)
+                }
+                let myPid = getpid()
+                let script = Self.buildDetachedUpdaterScript(
+                    myPid: myPid,
+                    stagedAppPath: stagedApp.path,
+                    targetAppPath: targetAppPath,
+                    workDirPath: workDir.path,
+                    dmgFilePath: dmgFile.path,
+                    i18nDirPath: stagedI18n.path,
+                    appLanguage: configuredLang
+                )
+                let updater = Process()
+                updater.executableURL = URL(fileURLWithPath: "/bin/sh")
+                updater.arguments = ["-c", script]
+                Self.configureSilentProcess(updater)
+                do {
+                    try updater.run()
+                    updater.waitUntilExit()
+                    guard updater.terminationStatus == 0 else {
+                        Self.cleanupPreparedInstallArtifactsIfUnexchanged(workDir: workDir, fileManager: fm)
+                        let exitCode = updater.terminationStatus
+                        DispatchQueue.main.async {
                             self.installationInFlight = false
                             self.transition(.failed(L10n.t(
                                 "update.error.helper_launch_failed",
-                                ["error": "exit \(updater.terminationStatus)"],
-                                fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留（退出码 \(updater.terminationStatus)）"
+                                ["error": "exit \(exitCode)"],
+                                fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留（退出码 \(exitCode)）"
                             )))
-                            return
                         }
+                        return
+                    }
+                    DispatchQueue.main.async {
                         self.app.quitForUpdate()
-                    } catch {
-                        Self.cleanupPreparedInstallArtifactsIfUnexchanged(workDir: workDir)
+                    }
+                } catch {
+                    Self.cleanupPreparedInstallArtifactsIfUnexchanged(workDir: workDir, fileManager: fm)
+                    let errMsg = error.localizedDescription
+                    DispatchQueue.main.async {
                         self.installationInFlight = false
-                        self.transition(.failed(L10n.t("update.error.helper_launch_failed", ["error": error.localizedDescription], fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留：\(error.localizedDescription)")))
+                        self.transition(.failed(L10n.t("update.error.helper_launch_failed", ["error": errMsg], fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留：\(errMsg)")))
                     }
                 }
             } catch {

@@ -92,10 +92,30 @@ final class UpdateProgressBar: NSView {
     }
     var indeterminatePhase: CGFloat = 0
     var animationTimer: Timer?
+    private var motionObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncIndeterminateAnimation()
+            self?.needsDisplay = true
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     deinit {
         animationTimer?.invalidate()
         animationTimer = nil
+        if let motionObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(motionObserver)
+        }
     }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 7) }

@@ -70,6 +70,11 @@ final class AppUpdateManager {
     var downloadTask: Task<Void, Never>?
     var installationInFlight = false
     var pendingInstallAfterDownload = false
+    var isInstallLocked: Bool {
+        if installationInFlight { return true }
+        if case .installing = state { return true }
+        return false
+    }
     var cleanupInFlight = false
     var launchCleanupCompleted = false
     var launchAcknowledgeAttempted = false

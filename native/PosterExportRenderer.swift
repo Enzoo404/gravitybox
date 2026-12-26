@@ -536,11 +536,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
-    private static func encodePngFast(image: NSImage) -> Data? {
-        var proposed = NSRect(origin: .zero, size: image.size)
-        guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
-            return nil
-        }
+    private static func encodePngFast(cgImage: CGImage) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
             return nil
@@ -606,8 +602,15 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
                     )))
                     return
                 }
+                var proposed = NSRect(origin: .zero, size: image.size)
+                guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
+                    self.finishCurrent(.failure(ExportError.snapshotFailed(
+                        L10n.t("insights.ui.export.err_png", fallback: "PNG 图片编码失败")
+                    )))
+                    return
+                }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    if let png = Self.encodePngFast(image: image) {
+                    if let png = Self.encodePngFast(cgImage: cgImage) {
                         DispatchQueue.main.async {
                             guard self.jobToken == activeToken else { return }
                             self.finishCurrent(.success(png))

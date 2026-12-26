@@ -197,7 +197,7 @@ extension Assistant {
         extendLifecycleAutoQuitSuppression(until: candidate)
     }
     @objc func checkForUpdatesFromMenu() {
-        if case .installing = updateManager.state {
+        if updateManager.isInstallLocked {
             #if !NATIVE_UI_TEST
             NSSound.beep()
             Design.activateApplicationForcingFront()
@@ -220,10 +220,7 @@ extension Assistant {
         cachePage?.dismissDetailPopover()
         closeMenuPopover()
         guard let window else { return }
-        let isInstallingUpdate: Bool = {
-            if case .installing = updateManager.state { return true }
-            return false
-        }()
+        let isInstallingUpdate = updateManager.isInstallLocked
         let isMaintenanceBusy = cachePage?.busy == true
         var safetyCounter = 0
         while let rootSheet = window.activeSheetWindow, safetyCounter < 8 {

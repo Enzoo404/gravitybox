@@ -127,6 +127,7 @@ enum UpdateInstaller {
             inspect.standardOutput = FileHandle.nullDevice
             inspect.standardError = errPipe
             try inspect.run()
+            defer { try? errPipe.fileHandleForReading.close() }
             let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
             inspect.waitUntilExit()
             let details = String(data: errData, encoding: .utf8) ?? ""
@@ -164,9 +165,9 @@ enum UpdateInstaller {
     }
 
     static func matchesCurrentArchitecture(_ binary: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: binary),
-              let header = try? handle.read(upToCount: 4096), header.count >= 8 else { return false }
-        try? handle.close()
+        guard let handle = try? FileHandle(forReadingFrom: binary) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 4096), header.count >= 8 else { return false }
         let magic = header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
         #if arch(x86_64)
         let expectedCpu: UInt32 = 0x01000007 // CPU_TYPE_X86_64
@@ -261,8 +262,12 @@ enum UpdateInstaller {
     }
 
     static func stopNewApp(_ target: URL) throws {
+        let selfPid = getpid()
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "local.gravitybox.app")
-            .filter { $0.bundleURL?.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path }
+            .filter {
+                $0.processIdentifier != selfPid &&
+                $0.bundleURL?.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path
+            }
         for app in running { _ = app.terminate() }
         let end = Date().addingTimeInterval(3)
         while running.contains(where: { !$0.isTerminated }) && Date() < end { Thread.sleep(forTimeInterval: 0.1) }
@@ -288,7 +293,10 @@ enum UpdateInstaller {
         var receipt = try JSONDecoder().decode(UpdateInstallReceipt.self, from: Data(contentsOf: requestedReceipt))
         guard receipt.schema == 1 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.receipt_unsupported", fallback: "更新恢复记录版本不受支持。")) }
         let target = URL(fileURLWithPath: receipt.targetPath), backup = URL(fileURLWithPath: receipt.backupPath)
-        guard target != backup, target.deletingLastPathComponent() == backup.deletingLastPathComponent(),
+        let targetIsSymlink = (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        let backupIsSymlink = (try? backup.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        guard !targetIsSymlink, !backupIsSymlink,
+              target != backup, target.deletingLastPathComponent() == backup.deletingLastPathComponent(),
               backup.lastPathComponent.hasPrefix(Self.backupPrefix) else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.backup_path_invalid", fallback: "更新恢复路径无效。")) }
         func currentHash(_ app: URL) -> String? { try? UpdatePackageIntegrity.appHash(app) }
         if receipt.phase == "confirmed" || receipt.phase == "rolled-back" { return }

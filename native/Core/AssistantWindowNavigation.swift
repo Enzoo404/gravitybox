@@ -429,6 +429,7 @@ extension Assistant {
         if preferencesController?.maintenanceSheet != nil || preferencesController?.pricingSheet != nil {
             return false
         }
+        if updateManager.isInstallLocked { return false }
         if accountSwitchInFlight || pendingAccountTaskId != nil { return false }
         return true
     }

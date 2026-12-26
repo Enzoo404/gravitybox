@@ -411,6 +411,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.isClosed = true
             self.enteredProgressFlow = false
+            self.notesBgProgressBar.indeterminate = false
+            self.progressBar.indeterminate = false
         }
         syncKeyEquivalents()
     }
@@ -681,7 +683,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
 
     @objc func switchBackToNotes() {
         guard !isClosed else { return }
-        if let app, case .installing = app.updateManager.state { return }
+        if let app, app.updateManager.isInstallLocked { return }
         if let app, case .downloading = app.updateManager.state {
             app.updateManager.demoteDownloadToBackground()
         }
@@ -718,7 +720,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     }
 
     @objc func closeSheet() {
-        if let app, case .installing = app.updateManager.state {
+        if let app, app.updateManager.isInstallLocked {
             #if !NATIVE_UI_TEST
             NSSound.beep()
             #endif
