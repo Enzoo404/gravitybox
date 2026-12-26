@@ -327,17 +327,15 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                     )
                     : ({ hit: false } as const);
                 let matchedTuples: readonly ConversationRawTuple[] | null = null;
-                let hasAnonymousTuple = false;
                 if (cachedLookup.hit) {
-                    if (cachedLookup.hasAnonymousRows) {
-                        hasAnonymousTuple = true;
-                    } else if (cachedLookup.tuples !== null) {
+                    if (cachedLookup.tuples !== null) {
                         matchedTuples = cachedLookup.tuples;
                     }
                 } else {
                     const preConvWhere = conditions.join(' AND ');
                     const collectedTuples: ConversationRawTuple[] = [];
                     const MAX_SQL_CONV_TUPLES = 24;
+                    let hasAnonymousTuple = false;
                     let overflowed = false;
                     for (const row of db.prepare(
                         `SELECT DISTINCT ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file
@@ -347,7 +345,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                         const resolvedConvId = resolveNonAnonymousTupleConversationId(row, convParentMap);
                         if (resolvedConvId === null) {
                             hasAnonymousTuple = true;
-                            break;
+                            continue;
                         }
                         if (resolvedConvId === effectiveConversationId) {
                             if (collectedTuples.length >= MAX_SQL_CONV_TUPLES) {
@@ -364,11 +362,11 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                             ]);
                         }
                     }
-                    if (!hasAnonymousTuple && !overflowed) {
+                    if (!overflowed && (collectedTuples.length > 0 || !hasAnonymousTuple)) {
                         matchedTuples = collectedTuples;
                     }
                 }
-                if (!hasAnonymousTuple && matchedTuples !== null) {
+                if (matchedTuples !== null) {
                     usedSqlConvTuplePushdown = true;
                     if (matchedTuples.length === 0) {
                         conditions.push('1=0');
@@ -422,7 +420,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                         : db.prepare(`SELECT COUNT(*) AS count FROM event_index ei JOIN events e ON e.event_key=ei.event_key WHERE ${where}`).get(...params)
                     )?.count ?? 0
                 );
-            if (decodedCursor) {
+            if (total === 0 && !decodedCursor) {
+                hasMore = false;
+                rawPageRows = [];
+            } else if (decodedCursor) {
                 const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.${seqCol} < ? OR (ei.${seqCol} = ? AND ei.event_key < ?))))`;
                 const fetched = db.prepare(
                     `${pageSelectSql}
@@ -565,7 +566,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             total = reusableCursorTotal !== null
                 ? reusableCursorTotal
                 : Number(db.prepare(`${pinnedCte!.cteSql} SELECT COUNT(*) AS count FROM _pinned_revs r WHERE ${where}`).get(...params)?.count ?? 0);
-            if (decodedCursor) {
+            if (total === 0 && !decodedCursor) {
+                hasMore = false;
+                rawPageRows = [];
+            } else if (decodedCursor) {
                 const pageWhere = `${where} AND (r.timestamp < ? OR (r.timestamp = ? AND (r.seq < ? OR (r.seq = ? AND r.event_key < ?))))`;
                 const fetched = db.prepare(
                     `${pinnedCte!.cteSql}

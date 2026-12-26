@@ -26,7 +26,6 @@ export {
     matchesUsageAccountFilter,
     normalizePinnedKnownAccounts,
     normalizeQuotaIdentityPairs,
-    registerScopedSessionKeyFunction,
     registerSessionGroupKeyFunction,
     resolveCanonicalScopedSessionKey,
     resolveCanonicalSessionBaseKey,

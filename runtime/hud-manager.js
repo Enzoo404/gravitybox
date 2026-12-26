@@ -31,6 +31,7 @@ import {
   hudManagerHandleComposerTextMutations,
   hudManagerSyncComposerObservers,
 } from './hud-manager-observers.js';
+import { SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE } from './hud-dom-activity-probe.js';
 
 /**
  * 分栏多会话 HUD 顶层生命周期管理器 (AntigravityHudManager v2.1)
@@ -46,9 +47,6 @@ const HUD_LAYOUT_MUTATION_ATTRS = new Set([
   'hidden',
 ]);
 
-const SUBAGENT_STOP_BUTTON_CANDIDATE_RE =
-  /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体|停止所有子代理|停止子代理)$/i;
-
 function isPotentialSubagentStopButton(btn) {
   if (!btn) return false;
   const btnTestId = (btn.getAttribute?.('data-testid') || '').toLowerCase();
@@ -56,7 +54,7 @@ function isPotentialSubagentStopButton(btn) {
   const rawLabel =
     btn.getAttribute?.('aria-label') || btn.getAttribute?.('title') || btn.textContent || '';
   if (!rawLabel || rawLabel.length > 96) return false;
-  return SUBAGENT_STOP_BUTTON_CANDIDATE_RE.test(rawLabel.trim());
+  return SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE.test(rawLabel.trim());
 }
 
 export class AntigravityHudManager {

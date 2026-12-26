@@ -455,8 +455,10 @@ async function scanDatabaseEventsOnce(ctx: UsageScanContext, dbPath: string, byp
     }
   }
 
-  const after = await lstat(dbPath).catch(() => null);
-  const afterWal = await lstat(`${dbPath}-wal`).catch(() => null);
+  const [after, afterWal] = await Promise.all([
+    lstat(dbPath).catch(() => null),
+    lstat(`${dbPath}-wal`).catch(() => null),
+  ]);
   if (!after || after.dev !== fileStat?.dev || after.ino !== fileStat?.ino) {
     const previous = ctx.fileCache.get(dbPath);
     return {
