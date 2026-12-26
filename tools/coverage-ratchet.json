@@ -469,6 +469,19 @@
         }
       }
     },
+    "sqlite-read-pool": {
+      "label": "SQLite 只读 Worker 线程池、并发排队与异常恢复",
+      "minLinePct": 81,
+      "minBranchPct": 70,
+      "minFuncPct": 66,
+      "files": {
+        "dist/sqlite-read.js": {
+          "minLinePct": 81,
+          "minBranchPct": 70,
+          "minFuncPct": 66
+        }
+      }
+    },
     "usage-conversations": {
       "label": "用量按对话聚合、元数据与下钻查询",
       "minLinePct": 96,

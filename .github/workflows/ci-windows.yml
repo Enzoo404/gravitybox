@@ -92,6 +92,9 @@ jobs:
       - name: Build Windows desktop frontend
         run: npm --prefix windows/app run build
 
+      - name: Run Windows desktop unit regression tests
+        run: npm --prefix windows/app test
+
       - name: Run Windows desktop UI smoke test
         run: npm --prefix windows/app run smoke:ui
 

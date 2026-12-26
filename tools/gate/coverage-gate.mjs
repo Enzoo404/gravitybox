@@ -263,6 +263,12 @@ export const CORE_COVERAGE_SUITES = [
     include: ['dist/ipc-projections.js'],
     tests: ['test/ipc-contracts.test.mjs', 'test/quota-grouping-tiers.test.mjs', 'test/quota-contracts.test.mjs'],
   },
+  {
+    id: 'sqlite-read-pool',
+    label: 'SQLite 只读 Worker 线程池、并发排队与异常恢复',
+    include: ['dist/sqlite-read.js'],
+    tests: ['test/sqlite-read-pool.test.mjs', 'test/perf-idle-reclaim.test.mjs', 'test/state-dir-retention.test.mjs'],
+  },
 ];
 
 function isValidPct(value) {
