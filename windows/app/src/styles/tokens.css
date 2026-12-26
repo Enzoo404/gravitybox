@@ -61,6 +61,7 @@
   --pill-neutral-border: rgba(61, 115, 199, 0.18);
   --pill-neutral-text: #4a638c;
   --danger: #b91c1c;
+  --sponsor-heart: #e11d48;
   --danger-soft: rgba(185, 28, 28, 0.09);
   --danger-border: rgba(185, 28, 28, 0.24);
   --warning: #b45309;
@@ -161,6 +162,7 @@
   --pill-neutral-border: rgba(117, 168, 245, 0.24);
   --pill-neutral-text: #8ca6d6;
   --danger: #fb7185;
+  --sponsor-heart: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.14);
   --danger-border: rgba(251, 113, 133, 0.30);
   --warning: #f0a94b;

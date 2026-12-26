@@ -2266,7 +2266,8 @@
         <style>
           main section,
           header .tools,
-          header .links {
+          header .links,
+          footer {
             display: none;
           }
         </style>
@@ -2854,9 +2855,12 @@
       function syncLangLink() {
         const next = new URL(location.href);
         next.searchParams.set("lang", zh ? "en" : "zh-CN");
+        if (zh && next.hash === "#support") next.hash = "";
         if (manual) next.searchParams.set("theme", root.dataset.theme);
         else next.searchParams.delete("theme");
-        $("#lang").href = next.href;
+        const langEl = $("#lang");
+        langEl.href = next.href;
+        langEl.setAttribute("aria-label", zh ? "Switch language to English" : "切换语言为简体中文");
       }
       window.addEventListener("hashchange", syncLangLink);
 
@@ -2977,20 +2981,23 @@
         hudPopover.style.setProperty("--arrow-x", x.toFixed(1) + "px");
       }
 
+      let hudTimer = 0;
       function setHud(key, animate) {
         activeHudKey = key;
+        clearTimeout(hudTimer);
         hudSegs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.hud === key));
         hudPopover.dataset.align = hudAlign[key] || "right";
         syncHudArrow(key);
         const render = () => (hudPopBody.innerHTML = (hudTemplates[key] || hudTemplates.context)());
         if (animate && !reduced.matches) {
           hudPopBody.style.opacity = "0";
-          setTimeout(() => {
+          hudTimer = setTimeout(() => {
             render();
             hudPopBody.style.opacity = "1";
           }, 100);
         } else {
           render();
+          hudPopBody.style.opacity = "1";
         }
       }
       hudSegs.forEach((b) => (b.onclick = () => setHud(b.dataset.hud, true)));
@@ -3209,14 +3216,23 @@
           else b.removeAttribute("data-active");
         });
       }
+      let pinnedSlice = null;
+      function renderSliceState(idx) {
+        highlightSlice(idx);
+        legendBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(i === pinnedSlice)));
+      }
       slices.forEach((s, i) => {
-        s.addEventListener("pointerenter", () => highlightSlice(i));
-        s.addEventListener("pointerleave", () => highlightSlice(null));
+        s.addEventListener("pointerenter", () => renderSliceState(i));
+        s.addEventListener("pointerleave", () => renderSliceState(pinnedSlice));
       });
       legendBtns.forEach((b, i) => {
-        b.addEventListener("pointerenter", () => highlightSlice(i));
-        b.addEventListener("pointerleave", () => highlightSlice(null));
-        b.onclick = () => highlightSlice(b.hasAttribute("data-active") ? null : i);
+        b.setAttribute("aria-pressed", "false");
+        b.addEventListener("pointerenter", () => renderSliceState(i));
+        b.addEventListener("pointerleave", () => renderSliceState(pinnedSlice));
+        b.onclick = () => {
+          pinnedSlice = pinnedSlice === i ? null : i;
+          renderSliceState(pinnedSlice);
+        };
       });
 
       // ===== 4. FAQ Smooth Accordion =====
@@ -3294,7 +3310,10 @@
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (!data || !data.ok || !data.tag) return;
-            releaseInfo = data;
+            releaseInfo = {
+              ...data,
+              assets: data.assets && typeof data.assets === "object" ? data.assets : {},
+            };
             applyReleaseUI();
           })
           .catch(() => {});
@@ -3304,8 +3323,9 @@
       function syncThemeMeta() {
         syncLangLink();
         const dark = root.dataset.theme === "dark";
-        $("#theme").title = dark ? t("切换浅色|Light mode") : t("切换深色|Dark mode");
-        $("#theme").ariaLabel = $("#theme").title;
+        const label = dark ? t("切换浅色|Light mode") : t("切换深色|Dark mode");
+        $("#theme").title = label;
+        $("#theme").setAttribute("aria-label", label);
       }
 
       $("#theme").onclick = () => {
@@ -3352,6 +3372,12 @@
       $$("#links a").forEach((a) => (a.onclick = () => showMenu(false)));
       document.addEventListener("click", (e) => {
         if (!menuBtn.contains(e.target) && !$("#links").contains(e.target)) showMenu(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && menuBtn.getAttribute("aria-expanded") === "true") {
+          showMenu(false);
+          menuBtn.focus();
+        }
       });
 
       // Scroll-spy active nav indicator
@@ -3424,6 +3450,7 @@
           showMenu(false);
           if (location.hash !== "#support" && history.pushState) {
             history.pushState(null, "", location.pathname + location.search + "#support");
+            syncLangLink();
           }
           scrollToSupportBottom(true);
         });

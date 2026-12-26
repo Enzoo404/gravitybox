@@ -1,7 +1,6 @@
 const REPO = "Enzoo404/gravitybox";
 const RELEASES_LATEST_PAGE = `https://github.com/${REPO}/releases/latest`;
 const GITHUB_API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
-const ALLOWED_DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
 const TAG_RE = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const CACHE_KEY_URL = "https://gravitybox.zanenx.com/__cache/github-latest-v1";
 
@@ -32,8 +31,49 @@ function withSecurityHeaders(response, extraHeaders = {}) {
   });
 }
 
-function safeDownloadUrl(raw) {
-  return typeof raw === "string" && raw.startsWith(ALLOWED_DOWNLOAD_PREFIX) ? raw : null;
+function safeDownloadUrl(raw, tag) {
+  if (typeof raw !== "string" || !tag) return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.origin !== "https://github.com" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null;
+    }
+    const expectedPrefix = `/${REPO}/releases/download/${tag}/`;
+    if (!parsed.pathname.startsWith(expectedPrefix) || parsed.pathname.length <= expectedPrefix.length) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function safeReleaseUrl(raw) {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.origin !== "https://github.com" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null;
+    }
+    if (!parsed.pathname.startsWith(`/${REPO}/releases/`)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
 }
 
 export function parseLatestRelease(data) {
@@ -45,12 +85,9 @@ export function parseLatestRelease(data) {
     const item = assets.find(
       (a) => a && typeof a.name === "string" && a.name.toLowerCase().endsWith(suffix),
     );
-    return item ? safeDownloadUrl(item.browser_download_url) : null;
+    return item ? safeDownloadUrl(item.browser_download_url, tag) : null;
   };
-  const releaseUrl =
-    typeof data.html_url === "string" && data.html_url.startsWith(`https://github.com/${REPO}/releases/`)
-      ? data.html_url
-      : RELEASES_LATEST_PAGE;
+  const releaseUrl = safeReleaseUrl(data.html_url) || RELEASES_LATEST_PAGE;
   return {
     ok: true,
     tag,
@@ -120,7 +157,7 @@ export default {
     const { pathname, search } = url;
 
     // 1. Legacy /donate redirects to /#support (preserving ?lang / ?theme query params)
-    if (pathname === "/donate" || pathname === "/donate.html") {
+    if (pathname === "/donate" || pathname === "/donate/" || pathname === "/donate.html") {
       return withSecurityHeaders(
         new Response(null, {
           status: 301,
@@ -134,7 +171,12 @@ export default {
     // 2. Edge-cached GitHub latest public release metadata
     if (pathname === "/api/latest") {
       if (request.method !== "GET" && request.method !== "HEAD") {
-        return withSecurityHeaders(new Response("Method Not Allowed", { status: 405 }));
+        return withSecurityHeaders(
+          new Response("Method Not Allowed", {
+            status: 405,
+            headers: { Allow: "GET, HEAD" },
+          }),
+        );
       }
       const latest = await resolveLatestRelease(ctx);
       const body = latest || { ok: false, releaseUrl: RELEASES_LATEST_PAGE, assets: {} };
@@ -153,6 +195,14 @@ export default {
 
     // 3. Permanent edge download shortlinks (/download/mac, /download/win, /download/win-zip)
     if (Object.prototype.hasOwnProperty.call(DOWNLOAD_MAP, pathname)) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return withSecurityHeaders(
+          new Response("Method Not Allowed", {
+            status: 405,
+            headers: { Allow: "GET, HEAD" },
+          }),
+        );
+      }
       const latest = await resolveLatestRelease(ctx);
       const key = DOWNLOAD_MAP[pathname];
       const target = (latest && latest.assets && latest.assets[key]) || RELEASES_LATEST_PAGE;

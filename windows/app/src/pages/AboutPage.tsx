@@ -433,7 +433,7 @@ export const AboutPage = memo(function AboutPage() {
                   aria-label={t('about.website.sponsor_a11y')}
                   onClick={() => void openExternalUrl(SPONSOR_URL).catch((e) => showToast(String(e), true))}
                 >
-                  <Heart size={11.5} fill="currentColor" style={{ color: '#e11d48' }} />
+                  <Heart size={11.5} fill="currentColor" style={{ color: 'var(--sponsor-heart)' }} />
                   <span>{t('about.website.sponsor')}</span>
                 </button>
               )}
