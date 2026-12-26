@@ -284,7 +284,7 @@ export function useAnnualReportExport({
       if (kind === 'batch') {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: 'annual_pdf_pages',
+          kind: 'annual_pages',
           year: yearPayload,
           accountId,
           environmentId,

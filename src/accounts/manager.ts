@@ -19,7 +19,7 @@ import {
   clearLiveEndpointCache,
   probeLiveLanguageServerOnce,
 } from '../account-probe.js';
-import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
+import { getGoogleClientId, getGoogleClientSecret } from '../account-oauth.js';
 import {
   accountCredentialReadiness,
   cleanAndLocalizeRefreshError,

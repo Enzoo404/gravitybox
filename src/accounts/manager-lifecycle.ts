@@ -10,7 +10,7 @@ import { resolveOutboundFetch } from '../proxy.js';
 import { commitAccountAndIndex, commitFileSet } from '../files.js';
 import { unlinkWithRetry } from '../platform/index.js';
 import { mergeSubscriptionTier } from '../account-probe.js';
-import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
+import { getGoogleClientId, getGoogleClientSecret } from '../account-oauth.js';
 import {
   CodedAccountError,
   MISSING_OAUTH_CLIENT_PATTERN,

@@ -1,10 +1,8 @@
 export type PosterTheme = 'dark' | 'light';
 export type PosterAspect = '3:4' | '4:5' | '9:16';
-export type PosterKind = 'card' | 'annual_slide' | 'annual_summary' | 'annual_long' | 'annual_pdf_pages';
+export type PosterKind = 'card' | 'annual_slide' | 'annual_summary' | 'annual_long' | 'annual_pages';
 
 export interface PosterRenderOptions {
-  /** Shared annual artwork. Keep the editorial renderer available for existing library consumers. */
-  annualStyle?: 'orbit' | 'editorial';
   theme?: PosterTheme;
   /** Applies to single-card Insight posters (annual posters use a clean 48px colophon without QR). */
   showQrCode?: boolean;

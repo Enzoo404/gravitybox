@@ -295,7 +295,7 @@ extension AnnualReportSheetController {
         let longScrollIdx: Int? = slides.isEmpty ? nil : slides.count
 
         var slidesPayload = basePayload
-        slidesPayload["kind"] = "annual_pdf_pages"
+        slidesPayload["kind"] = "annual_pages"
         var longPayload = basePayload
         longPayload["kind"] = "annual_long"
 
@@ -636,7 +636,7 @@ extension AnnualReportSheetController {
                 }
                 let payload: [String: Any] = [
                     "command": "insights_poster_svg",
-                    "kind": "annual_pdf_pages",
+                    "kind": "annual_pages",
                     "year": self.yearPayloadValue(),
                     "accountId": self.accountId,
                     "environmentId": self.environmentId,

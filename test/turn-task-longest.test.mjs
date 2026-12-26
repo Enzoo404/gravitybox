@@ -258,15 +258,16 @@ test('Insights, Annual Report, single-card subMode=2, Ch.04 (9:16 & 3:4), and Lo
   assert.ok(cardPoster.svg.includes('18m 24s') && cardPoster.svg.includes('最长任务'));
   assert.equal(cardPoster.svg.includes('private@example.invalid'), false);
 
-  // Annual Ch.05 Memorable Moments (3:4 ZH + EN, legacy 9:16 silently coerced) and Long Scroll
+  // Annual Ch.05 Memorable Moments (3:4 ZH + EN, legacy 9:16 silently coerced) and Orbit Long Scroll
   const ch5Zh = renderAnnualSlidePosterSvg(annZh, 'memorable_moments', { theme: 'dark', aspect: '9:16' });
   const ch5En = renderAnnualSlidePosterSvg(annEn, 'memorable_moments', { theme: 'light', aspect: '3:4' });
   const longZh = renderAnnualLongPosterSvg(annZh, { theme: 'dark' });
   assert.equal(ch5En.height, 1440);
   assert.equal(ch5Zh.height, 1440);
-  assert.ok(ch5Zh.svg.includes('18 分钟') && ch5Zh.svg.includes('12 步'));
-  assert.ok(ch5En.svg.includes('(18m)') && ch5En.svg.includes('12-step'));
-  assert.ok(longZh.svg.includes('最长单轮 18 分钟'));
+  assert.equal(longZh.height, 3060);
+  assert.doesNotMatch(ch5Zh.svg, /NaN|undefined|private@example\.invalid/);
+  assert.doesNotMatch(ch5En.svg, /NaN|undefined|private@example\.invalid/);
+  assert.doesNotMatch(longZh.svg, /NaN|undefined|private@example\.invalid/);
 
   // Legacy events without turn_index must gracefully omit longest-turn labels without showing 0s
   const legacyEvents = eventsWithTasks.map(({ turn_index: _a, turn_active_seconds: _b, turn_tool_calls: _c, ...rest }) => rest);

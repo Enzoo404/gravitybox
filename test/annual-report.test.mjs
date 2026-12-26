@@ -297,7 +297,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     const handled1 = await handleInsightsReadCommand('insights_summary', { range: '30d', accountId: 'all', locale: 'en-US' }, v => replies.push(v), fakeCtx);
     const handled2 = await handleInsightsReadCommand('annual_report', { year: 'all_time' }, v => replies.push(v), fakeCtx);
     const handled3 = await handleInsightsReadCommand('insights_poster_svg', {
-      kind: 'annual_pdf_pages',
+      kind: 'annual_pages',
       year: 2026,
       theme: 'dark',
       aspect: '9:16',
@@ -378,7 +378,7 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(typeof journey.data.top_model_avg_tps, 'number');
   assert.notEqual(journey.data.top_model_avg_tps, report.totals.avg_tps);
   const mixSvg = renderAnnualSlidePosterSvg(report, 'model_journey', { theme: 'dark' }).svg;
-  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('全年算力占比'));
+  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('年度主力模型'));
   assert.equal(mixSvg.includes('tok/s'), false, 'annual model_journey story poster omits noisy tok/s telemetry');
 
   // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样
@@ -399,11 +399,13 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(compute.title.includes('实付'), false);
   assert.equal(compute.caption.includes('实付'), false);
   const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_alchemy', { theme: 'dark' }).svg;
-  assert.ok(computeSvg.includes('API 费率折算的等效价'));
+  assert.ok(computeSvg.includes('缓存命中率'));
   assert.equal(computeSvg.includes('实付'), false);
+  assert.equal(computeSvg.includes('$'), false);
   const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
   const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_alchemy', { theme: 'dark' }).svg;
-  assert.ok(/API-Equiv|API Rates|API list rates/i.test(enComputeSvg));
+  assert.ok(enComputeSvg.includes('Cache hit rate'));
+  assert.equal(enComputeSvg.includes('$'), false);
 
   // A7: 年度总览不再展示「等效代码行数」估算
   const profileSvg = renderAnnualSlidePosterSvg(report, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;

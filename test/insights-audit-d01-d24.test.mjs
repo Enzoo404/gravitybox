@@ -641,8 +641,10 @@ test('D09/D10/D11/D12: pricing sentinel/expiry, signed cache metrics, cent conse
   assert.match(partialCardSvg, /\$0\.20/);
   assert.match(partialCardSvg, /50%/);
   const partialAnn = computeAnnualReport(partialSamples, { year: 2026, nowMs: localTs(2026, 6, 15, 12, 0) * 1000, locale: 'en' });
-  assert.match(renderAnnualSlidePosterSvg(partialAnn, 'compute_alchemy').svg, /50%/);
-  assert.match(renderAnnualLongPosterSvg(partialAnn).svg, /50%/);
+  assert.equal(partialAnn.totals.pricing_coverage, 'partial');
+  assert.equal(partialAnn.totals.priced_token_pct, 50);
+  assert.doesNotMatch(renderAnnualSlidePosterSvg(partialAnn, 'compute_alchemy').svg, /\$/);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(partialAnn).svg, /\$/);
 });
 
 // ============================================================================

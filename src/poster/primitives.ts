@@ -1,7 +1,7 @@
 import type { AnnualDailyActivityCell, AnnualMonthlyTopModel } from '../annual-report.js';
 import type { SlideAtmosphere } from './types.js';
 import { GRAVITY_ARCH_INNER_PATH, GRAVITY_ARCH_OUTER_PATH } from './types.js';
-import { MONO_FONT, NUM_STYLE, SANS_FONT, buildHeatmapLevels, getModelVisual } from './tokens.js';
+import { MONO_FONT, SANS_FONT, buildHeatmapLevels, getModelVisual } from './tokens.js';
 import {
   escapeXml,
   fitFontSize,
@@ -118,158 +118,6 @@ export function renderMinimalColophon(
   </g>`;
 }
 
-/**
- * Editorial Dot Matrix (10×10 for single page, 5×10 for Long Scroll) visualizing context recall hit rate.
- */
-export function renderResonanceDotMatrix(options: {
-  x: number;
-  y: number;
-  rows: number;
-  cols: number;
-  dotR: number;
-  stepX: number;
-  stepY: number;
-  hitPct: number;
-  accent: string;
-  atm: SlideAtmosphere;
-}): string {
-  const { x, y, rows, cols, dotR, stepX, stepY, hitPct, accent, atm } = options;
-  const total = rows * cols;
-  const clampedPct = Math.max(0, Math.min(100, Number.isFinite(hitPct) ? hitPct : 0));
-  const litCount = Math.round((clampedPct / 100) * total);
-  const parts: string[] = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const idx = r * cols + c;
-      const cx = x + dotR + c * stepX;
-      const cy = y + dotR + r * stepY;
-      if (idx < litCount) {
-        const op = 0.70 + ((r + c) % 4) * 0.075;
-        parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${dotR}" fill="${accent}" opacity="${op.toFixed(2)}" />`);
-      } else {
-        parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${Math.max(2, dotR - 1)}" fill="none" stroke="${atm.borderStrong}" stroke-width="${dotR >= 12 ? 2 : 1.7}" />`);
-      }
-    }
-  }
-  return `<g class="gb-anim-fade">${parts.join('')}</g>`;
-}
-
-/**
- * Transparent paper-integrated 24H Astronomical Coding Clock (ZERO opaque white sticker disc).
- */
-export function renderPolarAstrolabe(
-  hourly: number[],
-  peakHour: number | null,
-  peakWindow: string,
-  subLabel: string,
-  cx: number,
-  cy: number,
-  outerR: number,
-  atm: SlideAtmosphere,
-  _uid: string,
-  opts?: { innerR?: number; compact?: boolean; accent?: string },
-): { svg: string; defs: string } {
-  const compact = Boolean(opts?.compact);
-  const innerR = opts?.innerR ?? Math.round(outerR * (compact ? 0.62 : 0.585));
-  const accent = opts?.accent ?? atm.accent;
-  const maxVal = Math.max(...hourly, 1);
-
-  const rays: string[] = [];
-  for (let h = 0; h < 24; h++) {
-    const angle = ((h / 24) * 360 - 90) * (Math.PI / 180);
-    const raw = hourly[h] ?? 0;
-    const v = maxVal > 0 ? raw / maxVal : 0;
-    const isPeak = peakHour !== null && (h === peakHour || h === (peakHour + 1) % 24);
-    const len = innerR + 12 + Math.max(compact ? 6 : 8, v * (outerR - innerR - (compact ? 22 : 28)));
-    const x1 = cx + Math.cos(angle) * (innerR + 10);
-    const y1 = cy + Math.sin(angle) * (innerR + 10);
-    const x2 = cx + Math.cos(angle) * len;
-    const y2 = cy + Math.sin(angle) * len;
-    const sw = compact ? (isPeak ? 9.5 : 6.5) : (isPeak ? 14 : 8.5);
-    const op = isPeak ? 1 : (0.18 + v * 0.64);
-    rays.push(
-      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${accent}" stroke-width="${sw}" stroke-linecap="round" opacity="${op.toFixed(2)}" />`,
-    );
-  }
-
-  const labels = compact ? [0, 6, 12, 18] : [0, 3, 6, 9, 12, 15, 18, 21];
-  const labelR = outerR + (compact ? 28 : 40);
-  const ticksXml = labels.map(h => {
-    const angle = ((h / 24) * 360 - 90) * (Math.PI / 180);
-    const lx = cx + Math.cos(angle) * labelR;
-    const ly = cy + Math.sin(angle) * labelR + 6;
-    const major = h % 6 === 0;
-    return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="${compact ? 16 : (major ? 22 : 17)}" font-weight="${major ? 700 : 500}" fill="${major ? atm.textPrimary : atm.textSecondary}">${String(h).padStart(2, '0')}:00</text>`;
-  }).join('');
-
-  let peakArc = '';
-  if (peakHour !== null) {
-    const a1 = (((peakHour - 0.5) / 24) * 360 - 90) * (Math.PI / 180);
-    const a2 = (((peakHour + 1.5) / 24) * 360 - 90) * (Math.PI / 180);
-    const arcR = outerR + 6;
-    const ax1 = cx + Math.cos(a1) * arcR;
-    const ay1 = cy + Math.sin(a1) * arcR;
-    const ax2 = cx + Math.cos(a2) * arcR;
-    const ay2 = cy + Math.sin(a2) * arcR;
-    peakArc = `<path d="M ${ax1.toFixed(1)} ${ay1.toFixed(1)} A ${arcR} ${arcR} 0 0 1 ${ax2.toFixed(1)} ${ay2.toFixed(1)}" fill="none" stroke="${accent}" stroke-width="${compact ? 3 : 3.5}" stroke-linecap="round" />`;
-  }
-
-  const compactRange = String(peakWindow || '—').replace(/\s*[—–-]\s*/g, '–');
-  const maxInnerW = Math.max(100, innerR * 1.72);
-  const timeFs = fitFontSize(compactRange, maxInnerW, compact ? 20.5 : 34, compact ? 15 : 22, 700, true);
-  const subFs = fitFontSize(subLabel, maxInnerW, compact ? 15.5 : 23, compact ? 12 : 16, 700, false);
-
-  const svg = `<g class="gb-anim-fade">
-    <circle cx="${cx}" cy="${cy}" r="${outerR + 6}" fill="none" stroke="${atm.border}" stroke-width="1.2" />
-    <circle cx="${cx}" cy="${cy}" r="${outerR - 14}" fill="none" stroke="${atm.border}" stroke-width="1" stroke-dasharray="2 6" />
-    <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="none" stroke="${atm.borderStrong}" stroke-width="1.4" />
-    ${peakArc}
-    ${rays.join('')}
-    ${ticksXml}
-    <text x="${cx}" y="${cy - (compact ? 4 : 6)}" text-anchor="middle" font-family="${MONO_FONT}" style="${NUM_STYLE}" font-size="${timeFs}" font-weight="700" fill="${atm.textPrimary}" letter-spacing="-0.6">${escapeXml(compactRange)}</text>
-    <text x="${cx}" y="${cy + (compact ? 24 : 34)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${subFs}" font-weight="700" fill="${accent}" letter-spacing="0.6">${escapeXml(subLabel)}</text>
-  </g>`;
-  return { svg, defs: '' };
-}
-
-/**
- * Circular Embossed Passport Seal with curved <textPath> typography (replaces confusing unlabeled radar-like totem).
- */
-export function renderPassportSeal(
-  cx: number,
-  cy: number,
-  r: number,
-  editionLabel: string,
-  atm: SlideAtmosphere,
-  uid: string,
-  accentOverride?: string,
-): { svg: string; defs: string } {
-  const col = accentOverride ?? atm.accent;
-  const textRTop = r - 19;
-  const textRBot = r - 15;
-  const topId = `${uid}-seal-top`;
-  const botId = `${uid}-seal-bot`;
-  const defs = [
-    `<path id="${topId}" d="M ${-textRTop},0 A ${textRTop},${textRTop} 0 1,1 ${textRTop},0" />`,
-    `<path id="${botId}" d="M ${-textRBot},0 A ${textRBot},${textRBot} 0 1,0 ${textRBot},0" />`,
-  ].join('');
-  const fs = r > 85 ? 11.5 : 10;
-  const archSz = r > 85 ? 44 : 38;
-  const svg = `<g transform="translate(${cx.toFixed(1)},${cy.toFixed(1)})" class="gb-anim-fade" aria-label="Passport Seal">
-    <circle r="${r}" fill="none" stroke="${col}" stroke-width="1.6" opacity="0.62" />
-    <circle r="${r - 6}" fill="none" stroke="${col}" stroke-width="1" stroke-dasharray="2.5 4.5" opacity="0.42" />
-    <circle r="${r - 32}" fill="none" stroke="${atm.borderStrong}" stroke-width="1.1" />
-    ${renderArchMark(-archSz / 2, -archSz / 2 - 1, archSz, col, 0.92)}
-    <text font-family="${MONO_FONT}" font-size="${fs}" font-weight="600" fill="${atm.textSecondary}" letter-spacing="2.4">
-      <textPath href="#${topId}" startOffset="50%" text-anchor="middle">LOCAL VERIFIED</textPath>
-    </text>
-    <text font-family="${MONO_FONT}" font-size="${fs}" font-weight="700" fill="${col}" letter-spacing="2.4">
-      <textPath href="#${botId}" startOffset="50%" text-anchor="middle">${escapeXml(editionLabel)}</textPath>
-    </text>
-  </g>`;
-  return { svg, defs };
-}
-
 export const HEATMAP_LEGEND_BLOCK_H = 68;
 
 function parseUtcDayNumber(dateStr: string): { dayNum: number; dow: number } | null {
@@ -340,20 +188,6 @@ export function groupDailyActivityToWeeks(cells: AnnualDailyActivityCell[]): Arr
     weeks.push(wk);
   }
   return weeks;
-}
-
-export function measureAdaptiveHeatmap(
-  cells: AnnualDailyActivityCell[],
-  maxW: number,
-): { numCols: number; pitch: number; cell: number; gridH: number; blockH: number } {
-  const weeks = groupDailyActivityToWeeks(cells);
-  const numCols = Math.max(1, weeks.length);
-  const rawPitch = maxW / numCols;
-  // Fixed max cell ceiling (pitch <= 20, cell <= 15) so sparse users NEVER turn into giant Lego blocks!
-  const pitch = Math.min(20, Math.max(12.5, rawPitch));
-  const cell = Math.min(15, Math.max(9.5, pitch - 4));
-  const gridH = 7 * pitch;
-  return { numCols, pitch, cell, gridH, blockH: gridH + HEATMAP_LEGEND_BLOCK_H };
 }
 
 export function renderAdaptiveHeatmap(

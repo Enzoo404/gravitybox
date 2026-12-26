@@ -1,9 +1,23 @@
 import { createServer, type Server } from 'node:http';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
-import { getGoogleClientId, getGoogleClientSecret } from './accounts.js';
 import { accountErrorCode, CodedAccountError } from './account-quota.js';
 import { bt } from './i18n.js';
 import { resolveOutboundFetch } from './proxy.js';
+
+/**
+ * Google OAuth client configuration accessors for interactive sign-in.
+ *
+ * Direct quota fetching against Google cloud endpoints (`cloudcode-pa.googleapis.com` / `v1internal:*`)
+ * has been completely retired. Quota observation now exclusively uses running official local or SSH
+ * `language_server` processes.
+ */
+export function getGoogleClientId(): string {
+  return process.env.GRAVITYBOX_GOOGLE_CLIENT_ID || '';
+}
+
+export function getGoogleClientSecret(): string {
+  return process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET || '';
+}
 
 type LoginPhase = 'waiting' | 'exchanging' | 'saving' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
 type Tokens = { access_token: string; refresh_token: string; expires_in?: number; id_token?: string };

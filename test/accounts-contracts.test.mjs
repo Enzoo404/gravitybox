@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AccountsManager, projectAccountForIpc, computeAccountRevision } from "../dist/accounts.js";
-import { getGoogleClientId, getGoogleClientSecret } from "../dist/account-cloud.js";
+import { getGoogleClientId, getGoogleClientSecret } from "../dist/account-oauth.js";
 import { once } from "node:events";
 import { AccountSwitchService } from "../dist/account-switch.js";
 import { recoverFileSet, commitAccountAndIndex, recoverAccountCommit } from "../dist/files.js";

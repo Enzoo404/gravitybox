@@ -14,7 +14,7 @@ import type {
 const VALID_INSIGHTS_RANGES = new Set<InsightsRangePreset>(['30d', '90d', '365d', 'all']);
 const VALID_CARD_IDS = new Set<InsightCardId>(INSIGHT_CARD_ORDER);
 const VALID_ANNUAL_SLIDE_IDS = new Set<AnnualSlideId>(ANNUAL_SLIDE_ORDER);
-const VALID_POSTER_KINDS = new Set<PosterKind>(['card', 'annual_slide', 'annual_summary', 'annual_long', 'annual_pdf_pages']);
+const VALID_POSTER_KINDS = new Set<PosterKind>(['card', 'annual_slide', 'annual_summary', 'annual_long', 'annual_pages']);
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const STRICT_YEAR_STRING_RE = /^\d{4}$/;
 
@@ -366,7 +366,6 @@ export async function handleInsightsReadCommand(
       }
       const { renderAnnualSlidePosterSvg } = await import('../../insights-poster.js');
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
-        annualStyle: 'orbit',
         theme,
         showQrCode,
         nickname,
@@ -378,7 +377,6 @@ export async function handleInsightsReadCommand(
       return true;
     }
     const baseAnnualOptions: PosterRenderOptions = {
-      annualStyle: 'orbit',
       theme,
       showQrCode,
       nickname,
@@ -388,13 +386,13 @@ export async function handleInsightsReadCommand(
     };
     const {
       renderAnnualLongPosterSvg,
-      renderAnnualPdfPageSvgs,
+      renderAnnualPageSvgs,
       renderAnnualSummaryPosterSvg,
     } = await import('../../insights-poster.js');
     const poster = kind === 'annual_long'
       ? renderAnnualLongPosterSvg(annual, baseAnnualOptions)
-      : kind === 'annual_pdf_pages'
-        ? renderAnnualPdfPageSvgs(annual, baseAnnualOptions)
+      : kind === 'annual_pages'
+        ? renderAnnualPageSvgs(annual, baseAnnualOptions)
         : renderAnnualSummaryPosterSvg(annual, baseAnnualOptions);
     reply({ ok: true, ...poster });
     return true;

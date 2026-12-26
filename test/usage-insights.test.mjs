@@ -2200,11 +2200,9 @@ test('E07: negative net cache savings avoids double-negative copy and aligns ann
   const ann = computeAnnualReport([ev], { year: 2026, nowMs, locale: 'zh-Hans' });
   const shareSvg = renderAnnualSummaryPosterSvg(ann, { theme: 'dark' }).svg;
   const longSvg = renderAnnualLongPosterSvg(ann, { theme: 'dark' }).svg;
-  assert.doesNotMatch(shareSvg, /缓存省下[\s\S]{0,160}-\$/);
-  assert.match(shareSvg, /缓存净溢价/);
-  assert.doesNotMatch(longSvg, /缓存省下[\s\S]{0,160}-\$/);
+  assert.doesNotMatch(shareSvg, /缓存省下[\s\S]{0,160}-\$|\$/);
+  assert.doesNotMatch(longSvg, /缓存省下[\s\S]{0,160}-\$|\$/);
   assert.doesNotMatch(longSvg, />-\$1\.00<\//);
-  assert.match(longSvg, /缓存净溢价/);
 });
 
 test('E08: quota_value poster excludes null/severely-partial USD cliffs and falls back to implied_full_tokens when unpriced', () => {
@@ -2248,11 +2246,11 @@ test('E09: 04:20 call on first day preserves 23:40 previous-night continuity (in
   const rhythmSlide = ann.slides.find(s => s.id === 'rhythm_and_depth');
   assert.equal(rhythmSlide?.data?.latest_night_time, '04:20');
 
-  // 22:00 peak hour should map to Evening Sprinter, not Night Architect (23:00-04:59)
+  // 22:00 peak hour should render 22:00–23:00 flow window (and never map to Night Architect 23:00–04:59)
   const eveEvs = Array.from({ length: 6 }, (_, i) => makeSample({ timestamp: localTs(2026, 6, 1 + i, 22, 15) }));
   const ann22 = computeAnnualReport(eveEvs, { year: 2026, nowMs, locale: 'en' });
   const rhythm22 = renderAnnualSlidePosterSvg(ann22, 'rhythm_and_depth', { theme: 'dark' }).svg;
-  assert.match(rhythm22, /Evening Sprinter/);
+  assert.match(rhythm22, /22:00–23:00/);
   assert.doesNotMatch(rhythm22, /Night Architect/);
 });
 

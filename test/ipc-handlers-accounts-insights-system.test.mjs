@@ -720,7 +720,7 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
   assert.equal(cardOk.replyPayload.ok, true);
   assert.ok(String(cardOk.replyPayload.svg).includes('<svg'));
 
-  // Annual posters: expired snapshot, invalid slideId, annual_slide, annual_summary, annual_long, annual_pdf_pages
+  // Annual posters: expired snapshot, invalid slideId, annual_slide, annual_summary, annual_long, annual_pages
   const annExpired = await runHandler(
     handleInsightsReadCommand,
     'insights_poster_svg',
@@ -740,7 +740,7 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
     ['annual_slide', '3:4'],
     ['annual_summary', '4:5'],
     ['annual_long', '9:16'],
-    ['annual_pdf_pages', undefined],
+    ['annual_pages', undefined],
   ]) {
     const res = await runHandler(
       handleInsightsReadCommand,

@@ -14,14 +14,13 @@
  * Usage:
  *   npm run build && node tools/poster-void-audit.mjs [options]
  *     --slides cover,dev_profile   Subset of single-page slides
- *     --style orbit|editorial|both Poster engine style (default orbit, matching production IPC)
- *     --long                       Audit 6-act long scroll (default --max-band 140)
+ *     --long                       Audit long scroll chronicle (default --max-band 140)
  *     --report path/to/annual.json Single AnnualReport or { label: AnnualReport } map
  *     --locales zh,en              Filter fixtures/reports by locale (zh / en)
  *     --hide-cost                  Render with hideEquivalentCost: true
  *     --with-hide-cost             Render both normal and hideEquivalentCost: true
- *     --max-band 96                Max allowed 1D empty band height in px (default 120; 140 for --long)
- *     --max-rect 280x200           Max allowed 2D empty rectangle WxH in px (default 280x200 with per-slide editorial budgets; 0 to disable)
+ *     --max-band 112               Max allowed 1D empty band height in px (default 112; 140 for --long)
+ *     --max-rect 280x200           Max allowed 2D empty rectangle WxH in px (default 280x200 with per-slide budgets; 0 to disable)
  *     --no-text-audit              Skip G3 text bbox collision/overflow check
  *     --out dir                    Keep rendered PNGs/HTMLs in dir
  *     --keep-png                   Keep temporary output dir
@@ -368,13 +367,12 @@ function parseRectSpec(raw) {
 function parseArgs(argv) {
   const args = {
     slides: null,
-    style: 'orbit',
     report: null,
     out: null,
     maxBand: null,
     maxBandExplicit: false,
     // R-10 + T3-14: Default 280x200 applies to compute_alchemy & rhythm_and_depth; cover/long/dev_profile/
-    // model_journey/memorable_moments/empty use tighter per-slide editorial budgets unless --max-rect is explicit.
+    // model_journey/memorable_moments/empty use per-slide budgets unless --max-rect is explicit.
     maxRect: { w: 280, h: 200 },
     maxRectExplicit: false,
     locales: null,
@@ -388,7 +386,6 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--slides') args.slides = argv[++i].split(',').map(s => s.trim()).filter(Boolean);
-    else if (a === '--style') args.style = String(argv[++i] || 'orbit').trim().toLowerCase();
     else if (a === '--report') args.report = argv[++i];
     else if (a === '--out') args.out = argv[++i];
     else if (a === '--max-band') { args.maxBand = Number(argv[++i]); args.maxBandExplicit = true; }
@@ -402,15 +399,14 @@ function parseArgs(argv) {
     else if (a === '--require-chrome') args.requireChrome = true;
   }
   if (args.maxBand === null) {
-    args.maxBand = args.long ? 140 : args.style === 'editorial' ? 96 : 112;
+    args.maxBand = args.long ? 140 : 112;
   }
   return args;
 }
 
-export function effectiveMaxBandForItem(it, args) {
+export function effectiveMaxBandForItem(_it, args) {
   if (args.maxBandExplicit) return args.maxBand;
-  if (args.long) return 140;
-  return it.annualStyle === 'editorial' ? 96 : 112;
+  return args.long ? 140 : 112;
 }
 
 function matchesLocaleFilter(report, locales) {
@@ -448,22 +444,31 @@ async function main() {
   const slides = args.slides ?? ANNUAL_SLIDE_ORDER;
   const items = [];
 
-  const styles = args.style === 'both' ? ['orbit', 'editorial'] : [args.style === 'editorial' ? 'editorial' : 'orbit'];
-
-  for (const annualStyle of styles) {
-    const stylePrefix = styles.length > 1 ? `${annualStyle}-` : '';
-    for (const [label, report] of filteredEntries) {
-      const safeLabel = label.replace(/[^a-z0-9_-]+/gi, '_');
-      for (const hideEquivalentCost of costModes) {
-        const costTag = hideEquivalentCost ? '-hidecost' : '';
-        for (const theme of ['dark', 'light']) {
-          if (args.long) {
-            const poster = renderAnnualLongPosterSvg(report, { annualStyle, theme, nickname: 'Replay', hideEquivalentCost });
+  for (const [label, report] of filteredEntries) {
+    const safeLabel = label.replace(/[^a-z0-9_-]+/gi, '_');
+    for (const hideEquivalentCost of costModes) {
+      const costTag = hideEquivalentCost ? '-hidecost' : '';
+      for (const theme of ['dark', 'light']) {
+        if (args.long) {
+          const poster = renderAnnualLongPosterSvg(report, { theme, nickname: 'Replay', hideEquivalentCost });
+          items.push({
+            name: `${safeLabel}-long-${theme}${costTag}`,
+            label,
+            slideId: 'long',
+            hasData: report?.has_data !== false,
+            theme,
+            hideEquivalentCost,
+            svg: poster.svg,
+            width: poster.width,
+            height: poster.height,
+          });
+        } else {
+          for (const slideId of slides) {
+            const poster = renderAnnualSlidePosterSvg(report, slideId, { theme, nickname: 'Replay', hideEquivalentCost });
             items.push({
-              name: `${stylePrefix}${safeLabel}-long-${theme}${costTag}`,
+              name: `${safeLabel}-${slideId}-${theme}${costTag}`,
               label,
-              annualStyle,
-              slideId: 'long',
+              slideId,
               hasData: report?.has_data !== false,
               theme,
               hideEquivalentCost,
@@ -471,22 +476,6 @@ async function main() {
               width: poster.width,
               height: poster.height,
             });
-          } else {
-            for (const slideId of slides) {
-              const poster = renderAnnualSlidePosterSvg(report, slideId, { annualStyle, theme, nickname: 'Replay', hideEquivalentCost });
-              items.push({
-                name: `${stylePrefix}${safeLabel}-${slideId}-${theme}${costTag}`,
-                label,
-                annualStyle,
-                slideId,
-                hasData: report?.has_data !== false,
-                theme,
-                hideEquivalentCost,
-                svg: poster.svg,
-                width: poster.width,
-                height: poster.height,
-              });
-            }
           }
         }
       }
@@ -575,12 +564,9 @@ async function main() {
         ? `${args.maxRect.w}x${args.maxRect.h}`
         : `${args.maxRect.w}x${args.maxRect.h}(per-slide)`
       : 'off';
-  const bandSpecStr =
-    args.maxBandExplicit || args.long || args.style !== 'both'
-      ? `${args.maxBand}px`
-      : '96px(editorial)/112px(orbit)';
+  const bandSpecStr = `${args.maxBand}px`;
   console.log(
-    `\n${items.length - failed}/${items.length} PASS [style=${args.style}] (G1>${bandSpecStr} fail=${g1Fail}, G2>${rectSpecStr} fail=${g2Fail}, G3 fail=${g3Fail}) · PNG: ${workDir}`,
+    `\n${items.length - failed}/${items.length} PASS [style=orbit] (G1>${bandSpecStr} fail=${g1Fail}, G2>${rectSpecStr} fail=${g2Fail}, G3 fail=${g3Fail}) · PNG: ${workDir}`,
   );
   if (!args.out && !args.keepPng) rmSync(workDir, { recursive: true, force: true });
   if (failed > 0) process.exitCode = 1;
