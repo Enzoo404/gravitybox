@@ -107,39 +107,6 @@ export function registerSessionGroupKeyFunction(conn: DatabaseSync): void {
 }
 
 /**
- * Register deterministic SQLite scalar function `gb_scoped_session_key(...)` for canonical cold-start INTERSECT queries.
- * Uses JSON.stringify so embedded NUL separators survive node:sqlite result/column round-trips losslessly.
- */
-export function registerScopedSessionKeyFunction(conn: DatabaseSync): void {
-    conn.function(
-        'gb_scoped_session_key',
-        { deterministic: true },
-        (
-            accountId: unknown,
-            accountEmailLower: unknown,
-            envKind: unknown,
-            envId: unknown,
-            envLabel: unknown,
-            trajectoryId: unknown,
-            sourceId: unknown,
-            dbFile: unknown,
-        ): string => {
-            const key = resolveCanonicalScopedSessionKey({
-                account_id: accountId,
-                account_email_lower: accountEmailLower,
-                env_kind: envKind,
-                env_id: envId,
-                env_label: envLabel,
-                trajectory_id: trajectoryId,
-                source_id: sourceId,
-                db_file: dbFile,
-            });
-            return key ? JSON.stringify(key) : '';
-        },
-    );
-}
-
-/**
  * Collect emails that belong to more than one distinct explicit non-email account_id across events & known accounts.
  * Used by in-memory small-ledger paths to guarantee parity with SQLite D02 account isolation.
  */

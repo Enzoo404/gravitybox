@@ -78,6 +78,32 @@ import {
 
 export { validLedgerEvent, validSyncReceipt, validLocalSourceReceipt };
 
+function clearDbCachesForTransition(path: string, prevDbId: string, nextDbId: string): void {
+    const ids = new Set<string>();
+    for (const candidate of [prevDbId, nextDbId, path]) {
+        if (candidate) ids.add(candidate);
+    }
+    for (const id of ids) {
+        invalidateAggregateIndexCache(id);
+        clearLedgerConversationsCacheForDb(id);
+        clearDistinctModelEffortCacheForDb(id);
+    }
+    if (prevDbId && prevDbId !== nextDbId) {
+        for (const key of initializedDbIdentities) {
+            if (key === prevDbId || key.startsWith(`${prevDbId}|`)) {
+                initializedDbIdentities.delete(key);
+            }
+        }
+    }
+}
+
+export function runLedgerWorkerRequestForTest(
+    payload: UsageLedgerWorkerRequestPayload,
+    outMeta?: { schemaVersion?: number },
+): unknown {
+    return runRequest(payload, outMeta);
+}
+
 function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schemaVersion?: number }): unknown {
     if (typeof payload.locale === 'string' && payload.locale) setActiveLocale(payload.locale);
     const { path, legacyPath, operation, events, options } = payload;
@@ -221,13 +247,11 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             if (hasPendingAppUpdateTransaction(dirname(path))) {
                 throw new Error('LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING');
             }
+            const prevDbId = getDbIdentity(path);
             db.close();
             closePooledReadConn();
             migrateLedgerV2ToV3(path);
-            const migratedDbId = getDbIdentity(path);
-            invalidateAggregateIndexCache(migratedDbId);
-            clearLedgerConversationsCacheForDb(migratedDbId || path);
-            clearDistinctModelEffortCacheForDb(migratedDbId || path);
+            clearDbCachesForTransition(path, prevDbId, getDbIdentity(path));
             initializedDbIdentities.clear();
             db = new DatabaseSync(path);
             db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
@@ -255,16 +279,14 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
         if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
         if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
         if (operation === 'compact') {
+            const prevDbId = getDbIdentity(path);
             db.close();
             const compactOpts = (options && typeof options === 'object')
                 ? (options as { force?: boolean; keepBackup?: boolean; backupPath?: string })
                 : undefined;
             const res = compactLedgerFileWithRollback(path, p => new DatabaseSync(p), compactOpts);
             if (res.compacted) {
-                const compactedDbId = getDbIdentity(path);
-                invalidateAggregateIndexCache(compactedDbId);
-                clearLedgerConversationsCacheForDb(compactedDbId || path);
-                clearDistinctModelEffortCacheForDb(compactedDbId || path);
+                clearDbCachesForTransition(path, prevDbId, getDbIdentity(path));
             }
             return res;
         }
@@ -276,15 +298,14 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                     Date.now() - Number(db.prepare("SELECT last_run FROM ledger_maintenance WHERE key='alias_dead_rows'").get()?.last_run ?? 0) > 3600 * 1000)
             );
             if (needsOneTimeCompact) {
+                const prevDbId = getDbIdentity(path);
                 db.close();
                 let compactedOk = false;
                 try {
                     const compactRes = compactLedgerFileWithRollback(path, p => new DatabaseSync(p));
                     compactedOk = true;
                     if (compactRes.compacted) {
-                        const compactedDbId = getDbIdentity(path);
-                        invalidateAggregateIndexCache(compactedDbId);
-                        clearLedgerConversationsCacheForDb(compactedDbId || path);
+                        clearDbCachesForTransition(path, prevDbId, getDbIdentity(path));
                     }
                 } catch (compactErr) {
                     const canSafelyContinue =

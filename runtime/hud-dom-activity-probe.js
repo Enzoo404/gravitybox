@@ -17,6 +17,13 @@ import {
  * 由 runtime/hud-dom-probe.js 拆分并重导出，保持外部 ESM 与经典 IIFE 100% 兼容。
  */
 
+export const SUBAGENT_STOP_ALL_BUTTON_RE =
+  /^(?:Stop All Subagents|停止所有子智能体|停止所有子代理)$/i;
+export const SUBAGENT_STOP_BUTTON_RE =
+  /^(?:Stop subagent|停止子智能体|停止子代理)$/i;
+export const SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE =
+  /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体|停止所有子代理|停止子代理)$/i;
+
 /**
  * 检测当前分栏是否存在后台正在工作的子智能体，综合多源正向活跃探针：
  * 1. `[data-testid="idle-status-text"]` 文本（如 `"1 subagent running"`, `"2 subagents running"`, `"Working"`, `"1 个子智能体正在运行"`）
@@ -157,8 +164,8 @@ export function resolveSubagentStateFromDom(view, options = {}) {
         ''
       ).trim();
       const isSubagentStopBtn = isSubagentPane
-        ? /^(?:Stop All Subagents|停止所有子智能体|停止所有子代理)$/i.test(label)
-        : /^(?:Stop All Subagents|Stop subagent|停止所有子智能体|停止子智能体|停止所有子代理|停止子代理)$/i.test(label);
+        ? SUBAGENT_STOP_ALL_BUTTON_RE.test(label)
+        : SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE.test(label);
       if (isSubagentStopBtn) {
         detected = true;
         if (runningCount < 1) runningCount = 1;
@@ -304,7 +311,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
             label
           ) ||
           (/(?:cancel|stop)/i.test(btnTestId) && /^(?:Cancel|取消)$/i.test(label)) ||
-          (isSubagentPane && /^(?:Stop subagent|停止子智能体|停止子代理)$/i.test(label))
+          (isSubagentPane && SUBAGENT_STOP_BUTTON_RE.test(label))
         ) {
           hasForegroundTurn = true;
         }
@@ -322,7 +329,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
             btn.textContent ||
             ''
           ).trim();
-          if (/^(?:Stop subagent|停止子智能体|停止子代理)$/i.test(label)) {
+          if (SUBAGENT_STOP_BUTTON_RE.test(label)) {
             hasForegroundTurn = true;
           }
         });

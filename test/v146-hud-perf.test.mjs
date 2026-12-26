@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveSubagentStateFromDom } from '../runtime/hud-dom-activity-probe.js';
+import {
+  resolveSubagentStateFromDom,
+  SUBAGENT_STOP_ALL_BUTTON_RE,
+  SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE,
+  SUBAGENT_STOP_BUTTON_RE,
+} from '../runtime/hud-dom-activity-probe.js';
 import { HudInstance } from '../runtime/hud-instance.js';
 import { AntigravityHudManager } from '../runtime/hud-manager.js';
 
@@ -466,5 +471,23 @@ test('P10: geometryDirty 未脏时跳过重复 getBoundingClientRect 与 syncHor
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
     globalThis.ResizeObserver = prevRO;
+  }
+});
+
+test('C-New3: 子智能体停止按钮正则由 hud-dom-activity-probe 单一真源导出且中英文语义完全一致', () => {
+  for (const label of ['Stop All Subagents', '停止所有子智能体', '停止所有子代理']) {
+    assert.equal(SUBAGENT_STOP_ALL_BUTTON_RE.test(label), true);
+    assert.equal(SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE.test(label), true);
+    assert.equal(SUBAGENT_STOP_BUTTON_RE.test(label), false);
+  }
+  for (const label of ['Stop subagent', '停止子智能体', '停止子代理']) {
+    assert.equal(SUBAGENT_STOP_BUTTON_RE.test(label), true);
+    assert.equal(SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE.test(label), true);
+    assert.equal(SUBAGENT_STOP_ALL_BUTTON_RE.test(label), false);
+  }
+  for (const label of ['Stop generating', 'Copy', 'Stop all']) {
+    assert.equal(SUBAGENT_STOP_ALL_OR_SINGLE_BUTTON_RE.test(label), false);
+    assert.equal(SUBAGENT_STOP_BUTTON_RE.test(label), false);
+    assert.equal(SUBAGENT_STOP_ALL_BUTTON_RE.test(label), false);
   }
 });

@@ -307,7 +307,10 @@ export async function runCollectScanPhase(
         flushGate = next;
         return next;
       };
-      await Promise.all(Array.from({ length: Math.min(MAX_ACTIVE_SCAN_WORKERS, dbPaths.length) }, async () => {
+      // 派发协程上限设为 MAX_ACTIVE_SCAN_WORKERS * 4（3 活跃 + 最多 9 排队轻量路径占位，不预读 BLOB），
+      // 吸收主线程扫后 lstat/protobuf 处理窗口，确保 sqlite-read.ts 的 pendingScanTasks 在多库冷扫期间持续有待接力任务，
+      // Worker 完成单库后零销毁接管下一库（实际并发 Worker 仍由 MAX_ACTIVE_SCAN_WORKERS 严格限流）。
+      await Promise.all(Array.from({ length: Math.min(dbPaths.length, MAX_ACTIVE_SCAN_WORKERS * 4) }, async () => {
         while (nextDatabase < dbPaths.length) {
           if (signal.aborted) { allCacheHits = false; break; }
           const p = dbPaths[nextDatabase++]!;

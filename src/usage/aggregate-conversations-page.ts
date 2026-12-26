@@ -167,14 +167,15 @@ export function lookupCachedConversationTuples(
   const cleanDbKey = typeof dbCacheKey === 'string' && dbCacheKey.trim() ? dbCacheKey.trim() : undefined;
   const entry = getCachedConversationScopeEntry(db, cleanDbKey, scopeKey, metadataIndex);
   if (!entry || !entry.tupleIndex) return { hit: false };
-  if (entry.tupleIndex.hasAnonymousRows) {
+  const { hasAnonymousRows, byConvId } = entry.tupleIndex;
+  const tuples = byConvId.get(conversationId);
+  if (tuples !== undefined) {
+    return { hit: true, hasAnonymousRows, tuples };
+  }
+  if (hasAnonymousRows) {
     return { hit: true, hasAnonymousRows: true, tuples: null };
   }
-  const tuples = entry.tupleIndex.byConvId.get(conversationId);
-  if (tuples === undefined) {
-    return { hit: true, hasAnonymousRows: false, tuples: [] };
-  }
-  return { hit: true, hasAnonymousRows: false, tuples };
+  return { hit: true, hasAnonymousRows: false, tuples: [] };
 }
 
 function setCachedConversationScope(
@@ -271,6 +272,10 @@ export function clearLedgerConversationsCacheForDb(dbCacheKey?: string): void {
 export function clearLedgerConversationsCacheForTests(): void {
   conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
   conversationScopeCacheByKey = new Map<string, CachedConversationScope>();
+}
+
+export function getLedgerConversationsCacheKeysForTests(): string[] {
+  return [...conversationScopeCacheByKey.keys()];
 }
 
 export function ledgerConversationsPage(
@@ -577,11 +582,10 @@ export function ledgerConversationsPage(
         : null;
     accumulateConversationEvent(buckets, event, resolvedModel, cost, metadataIndex, resolvedEffort ?? '');
 
-    if (collectTupleIndex && !scopeHasAnonymousRows) {
+    if (collectTupleIndex) {
       const tupleConvId = resolveNonAnonymousTupleConversationId(row, metadataIndex.parentMap);
       if (tupleConvId === null) {
         scopeHasAnonymousRows = true;
-        tupleSetsByConvId.clear();
       } else {
         const existingMap = tupleSetsByConvId.get(tupleConvId);
         if (existingMap !== null) {
@@ -612,10 +616,8 @@ export function ledgerConversationsPage(
   let tupleIndex: CachedConversationTupleIndex | null = null;
   if (collectTupleIndex) {
     const byConvId = new Map<string, ConversationRawTuple[] | null>();
-    if (!scopeHasAnonymousRows) {
-      for (const [cid, tMap] of tupleSetsByConvId.entries()) {
-        byConvId.set(cid, tMap ? [...tMap.values()] : null);
-      }
+    for (const [cid, tMap] of tupleSetsByConvId.entries()) {
+      byConvId.set(cid, tMap ? [...tMap.values()] : null);
     }
     tupleIndex = { hasAnonymousRows: scopeHasAnonymousRows, byConvId };
   }

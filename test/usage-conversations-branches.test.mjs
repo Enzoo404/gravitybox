@@ -890,6 +890,20 @@ test('aggregate-conversations-page: direct SQLite v3 columnar, append-only, pinn
       EMPTY_CONVERSATION_METADATA_INDEX,
       knownConvId,
     ),
+    {
+      hit: true,
+      hasAnonymousRows: true,
+      tuples: [['local', 'local', '', '', '', '11111111-1111-1111-1111-111111111111.db']],
+    },
+  );
+  assert.deepEqual(
+    lookupCachedConversationTuples(
+      db,
+      'branch-cov-db-anon',
+      scopeKeyAnon,
+      EMPTY_CONVERSATION_METADATA_INDEX,
+      'ffffffffffff',
+    ),
     { hit: true, hasAnonymousRows: true, tuples: null },
   );
 

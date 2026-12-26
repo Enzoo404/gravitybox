@@ -110,8 +110,7 @@ export function collectSinglePassEventPage(
  * Single source of truth for classifying whether a 6-column session tuple is non-anonymous
  * and deriving its public 12-hex conversation ID.
  * Returns `null` for any anonymous tuple (including non-UUID `db_file` and whitespace-only
- * `source_id`/`trajectory_id`), forcing callers to abort tuple pushdown and fall back to
- * full-field `gb_conv_id(...)` evaluation.
+ * `source_id`/`trajectory_id`), which cannot be represented as a 6-column pushdown tuple.
  */
 export function resolveNonAnonymousTupleConversationId(
   row: ConversationIdentityLike,
@@ -184,6 +183,10 @@ export function clearDistinctModelEffortCacheForDb(dbCacheKey?: string): void {
 export function clearDistinctModelEffortCacheForTests(): void {
   distinctModelCacheByDb = new WeakMap<DatabaseSync, Map<string, DistinctModelEffortPair[]>>();
   distinctModelCacheByKey = new Map<string, DistinctModelEffortPair[]>();
+}
+
+export function getDistinctModelEffortCacheKeysForTests(): string[] {
+  return [...distinctModelCacheByKey.keys()];
 }
 
 export function getCachedDistinctModelEffortRows(
