@@ -674,9 +674,12 @@ public enum GravityBoxEntrypoint {
         let app = NSApplication.shared
         let customState = ProcessInfo.processInfo.environment["GRAVITYBOX_STATE_DIR"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let delegate = (customState != nil && !customState!.isEmpty)
-            ? Assistant(state: URL(fileURLWithPath: customState!, isDirectory: true))
-            : Assistant()
+        let delegate: Assistant
+        if let customState, !customState.isEmpty {
+            delegate = Assistant(state: URL(fileURLWithPath: customState, isDirectory: true))
+        } else {
+            delegate = Assistant()
+        }
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }

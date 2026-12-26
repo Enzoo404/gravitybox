@@ -552,7 +552,7 @@ extension AccountsPage {
         let email = row["email"] as? String ?? ""
         let oldName = row["name"] as? String ?? ""
 
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 184), styleMask: [.titled], backing: .buffered, defer: false)
+        let sheet = SheetWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 184), styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
         sheet.backgroundColor = .clear
         sheet.isOpaque = false
@@ -597,6 +597,7 @@ extension AccountsPage {
             }
         }
         let handler = RenameSheetHandler(sheet: sheet, parent: window, field: field, oldName: oldName)
+        sheet.onCancelOperation = { [weak handler] in handler?.cancelPressed() }
         let cancelBtn = button(L10n.t("common.cancel"), target: handler, action: #selector(RenameSheetHandler.cancelPressed))
         let saveBtn = button(L10n.t("common.save"), target: handler, action: #selector(RenameSheetHandler.savePressed))
         saveBtn.bezelColor = Design.blue

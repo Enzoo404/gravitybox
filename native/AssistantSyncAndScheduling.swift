@@ -340,10 +340,11 @@ extension Assistant {
                 }
                 let incomingFocusedEnv = (raw["focusedEnvironmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let incomingFocusedKey = (raw["focusedContextKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasChangedFocusedEnv = incomingFocusedEnv.map { !$0.isEmpty && $0 != self.focusedEnvironmentId } ?? false
                 let shouldSyncEnvironments = raw["environments"] != nil
                     || raw["remoteSessions"] != nil
                     || (incomingEnvRev != nil && incomingEnvRev != prevEnvironmentsRevision)
-                    || (incomingFocusedEnv != nil && !incomingFocusedEnv!.isEmpty && incomingFocusedEnv != self.focusedEnvironmentId)
+                    || hasChangedFocusedEnv
                     || (incomingFocusedKey != nil && incomingFocusedKey != prevFocusedContextKey)
                 if shouldSyncEnvironments {
                     self.syncEnvironmentsFromPayload(raw, notifyUI: true, notifyMenuPanel: false)

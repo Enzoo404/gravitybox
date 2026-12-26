@@ -5,7 +5,7 @@ final class AddAccountSheet: NSObject {
     weak var app: Assistant?
     let accountCount: Int
     let providedAccounts: [[String: Any]]?
-    let window = NSWindow(
+    let window = SheetWindow(
         contentRect: NSRect(x: 0, y: 0, width: AddAccountSheet.sheetWidth, height: AddAccountSheet.initialHeight),
         styleMask: [.titled],
         backing: .buffered,
@@ -51,6 +51,10 @@ final class AddAccountSheet: NSObject {
         super.init()
         window.title = L10n.t("add_account.title", fallback: "管理账号")
         window.isReleasedWhenClosed = false
+        window.onCancelOperation = { [weak self] in
+            guard let self, !self.isClosed, self.cancelButton.isEnabled else { return }
+            self.cancel()
+        }
 
         let currentEmail = app.statusValue.liveAccountEmail.isEmpty ? app.statusValue.activeAccountEmail : app.statusValue.liveAccountEmail
         self.rawCurrentEmail = currentEmail

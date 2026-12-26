@@ -162,10 +162,9 @@ extension InsightDetailChartCanvasView {
             if points.count >= 2 {
                 let path = NSBezierPath()
                 addSmoothCurve(to: path, points: coords, minY: padB, maxY: padB + plotH)
-                if safeMin <= 0 {
-                    let area = path.copy() as! NSBezierPath
-                    area.line(to: NSPoint(x: coords.last!.x, y: padB))
-                    area.line(to: NSPoint(x: coords.first!.x, y: padB))
+                if safeMin <= 0, let area = path.copy() as? NSBezierPath, let first = coords.first, let last = coords.last {
+                    area.line(to: NSPoint(x: last.x, y: padB))
+                    area.line(to: NSPoint(x: first.x, y: padB))
                     area.close()
                     NSGradient(starting: tint.withAlphaComponent(0.18), ending: tint.withAlphaComponent(0.01))?.draw(in: area, angle: 270)
                 }

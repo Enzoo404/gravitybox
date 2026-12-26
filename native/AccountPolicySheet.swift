@@ -59,7 +59,7 @@ final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
 
     private weak var app: Assistant?
     let activeAccount: [String: Any]?
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: AccountPolicySheet.sheetWidth, height: 340), styleMask: [.titled], backing: .buffered, defer: false)
+    let window = SheetWindow(contentRect: NSRect(x: 0, y: 0, width: AccountPolicySheet.sheetWidth, height: 340), styleMask: [.titled], backing: .buffered, defer: false)
     let strategyPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let modelPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let monitoredSubLabel = text("", size: 11, color: Design.secondary, wrap: true)
@@ -122,6 +122,10 @@ final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
         super.init()
         window.title = L10n.t("policy.title", fallback: "备用推荐配置")
         window.isReleasedWhenClosed = false
+        window.onCancelOperation = { [weak self] in
+            guard let self, !self.isClosed, !self.saving else { return }
+            self.cancel()
+        }
 
         strategyPopup.addItem(withTitle: L10n.t("policy.strategy.priority", fallback: "配额充裕优先"))
         strategyPopup.lastItem?.representedObject = "priority"

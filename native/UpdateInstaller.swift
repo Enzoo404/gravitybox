@@ -245,8 +245,9 @@ enum UpdateInstaller {
     static func launch(_ target: URL, receipt: URL?, token: String) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-n", target.path, "--args", "--restarted-after-update"]
-        if let receipt { process.arguments! += ["--update-receipt", receipt.path, "--update-token", token] }
+        var args = ["-n", target.path, "--args", "--restarted-after-update"]
+        if let receipt { args += ["--update-receipt", receipt.path, "--update-token", token] }
+        process.arguments = args
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run(); process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.launch_failed", fallback: "新版本未能启动。")) }

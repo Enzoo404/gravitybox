@@ -28,7 +28,6 @@ extension Assistant {
         let prefix = insightsInvalidationDefaultsPrefix()
         defaults.set(pendingClear, forKey: prefix + "pendingClear")
         defaults.set(max(0, minValidEpoch), forKey: prefix + "minValidEpoch")
-        defaults.synchronize()
     }
 
     private enum DiskAccountContextState {

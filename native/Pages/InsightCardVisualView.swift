@@ -77,12 +77,12 @@ final class InsightCardVisualView: NSView {
 
             let linePath = NSBezierPath()
             addSmoothCurve(to: linePath, points: pts, minY: padY, maxY: padY + plotH)
-            let areaPath = linePath.copy() as! NSBezierPath
-            areaPath.line(to: NSPoint(x: pts.last!.x, y: 1))
-            areaPath.line(to: NSPoint(x: pts.first!.x, y: 1))
-            areaPath.close()
-
-            NSGradient(starting: tint.withAlphaComponent(0.20), ending: tint.withAlphaComponent(0.01))?.draw(in: areaPath, angle: 270)
+            if let areaPath = linePath.copy() as? NSBezierPath, let first = pts.first, let last = pts.last {
+                areaPath.line(to: NSPoint(x: last.x, y: 1))
+                areaPath.line(to: NSPoint(x: first.x, y: 1))
+                areaPath.close()
+                NSGradient(starting: tint.withAlphaComponent(0.20), ending: tint.withAlphaComponent(0.01))?.draw(in: areaPath, angle: 270)
+            }
             tint.setStroke()
             linePath.lineWidth = 2.0
             linePath.lineCapStyle = .round

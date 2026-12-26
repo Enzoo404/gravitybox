@@ -288,13 +288,13 @@ extension QuotaPresentation {
     }
 
     static func formatJoinedModelList(_ names: [String]) -> String {
-        guard names.count > 2 else {
+        guard names.count > 2, let last = names.last else {
             return L10n.shared.isEnglish ? names.joined(separator: " and ") : names.joined(separator: " 与 ")
         }
         if L10n.shared.isEnglish {
-            return names.dropLast().joined(separator: ", ") + ", and " + names.last!
+            return names.dropLast().joined(separator: ", ") + ", and " + last
         }
-        return names.dropLast().joined(separator: "、") + " 与 " + names.last!
+        return names.dropLast().joined(separator: "、") + " 与 " + last
     }
 
     static func monitoredScopeSubtitle(for selectedKey: String, activeAccount: [String: Any]?) -> String {
