@@ -254,7 +254,6 @@ async function main() {
             ...process.env,
             HOME: fakeHome,
             GRAVITYBOX_DISABLE_AUTO_PRICING_NETWORK: '1',
-            GRAVITYBOX_DISABLE_AUTO_DICTIONARY_NETWORK: '1',
             GRAVITYBOX_DISABLE_AUTO_QUOTA_REFRESH: '1',
           },
           stdio: ['ignore', 'pipe', 'pipe'],

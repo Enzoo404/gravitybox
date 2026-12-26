@@ -36,7 +36,7 @@ test('Orbit IPC uses the same artwork for slides, passport and PDF, preserving t
 test('Orbit renders the fixture matrix without missing values, personal names or hidden prices', () => {
   for (const annual of Object.values(samples)) {
     for (const theme of ['light', 'dark']) {
-      const opts = { ...orbit, theme, forPdf: true, hideEquivalentCost: true, nickname: 'user@example.invalid' };
+      const opts = { ...orbit, theme, hideEquivalentCost: true, nickname: 'user@example.invalid' };
       const pages = renderAnnualPdfPageSvgs(annual, opts).pages;
       assert.equal(pages.length, annual.has_data ? 6 : 1);
       for (const svg of pages) {
@@ -194,7 +194,7 @@ test('Every standalone Orbit export pairs Antigravity header with GravityBox cre
     for (const theme of ['light', 'dark']) {
       for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages', 'annual_long']) {
         let reply;
-        const request = { kind, year: 2026, theme, nickname: 'Replay', hideProgressDots: true, forPdf: kind === 'annual_pdf_pages' };
+        const request = { kind, year: 2026, theme, nickname: 'Replay', hideProgressDots: true };
         await handleInsightsReadCommand('insights_poster_svg', request, r => { reply = r; }, ctx);
         assert.ok(reply.ok);
         const pages = reply.pages ?? [reply.svg];
@@ -316,10 +316,10 @@ test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII n
   assert.equal(ch05.svg.includes('三帧值得记住的时间切片'), true);
   assert.equal(ch05.svg.includes('年度荣耀勋章柜'), false);
 
-  const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false, qrOnAllPages: true });
+  const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false });
   assert.equal(sumNoQr.svg.includes('aria-label="QR Code"'), false);
   assert.equal(sumNoQr.svg.includes('github.com/'), false);
-  const pdfNoQr = renderAnnualPdfPageSvgs(repAll, { showQrCode: false, qrOnAllPages: true });
+  const pdfNoQr = renderAnnualPdfPageSvgs(repAll, { showQrCode: false });
   assert.equal(pdfNoQr.pages.length, 6);
   assert.equal(pdfNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('github.com/')), true);
   const longNoQr = renderAnnualLongPosterSvg(repAll, { showQrCode: false });

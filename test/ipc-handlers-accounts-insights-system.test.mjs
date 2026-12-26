@@ -600,10 +600,6 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
     /INVALID_HIDE_EQUIVALENT_COST/,
   );
   assert.match(
-    (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { forPdf: 'no' }, ctx)).replyPayload.error,
-    /INVALID_FOR_PDF/,
-  );
-  assert.match(
     (await runHandler(handleInsightsReadCommand, 'insights_poster_svg', { nickname: 123 }, ctx)).replyPayload.error,
     /INVALID_NICKNAME/,
   );
@@ -754,10 +750,8 @@ test('read-insights handler covers parameter validation, abort guards, snapshots
         snapshotId: kind === 'annual_slide' ? 'ann-snap-1' : undefined,
         year: 2026,
         aspect,
-        qrOnAllPages: true,
         hideProgressDots: true,
         hideEquivalentCost: true,
-        forPdf: kind === 'annual_pdf_pages',
       },
       ctx,
     );

@@ -18,7 +18,6 @@ import {
 import {
   clearLiveEndpointCache,
   probeLiveLanguageServerOnce,
-  type CloudProviderContext,
 } from '../account-probe.js';
 import { getGoogleClientId, getGoogleClientSecret } from '../account-cloud.js';
 import {
@@ -133,7 +132,6 @@ export class AccountsManager {
   constructor(
     private stateDir: string,
     options: {
-      providerContext?: CloudProviderContext;
       target?: ApplicationTarget;
       probeLiveOnce?: typeof probeLiveLanguageServerOnce;
     } = {},

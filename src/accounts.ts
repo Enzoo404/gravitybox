@@ -22,15 +22,10 @@ export {
 } from './account-keychain.js';
 
 export {
-  CloudQuotaAuthorityError,
-  cloudOriginFromCommand,
-  cloudProviderContextFromCommand,
   isFreeSubscriptionTier,
   isPaidSubscriptionTier,
   localRpcFetch,
   mergeSubscriptionTier,
-  validCachedCloudProviderContext,
-  type CloudProviderContext,
 } from './account-probe.js';
 
 export { resolveQuotaStaleSeconds } from './quota.js';

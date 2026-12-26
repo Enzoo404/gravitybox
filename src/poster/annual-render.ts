@@ -51,7 +51,6 @@ function renderAnnualSlideInternal(
   const isEn = annual.locale === 'en';
   const hideCost = Boolean(options.hideEquivalentCost);
   const hideProgressDots = Boolean(options.hideProgressDots);
-  const forPdf = Boolean(options.forPdf);
   const nickname = sanitizePosterNickname(options.nickname);
 
   const width = ANNUAL_SLIDE_WIDTH;
@@ -94,7 +93,7 @@ function renderAnnualSlideInternal(
       renderMinimalColophon(width, footerY, padX, emptyAtm, emptyUid, emptyStamp),
     ].join('');
     const svg = normalizeSvgRgbaAttributes(
-      renderAtmosphereShell(width, height, emptyAtm, emptyUid, fullEmptyBody, extraDefs.join(''), true, forPdf),
+      renderAtmosphereShell(width, height, emptyAtm, emptyUid, fullEmptyBody, extraDefs.join(''), true),
     );
     const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
     return {
@@ -152,7 +151,7 @@ function renderAnnualSlideInternal(
 
   const withArcs = slideId === 'cover' || slideId === 'dev_profile';
   const svg = normalizeSvgRgbaAttributes(
-    renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs, forPdf),
+    renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs),
   );
 
   return page(svg);
@@ -187,7 +186,7 @@ export function renderAnnualSummaryPosterSvg(
 }
 
 /**
- * Render all 6 Gravity Replay 6.0 chapter pages in 3:4 (for batch PNG, multi-page vector PDF, or in-app preview).
+ * Render all 6 Gravity Replay 6.0 chapter pages in 3:4 (for batch PNG export or in-app preview).
  */
 export function renderAnnualPdfPageSvgs(
   annual: AnnualReport,

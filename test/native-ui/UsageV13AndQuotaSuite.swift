@@ -1466,7 +1466,7 @@ extension FixtureContext {
                 if let cardView = findViewById(roughPartialSheet.sheet.contentView!, "quota-est-card-claude:5h") {
                     let cardTexts = allTextValues(cardView)
                     check(cardTexts.contains(where: { $0.contains("已用 9%") && $0.contains("≥ $4.50") }), "QE: partial-pricing card measured row must include used % and ≥ spend (got \(cardTexts))")
-                    check(!cardTexts.contains(where: { $0.contains(L10n.t("usage.quota_est.badge.rough")) || $0.contains(L10n.t("usage.quota_est.rough_cue")) }), "QE: card must not display redundant rough badge or rough_cue (got \(cardTexts))")
+                    check(!cardTexts.contains(where: { $0.contains("粗略估算") || $0.contains("用量 <15%") || $0.contains("Rough est.") || $0.contains("<15% used") }), "QE: card must not display redundant rough badge or rough_cue (got \(cardTexts))")
                     check(cardTexts.contains(where: { $0.contains("缓存命中") }), "QE: zh ready card must render 缓存命中 copy (got \(cardTexts))")
                 } else {
                     check(false, "QE: missing quota-est-card-claude:5h for partial+rough assertion")

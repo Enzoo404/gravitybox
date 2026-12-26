@@ -623,14 +623,6 @@ export async function saveAccountToDisk(
       };
     }
 
-    if (diskAccount?.insiders_quota && !toSave.insiders_quota) {
-      toSave = {
-        ...toSave,
-        insiders_quota: diskAccount.insiders_quota,
-        insiders_quota_refresh_error: diskAccount.insiders_quota_refresh_error,
-      };
-    }
-
     // H-28: Check tombstones before committing; if clearing is needed, include tombstonesPath in the same atomic commitFileSet.
     let nextTombstonesPayload: string | null = null;
     if (!isRefreshUpdate) {

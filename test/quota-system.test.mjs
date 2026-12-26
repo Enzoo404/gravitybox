@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AccountsManager, accountErrorCode, normalizedModelFromStored, accountCredentialReadiness, cloudOriginFromCommand } from '../dist/accounts.js';
+import { AccountsManager, accountErrorCode, normalizedModelFromStored, accountCredentialReadiness } from '../dist/accounts.js';
 import { buildLiveProbeResultFromRpc } from '../dist/account-probe.js';
 import { normalizeFraction, normalizeCloudModels, normalizeLiveModels, normalizeCloudGroups, normalizeLiveGroups,
   familyWindowsFromGroups, buildArgonStatus, buildCarbonStatus, buildStandaloneModels, applyFamilyWindows, mergeGroupSets,
@@ -379,16 +379,6 @@ test('离线备用账号刷新绝不直连云端或 OAuth 接口，保留既有�
     else process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET = prevSec;
   }
 }));
-
-test('仅采纳官方进程的固定Google服务端点', async () => {
-  const { applicationTarget, resolveBundleLayout } = await import('../dist/application-target.js');
-  const rawLs = resolveBundleLayout(applicationTarget('stable').appPath).languageServerPath;
-  const lsCmd = /\s/.test(rawLs) ? `"${rawLs}"` : rawLs;
-  const origin = 'https://daily-cloudcode-pa.googleapis.com';
-  assert.equal(cloudOriginFromCommand(`${lsCmd} --cloud_code_endpoint ` + origin), origin);
-  assert.equal(cloudOriginFromCommand('/tmp/fake --cloud_code_endpoint ' + origin), null);
-  assert.equal(cloudOriginFromCommand(`${lsCmd} --cloud_code_endpoint https://attacker.invalid`), null);
-});
 
 test('account-quota: mergeLiveQuotaSnapshot 统一保留缺失历史分组为 stale 并保守取最早 last_updated', () => {
   const nowSec = Math.floor(Date.now() / 1000);

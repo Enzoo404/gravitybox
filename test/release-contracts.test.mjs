@@ -39,7 +39,7 @@ describeContractGroup("发行完整性 · optimization-20261022", { concurrency:
 const fixture=async fn=>{const dir=await mkdtemp(join(tmpdir(),'gb-opt-'));try{return await fn(dir);}finally{await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:50});}};
 
 test('文档检查重算源码摘要，旧stamp不能掩盖当前修改',()=>fixture(async dir=>{
- for(const name of ['src','runtime','native','tools','test','dict','ui-strings','assets','licenses','.cache/gate'])await mkdir(join(dir,name),{recursive:true});
+ for(const name of ['src','runtime','native','tools','test','assets','licenses','.cache/gate'])await mkdir(join(dir,name),{recursive:true});
  for(const name of ['package-lock.json','tsconfig.json','README.md','THIRD_PARTY_NOTICES.md'])await writeFile(join(dir,name),'fixture');await writeFile(join(dir,'package.json'),'{"version":"0.9.0"}');const digest=await sourceDigest(dir);await writeFile(join(dir,'.cache','gate','verified-release.json'),JSON.stringify({digest}));await writeFile(join(dir,'src','change.ts'),'changed');const result=await checkDocs({root:dir,installedApp:join(dir,'missing'),accountsPath:join(dir,'missing.json')});assert.ok(result.issues.some(i=>i.code==='SOURCE_NOT_VERIFIED'));
 }));
 });
@@ -47,7 +47,7 @@ test('文档检查重算源码摘要，旧stamp不能掩盖当前修改',()=>fix
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("发行完整性 · repair-20261023", { concurrency: false }, async () => {
 async function fixture(t){const d=await mkdtemp(join(tmpdir(),'gb-repair-'));t.after(async()=>{try{await rm(d,{recursive:true,force:true,maxRetries:10,retryDelay:50});}catch{}});return d;}
-test('已验证脚本清单拒绝仅改dist，源码未变化也不能打包',async t=>{const d=await fixture(t);await mkdir(join(d,'src'));await mkdir(join(d,'dist'));await writeFile(join(d,'src/a.ts'),'source');await writeFile(join(d,'dist/a.js'),'A');await writeFile(join(d,'dist/engine.js'),'runtime');await writeFile(join(d,'dist/hud-runtime.js'),'hud');const manifest=await collectReleaseArtifacts(d);await assertReleaseArtifacts(d,manifest);await writeFile(join(d,'dist/a.js'),'B');await assert.rejects(assertReleaseArtifacts(d,manifest),/已变化/);await writeFile(join(d,'dist/a.js'),'A');await writeFile(join(d,'dist/hud-runtime.js'),'hud-tampered');await assert.rejects(assertReleaseArtifacts(d,manifest),/已变化/);});
+test('已验证脚本清单拒绝仅改dist，源码未变化也不能打包',async t=>{const d=await fixture(t);await mkdir(join(d,'src'));await mkdir(join(d,'dist'));await writeFile(join(d,'src/a.ts'),'source');await writeFile(join(d,'dist/a.js'),'A');await writeFile(join(d,'dist/hud-runtime.js'),'hud');const manifest=await collectReleaseArtifacts(d);await assertReleaseArtifacts(d,manifest);await writeFile(join(d,'dist/a.js'),'B');await assert.rejects(assertReleaseArtifacts(d,manifest),/已变化/);await writeFile(join(d,'dist/a.js'),'A');await writeFile(join(d,'dist/hud-runtime.js'),'hud-tampered');await assert.rejects(assertReleaseArtifacts(d,manifest),/已变化/);});
 });
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
@@ -64,7 +64,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
 
   test('sourceDigest 忽略 .DS_Store、assets/screenshots 与不进包仓库文档，仍纳入随包法律文件与 workflow', async t => {
     const d = await makeFixture(t);
-    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets/screenshots', 'licenses', '.github/workflows']) {
+    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'assets/screenshots', 'licenses', '.github/workflows']) {
       await mkdir(join(d, dirName), { recursive: true });
     }
     for (const fileName of ['package-lock.json', 'tsconfig.json', 'LICENSE', 'README.md', 'README_ZH.md', 'README.zh-CN.md', 'THIRD_PARTY_NOTICES.md', 'README_EN.md', 'CHANGELOG.md', 'PROJECT.md', 'SECURITY.md']) {
@@ -109,7 +109,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
 
   test('checkDocs --source-only 覆盖双语文档与 CHANGELOG，且不泄露账号明文', async t => {
     const d = await makeFixture(t);
-    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets/screenshots', 'licenses']) {
+    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'assets/screenshots', 'licenses']) {
       await mkdir(join(d, dirName), { recursive: true });
     }
     for (const fileName of ['package-lock.json', 'tsconfig.json', 'THIRD_PARTY_NOTICES.md']) {
@@ -177,7 +177,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
 
   test('P1-29: sourceDigest 在有无 vendor/ 目录时完全一致，vendorEvidence 独立记录官方包校验和', async t => {
     const d = await makeFixture(t);
-    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses']) {
+    for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'assets', 'licenses']) {
       await mkdir(join(d, dirName), { recursive: true });
     }
     for (const fileName of ['package.json', 'package-lock.json', 'tsconfig.json', 'README.md', 'THIRD_PARTY_NOTICES.md']) {
@@ -371,14 +371,13 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     const macSmokeSrc = await readFile(new URL('../tools/smoke-test-mac-package.mjs', import.meta.url), 'utf8');
     assert.match(macSmokeSrc, /hdiutil',\s*\['attach',\s*'-nobrowse',\s*'-readonly'/, 'macOS 冒烟脚本在非 stage-only 模式下必须只读挂载校验 DMG 内部包');
     assert.match(macSmokeSrc, /HOME:\s*fakeHome/, 'macOS 冒烟子进程必须隔离 HOME');
-    assert.match(macSmokeSrc, /GRAVITYBOX_DISABLE_AUTO_DICTIONARY_NETWORK:\s*'1'/);
     assert.match(macSmokeSrc, /GRAVITYBOX_DISABLE_AUTO_QUOTA_REFRESH:\s*'1'/);
   });
 
   test('checkDocs --source-only 校验 AGENTS.md 版本上限与 Windows 清单版本一致性', async t => {
     const d = await makeFixture(t);
     for (const dirName of [
-      'src', 'runtime', 'native', 'tools/lib', 'test', 'dict', 'ui-strings',
+      'src', 'runtime', 'native', 'tools/lib', 'test',
       'assets/screenshots', 'licenses', 'windows/app/src-tauri', 'windows/win-helper',
     ]) {
       await mkdir(join(d, dirName), { recursive: true });

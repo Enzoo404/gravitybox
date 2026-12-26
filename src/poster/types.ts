@@ -12,14 +12,10 @@ export interface PosterRenderOptions {
   aspect?: PosterAspect;
   subMode?: number;
   seriesId?: string;
-  /** Legacy compatibility option (annual 5.0 posters always omit QR for clean editorial framing). */
-  qrOnAllPages?: boolean;
   /** In-app preview mode: hide SVG masthead progress dots when native window renders top progress bars. */
   hideProgressDots?: boolean;
   /** Hide all API-equivalent dollar figures across annual posters, replacing them with reuse/hit-rate metrics. */
   hideEquivalentCost?: boolean;
-  /** Disable subtle raster film-grain overlay when generating multi-page vector PDF exports. */
-  forPdf?: boolean;
 }
 
 export interface PosterRenderResult {

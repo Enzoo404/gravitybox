@@ -15,13 +15,10 @@ import { groupToQuotaGroup, modelQuotaFromNormalized } from '../dist/account-quo
 import { AccountSwitchService, DatabaseTransaction } from '../dist/account-switch.js';
 import {
   AccountsManager,
-  cloudOriginFromCommand,
-  cloudProviderContextFromCommand,
   decodeKeychainOauthPayload,
   encodeKeychainOauthPayload,
   MockKeychainAdapter,
   syncAccountToKeychain,
-  validCachedCloudProviderContext,
 } from '../dist/accounts.js';
 import {
   matchingTargetForLanguageServerCommand,
@@ -270,24 +267,17 @@ test('application-target & account-probe: Windows 引号路径、大小写混合
   assert.equal(target.executable, 'Antigravity.exe');
 
   const quotedCmd =
-    '"C:\\Program Files\\antigravity\\resources\\bin\\language_server.exe" --app_data_dir antigravity --cloud_code_endpoint https://daily-cloudcode-pa.googleapis.com --subclient_type hub --override_ide_version 2.34.0';
+    '"C:\\Program Files\\antigravity\\resources\\bin\\language_server.exe" --app_data_dir antigravity --subclient_type hub --override_ide_version 2.34.0';
   const unquotedCmd =
-    'c:\\program files\\antigravity\\resources\\bin\\language_server.exe --app_data_dir antigravity --cloud_code_endpoint=https://daily-cloudcode-pa.googleapis.com --subclient_type=hub';
+    'c:\\program files\\antigravity\\resources\\bin\\language_server.exe --app_data_dir antigravity --subclient_type=hub';
 
   assert.equal(matchingTargetForLanguageServerCommand(quotedCmd, target)?.appPath, appPath);
   assert.equal(matchingTargetForLanguageServerCommand(unquotedCmd, target)?.appPath, appPath);
-  assert.equal(cloudOriginFromCommand(quotedCmd, target), 'https://daily-cloudcode-pa.googleapis.com');
-
-  const ctx = cloudProviderContextFromCommand(quotedCmd, '2.34.0', target);
-  assert.ok(ctx);
-  assert.equal(ctx.userAgent, 'antigravity/hub/2.34.0');
-  assert.equal(validCachedCloudProviderContext(ctx, '2.34.0', target), true);
 
   // Insiders 必须被拒绝
   const insidersCmd =
-    '"C:\\Program Files\\Antigravity - Insiders\\resources\\bin\\language_server.exe" --app_data_dir antigravity-insiders --cloud_code_endpoint https://daily-cloudcode-pa.googleapis.com';
+    '"C:\\Program Files\\Antigravity - Insiders\\resources\\bin\\language_server.exe" --app_data_dir antigravity-insiders';
   assert.equal(matchingTargetForLanguageServerCommand(insidersCmd, target), null);
-  assert.equal(cloudOriginFromCommand(quotedCmd.replace('antigravity ', 'antigravity-insiders '), target), null);
   assert.throws(() => targetForApp('C:\\Users\\alice\\AppData\\Local\\Programs\\Antigravity - Insiders'), /仅支持/);
 });
 

@@ -247,7 +247,7 @@ test('P0 AnnualReportAccumulator isolates accounts and environments across avail
   assert.equal(aliceSsh.monthly_top_models[0].model, 'gemini-3-pro');
 });
 
-test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annual_report, and poster params (qrOnAllPages/aspect/validation)', async () => {
+test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annual_report, and poster params (aspect/validation)', async () => {
   assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.has('insights_summary'), true);
   assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.has('annual_report'), true);
 
@@ -279,7 +279,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(annual.slides.length, 6);
     assert.equal(annual.totals.total_tokens, 100_000);
 
-    // Verify IPC handler dispatches cleanly including all_time, qrOnAllPages, aspect, and filter sanitization
+    // Verify IPC handler dispatches cleanly including all_time, aspect, and filter sanitization
     const replies = [];
     const fakeCtx = {
       getAccountSyncedAt: () => Date.now(),
@@ -302,7 +302,6 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
       theme: 'dark',
       aspect: '9:16',
       showQrCode: true,
-      qrOnAllPages: true,
     }, v => replies.push(v), fakeCtx);
     const handled4 = await handleInsightsReadCommand('unknown_cmd', {}, v => replies.push(v), fakeCtx);
 

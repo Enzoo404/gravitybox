@@ -7,7 +7,6 @@ import {
   BANNED_TOKEN_HASHES,
   CJK_RUN_RE,
   EMAIL_RE,
-  isBundledDictionaryPath,
   isExcludedPrivacyPath,
   isHighEntropyUnknownSecret,
   isSafeSshHostValue,
@@ -140,7 +139,7 @@ export function createPrivacyContentScanner(hashHex) {
       }
     }
 
-    if (/(?:secret|token|key|passw)/i.test(content) && !isBundledDictionaryPath(rel)) {
+    if (/(?:secret|token|key|passw)/i.test(content)) {
       SECRET_ASSIGNMENT_RE.lastIndex = 0;
       for (const match of content.matchAll(SECRET_ASSIGNMENT_RE)) {
         const candidate = match[1] ?? '';
@@ -283,17 +282,15 @@ export function createPrivacyContentScanner(hashHex) {
       }
     }
 
-    if (!isBundledDictionaryPath(rel)) {
-      for (const match of content.matchAll(QUOTED_LITERAL_RE)) {
-        const literal = match[2].trim();
-        if (literal && matchesBannedHash(literal, quotedAliasHashes, safeQuotedAliasCache, hashHex)) {
-          issues.push({
-            code: 'SENSITIVE_ALIAS_MATCH',
-            file: rel,
-            line: lineNumberAt(content, match.index ?? 0),
-            detail: '命中已禁止提交的个人账号别名指纹',
-          });
-        }
+    for (const match of content.matchAll(QUOTED_LITERAL_RE)) {
+      const literal = match[2].trim();
+      if (literal && matchesBannedHash(literal, quotedAliasHashes, safeQuotedAliasCache, hashHex)) {
+        issues.push({
+          code: 'SENSITIVE_ALIAS_MATCH',
+          file: rel,
+          line: lineNumberAt(content, match.index ?? 0),
+          detail: '命中已禁止提交的个人账号别名指纹',
+        });
       }
     }
 

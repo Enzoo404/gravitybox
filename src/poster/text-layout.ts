@@ -332,7 +332,7 @@ export function wrapVisualLines(text: string, maxUnitsPerLine: number, maxLines 
 
 /**
  * 将 SVG 中的 rgba(r,g,b,a) 拆分为十六进制色值 + 标准 *-opacity 属性，
- * 确保 Chromium/WebKit、macOS CoreSVG / QuickLook / PDF 100% 保真渲染透明度。
+ * 确保 Chromium/WebKit 与 macOS CoreSVG / QuickLook 100% 保真渲染透明度。
  */
 export function normalizeSvgRgbaAttributes(svg: string): string {
   const toHex2 = (v: number): string => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase();

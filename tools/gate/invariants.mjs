@@ -25,7 +25,7 @@ const ALLOWED_TAURI_PERMISSIONS = new Set([
 const BANNED_DOMAIN_PATTERNS = [
   {
     ruleId: 'invariants/no-retired-cloud-quota',
-    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|(?:fetch|https?\.get|https?\.request|axios\.\w+|reqwest::\w+)\s*\([^)\n]*cloudcode-pa\.googleapis\.com|https?:\/\/[^\s'"`]*cloudcode-pa\.googleapis\.com\/[^\s'"`]+/gi,
+    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|(?:fetch|https?\.get|https?\.request|axios\.\w+|reqwest::\w+)\s*\([^)\n]*cloudcode-pa(?:\.sandbox)?\.googleapis\.com|https?:\/\/[^\s'"`]*cloudcode-pa(?:\.sandbox)?\.googleapis\.com/gi,
     message: '禁止回流已退役的云端配额直连 RPC（cloudcode-pa / v1internal:*）',
   },
   {

@@ -170,7 +170,7 @@ test('隐私门禁 Win-P2-8：拒绝 latest/attest/retest/secret 词边界绕过
   }
 });
 
-test('隐私门禁扫描器：支持指纹匹配拦截敏感标识、姓名与引号别名，并豁免词典中正常词条', () => {
+test('隐私门禁扫描器：支持指纹匹配拦截敏感标识、姓名与引号别名', () => {
   const secretToken = 'syntheticprivatehandle99';
   const secretFullName = 'synthetic private person';
   const secretCjk = '甲乙';
@@ -194,18 +194,6 @@ test('隐私门禁扫描器：支持指纹匹配拦截敏感标识、姓名与�
     issues.map(i => i.code),
     ['SENSITIVE_TOKEN_MATCH', 'SENSITIVE_NAME_MATCH', 'SENSITIVE_CJK_NAME_MATCH', 'SENSITIVE_ALIAS_MATCH']
   );
-
-  // dict/ 下允许普通别名翻译词条，不误报
-  const dictIssues = scanContentForPrivacy(
-    JSON.stringify({ Unlimited: secretAlias }),
-    'dict/base.json',
-    {
-      tokenHashes: new Set(),
-      cjkBigramHashes: new Set(),
-      quotedAliasHashes: new Set([sha256(secretAlias)]),
-    }
-  );
-  assert.deepEqual(dictIssues, []);
 });
 
 test('隐私门禁 --staged 模式：仅检查暂存区快照，不误检未暂存工作区', async () => {

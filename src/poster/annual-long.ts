@@ -54,7 +54,6 @@ export function renderAnnualLongPosterSvg(
   const theme = options.theme ?? 'dark';
   const isEn = annual.locale === 'en';
   const hideCost = Boolean(options.hideEquivalentCost);
-  const forPdf = Boolean(options.forPdf);
   const nickname = sanitizePosterNickname(options.nickname);
   const width = 1080;
   const padX = 68;
@@ -91,7 +90,7 @@ export function renderAnnualLongPosterSvg(
       renderMinimalColophon(width, footerY, padX, emptyAtm, emptyUid, emptyStamp),
     ].join('');
     const svg = normalizeSvgRgbaAttributes(
-      renderAtmosphereShell(width, height, emptyAtm, emptyUid, body, extraDefs.join(''), true, forPdf),
+      renderAtmosphereShell(width, height, emptyAtm, emptyUid, body, extraDefs.join(''), true),
     );
     return {
       kind: 'annual_long',
@@ -470,7 +469,7 @@ export function renderAnnualLongPosterSvg(
   ].join('');
 
   const svg = normalizeSvgRgbaAttributes(
-    renderAtmosphereShell(width, totalH, atm, uid, openerXml + act2Xml + splitXml + memXml + finaleXml, extraDefs.join(''), false, forPdf),
+    renderAtmosphereShell(width, totalH, atm, uid, openerXml + act2Xml + splitXml + memXml + finaleXml, extraDefs.join(''), false),
   );
 
   return {

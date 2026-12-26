@@ -222,8 +222,6 @@ export interface Account {
   quota?: QuotaData | null;
   quota_refresh_error?: string | null;
   quota_refresh_error_code?: AccountErrorCode | null;
-  insiders_quota?: QuotaData | null;
-  insiders_quota_refresh_error?: string | null;
   disabled: boolean;
   disabled_reason?: string | null;
   disabled_at?: number | null;
@@ -283,8 +281,6 @@ export interface UpsertAccountInput {
   quota?: QuotaData | null;
   quota_refresh_error?: string | null;
   quota_refresh_error_code?: AccountErrorCode | null;
-  insiders_quota?: QuotaData | null;
-  insiders_quota_refresh_error?: string | null;
   disabled?: boolean;
   disabled_reason?: string | null;
   disabled_at?: number | null;

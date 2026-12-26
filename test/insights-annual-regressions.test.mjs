@@ -183,7 +183,7 @@ test('B04-01: observed private model names never leak into Insights, Annual Repo
     assert.ok(!longSvg.includes(privateOverrideName));
     assert.ok(!longSvg.includes('Client Acme Secret Model'));
 
-    const pdfPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark', forPdf: true }).pages ?? [];
+    const pdfPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark' }).pages ?? [];
     assert.ok(pdfPages.length >= 6);
     for (const pageSvg of pdfPages) {
       assert.ok(!pageSvg.includes(privateOverrideName));
@@ -601,7 +601,7 @@ test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly
     assert.equal(insUnavailable.data_availability, 'unavailable');
     assert.equal(annUnavailable.data_availability, 'unavailable');
     assert.equal(annUnavailable.has_data, false);
-    const emptySlideSvg = renderAnnualPdfPageSvgs(annUnavailable, { theme: 'dark', forPdf: true }).pages?.[0] ?? '';
+    const emptySlideSvg = renderAnnualPdfPageSvgs(annUnavailable, { theme: 'dark' }).pages?.[0] ?? '';
     assert.ok(emptySlideSvg.includes('SCAN UNAVAILABLE'));
 
     // 2. Scan failure + persisted ledger history => historical_only
@@ -628,7 +628,7 @@ test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly
 
     const insHistSvg = renderInsightCardPosterSvg(insHist, 'compute_value', { theme: 'dark' }).svg ?? '';
     const annHistLongSvg = renderAnnualLongPosterSvg(annHist, { theme: 'dark' }).svg ?? '';
-    const annHistPageSvg = renderAnnualPdfPageSvgs(annHist, { theme: 'dark', forPdf: true }).pages?.[0] ?? '';
+    const annHistPageSvg = renderAnnualPdfPageSvgs(annHist, { theme: 'dark' }).pages?.[0] ?? '';
     assert.ok(insHistSvg.includes('Persisted history only'));
     assert.ok(annHistLongSvg.includes('PERSISTED HISTORY ONLY'));
     assert.ok(annHistPageSvg.includes('HISTORY ONLY'));

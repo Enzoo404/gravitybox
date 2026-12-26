@@ -576,17 +576,17 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
     assert.equal(pageSvg.includes('private-user@example.invalid'), false);
     assert.equal(pageSvg.includes('secret-prod-server'), false);
   }
-  const pdfVector = renderAnnualPdfPageSvgs(annual, { theme: 'light', aspect: '9:16', hideEquivalentCost: true, forPdf: true });
+  const pdfVector = renderAnnualPdfPageSvgs(annual, { theme: 'light', aspect: '9:16', hideEquivalentCost: true });
   assert.equal(pdfVector.pages.length, 6);
   assert.equal(pdfVector.height, 1440);
   for (let i = 0; i < 6; i++) {
-    assert.ok(pdfVector.pages[i].includes('height="1440"'), `legacy 9:16 PDF page ${i + 1} coerces silently to 1440px`);
-    assert.equal(pdfVector.pages[i].includes('feTurbulence'), false, `forPdf: true must omit film-grain filter on page ${i + 1}`);
+    assert.ok(pdfVector.pages[i].includes('height="1440"'), `legacy 9:16 annual page ${i + 1} coerces silently to 1440px`);
+    assert.equal(pdfVector.pages[i].includes('feTurbulence'), false, `annual page ${i + 1} must omit film-grain filter`);
     assert.equal(pdfVector.pages[i].includes('$'), false, `hideEquivalentCost page ${i + 1} must omit $`);
   }
 });
 
-test('IPC insights_poster_svg dispatches card, annual_slide, 6-page annual_pdf_pages (9:16 & legacy 3:4 coercion), forPdf, and hideEquivalentCost cleanly', async () => {
+test('IPC insights_poster_svg dispatches card, annual_slide, 6-page annual_pdf_pages (9:16 & legacy 3:4 coercion), and hideEquivalentCost cleanly', async () => {
   const { nowMs, events, snapshots } = buildRichFixtures();
   const report = computeInsightsReport(events, snapshots, { range: '90d', nowMs, locale: 'en' });
   const annual = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
@@ -607,7 +607,7 @@ test('IPC insights_poster_svg dispatches card, annual_slide, 6-page annual_pdf_p
     true,
   );
   assert.equal(
-    await handleInsightsReadCommand('insights_poster_svg', { kind: 'annual_pdf_pages', year: 'all_time', theme: 'light', aspect: '3:4', hideEquivalentCost: true, hideProgressDots: true, forPdf: true }, r => replies.push(r), fakeCtx),
+    await handleInsightsReadCommand('insights_poster_svg', { kind: 'annual_pdf_pages', year: 'all_time', theme: 'light', aspect: '3:4', hideEquivalentCost: true, hideProgressDots: true }, r => replies.push(r), fakeCtx),
     true,
   );
   assert.equal(

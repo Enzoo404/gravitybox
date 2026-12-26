@@ -3,7 +3,7 @@ import type { AnnualSlideRenderContext } from './types.js';
 import { createOrbitCanvas, repeatSvg } from './orbit-geometry.js';
 import { renderOrbitChapter } from './orbit-chapters.js';
 
-// The fixed 1080 × 1440 canvas is shared by preview, PNG and vector PDF.
+// The fixed 1080 × 1440 canvas is shared by preview and PNG export.
 
 export const ORBIT_LONG_HEIGHT = 3060;
 

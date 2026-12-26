@@ -170,7 +170,7 @@ export class HudCoordinator {
     });
   }
 
-  /** 纯 HUD 轻量通道：零词典、跳过官包校验，直接独立挂载并卸载残留翻译引擎。 */
+  /** 纯 HUD 轻量通道：跳过官包校验，直接独立挂载会话 HUD。 */
   public async bootstrapHudOnlySession(session: PageSession, frame: { id: string; url: string }): Promise<void> {
     const isRemote = session.sourceKind === 'remote';
     const endpoint = this.deps.getEndpoint();

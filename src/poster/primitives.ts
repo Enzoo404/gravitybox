@@ -31,7 +31,6 @@ export function renderAtmosphereShell(
   bodySvg: string,
   extraDefs = '',
   withArcs = false,
-  _forPdf = false,
 ): string {
   const arcs = withArcs
     ? `<g opacity="${atm.isDark ? '0.07' : '0.055'}" fill="none" stroke="${atm.textPrimary}" stroke-width="1">
