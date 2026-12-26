@@ -41,7 +41,7 @@ jobs:
       - name: Purge jsDelivr CDN Cache
         shell: bash
         run: |
-          PURGE_URL="https://purge.jsdelivr.net/gh/${{ github.repository }}@main/assets/pricing-feed.json"
+          PURGE_URL="https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/assets/pricing-feed.json"
           PURGED=false
           for attempt in 1 2; do
             if PURGE_RESP=$(curl -fsS --max-time 15 "$PURGE_URL" 2>&1); then

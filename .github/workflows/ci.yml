@@ -293,9 +293,21 @@ jobs:
     steps:
       - name: Evaluate Required Gate Status
         shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_RESULT: ${{ needs.docs-check.result }}
+          WORKFLOW_SEC_ENABLED: ${{ needs.changes.outputs.workflow_sec }}
+          DEP_AUDIT_ENABLED: ${{ needs.changes.outputs.dep_audit }}
+          SECURITY_CLIS_RESULT: ${{ needs.security-clis.result }}
+          UNIT_TESTS_ENABLED: ${{ needs.changes.outputs.unit_tests }}
+          UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
+          BROWSER_E2E_ENABLED: ${{ needs.changes.outputs.browser_e2e }}
+          BROWSER_E2E_RESULT: ${{ needs.browser-e2e.result }}
+          NATIVE_SWIFT_ENABLED: ${{ needs.changes.outputs.native_swift }}
+          NATIVE_SWIFT_RESULT: ${{ needs.native-swift.result }}
         run: |
-          if [ "${{ needs.changes.result }}" != "success" ] || [ "${{ needs.docs-check.result }}" != "success" ]; then
-            echo "Changes/Docs check did not succeed: changes=${{ needs.changes.result }}, docs-check=${{ needs.docs-check.result }}"
+          if [ "$CHANGES_RESULT" != "success" ] || [ "$DOCS_RESULT" != "success" ]; then
+            echo "Changes/Docs check did not succeed: changes=$CHANGES_RESULT, docs-check=$DOCS_RESULT"
             exit 1
           fi
           check_required() {
@@ -306,11 +318,11 @@ jobs:
             fi
           }
           sec_enabled="false"
-          if [ "${{ needs.changes.outputs.workflow_sec }}" = "true" ] || [ "${{ needs.changes.outputs.dep_audit }}" = "true" ]; then
+          if [ "$WORKFLOW_SEC_ENABLED" = "true" ] || [ "$DEP_AUDIT_ENABLED" = "true" ]; then
             sec_enabled="true"
           fi
-          check_required "security-clis" "$sec_enabled" "${{ needs.security-clis.result }}"
-          check_required "unit-tests" "${{ needs.changes.outputs.unit_tests }}" "${{ needs.unit-tests.result }}"
-          check_required "browser-e2e" "${{ needs.changes.outputs.browser_e2e }}" "${{ needs.browser-e2e.result }}"
-          check_required "native-swift" "${{ needs.changes.outputs.native_swift }}" "${{ needs.native-swift.result }}"
-          echo "All CI gates passed (security_clis=$sec_enabled, unit_tests=${{ needs.changes.outputs.unit_tests }}, browser_e2e=${{ needs.changes.outputs.browser_e2e }}, native_swift=${{ needs.changes.outputs.native_swift }})."
+          check_required "security-clis" "$sec_enabled" "$SECURITY_CLIS_RESULT"
+          check_required "unit-tests" "$UNIT_TESTS_ENABLED" "$UNIT_TESTS_RESULT"
+          check_required "browser-e2e" "$BROWSER_E2E_ENABLED" "$BROWSER_E2E_RESULT"
+          check_required "native-swift" "$NATIVE_SWIFT_ENABLED" "$NATIVE_SWIFT_RESULT"
+          echo "All CI gates passed (security_clis=$sec_enabled, unit_tests=$UNIT_TESTS_ENABLED, browser_e2e=$BROWSER_E2E_ENABLED, native_swift=$NATIVE_SWIFT_ENABLED)."

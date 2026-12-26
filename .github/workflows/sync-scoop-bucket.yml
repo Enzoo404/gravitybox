@@ -94,7 +94,7 @@ jobs:
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
           ZIP_NAME="GravityBox-${VERSION}-win-x64.zip"
-          REL_JSON=$(gh api "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}")
+          REL_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")
           node -e '
             const rel = JSON.parse(process.argv[1]);
             if (rel.draft !== false || rel.prerelease !== false) {
