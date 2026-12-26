@@ -5,7 +5,6 @@ export const SANS_FONT =
   "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif";
 export const MONO_FONT = "'SF Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace";
 export const SERIF_FONT = "Georgia, 'Songti SC', 'STSong', 'Noto Serif SC', serif";
-export const NUM_STYLE = 'font-variant-numeric:tabular-nums';
 
 interface AtmospherePaletteInput {
   bg?: [string, string, string];
@@ -460,51 +459,4 @@ export function getLongScrollAtmosphere(annual: AnnualReport, theme?: PosterThem
     },
     isDark,
   );
-}
-
-export function splitBrandAndModel(displayName: string): { brand: string | null; model: string } {
-  const s = String(displayName || '').trim();
-  const cm = s.match(/^Claude\s+(.+)$/i);
-  if (cm && cm[1]) return { brand: 'ANTHROPIC · CLAUDE', model: cm[1].trim() };
-  if (/^Gemini\b/i.test(s)) return { brand: 'GOOGLE', model: s };
-  if (/^(GPT|o[134]\b)/i.test(s)) return { brand: 'OPENAI', model: s };
-  if (/^DeepSeek\b/i.test(s)) return { brand: 'DEEPSEEK', model: s };
-  if (/^Qwen\b/i.test(s)) return { brand: 'ALIBABA · QWEN', model: s };
-  return { brand: null, model: s };
-}
-
-export function getChronotypePersonaLabel(
-  chronotypeId: string | undefined,
-  peakHour: number | null | undefined,
-  isEn: boolean,
-): string {
-  switch (chronotypeId) {
-    case 'midnight_owl':
-    case 'night_owl':
-      return isEn ? 'Night Architect' : '深夜星轨建筑师';
-    case 'early_riser':
-    case 'early_bird':
-      return isEn ? 'Early Bird' : '晨光早鸟流';
-    case 'evening_flow':
-    case 'evening_sprinter':
-      return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
-    case 'split_shift':
-      return isEn ? 'Dual-Peak Rhythm' : '双峰分段节律';
-    case 'morning_builder':
-      return isEn ? 'Morning Flow' : '上午高效心流';
-    case 'afternoon_focus':
-      return isEn ? 'Afternoon Focus' : '午后深潜工匠';
-    case 'daylight_cadence':
-      return isEn ? 'Balanced Cadence' : '稳健日间节拍';
-    default:
-      break;
-  }
-  if (typeof peakHour === 'number') {
-    if (peakHour >= 23 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜星轨建筑师';
-    if (peakHour >= 5 && peakHour <= 8) return isEn ? 'Early Bird' : '晨光早鸟流';
-    if (peakHour >= 9 && peakHour <= 12) return isEn ? 'Morning Flow' : '上午高效心流';
-    if (peakHour >= 13 && peakHour <= 17) return isEn ? 'Afternoon Focus' : '午后深潜工匠';
-    return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
-  }
-  return isEn ? 'Balanced Cadence' : '稳健编码节拍';
 }

@@ -176,7 +176,11 @@ parentPort?.on('message', (request: SqliteWorkerMessageRequest) => {
         // Small Buffers may share Node's non-transferable slab. Give IPC its own ArrayBuffer.
         rows = [{ idx, size: sizes[0]!.size, data_blob: Uint8Array.from(projected.data), projected: true, projectionBytesRead: projected.bytesRead }];
       } finally {
-        database.exec('ROLLBACK;');
+        try {
+          database.exec('ROLLBACK;');
+        } catch {
+          // 事务可能已被 SQLite 自动回滚，避免二次异常覆盖原始错误
+        }
       }
     } else {
       rows = database.prepare(request.sql!).all() as SqliteQueryRow[];

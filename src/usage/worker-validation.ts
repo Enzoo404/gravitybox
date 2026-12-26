@@ -461,6 +461,16 @@ export function acquirePooledReadConn(path: string): { db: DatabaseSync; reused:
 
 export function parkPooledReadConn(path: string, identity: string, db: DatabaseSync): void {
     // 挂起前解绑只读 mmap 并主动释放 SQLite 私有页缓存，避免空闲窗口继续占用映射页与数十 MB malloc 页。
+    if (pooledReadConn) {
+        if (pooledReadConn.db === db) {
+            if (pooledReadConn.timer) {
+                clearTimeout(pooledReadConn.timer);
+                pooledReadConn.timer = null;
+            }
+        } else {
+            closePooledReadConn();
+        }
+    }
     try { db.exec('PRAGMA mmap_size=0; PRAGMA shrink_memory;'); } catch {}
     pooledReadConn = { path, identity, db, timer: null };
     pooledReadConn.timer = setTimeout(() => {
