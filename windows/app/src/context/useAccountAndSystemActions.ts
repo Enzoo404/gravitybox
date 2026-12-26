@@ -108,6 +108,9 @@ export function useAccountAndSystemActions({
   const [reconnecting, setReconnecting] = useState(false);
   const reconnectingRef = useRef(false);
   const quotaRefreshLockRef = useRef(false);
+  const remoteSyncingRef = useRef(false);
+  const relaunchingRef = useRef(false);
+  const switchingAccountRef = useRef(false);
 
   const applyProxy = useCallback(
     async (mode: ProxyMode, manualUrl?: string): Promise<ProxyInfo> => {
@@ -157,12 +160,13 @@ export function useAccountAndSystemActions({
 
   const refreshRemoteEnvironments = useCallback(
     async (environmentId?: string, opts?: { rethrow?: boolean }) => {
-      if (remoteSyncing || !reachable) {
+      if (remoteSyncingRef.current || remoteSyncing || !reachable) {
         if (opts?.rethrow) {
           throw new Error(reachable ? t('assistant_account.refresh_in_progress') : t('assistant_account.service_not_ready'));
         }
         return;
       }
+      remoteSyncingRef.current = true;
       setRemoteSyncing(true);
       try {
         await backendRequest({
@@ -177,7 +181,8 @@ export function useAccountAndSystemActions({
         showToast(err instanceof Error ? err.message : String(err), true);
         if (opts?.rethrow) throw err;
       } finally {
-        setRemoteSyncing(false);
+        remoteSyncingRef.current = false;
+        if (mountedRef.current) setRemoteSyncing(false);
       }
     },
     [fetchAccounts, fetchDashboard, fetchStatus, locale, reachable, remoteSyncing, showToast, t],
@@ -317,23 +322,24 @@ export function useAccountAndSystemActions({
   );
 
   const triggerSafeRelaunch = useCallback(async (): Promise<boolean> => {
-    if (relaunching) return false;
-    const hasSsh = sshWindowsCount > 0;
-    const masked = Boolean(configRef.current.privacyMaskAccounts);
-    const hostsSummary = formatSshHostsForConfirm(activeSshHosts, masked);
-    const confirmed = await askConfirm({
-      title: hasSsh ? t('ssh.relaunch.confirm_title') : t('assistant.safe_relaunch_title'),
-      body: hasSsh
-        ? `${t('assistant.safe_relaunch_body')}\n\n${t('ssh.relaunch.active_windows_warning', {
-            count: sshWindowsCount,
-            hosts: hostsSummary,
-          })}`
-        : t('assistant.safe_relaunch_body'),
-      confirmLabel: hasSsh ? t('ssh.relaunch.confirm_btn') : t('assistant.safe_relaunch_confirm'),
-    });
-    if (!confirmed) return false;
-    setRelaunching(true);
+    if (relaunchingRef.current || relaunching) return false;
+    relaunchingRef.current = true;
     try {
+      const hasSsh = sshWindowsCount > 0;
+      const masked = Boolean(configRef.current.privacyMaskAccounts);
+      const hostsSummary = formatSshHostsForConfirm(activeSshHosts, masked);
+      const confirmed = await askConfirm({
+        title: hasSsh ? t('ssh.relaunch.confirm_title') : t('assistant.safe_relaunch_title'),
+        body: hasSsh
+          ? `${t('assistant.safe_relaunch_body')}\n\n${t('ssh.relaunch.active_windows_warning', {
+              count: sshWindowsCount,
+              hosts: hostsSummary,
+            })}`
+          : t('assistant.safe_relaunch_body'),
+        confirmLabel: hasSsh ? t('ssh.relaunch.confirm_btn') : t('assistant.safe_relaunch_confirm'),
+      });
+      if (!confirmed) return false;
+      setRelaunching(true);
       // Step 1: Pure graceful close ONLY (never silently force-kills background processes).
       const first = await safeRelaunchAntigravity(false);
       let relaunchedOk = first.ok;
@@ -362,7 +368,8 @@ export function useAccountAndSystemActions({
       );
       return false;
     } finally {
-      setRelaunching(false);
+      relaunchingRef.current = false;
+      if (mountedRef.current) setRelaunching(false);
     }
   }, [
     activeSshHosts,
@@ -506,7 +513,8 @@ export function useAccountAndSystemActions({
 
   const interactiveSwitchAccount = useCallback(
     async (acc: { id: string; email: string; name?: string; disabled?: boolean; validation_blocked?: boolean }) => {
-      if (!acc.id || switchingAccount || !reachable || acc.disabled || acc.validation_blocked) return;
+      if (!acc.id || switchingAccountRef.current || switchingAccount || !reachable || acc.disabled || acc.validation_blocked) return;
+      switchingAccountRef.current = true;
       setSwitchingAccount(true);
       try {
         const procState = await inspectAntigravityProcessState({ accountId: acc.id });
@@ -625,7 +633,8 @@ export function useAccountAndSystemActions({
           true,
         );
       } finally {
-        setSwitchingAccount(false);
+        switchingAccountRef.current = false;
+        if (mountedRef.current) setSwitchingAccount(false);
       }
     },
     [activeSshHosts, askConfirm, closeAntigravitySafely, formatSshHostsForConfirm, locale, reachable, refreshAll, showToast, sshWindowsCount, switchingAccount, t],

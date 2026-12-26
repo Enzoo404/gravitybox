@@ -70,6 +70,29 @@ export function MaintenanceModal({
   const runtimeAutoDisabledRef = useRef<boolean>(false);
   const runtimeEnabledRef = useRef<boolean>(runtimeEnabled);
   runtimeEnabledRef.current = runtimeEnabled;
+  const mountedRef = useRef<boolean>(true);
+  const relaunchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (relaunchTimerRef.current !== null) {
+        window.clearTimeout(relaunchTimerRef.current);
+        relaunchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleAntigravityRelaunch = useCallback(() => {
+    if (relaunchTimerRef.current !== null) {
+      window.clearTimeout(relaunchTimerRef.current);
+    }
+    relaunchTimerRef.current = window.setTimeout(() => {
+      relaunchTimerRef.current = null;
+      void launchAntigravity().catch(() => {});
+    }, 500);
+  }, []);
 
   const handleToggleRuntimeEnabled = useCallback((next: boolean) => {
     const resolved = applyManualRuntimeCacheToggle(next);
@@ -200,19 +223,19 @@ export function MaintenanceModal({
         (cleared > 0
           ? t('maintenance.simple.success_cleaned', { size: formatBytes(cleared) })
           : t('maintenance.simple.success_nothing'));
-      setFeedback({ text: msg });
+      if (mountedRef.current) setFeedback({ text: msg });
       showToast(msg);
       await runScan(retentionDays, true);
       void fetchDashboard(true);
       void fetchUsage('today', true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setFeedback({ text: msg, error: true });
+      if (mountedRef.current) setFeedback({ text: msg, error: true });
       showToast(msg, true);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
       if (restartAfter) {
-        setTimeout(() => void launchAntigravity().catch(() => {}), 500);
+        scheduleAntigravityRelaunch();
       }
     }
   };
@@ -377,19 +400,19 @@ export function MaintenanceModal({
         snapshotId: latestRestorable.id,
       });
       const msg = res.message || t('maintenance.simple.success_undone');
-      setFeedback({ text: msg });
+      if (mountedRef.current) setFeedback({ text: msg });
       showToast(msg);
       await runScan(retentionDays, true);
       void fetchDashboard(true);
       void fetchUsage('today', true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setFeedback({ text: msg, error: true });
+      if (mountedRef.current) setFeedback({ text: msg, error: true });
       showToast(msg, true);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
       if (restartAfter) {
-        setTimeout(() => void launchAntigravity().catch(() => {}), 500);
+        scheduleAntigravityRelaunch();
       }
     }
   };
