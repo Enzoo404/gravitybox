@@ -3,66 +3,188 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#fbfbfc" id="themeColorMeta" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta
       name="description"
-      content="GravityBox · Free, open-source desktop companion for Google Antigravity. Track quotas, context and estimated API costs locally on macOS and Windows."
+      content="GravityBox · Free, open-source desktop companion for Google Antigravity on macOS and Windows. Live context HUD, dual-window quotas, safe account switching, and unified local SQLite usage."
     />
     <link rel="icon" href="brand-mark.png" />
     <link rel="canonical" href="https://gravitybox.zanenx.com/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="GravityBox" />
-    <meta property="og:title" content="GravityBox · Google Antigravity" />
+    <meta property="og:title" content="GravityBox — Your Antigravity command center" />
     <meta
       property="og:description"
-      content="Free, open-source desktop companion for Google Antigravity. Track quotas, context and estimated API costs locally on macOS and Windows."
+      content="Live context, instant quotas, safe switching, and local usage. Free and open source on macOS and Windows."
     />
     <meta property="og:url" content="https://gravitybox.zanenx.com/" />
-    <meta property="og:image" content="https://gravitybox.zanenx.com/brand-mark.png" />
-    <meta name="twitter:card" content="summary" />
-    <title>GravityBox · Google Antigravity</title>
+    <meta property="og:image" content="https://gravitybox.zanenx.com/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://gravitybox.zanenx.com/og-cover.png" />
+    <title>GravityBox — 你的 Antigravity 专属工作台</title>
     <script>
       const root = document.documentElement,
         url = new URL(location.href);
       const zh = /^zh/i.test(url.searchParams.get("lang") || navigator.language);
       root.lang = zh ? "zh-CN" : "en";
+      document.title = zh
+        ? "GravityBox — 你的 Antigravity 专属工作台"
+        : "GravityBox — Your Antigravity command center";
       const scheme = matchMedia("(prefers-color-scheme: dark)");
       function applyTheme(dark) {
         root.dataset.theme = dark ? "dark" : "light";
+        const tc = document.getElementById("themeColorMeta");
+        if (tc) tc.content = dark ? "#08090c" : "#fbfbfc";
       }
-      let savedTheme = null;
+      let sessionTheme = null;
       try {
-        savedTheme = localStorage.getItem("gb_theme");
+        localStorage.removeItem("gb_theme");
+        sessionTheme = sessionStorage.getItem("gb_theme");
       } catch {}
-      const preference = url.searchParams.get("theme") || savedTheme;
+      const preference = url.searchParams.get("theme") || sessionTheme;
       applyTheme(preference === "dark" || (preference !== "light" && scheme.matches));
     </script>
     <style>
-      * {
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
       }
+
+      /* ===== Warm Tactile Optical Palette + Native App Window Tokens ===== */
       :root {
-        --bg: #fff;
-        --ink: #141519;
-        --soft: #585d65;
-        --line: #1b20311c;
-        --paper: #f5f6f8;
-        --blue: #145fd5;
-        --nav: color-mix(in srgb, var(--bg) 88%, transparent);
+        --bg: #fbfbfc;
+        --canvas: #f2f3f6;
+        --surface: #ffffff;
+        --panel-bg: #f1f2f5;
+        --panel-card: #ffffff;
+        --subtle: #e7e9ef;
+        --ink: #14151a;
+        --secondary: #5c606c;
+        --muted: #8a8f9c;
+        --accent: #2563eb;
+        --accent-bar: #1f73f0;
+        --accent-soft: rgba(37, 99, 235, 0.11);
+        --cyan: #38bdf8;
+        --green: #15803d;
+        --green-chart: #10a37f;
+        --violet: #7c3aed;
+        --amber: #ea8c1e;
+        --hairline: rgba(20, 21, 26, 0.075);
+        --nav: rgba(251, 251, 252, 0.8);
+        --btn-bg: #17181d;
+        --btn-fg: #ffffff;
+        --btn-hover: #2a2c34;
+        --shadow-float:
+          0 0 0 0.5px rgba(20, 21, 26, 0.08),
+          0 2px 6px rgba(20, 21, 26, 0.04),
+          0 18px 44px rgba(20, 21, 26, 0.085);
+        --shadow-popover:
+          0 0 0 0.5px rgba(20, 21, 26, 0.09),
+          0 4px 12px rgba(20, 21, 26, 0.05),
+          0 24px 56px rgba(20, 21, 26, 0.12);
+        --shadow-pill:
+          0 0 0 0.5px rgba(20, 21, 26, 0.08),
+          0 2px 6px rgba(20, 21, 26, 0.045);
+        --shadow-subcard:
+          0 0 0 0.5px rgba(20, 21, 26, 0.06),
+          0 1px 2px rgba(20, 21, 26, 0.03);
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
-        --stage-radius: clamp(24px, 3vw, 44px);
+        --sans:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable",
+          "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+        --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
         color-scheme: light;
-        scroll-padding-top: 74px;
+        scroll-padding-top: 72px;
       }
+
       [data-theme="dark"] {
-        --bg: #101114;
-        --ink: #f4f5f7;
-        --soft: #b7bbc4;
-        --line: #ffffff21;
-        --paper: #1b1d23;
-        --blue: #8eb9ff;
+        --bg: #08090c;
+        --canvas: #101217;
+        --surface: #181a21;
+        --panel-bg: #1e2026;
+        --panel-card: #282b33;
+        --subtle: #333742;
+        --ink: #f3f4f7;
+        --secondary: #a2a7b5;
+        --muted: #767c8c;
+        --accent: #5ea2ff;
+        --accent-bar: #2d82ff;
+        --accent-soft: rgba(94, 162, 255, 0.16);
+        --cyan: #38bdf8;
+        --green: #3dd68c;
+        --green-chart: #19c396;
+        --violet: #9588ff;
+        --amber: #f59e0b;
+        --hairline: rgba(255, 255, 255, 0.085);
+        --nav: rgba(8, 9, 12, 0.78);
+        --btn-bg: #f3f4f7;
+        --btn-fg: #0b0c10;
+        --btn-hover: #dfe2ea;
+        --shadow-float:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
+          0 0 0 0.5px rgba(255, 255, 255, 0.08),
+          0 22px 54px rgba(0, 0, 0, 0.62);
+        --shadow-popover:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.12),
+          0 0 0 0.5px rgba(255, 255, 255, 0.1),
+          0 28px 68px rgba(0, 0, 0, 0.76);
+        --shadow-pill:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.09),
+          0 0 0 0.5px rgba(255, 255, 255, 0.08),
+          0 6px 18px rgba(0, 0, 0, 0.45);
+        --shadow-subcard:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
+          0 0 0 0.5px rgba(255, 255, 255, 0.06);
         color-scheme: dark;
       }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #08090c;
+          --canvas: #101217;
+          --surface: #181a21;
+          --panel-bg: #1e2026;
+          --panel-card: #282b33;
+          --subtle: #333742;
+          --ink: #f3f4f7;
+          --secondary: #a2a7b5;
+          --muted: #767c8c;
+          --accent: #5ea2ff;
+          --accent-bar: #2d82ff;
+          --accent-soft: rgba(94, 162, 255, 0.16);
+          --cyan: #38bdf8;
+          --green: #3dd68c;
+          --green-chart: #19c396;
+          --violet: #9588ff;
+          --amber: #f59e0b;
+          --hairline: rgba(255, 255, 255, 0.085);
+          --nav: rgba(8, 9, 12, 0.78);
+          --btn-bg: #f3f4f7;
+          --btn-fg: #0b0c10;
+          --btn-hover: #dfe2ea;
+          --shadow-float:
+            inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
+            0 0 0 0.5px rgba(255, 255, 255, 0.08),
+            0 22px 54px rgba(0, 0, 0, 0.62);
+          --shadow-popover:
+            inset 0 0.5px 0 rgba(255, 255, 255, 0.12),
+            0 0 0 0.5px rgba(255, 255, 255, 0.1),
+            0 28px 68px rgba(0, 0, 0, 0.76);
+          --shadow-pill:
+            inset 0 0.5px 0 rgba(255, 255, 255, 0.09),
+            0 0 0 0.5px rgba(255, 255, 255, 0.08),
+            0 6px 18px rgba(0, 0, 0, 0.45);
+          --shadow-subcard:
+            inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
+            0 0 0 0.5px rgba(255, 255, 255, 0.06);
+          color-scheme: dark;
+        }
+      }
+
       [hidden],
       html[lang="en"] [data-zh],
       html[lang="zh-CN"] [data-en],
@@ -71,1077 +193,2002 @@
       #menu {
         display: none !important;
       }
+
       body,
       h1,
       h2,
       h3,
       p,
-      figure {
+      figure,
+      pre {
         margin: 0;
       }
+
       body {
         background: var(--bg);
         color: var(--ink);
-        font:
-          16px/1.55 -apple-system,
-          BlinkMacSystemFont,
-          "Helvetica Neue",
-          "PingFang SC",
-          "Microsoft YaHei",
-          sans-serif;
-        letter-spacing: -0.012em;
+        font: 400 16px/1.6 var(--sans);
         -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        font-feature-settings: "halt" 1;
       }
+
       a,
-      button,
-      summary {
+      button {
         color: inherit;
         cursor: pointer;
         text-decoration: none;
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
       }
+
       button {
         border: none;
         padding: 0;
         font: inherit;
-        letter-spacing: inherit;
         background: none;
       }
-      button,
+
       a,
-      summary {
+      button {
         transition:
-          color 0.22s,
-          background-color 0.22s,
-          border-color 0.22s,
-          transform 0.32s var(--ease),
-          box-shadow 0.25s;
+          color 180ms var(--ease),
+          background-color 180ms var(--ease),
+          opacity 180ms var(--ease),
+          box-shadow 200ms var(--ease),
+          transform 180ms var(--ease);
       }
+
       :focus-visible {
-        outline: 3px solid #528eff;
-        outline-offset: 4px;
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+        border-radius: 6px;
       }
+
       img {
         display: block;
         max-width: 100%;
       }
+
       svg {
-        width: 19px;
-        height: 19px;
+        width: 16px;
+        height: 16px;
         flex: none;
         stroke: currentColor;
-        stroke-width: 1.7;
+        stroke-width: 1.6;
         stroke-linecap: round;
         stroke-linejoin: round;
         fill: none;
       }
+
       .defs {
         position: absolute;
         width: 0;
         height: 0;
       }
+
+      .mono {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .num {
+        font-variant-numeric: tabular-nums;
+      }
+
       main {
         overflow-x: clip;
       }
-      .wrap {
-        width: min(1180px, 88%);
-        margin-inline: auto;
-      }
 
-      /* ===== Header ===== */
-      header {
-        position: sticky;
-        top: 0;
-        z-index: 20;
-        backdrop-filter: blur(22px) saturate(145%);
-        background: var(--nav);
-        border-bottom: 1px solid transparent;
-        transition: border-color 0.24s ease;
-      }
-      header.scrolled {
-        border-bottom-color: var(--line);
-      }
-      nav.wrap,
-      .brand,
-      .nav-left,
-      .links,
-      .tools,
-      .tools > *,
-      .actions,
-      .btn,
-      .reward figcaption,
-      .foot-bar,
-      .foot-bar div,
-      .toolbar,
-      #thumbnails {
-        display: flex;
-        align-items: center;
-      }
-      nav.wrap {
-        width: min(1440px, 92%);
-        height: 64px;
-        justify-content: space-between;
-        font-size: 14px;
-        font-weight: 510;
-      }
-      .brand {
-        font-size: 20px;
-        letter-spacing: -0.055em;
-        font-weight: 620;
-        gap: 8px;
-      }
-      .brand img {
-        width: 25px;
-      }
-      .links {
-        gap: clamp(24px, 2.4vw, 40px);
-        margin-left: clamp(32px, 4vw, 72px);
-        color: var(--soft);
-      }
-      .links a {
-        padding: 12px 0;
-      }
-      .links a:hover,
-      .links [aria-current="true"],
-      .textlink:hover,
-      footer a:hover {
-        color: var(--blue);
-      }
-      .tools {
-        gap: 5px;
-      }
-      .tools > * {
-        height: 38px;
-        min-width: 38px;
-        border-radius: 25px;
-        justify-content: center;
-        gap: 6px;
-        padding-inline: 8px;
-      }
-      .tools > *:hover,
-      .btn:hover {
-        background: color-mix(in srgb, var(--ink) 9%, var(--bg));
-      }
-      h2 {
-        font-size: clamp(34px, 3.6vw, 54px);
-        line-height: 1.14;
-        letter-spacing: -0.036em;
-        font-weight: 580;
-        text-wrap: balance;
-      }
-      h3 {
-        font-size: clamp(28px, 2.75vw, 40px);
-        line-height: 1.16;
-        letter-spacing: -0.032em;
-        font-weight: 570;
-        text-wrap: balance;
-      }
-      p {
-        font-size: 17px;
-        line-height: 1.72;
-        color: var(--soft);
-        text-wrap: pretty;
-      }
-      h2 + p,
-      h3 + p {
-        margin-top: 18px;
-      }
-      .actions {
-        gap: 12px;
-        margin: 26px 0 0;
-        flex-wrap: wrap;
-      }
-      .btn {
-        justify-content: center;
-        font-size: 16px;
-        line-height: 1.25;
-        font-weight: 540;
-        min-height: 50px;
-        gap: 9px;
-        border-radius: 32px;
-        padding: 0 23px;
-        background: var(--paper);
-        white-space: nowrap;
-      }
-      .primary {
-        background: var(--ink);
-        color: var(--bg);
-      }
-      .primary:hover {
-        background: color-mix(in srgb, var(--ink) 84%, var(--bg));
-        box-shadow: 0 5px 16px #13192715;
-      }
-      .btn:active,
-      .tools > *:active {
-        transform: scale(0.96);
-      }
-      .textlink {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 15px;
-        font-weight: 510;
-      }
-
-      /* ===== Hero with Live 60fps Anti-Gravity Particle Field ===== */
-      #hero {
-        position: relative;
-        isolation: isolate;
-        text-align: center;
-        padding: clamp(64px, 9svh, 124px) 0 clamp(54px, 7.6svh, 108px);
-        overflow: hidden;
-        scroll-margin-top: 0;
-      }
-      canvas {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        z-index: -1;
-        pointer-events: none;
-      }
-      .hero-copy {
-        position: relative;
-        z-index: 1;
-        width: min(880px, 92%);
-        margin-inline: auto;
-      }
-      .signature {
-        font-size: clamp(22px, 1.9vw, 29px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.3em;
-        letter-spacing: -0.055em;
-        font-weight: 580;
-        margin-bottom: 24px;
-      }
-      .signature img {
-        width: 1.24em;
-      }
-      .hero-copy h1 {
-        font-size: clamp(36px, 4.1vw, 62px);
-        line-height: 1.16;
-        font-weight: 520;
-        letter-spacing: -0.036em;
-        white-space: nowrap;
-      }
-      html[lang="en"] .hero-copy h1 {
-        letter-spacing: -0.044em;
-        font-size: min(5.4vw, clamp(36px, 4.1vw, 60px));
-      }
-      .pitch {
-        font-size: clamp(16px, 1.38vw, 21px);
-        line-height: 1.55;
-        margin: clamp(16px, 1.5vw, 22px) auto 0;
-        max-width: 92%;
-        text-wrap: balance;
-        color: var(--soft);
-      }
-      .hero-copy .actions {
-        justify-content: center;
-        margin-top: 28px;
-      }
-      #explore svg {
-        width: 17px;
-      }
-      .minor {
-        display: inline-block;
-        font-size: 14px;
-        color: var(--soft);
-        margin-top: 18px;
-      }
-      .minor:hover {
-        color: var(--blue);
-      }
-
-      /* ===== Interactive 6-Page Main App Stage (#stage, Frameless Floating) ===== */
-      #stage {
-        position: relative;
-        isolation: isolate;
-        width: min(1060px, 90%);
-        margin-inline: auto;
-        padding: 0 0 clamp(24px, 3vw, 44px);
-      }
-      #stage::before {
-        content: "";
-        position: absolute;
-        inset: -8% -10% 4%;
-        z-index: -1;
-        pointer-events: none;
-        background:
-          radial-gradient(48% 46% at 24% 36%, rgba(92, 160, 255, 0.13) 0%, transparent 70%),
-          radial-gradient(46% 44% at 78% 42%, rgba(96, 212, 232, 0.1) 0%, transparent 70%);
-      }
-      [data-theme="dark"] #stage::before {
-        background:
-          radial-gradient(50% 48% at 24% 36%, rgba(68, 132, 255, 0.16) 0%, transparent 72%),
-          radial-gradient(48% 46% at 78% 42%, rgba(56, 189, 248, 0.11) 0%, transparent 72%);
-      }
-      .app-shell {
-        position: relative;
-        width: 100%;
-        margin-inline: auto;
-        aspect-ratio: 2200 / 1520;
-        border-radius: clamp(12px, 1.4vw, 18px);
-        box-shadow:
-          0 0 0 1px rgba(15, 23, 42, 0.08),
-          0 32px 84px rgba(15, 32, 68, 0.12),
-          0 10px 26px rgba(15, 32, 68, 0.06);
-        overflow: hidden;
-      }
-      [data-theme="dark"] .app-shell {
-        box-shadow:
-          0 0 0 1px rgba(255, 255, 255, 0.13),
-          0 34px 86px rgba(0, 0, 0, 0.65),
-          0 10px 28px rgba(0, 0, 0, 0.44);
-      }
-      .app-shell img {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        user-select: none;
-        pointer-events: none;
-      }
-      /* Interactive transparent hotspots precisely calibrated to the 6 native macOS sidebar pills */
-      .side-spot {
-        position: absolute;
-        left: 1.091%;
-        width: 16.5%;
-        height: 5.066%;
-        z-index: 3;
-        border-radius: 9px;
-        background: transparent;
-        transition: background-color 0.16s ease;
-      }
-      .side-spot:hover:not([aria-pressed="true"]) {
-        background: rgba(15, 23, 42, 0.055);
-      }
-      [data-theme="dark"] .side-spot:hover:not([aria-pressed="true"]) {
-        background: rgba(255, 255, 255, 0.085);
-      }
-      .side-spot:focus-visible {
-        outline-offset: 2px;
-      }
-      .content-zoom {
-        position: absolute;
-        left: 18.2%;
-        top: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 2;
-        cursor: zoom-in;
-        background: transparent;
-      }
-      .app-shell:hover .stage-hint,
-      .content-zoom:focus-visible + .stage-hint {
-        opacity: 1;
-        transform: scale(1);
-      }
-      .stage-dock {
-        width: min(1040px, 100%);
-        margin: clamp(18px, 2.2vw, 28px) auto 0;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 12px;
-      }
-      .app-tabs {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        padding: 4px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--bg) 74%, transparent);
-        border: 1px solid var(--line);
-        backdrop-filter: blur(14px);
-      }
-      .app-tabs button {
-        padding: 7px 16px;
-        border-radius: 999px;
-        font-size: 14px;
-        font-weight: 530;
-        color: var(--soft);
-      }
-      .app-tabs button:hover {
-        color: var(--ink);
-      }
-      .app-tabs button[aria-pressed="true"] {
-        background: var(--ink);
-        color: var(--bg);
-        font-weight: 560;
-      }
-      .stage-caption {
-        text-align: center;
-        font-size: 14.5px;
-        line-height: 1.55;
-        color: var(--soft);
-        max-width: 84ch;
-        min-height: 1.6em;
-        transition: opacity 0.18s ease;
-      }
-
-      /* ===== Companion Walkthrough (#showcase: 01 IDE HUD + 02 Menu Bar) ===== */
-      #showcase {
-        padding-block: clamp(64px, 6.8vw, 104px) clamp(38px, 4.2vw, 64px);
-      }
-      .showcase-list {
-        display: grid;
-        gap: clamp(56px, 6.2vw, 90px);
-      }
-      .case-row {
-        display: grid;
-        grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
-        align-items: center;
-        gap: clamp(32px, 5vw, 72px);
-      }
-      .eyebrow {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 14px;
-        font-weight: 580;
-        color: var(--blue);
-        margin-bottom: 12px;
-        font-variant-numeric: tabular-nums;
-      }
-      .case-desc {
-        max-width: 39ch;
-        min-height: 5.2em;
-        transition: opacity 0.2s ease;
-      }
-      .tab-bar {
-        display: flex;
-        align-items: center;
-        gap: 24px;
-        margin-top: 24px;
-        border-bottom: 1px solid var(--line);
-        width: fit-content;
-      }
-      .tab-bar button {
-        position: relative;
-        padding: 0 2px 11px;
-        font-size: 15px;
-        font-weight: 530;
-        color: var(--soft);
-      }
-      .tab-bar button::after {
-        content: "";
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: -1px;
-        height: 2px;
-        border-radius: 2px;
-        background: var(--ink);
-        transform: scaleX(0);
-        transform-origin: left;
-        transition: transform 0.28s var(--ease);
-      }
-      .tab-bar button:hover {
-        color: var(--ink);
-      }
-      .tab-bar button[aria-pressed="true"] {
-        color: var(--ink);
-        font-weight: 580;
-      }
-      .tab-bar button[aria-pressed="true"]::after {
-        transform: scaleX(1);
-      }
-      .stage-btn {
-        position: relative;
-        isolation: isolate;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 100%;
-        height: clamp(320px, 29vw, 430px);
-        padding: clamp(10px, 1.4vw, 20px);
-        overflow: visible;
-        cursor: zoom-in;
-        text-align: left;
-      }
-      .stage-btn::before {
-        content: "";
-        position: absolute;
-        inset: -8% -6%;
-        z-index: -1;
-        pointer-events: none;
-        background: radial-gradient(56% 52% at 50% 50%, rgba(100, 162, 255, 0.11) 0%, transparent 72%);
-      }
-      [data-theme="dark"] .stage-btn::before {
-        background: radial-gradient(56% 52% at 50% 50%, rgba(68, 132, 255, 0.15) 0%, transparent 72%);
-      }
-      .stage-btn img {
-        position: relative;
-        z-index: 1;
-        max-width: 100%;
-        max-height: 100%;
-        min-height: 0;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        border-radius: 14px;
-        box-shadow:
-          0 0 0 1px rgba(15, 23, 42, 0.085),
-          0 26px 64px rgba(15, 32, 68, 0.13),
-          0 8px 20px rgba(15, 32, 68, 0.06);
-        transition:
-          opacity 0.22s ease,
-          transform 0.42s var(--ease);
-      }
-      [data-theme="dark"] .stage-btn img {
-        box-shadow:
-          0 0 0 1px rgba(255, 255, 255, 0.13),
-          0 28px 68px rgba(0, 0, 0, 0.6),
-          0 8px 22px rgba(0, 0, 0, 0.38);
-      }
-      .stage-btn:hover img {
-        transform: translateY(-3px) scale(1.014);
-      }
-      .stage-hint {
-        position: absolute;
-        top: 16px;
-        right: 16px;
-        z-index: 4;
-        width: 34px;
-        height: 34px;
-        border-radius: 50%;
-        display: grid;
-        place-items: center;
-        opacity: 0;
-        transform: scale(0.92);
-        transition:
-          opacity 0.22s,
-          transform 0.28s var(--ease);
-        background: color-mix(in srgb, var(--bg) 88%, transparent);
-        color: var(--ink);
-        border: 1px solid var(--line);
-        backdrop-filter: blur(12px);
-        pointer-events: none;
-      }
-      .stage-hint svg {
-        width: 15px;
-        height: 15px;
-      }
-      .stage-btn:hover .stage-hint,
-      .stage-btn:focus-visible .stage-hint {
-        opacity: 1;
-        transform: scale(1);
-      }
-
-      /* ===== Fullscreen Gallery Modal ===== */
-      dialog {
-        border: none;
-        padding: 0;
-        border-radius: 24px;
-        width: min(1160px, 94vw);
-        max-width: none;
-        max-height: 94svh;
-        overflow: auto;
-        background: var(--paper);
-        color: var(--ink);
-      }
-      dialog::backdrop {
-        background: #04070caa;
-        backdrop-filter: blur(10px);
-      }
-      body:has(dialog[open]) {
-        overflow: hidden;
-      }
-      .toolbar {
-        justify-content: space-between;
-        padding: 12px 20px;
-      }
-      #close {
-        flex: none;
-        display: grid;
-        place-items: center;
-        border-radius: 50%;
-        background: var(--bg);
-        color: var(--ink);
-        width: 38px;
-        height: 38px;
-      }
-      .paper {
-        height: min(65svh, 710px);
-        display: grid;
-        overflow: auto;
-        overscroll-behavior: contain;
-        place-items: center;
-      }
-      #zoom {
-        display: grid;
-        place-items: center;
-        cursor: zoom-in;
-      }
-      #photo {
-        max-width: min(90vw, 1100px);
-        max-height: min(64svh, 700px);
-        border-radius: 12px;
-        border: 1px solid var(--line);
-        box-shadow: 0 12px 34px #13254e15;
-        transition: opacity 0.2s;
-      }
-      #zoom[aria-pressed="true"] {
-        cursor: zoom-out;
-        max-width: none;
-      }
-      #zoom[aria-pressed="true"] img {
-        max-width: none;
-        max-height: none;
-        width: max(var(--fit-zoom, 0px), var(--zoom-width, 1100px));
-      }
-      #viewer[data-shot^="menubar-"] {
-        --zoom-width: 480px;
-      }
-      #viewer[data-shot^="hud-"] {
-        --zoom-width: 860px;
-      }
-      #thumbnails {
-        flex-wrap: wrap;
-        justify-content: center;
-        gap: 4px;
-        padding: 14px 12px;
-      }
-      #thumbnails button,
-      .switch button {
-        padding: 8px 14px;
-        border-radius: 28px;
-        font-size: 14px;
-      }
-      #thumbnails [aria-pressed="true"] {
-        background: var(--ink);
-        color: var(--bg);
-      }
-
-      /* ===== FAQ (#features) ===== */
-      .split,
-      .block {
-        display: grid;
-        align-items: start;
-        grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
-        gap: 8%;
-        padding-block: clamp(64px, 6.8vw, 102px);
-      }
-      .questions details:first-child {
-        border-top: 1px solid var(--line);
-      }
-      details {
-        border-bottom: 1px solid var(--line);
-      }
-      summary {
-        list-style: none;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 18px;
-        padding: 20px 0;
-        font-size: 17.5px;
-        font-weight: 540;
-      }
-      summary::-webkit-details-marker {
-        display: none;
-      }
-      summary svg {
-        transition: transform 0.32s var(--ease);
-      }
-      details[open] summary svg {
-        transform: rotate(45deg);
-      }
-      details p {
-        font-size: 15.5px;
-        line-height: 1.72;
-        margin-bottom: 20px;
-      }
-
-      /* ===== Integrated Download Section (#install) ===== */
-      #install {
-        background: var(--bg);
-      }
-      #install .lead .textlink {
-        margin-top: 22px;
-        color: var(--blue);
-      }
-      .switch {
-        display: inline-flex;
-        background: var(--paper);
-        border: 1px solid var(--line);
-        padding: 4px;
-        border-radius: 32px;
-        width: fit-content;
-      }
-      .switch button {
-        color: var(--soft);
-        font-weight: 530;
-        padding: 9px 17px;
-        font-size: 15px;
-      }
-      .switch button:hover {
-        color: var(--ink);
-      }
-      .switch [aria-pressed="true"] {
-        background: var(--ink);
-        color: var(--bg);
-      }
-      #requirements {
-        margin-top: 20px;
-        font-size: 16px;
-      }
-      #version {
-        font-size: 15px;
-      }
-      .sub-links {
-        display: flex;
-        gap: 18px;
-        margin-left: 8px;
-        color: var(--soft);
-      }
-      .sub-links a:hover {
-        color: var(--blue);
-      }
-      #commands {
-        margin-top: 28px;
-        border-top: 1px solid var(--line);
-      }
-      #commands summary {
-        font-size: 16px;
-        padding: 18px 0;
-      }
-      .terminal {
-        background: var(--paper);
-        border: 1px solid var(--line);
-        display: flex;
-        flex-direction: row-reverse;
-        align-items: start;
-        gap: 18px;
-        border-radius: 16px;
-        padding: 18px 20px;
-        margin-bottom: 20px;
-      }
-      #copy {
-        font-size: 14px;
-        color: var(--blue);
-        flex: none;
-      }
-      pre {
-        font:
-          13px/1.7 ui-monospace,
-          Menlo,
-          monospace;
-        color: var(--ink);
-        overflow-wrap: anywhere;
-        white-space: pre-wrap;
-        min-width: 0;
-        margin: 0;
-        flex: 1;
-      }
-
-      /* ===== Support (#support) ===== */
-      #support {
-        scroll-margin-top: 72px;
-      }
-      .split {
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-      }
-      #support p {
-        max-width: 590px;
-      }
-      #support p[style] {
-        font-size: 14px;
-        max-width: 510px;
-      }
-      .reward {
-        background: #fff;
-        box-shadow: 0 12px 46px #0c275711;
-        border: 1px solid #20263010;
-        border-radius: 24px;
-        padding: 18px;
-        width: 242px;
-        max-width: 100%;
-        margin-right: clamp(12px, 4vw, 68px);
-      }
-      .reward figcaption {
-        justify-content: center;
-        color: #28292e;
-        font-size: 14px;
-        gap: 7px;
-        margin-top: 8px;
-      }
-      html[lang="en"] .split {
-        display: block;
-        text-align: center;
-      }
-      html[lang="en"] #support p {
-        margin-inline: auto;
-      }
-      html[lang="en"] #support .actions {
-        justify-content: center;
-      }
-
-      /* ===== Compact Weightless Wordmark Footer ===== */
-      footer {
-        color: var(--soft);
-        font-size: 14px;
-      }
-      .wordmark-wrap {
-        padding: clamp(32px, 4vw, 52px) 0 clamp(22px, 2.8vw, 34px);
-        display: flex;
-        justify-content: center;
-        overflow: hidden;
-      }
-      .grav-wordmark {
-        display: inline-flex;
-        align-items: baseline;
-        font-size: clamp(46px, 7.2vw, 102px);
-        line-height: 1.04;
-        letter-spacing: -0.048em;
-        font-weight: 600;
-        color: var(--ink);
-        user-select: none;
-        cursor: default;
-        padding: 12px 18px;
-      }
-      .grav-ch {
-        display: inline-block;
-        will-change: transform;
-        transform-origin: center 70%;
-      }
-      .foot-bar {
-        justify-content: space-between;
-        border-top: 1px solid var(--line);
-        padding: 20px 0 32px;
-        flex-wrap: wrap;
-        gap: 16px;
-      }
-      .foot-bar div {
-        gap: 20px;
-      }
-
-      /* ===== Responsive ===== */
-      @media (max-width: 960px) {
-        .sub-links {
-          margin-left: 0;
-        }
-      }
-      @media (max-width: 880px) {
-        #links {
-          display: none;
-        }
-        #menu {
-          display: flex !important;
-          font-size: 13px;
-        }
-        #links.open {
-          position: absolute;
-          display: grid;
-          inset: 100% 0 auto;
-          gap: 0;
-          background: var(--bg);
-          margin: 0;
-          padding: 10px 6% 22px;
-          box-shadow: 0 14px 30px #12161f15;
-        }
-        #links.open a {
-          border-bottom: 1px solid var(--line);
-          font-size: 16px;
-        }
-        .case-row,
-        .split,
-        .block {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 30px;
-        }
-        .case-desc {
-          min-height: 0;
-        }
-        .split,
-        .block {
-          padding-block: 52px;
-        }
-        .stage-btn {
-          height: clamp(240px, 58vw, 360px);
-        }
-        .reward {
-          margin: auto !important;
-        }
-      }
-      @media (max-width: 800px) {
-        #stage {
-          width: 94%;
-        }
-      }
-      @media (max-width: 610px) {
-        nav.wrap {
-          height: 58px;
-        }
-        .brand {
-          font-size: 18px;
-          gap: 6px;
-        }
-        .brand img {
-          width: 22px;
-        }
-        .tools {
-          gap: 0;
-        }
-        .tools > * {
-          min-width: 34px;
-          padding-inline: 6px;
-        }
-        .tools a:first-child span {
-          display: none;
-        }
-        .btn {
-          font-size: 14px;
-          min-height: 46px;
-          gap: 6px;
-          padding: 0 16px;
-        }
-        p {
-          font-size: 16px;
-        }
-        .actions {
-          gap: 9px;
-        }
-        .app-tabs {
-          border-radius: 18px;
-        }
-      }
-      @media (max-width: 550px) {
-        #hero {
-          padding: 58px 0 46px;
-        }
-        .hero-copy h1 {
-          font-size: min(7vw, 36px);
-        }
-        .signature {
-          font-size: 20px;
-          margin-bottom: 16px;
-        }
-        #hero .btn {
-          padding-inline: 14px;
-          font-size: 13.5px;
-        }
-        #hero .actions {
-          gap: 8px;
-          margin-top: 24px;
-        }
-        #hero .btn svg {
-          width: 16px;
-        }
-        .minor {
-          font-size: 13px;
-          margin-top: 14px;
-        }
-        #stage {
-          padding: 16px 12px 18px;
-        }
-        .app-tabs {
-          border-radius: 16px;
-          gap: 4px;
-          padding: 4px;
-        }
-        .app-tabs button {
-          padding: 6px 10px;
-          font-size: 12.5px;
-        }
-        .stage-caption {
-          font-size: 13px;
-        }
-        .stage-btn {
-          height: clamp(210px, 56vw, 270px);
-          padding: 16px;
-        }
-        .stage-hint {
-          opacity: 0.9;
-          width: 28px;
-          height: 28px;
-          top: auto;
-          bottom: 10px;
-          right: 10px;
-        }
-        #appShell .stage-hint {
-          bottom: 8px;
-          left: 0;
-          right: 0;
-          margin-inline: auto;
-        }
-        #thumbnails button {
-          padding: 7px 10px;
-          font-size: 12.5px;
-        }
-        .paper {
-          height: 54svh;
-        }
-        #photo {
-          max-height: 52svh;
-        }
-        #viewer[data-shot^="hud-"] .paper {
-          height: min(51svh, 92vw);
-        }
-        #viewer[data-shot^="menubar-"] {
-          --zoom-width: 430px;
-        }
-        #viewer:not([data-shot^="menubar-"]):not([data-shot^="hud-"]) {
-          --zoom-width: 910px;
-        }
-      }
-      @media (max-width: 375px) {
-        #hero .btn {
-          padding-inline: 10px;
-        }
-        #quick svg {
-          display: none;
-        }
-      }
-
-      /* ===== Motion ===== */
-      @media (prefers-reduced-motion: reduce) {
-        *,
-        *:before,
-        *:after {
-          animation: none !important;
-          transition: none !important;
-        }
-      }
       @media (prefers-reduced-motion: no-preference) {
         html {
           scroll-behavior: smooth;
         }
-        .hero-copy > * {
-          animation: rise 0.68s var(--ease) both;
+      }
+
+      .wide {
+        width: min(1160px, 90%);
+        margin-inline: auto;
+      }
+
+      /* ===== Quiet Floating Nav ===== */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        background: var(--nav);
+        backdrop-filter: saturate(180%) blur(22px);
+        -webkit-backdrop-filter: saturate(180%) blur(22px);
+        border-bottom: 1px solid transparent;
+        transition: border-color 220ms var(--ease);
+      }
+
+      header.scrolled {
+        border-bottom-color: var(--hairline);
+      }
+
+      nav.wide {
+        height: 56px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        font-size: 13.5px;
+      }
+
+      .nav-left {
+        display: flex;
+        align-items: center;
+        gap: 36px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.024em;
+      }
+
+      .brand img {
+        width: 21px;
+        height: 21px;
+      }
+
+      .links {
+        display: flex;
+        align-items: center;
+        gap: 30px;
+        color: var(--secondary);
+        font-weight: 450;
+      }
+
+      .links a:hover,
+      .links a[aria-current="true"] {
+        color: var(--ink);
+      }
+
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        color: var(--secondary);
+      }
+
+      .tool-ic {
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .tool-ic:hover {
+        color: var(--ink);
+        background: var(--subtle);
+      }
+
+      .tool-lang {
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 0 8px;
+        height: 30px;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .tool-lang:hover {
+        color: var(--ink);
+        background: var(--subtle);
+      }
+
+      .nav-dl {
+        height: 30px;
+        padding: 0 13px;
+        border-radius: 999px;
+        background: var(--btn-bg);
+        color: var(--btn-fg);
+        font-size: 12.5px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .nav-dl:hover {
+        background: var(--btn-hover);
+      }
+
+      .nav-dl:active,
+      .btn-main:active {
+        transform: scale(0.97);
+      }
+
+      /* ===== Typography ===== */
+      h1 {
+        font-size: clamp(40px, 5vw, 64px);
+        line-height: 1.07;
+        font-weight: 600;
+        letter-spacing: -0.032em;
+        text-wrap: balance;
+      }
+
+      h2 {
+        font-size: clamp(30px, 3.6vw, 48px);
+        line-height: 1.1;
+        font-weight: 600;
+        letter-spacing: -0.028em;
+        text-wrap: balance;
+      }
+
+      .dual-lead {
+        margin-top: 16px;
+        font-size: clamp(17px, 1.5vw, 20px);
+        line-height: 1.55;
+        color: var(--secondary);
+        text-wrap: balance;
+      }
+
+      .dual-lead strong {
+        color: var(--ink);
+        font-weight: 550;
+      }
+
+      .btn-main {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        height: 46px;
+        padding: 0 24px;
+        border-radius: 999px;
+        background: var(--btn-bg);
+        color: var(--btn-fg);
+        font-size: 15px;
+        font-weight: 520;
+        letter-spacing: -0.01em;
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.16),
+          0 4px 14px rgba(20, 21, 26, 0.14);
+      }
+
+      [data-theme="dark"] .btn-main {
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.6),
+          0 6px 20px rgba(0, 0, 0, 0.45);
+      }
+
+      .btn-main:hover {
+        background: var(--btn-hover);
+      }
+
+      /* ===== Act 1: Hero + 1:1 Authentic Session HUD Stage ===== */
+      #hero {
+        padding: clamp(54px, 7vh, 86px) 0 clamp(72px, 8vw, 112px);
+        text-align: center;
+      }
+
+      .hero-copy {
+        width: min(820px, 88%);
+        margin-inline: auto;
+      }
+
+      .hud-stage {
+        position: relative;
+        margin-top: clamp(26px, 3.4vw, 40px);
+        padding: clamp(18px, 2.4vw, 28px) 0 clamp(22px, 3vw, 34px);
+        background: radial-gradient(48% 54% at 50% 56%, rgba(37, 99, 235, 0.05) 0%, transparent 72%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      [data-theme="dark"] .hud-stage {
+        background: radial-gradient(48% 54% at 50% 56%, rgba(94, 162, 255, 0.09) 0%, transparent 72%);
+      }
+
+      /* 1:1 HUD Floating Popover (Fixed height 278px, dynamic bottom arrow) */
+      .hud-inspector-wrap {
+        position: relative;
+        width: min(640px, 100%);
+        height: 284px;
+        margin-bottom: 14px;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+      }
+
+      .hud-popover {
+        position: relative;
+        width: min(372px, 100%);
+        min-height: 274px;
+        padding: 16px 18px 15px;
+        border-radius: 16px;
+        background: var(--surface);
+        box-shadow: var(--shadow-popover);
+        text-align: left;
+        display: flex;
+        flex-direction: column;
+        transition: transform 340ms var(--ease);
+      }
+
+      .hud-popover[data-align="left"] {
+        transform: translateX(-118px);
+      }
+
+      .hud-popover[data-align="center"] {
+        transform: translateX(-4px);
+      }
+
+      .hud-popover[data-align="right"] {
+        transform: translateX(108px);
+      }
+
+      .hud-arrow {
+        position: absolute;
+        bottom: -6px;
+        left: var(--arrow-x, 50%);
+        width: 12px;
+        height: 12px;
+        background: var(--surface);
+        transform: translateX(-50%) rotate(45deg);
+        box-shadow: 1px 1px 0 rgba(20, 21, 26, 0.08);
+        border-bottom-right-radius: 2px;
+        transition: left 260ms var(--ease);
+      }
+
+      [data-theme="dark"] .hud-arrow {
+        box-shadow: 1px 1px 0 rgba(255, 255, 255, 0.1);
+      }
+
+      .hud-pop-body {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        transition: opacity 150ms var(--ease);
+      }
+
+      .hud-pop-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .hud-pop-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+        min-width: 0;
+      }
+
+      .hud-role-pill {
+        font-size: 10.5px;
+        font-weight: 500;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: var(--canvas);
+        color: var(--secondary);
+      }
+
+      .hud-cap-badge {
+        font: 500 11px/1 var(--mono);
+        padding: 4px 7px;
+        border-radius: 6px;
+        background: var(--canvas);
+        color: var(--secondary);
+        white-space: nowrap;
+      }
+
+      .hud-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent-bar);
+        flex: none;
+      }
+
+      .hud-spark {
+        width: 12px;
+        height: 12px;
+        color: var(--accent-bar);
+        flex: none;
+      }
+
+      .hud-div-solid {
+        height: 1px;
+        background: var(--hairline);
+        margin: 10px 0;
+      }
+
+      .hud-div-dashed {
+        border-top: 1px dashed var(--hairline);
+        margin: 9px 0;
+      }
+
+      .hud-ctx-track {
+        height: 5px;
+        border-radius: 999px;
+        background: var(--subtle);
+        overflow: hidden;
+        display: flex;
+        gap: 1.5px;
+        margin: 10px 0 11px;
+      }
+
+      .hud-ctx-track > span {
+        height: 100%;
+        border-radius: 999px;
+      }
+
+      .hud-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .hud-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+
+      .hud-row-l {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--secondary);
+      }
+
+      .hud-leg-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: none;
+      }
+
+      .hud-row-v {
+        font: 550 12px/1 var(--mono);
+        color: var(--ink);
+        white-space: nowrap;
+      }
+
+      .hud-row-v.save {
+        color: var(--green);
+      }
+
+      .hud-stage-block {
+        margin-top: 9px;
+        padding-top: 8px;
+        border-top: 1px solid var(--hairline);
+      }
+
+      .hud-stage-kicker {
+        font-size: 11px;
+        color: var(--muted);
+        margin-bottom: 5px;
+      }
+
+      .hud-stage-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+      }
+
+      .hud-stage-l {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--ink);
+        font-weight: 500;
+      }
+
+      .hud-stage-o {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        border: 1.5px solid var(--muted);
+      }
+
+      .hud-count-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        background: #b45309;
+        color: #ffffff;
+        font: 600 9.5px/1 var(--mono);
+      }
+
+      .hud-stage-mini-bar {
+        height: 3.5px;
+        border-radius: 999px;
+        background: var(--subtle);
+        margin-top: 6px;
+        overflow: hidden;
+      }
+
+      .hud-stage-mini-bar i {
+        display: block;
+        width: 61.8%;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--accent-bar);
+      }
+
+      /* 1:1 Antigravity Prompt Shell + Authentic 3-Segment HUD Capsule */
+      .prompt-mock {
+        width: min(680px, 100%);
+        padding: 15px 18px 13px;
+        border-radius: 20px;
+        background: var(--surface);
+        box-shadow: var(--shadow-float);
+        text-align: left;
+      }
+
+      .prompt-top {
+        font-size: 14px;
+        color: var(--secondary);
+        padding: 0 2px 12px;
+      }
+
+      .prompt-bottom {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .prompt-model-pill {
+        display: inline-flex;
+        align-items: center;
+        height: 26px;
+        padding: 0 11px;
+        border-radius: 999px;
+        background: var(--canvas);
+        box-shadow: 0 0 0 0.5px var(--hairline);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink);
+      }
+
+      .prompt-send {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--accent-bar);
+        color: #ffffff;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+
+      .prompt-send svg {
+        width: 14px;
+        height: 14px;
+        stroke-width: 2;
+      }
+
+      .hud-dock-wrap {
+        display: flex;
+        justify-content: center;
+        padding-top: 10px;
+      }
+
+      .hud-bar-strip {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 10px;
+        background: var(--canvas);
+        box-shadow: var(--shadow-pill);
+        max-width: 100%;
+        overflow-x: auto;
+      }
+
+      .hud-seg-sep {
+        width: 1px;
+        height: 13px;
+        background: var(--hairline);
+        flex: none;
+      }
+
+      .hud-seg {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font: 500 12px/1 var(--sans);
+        color: var(--secondary);
+        white-space: nowrap;
+      }
+
+      .hud-seg:hover {
+        color: var(--ink);
+      }
+
+      .hud-seg[aria-pressed="true"] {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow:
+          0 0 0 0.5px rgba(20, 21, 26, 0.08),
+          0 1px 4px rgba(20, 21, 26, 0.08);
+      }
+
+      [data-theme="dark"] .hud-seg[aria-pressed="true"] {
+        background: #282c38;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.12),
+          0 1px 6px rgba(0, 0, 0, 0.38);
+      }
+
+      .hud-subagent {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: var(--accent);
+        font: 600 11.5px/1 var(--mono);
+      }
+
+      .hud-subagent svg {
+        width: 11px;
+        height: 11px;
+      }
+
+      .hud-mini-track {
+        width: 34px;
+        height: 4.5px;
+        border-radius: 999px;
+        background: var(--subtle);
+        overflow: hidden;
+        display: inline-block;
+      }
+
+      .hud-mini-track i {
+        display: block;
+        width: 66%;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--accent-bar);
+      }
+
+      /* ===== Act 2: Companion Pair (1:1 Authentic macOS Panels) ===== */
+      #companion {
+        padding: 0;
+      }
+
+      .pair-grid {
+        border-top: 1px solid var(--hairline);
+        padding: clamp(76px, 8.5vw, 118px) 0;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: clamp(36px, 4.5vw, 56px);
+      }
+
+      .pair-card {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      .pair-head {
+        font-size: clamp(20px, 1.8vw, 23px);
+        line-height: 1.25;
+        font-weight: 600;
+        color: var(--ink);
+        letter-spacing: -0.022em;
+      }
+
+      /* 1:1 Authentic Native Popover / Card Window (Exact 486px Height Both Sides!) */
+      .native-win {
+        height: 486px;
+        border-radius: 18px;
+        background: var(--panel-bg);
+        box-shadow:
+          0 0 0 0.5px rgba(20, 21, 26, 0.1),
+          0 18px 46px -14px rgba(20, 21, 26, 0.12),
+          0 2px 6px rgba(20, 21, 26, 0.04);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      [data-theme="dark"] .native-win {
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
+          0 0 0 0.5px rgba(255, 255, 255, 0.09),
+          0 24px 60px rgba(0, 0, 0, 0.62);
+      }
+
+      .nw-top {
+        padding: 13px 16px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .nw-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+
+      .nw-brand img {
+        width: 18px;
+        height: 18px;
+      }
+
+      .nw-top-btns {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .nw-pill-btn {
+        height: 26px;
+        padding: 0 11px;
+        border-radius: 8px;
+        background: var(--panel-card);
+        box-shadow: var(--shadow-subcard);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .nw-pill-btn:hover {
+        opacity: 0.85;
+      }
+
+      .nw-pill-btn.dot {
+        width: 26px;
+        padding: 0;
+        letter-spacing: 1px;
+      }
+
+      /* Full-width 3-column macOS segmented control */
+      .nw-seg {
+        margin: 0 14px 10px;
+        padding: 2.5px;
+        border-radius: 9px;
+        background: color-mix(in srgb, var(--subtle) 85%, transparent);
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 2px;
+      }
+
+      .nw-seg.two {
+        grid-template-columns: repeat(2, 1fr);
+        margin: 0;
+        width: 136px;
+      }
+
+      .nw-seg button {
+        height: 25px;
+        border-radius: 6.5px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--secondary);
+      }
+
+      .nw-seg button:hover {
+        color: var(--ink);
+      }
+
+      .nw-seg button[aria-pressed="true"] {
+        background: var(--panel-card);
+        color: var(--ink);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      }
+
+      [data-theme="dark"] .nw-seg button[aria-pressed="true"] {
+        background: #3a3e4a;
+        box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+      }
+
+      .nw-body {
+        flex: 1;
+        padding: 0 14px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        min-height: 0;
+      }
+
+      .nw-subcard {
+        background: var(--panel-card);
+        border-radius: 12px;
+        padding: 11px 14px;
+        box-shadow: var(--shadow-subcard);
+      }
+
+      .nw-subcard.grow {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .nw-stamp {
+        margin-top: auto;
+        text-align: right;
+        font: 450 11px/1 var(--mono);
+        color: var(--muted);
+        padding: 0 2px;
+      }
+
+      .nw-foot {
+        padding: 9px 14px 11px;
+        border-top: 1px solid var(--hairline);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .nw-foot-btn {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 999px;
+        background: var(--panel-card);
+        box-shadow: var(--shadow-subcard);
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      /* Menu Bar: Quota View */
+      .mb-acc-top {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .mb-acc-name {
+        font-size: 14.5px;
+        font-weight: 650;
+        color: var(--ink);
+      }
+
+      .tier-ultra,
+      .tier-pro,
+      .tier-free {
+        display: inline-flex;
+        align-items: center;
+        gap: 3.5px;
+        height: 18px;
+        padding: 0 6px;
+        border-radius: 5.5px;
+        font: 650 9.5px/1 var(--sans);
+        letter-spacing: 0.45px;
+      }
+
+      .tier-ultra {
+        background: linear-gradient(135deg, rgba(255, 159, 10, 0.09) 0%, rgba(139, 92, 246, 0.14) 50%, rgba(10, 132, 255, 0.13) 100%);
+        color: #5d28b8;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.85),
+          0 0 0 0.75px rgba(139, 92, 246, 0.45);
+      }
+
+      [data-theme="dark"] .tier-ultra {
+        background: linear-gradient(135deg, rgba(255, 179, 64, 0.16) 0%, rgba(168, 85, 247, 0.25) 52%, rgba(56, 189, 248, 0.19) 100%);
+        color: #e2c6ff;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.22),
+          0 0 0 0.75px rgba(192, 132, 252, 0.52);
+      }
+
+      .tier-pro {
+        background: linear-gradient(135deg, rgba(0, 100, 220, 0.09), rgba(52, 120, 246, 0.17));
+        color: #004eb3;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.78),
+          0 0 0 0.75px rgba(0, 100, 220, 0.28);
+      }
+
+      [data-theme="dark"] .tier-pro {
+        background: linear-gradient(135deg, rgba(10, 132, 255, 0.24), rgba(72, 152, 255, 0.13));
+        color: #6db7ff;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.2),
+          0 0 0 0.75px rgba(105, 182, 255, 0.38);
+      }
+
+      .tier-free {
+        background: linear-gradient(180deg, #f6f7fa, #eceef3);
+        color: #565c68;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+          0 0 0 0.75px rgba(29, 29, 31, 0.12);
+      }
+
+      [data-theme="dark"] .tier-free {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.095), rgba(255, 255, 255, 0.045));
+        color: #a2a7b4;
+        box-shadow:
+          inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
+          0 0 0 0.75px rgba(255, 255, 255, 0.15);
+      }
+
+      .eye-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+
+      .eye-btn:hover {
+        color: var(--ink);
+        background: var(--canvas);
+      }
+
+      .eye-btn[aria-pressed="true"] {
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .mb-acc-mail {
+        margin-top: 3px;
+        font: 400 12px/1.3 var(--sans);
+        color: var(--secondary);
+      }
+
+      .native-win.masked .sens {
+        filter: blur(4.5px);
+        user-select: none;
+      }
+
+      .q-group-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--secondary);
+        margin-bottom: 8px;
+      }
+
+      .brand-ic {
+        width: 14px;
+        height: 14px;
+        object-fit: contain;
+        flex: none;
+      }
+
+      .q-line {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        margin-bottom: 9px;
+      }
+
+      .q-line:last-child {
+        margin-bottom: 0;
+      }
+
+      .q-line-meta {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        font-size: 12px;
+      }
+
+      .q-line-meta span {
+        color: var(--ink);
+        font-weight: 500;
+      }
+
+      .q-line-right {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 8px;
+      }
+
+      .q-line-right em {
+        font-style: normal;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .q-line-right strong {
+        font: 650 12px/1 var(--mono);
+        color: var(--ink);
+      }
+
+      .q-track {
+        height: 5.5px;
+        border-radius: 999px;
+        background: var(--subtle);
+        overflow: hidden;
+      }
+
+      .q-track i {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--accent-bar);
+        transition: width 280ms var(--ease);
+      }
+
+      .q-sep {
+        height: 1px;
+        background: var(--hairline);
+        margin: 10px 0;
+      }
+
+      /* Menu Bar: Usage View */
+      .mb-range {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 4px;
+      }
+
+      .mb-range button {
+        height: 24px;
+        border-radius: 7px;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--secondary);
+      }
+
+      .mb-range button:hover {
+        color: var(--ink);
+      }
+
+      .mb-range button[aria-pressed="true"] {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+      }
+
+      .mb-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 8px;
+      }
+
+      .mb-kpi-box {
+        background: var(--panel-card);
+        border-radius: 11px;
+        padding: 10px 12px;
+        box-shadow: var(--shadow-subcard);
+      }
+
+      .mb-kpi-box span {
+        display: block;
+        font-size: 11px;
+        color: var(--secondary);
+      }
+
+      .mb-kpi-box strong {
+        display: block;
+        margin-top: 3px;
+        font: 700 18px/1.1 var(--sans);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+
+      .trend-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+
+      .trend-head strong {
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .trend-toggle {
+        display: inline-flex;
+        gap: 2px;
+      }
+
+      .trend-toggle button {
+        height: 20px;
+        padding: 0 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--secondary);
+      }
+
+      .trend-toggle button[aria-pressed="true"] {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+      }
+
+      .trend-plot {
+        display: flex;
+        align-items: flex-end;
+        gap: 5px;
+        height: 68px;
+        border-top: 1px dashed var(--hairline);
+        border-bottom: 1px solid var(--hairline);
+        padding-top: 6px;
+      }
+
+      .trend-plot i {
+        flex: 1;
+        border-radius: 3px 3px 0 0;
+        background: var(--accent-bar);
+        transition: height 280ms var(--ease);
+      }
+
+      .trend-plot i.zero {
+        background: var(--subtle);
+        height: 4px !important;
+      }
+
+      .trend-axis {
+        display: flex;
+        justify-content: space-between;
+        font: 450 10px/1 var(--mono);
+        color: var(--muted);
+        margin-top: 5px;
+      }
+
+      /* Menu Bar: Accounts View */
+      .mb-ac-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 2px 2px 0;
+        font-size: 12px;
+      }
+
+      .mb-ac-head-l {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+      }
+
+      .mb-ac-head-r {
+        color: var(--muted);
+        font-size: 11.5px;
+      }
+
+      .ac-card {
+        width: 100%;
+        text-align: left;
+        background: var(--panel-card);
+        border-radius: 12px;
+        padding: 11px 13px;
+        box-shadow: var(--shadow-subcard);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .ac-card[aria-pressed="true"] {
+        box-shadow:
+          0 0 0 1.25px color-mix(in srgb, var(--accent-bar) 60%, transparent),
+          0 2px 8px rgba(31, 115, 240, 0.1);
+      }
+
+      .ac-card-l {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .ac-radio {
+        width: 17px;
+        height: 17px;
+        border-radius: 50%;
+        border: 1.5px solid var(--muted);
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+
+      .ac-card[aria-pressed="true"] .ac-radio {
+        border-color: var(--accent-bar);
+        background: var(--accent-bar);
+        color: #ffffff;
+      }
+
+      .ac-radio svg {
+        width: 10px;
+        height: 10px;
+        stroke-width: 2.6;
+        opacity: 0;
+      }
+
+      .ac-card[aria-pressed="true"] .ac-radio svg {
+        opacity: 1;
+      }
+
+      .ac-chev {
+        color: var(--muted);
+        width: 14px;
+        height: 14px;
+      }
+
+      /* ===== Right Native Panel: 1:1 Usage Donut + Insights ===== */
+      .bill-top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+
+      .bill-top span {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .bill-top strong {
+        font: 700 18px/1 var(--sans);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+      }
+
+      .donut-row {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+      }
+
+      .donut-box {
+        position: relative;
+        width: 106px;
+        height: 106px;
+        flex: none;
+      }
+
+      .donut-box svg {
+        width: 100%;
+        height: 100%;
+        transform: rotate(-90deg);
+        overflow: visible;
+      }
+
+      .donut-slice {
+        cursor: pointer;
+        transition:
+          stroke-width 200ms var(--ease),
+          opacity 200ms var(--ease);
+      }
+
+      .donut-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+
+      .donut-center strong {
+        font: 700 15px/1.15 var(--sans);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+
+      .donut-center span {
+        font-size: 10.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      .model-legend {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .legend-btn {
+        width: 100%;
+        text-align: left;
+        padding: 3px 6px;
+        border-radius: 7px;
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+      }
+
+      .legend-btn:hover,
+      .legend-btn[data-active="true"] {
+        background: var(--canvas);
+      }
+
+      .legend-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-top: 5px;
+        flex: none;
+      }
+
+      .legend-txt strong {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.25;
+        color: var(--ink);
+      }
+
+      .legend-txt span {
+        display: block;
+        font: 450 10.5px/1.25 var(--mono);
+        color: var(--muted);
+      }
+
+      .eff-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 7px;
+      }
+
+      .eff-head-l strong {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .eff-head-l span {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .eff-pct {
+        font: 700 19px/1 var(--sans);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .eff-foot {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--hairline);
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+
+      .eff-stat span {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .eff-stat strong {
+        display: block;
+        margin-top: 2px;
+        font: 700 15px/1.15 var(--sans);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .eff-stat em {
+        display: block;
+        font-style: normal;
+        font-size: 10.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      /* Right Panel: Insights View */
+      .orbit-banner {
+        border-radius: 11px;
+        padding: 9px 12px;
+        background: var(--accent-soft);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+      }
+
+      .orbit-banner strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      .orbit-banner span {
+        color: var(--accent);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .ins-two {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .ins-label {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--secondary);
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .persona-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .radar-svg {
+        width: 48px;
+        height: 48px;
+        flex: none;
+      }
+
+      .persona-title {
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+
+      .persona-tags {
+        display: flex;
+        gap: 4px;
+        margin-top: 5px;
+        flex-wrap: wrap;
+      }
+
+      .persona-tags span {
+        font-size: 10px;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: var(--canvas);
+        color: var(--secondary);
+      }
+
+      .ins-big {
+        font: 700 20px/1.1 var(--sans);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+
+      .ins-big em {
+        font-style: normal;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--green);
+      }
+
+      .ins-split-bar {
+        height: 6px;
+        border-radius: 999px;
+        overflow: hidden;
+        display: flex;
+        gap: 2px;
+        margin: 10px 0 8px;
+      }
+
+      .ins-sub {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .rhythm-bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 5px;
+        height: 52px;
+        margin: 12px 0 6px;
+      }
+
+      .rhythm-bars i {
+        flex: 1;
+        border-radius: 999px;
+        background: var(--subtle);
+      }
+
+      .rhythm-bars i.hi {
+        background: var(--accent-bar);
+      }
+
+      .nw-foot-meta {
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      /* ===== Act 3: Asymmetric Editorial Privacy & Engineering Boundaries ===== */
+      #privacy {
+        padding: 0;
+      }
+
+      .privacy-stage {
+        border-top: 1px solid var(--hairline);
+        padding: clamp(80px, 9vw, 124px) 0;
+        display: grid;
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.38fr);
+        gap: clamp(32px, 5vw, 72px);
+        align-items: start;
+      }
+
+      .privacy-head {
+        position: sticky;
+        top: 96px;
+        max-width: 360px;
+      }
+
+      .boundary-grid {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .boundary-item {
+        padding: 24px 0;
+        border-top: 1px solid var(--hairline);
+        font-size: 15px;
+        line-height: 1.68;
+        color: var(--secondary);
+      }
+
+      .boundary-item:first-child {
+        padding-top: 4px;
+        border-top: none;
+      }
+
+      .boundary-item:last-child {
+        padding-bottom: 0;
+      }
+
+      .boundary-item strong {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--ink);
+      }
+
+      /* ===== Act 4: Centered Download Stage ===== */
+      #install {
+        padding: 0;
+        text-align: center;
+      }
+
+      .install-stage {
+        border-top: 1px solid var(--hairline);
+        padding: clamp(84px, 9.5vw, 132px) 0;
+      }
+
+      .install-box {
+        width: min(600px, 100%);
+        margin-inline: auto;
+      }
+
+      .os-tabs {
+        margin-top: 24px;
+        display: inline-flex;
+        gap: 28px;
+      }
+
+      .os-tabs button {
+        position: relative;
+        padding: 6px 0 9px;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+
+      .os-tabs button:hover,
+      .os-tabs button[aria-pressed="true"] {
+        color: var(--ink);
+      }
+
+      .os-tabs button::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 2px;
+        border-radius: 2px;
+        background: var(--ink);
+        transform: scaleX(0);
+        transition: transform 220ms var(--ease);
+      }
+
+      .os-tabs button[aria-pressed="true"]::after {
+        transform: scaleX(1);
+      }
+
+      .dl-stack {
+        margin-top: 28px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 13px;
+      }
+
+      .dl-meta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+
+      .dl-meta a {
+        color: var(--secondary);
+      }
+
+      .dl-meta a:hover {
+        color: var(--ink);
+      }
+
+      .cli-card {
+        margin-top: 32px;
+        border-radius: 18px;
+        background: var(--canvas);
+        box-shadow: inset 0 0 0 0.5px var(--hairline);
+        overflow: hidden;
+        text-align: left;
+      }
+
+      .cli-head {
+        padding: 11px 16px;
+        border-bottom: 1px solid var(--hairline);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .cli-title {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--secondary);
+      }
+
+      .cli-card pre {
+        padding: 15px 18px;
+        font: 450 12.5px/1.7 var(--mono);
+        color: var(--ink);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .cli-copy {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        background: var(--surface);
+        box-shadow: var(--shadow-pill);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink);
+        flex: none;
+      }
+
+      .cli-copy:hover {
+        opacity: 0.85;
+      }
+
+      /* ===== Act 5: Asymmetric Editorial FAQ ===== */
+      #faq {
+        padding: 0;
+      }
+
+      .faq-stage {
+        border-top: 1px solid var(--hairline);
+        padding: clamp(80px, 9vw, 124px) 0;
+        display: grid;
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.38fr);
+        gap: clamp(32px, 5vw, 72px);
+        align-items: start;
+      }
+
+      .faq-head {
+        position: sticky;
+        top: 96px;
+      }
+
+      .faq-list {
+        border-top: none;
+      }
+
+      .faq-item {
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .faq-item:first-child .faq-q {
+        padding-top: 4px;
+      }
+
+      .faq-q {
+        width: 100%;
+        padding: 20px 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        text-align: left;
+        font-size: 16px;
+        font-weight: 550;
+        color: var(--ink);
+      }
+
+      .faq-q svg {
+        color: var(--muted);
+        transition: transform 240ms var(--ease);
+      }
+
+      .faq-item[data-open="true"] .faq-q svg {
+        transform: rotate(45deg);
+        color: var(--ink);
+      }
+
+      .faq-a-wrap {
+        display: grid;
+        grid-template-rows: 0fr;
+        transition: grid-template-rows 260ms var(--ease);
+      }
+
+      .faq-item[data-open="true"] .faq-a-wrap {
+        grid-template-rows: 1fr;
+      }
+
+      .faq-a {
+        overflow: hidden;
+      }
+
+      .faq-a p {
+        padding-bottom: 20px;
+        font-size: 14.5px;
+        line-height: 1.72;
+        color: var(--secondary);
+      }
+
+      /* ===== Act 6: Generous Centered Support & Footer (#support target for /donate redirect) ===== */
+      footer {
+        padding: 0 0 40px;
+        background: var(--bg);
+        font-size: 13px;
+        color: var(--muted);
+        scroll-margin-top: 72px;
+      }
+
+      .closing-stage {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        border-top: 1px solid var(--hairline);
+        border-bottom: 1px solid var(--hairline);
+        padding: clamp(84px, 9.5vw, 132px) 0;
+      }
+
+      .closing-title {
+        font-size: clamp(24px, 2.8vw, 34px);
+        font-weight: 650;
+        letter-spacing: -0.028em;
+        line-height: 1.2;
+        color: var(--ink);
+        text-wrap: balance;
+      }
+
+      .reward-card {
+        margin-top: clamp(32px, 3.6vw, 44px);
+        width: min(296px, 100%);
+        padding: 30px 26px 26px;
+        border-radius: 28px;
+        background: #ffffff;
+        box-shadow: var(--shadow-float);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+      }
+
+      [data-theme="dark"] .reward-card {
+        background: #eef0f5;
+        box-shadow:
+          0 0 0 0.5px rgba(255, 255, 255, 0.22),
+          0 20px 48px rgba(0, 0, 0, 0.55);
+      }
+
+      .reward-card img {
+        width: 192px;
+        height: auto;
+        mix-blend-mode: multiply;
+      }
+
+      .reward-text {
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: #6b7180;
+      }
+
+      .reward-text strong {
+        display: block;
+        margin-bottom: 4px;
+        font-size: 15px;
+        color: #14151a;
+        font-weight: 600;
+        letter-spacing: -0.014em;
+      }
+
+      .foot-bar {
+        padding-top: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      footer:not(:has(.closing-stage)) .foot-bar {
+        border-top: 1px solid var(--hairline);
+        padding-top: 28px;
+      }
+
+      .foot-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        flex-wrap: wrap;
+      }
+
+      .foot-links a:hover {
+        color: var(--ink);
+      }
+
+      /* ===== Zero-Flash Reveal ===== */
+      .reveal-ready {
+        opacity: 0;
+        transform: translateY(12px);
+      }
+
+      .reveal-in {
+        opacity: 1;
+        transform: none;
+        transition:
+          opacity 480ms var(--ease),
+          transform 480ms var(--ease);
+      }
+
+      /* ===== Responsive ===== */
+      @media (max-width: 980px) {
+        .pair-grid,
+        .privacy-stage,
+        .faq-stage {
+          grid-template-columns: minmax(0, 1fr);
         }
-        .hero-copy h1 {
-          animation-delay: 0.06s;
+        .privacy-head,
+        .faq-head {
+          position: static;
+          max-width: none;
         }
-        .hero-copy .pitch {
-          animation-delay: 0.1s;
+        .boundary-item:first-child {
+          padding-top: 22px;
+          border-top: 1px solid var(--hairline);
         }
-        .hero-copy .actions {
-          animation-delay: 0.14s;
+        .faq-list {
+          border-top: 1px solid var(--hairline);
         }
-        .minor {
-          animation-delay: 0.18s;
+        .faq-item:first-child .faq-q {
+          padding-top: 20px;
         }
-        #stage {
-          animation: rise 0.8s 0.16s var(--ease) both;
+        .hud-popover[data-align="left"],
+        .hud-popover[data-align="center"],
+        .hud-popover[data-align="right"] {
+          transform: translateX(0);
         }
-        details[open] p,
-        dialog[open] {
-          animation: rise 0.34s var(--ease) both;
+      }
+
+      @media (max-width: 720px) {
+        #links {
+          display: none;
         }
-        @keyframes rise {
-          from {
-            opacity: 0;
-            transform: translateY(14px);
-          }
+        #menu {
+          display: inline-flex !important;
+        }
+        .tools {
+          gap: 6px;
+        }
+        #links.open {
+          position: absolute;
+          inset: 100% 0 auto;
+          display: grid;
+          background: var(--bg);
+          border-bottom: 1px solid var(--hairline);
+          padding: 8px 6% 18px;
+        }
+        #links.open a {
+          padding: 12px 0;
+          border-bottom: 1px solid var(--hairline);
+          font-size: 15px;
+        }
+        #links.open a:last-child {
+          border-bottom: none;
+        }
+        .hud-stage {
+          padding: 16px 0 20px;
+        }
+        .hud-bar-strip {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+        }
+        .hud-seg-sep {
+          display: none;
+        }
+        .pair-grid,
+        .privacy-stage,
+        .install-stage,
+        .faq-stage,
+        .closing-stage {
+          padding: 56px 0;
+        }
+        .native-win {
+          height: auto;
+          min-height: 440px;
+        }
+        .donut-row,
+        .ins-two {
+          grid-template-columns: minmax(0, 1fr);
+          flex-direction: column;
+          align-items: flex-start;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+        .reveal-ready {
+          opacity: 1;
+          transform: none;
         }
       }
     </style>
@@ -1149,13 +2196,23 @@
   <body>
     <svg class="defs" aria-hidden="true">
       <defs>
-        <path id="down" d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
-        <path id="arrow-down" d="M12 5v14m-6-6 6 6 6-6" />
-        <path id="star" d="m12 2 3 6.4 7 1-5 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-5 7-1z" />
-        <path id="plus" d="M12 5v14M5 12h14" />
-        <path id="expand-icon" d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" />
+        <path id="ic-plus" d="M12 5v14M5 12h14" />
+        <path id="ic-up" d="M12 18V6m-5 5 5-5 5 5" />
+        <path id="ic-check" d="M4 12.5 9.5 18 20 6" />
+        <path id="ic-chev-down" d="m6 9 6 6 6-6" />
+        <path id="ic-eye" d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+        <path id="ic-spark" stroke="none" fill="currentColor" d="M8 1.2 9.9 6.1 14.8 8 9.9 9.9 8 14.8 6.1 9.9 1.2 8 6.1 6.1 8 1.2Z" />
+        <linearGradient id="ultra-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#f59e0b" />
+          <stop offset="52%" stop-color="#a855f7" />
+          <stop offset="100%" stop-color="#38bdf8" />
+        </linearGradient>
+        <g id="ic-ultra" stroke="none" fill="url(#ultra-grad)">
+          <path d="M6.8 2.2 8.2 7.2 13.2 8.6 8.2 10 6.8 15 5.4 10 0.4 8.6 5.4 7.2Z" />
+          <path d="M12.8 0.8 13.5 3 15.7 3.7 13.5 4.4 12.8 6.6 12.1 4.4 9.9 3.7 12.1 3Z" />
+        </g>
         <path
-          id="git"
+          id="ic-git"
           stroke="none"
           fill="currentColor"
           d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.2.8-.6v-2.2c-3.2.7-3.9-1.3-3.9-1.3-.5-1.3-1.3-1.6-1.3-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.7 0-1.2.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 5 18 5.4 18 5.4c.7 1.6.3 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v2.9c0 .4.2.7.8.6A11.4 11.4 0 0 0 12 .8"
@@ -1164,49 +2221,47 @@
     </svg>
 
     <header id="header">
-      <nav class="wrap">
+      <nav class="wide">
         <div class="nav-left">
-          <a class="brand" id="home" href="#hero"><img src="brand-mark.png" alt="" />GravityBox</a>
+          <a class="brand" href="#hero"><img src="brand-mark.png" alt="" />GravityBox</a>
           <div class="links" id="links">
-            <a href="#stage" data-t="界面|Interface"></a>
-            <a href="#features" data-t="常见问题|FAQ"></a>
-            <a href="#install" data-t="下载|Download"></a>
-            <a href="#support" data-t="支持|Support"></a>
+            <a href="#companion" data-t="伴侣体验|Companion"></a>
+            <a href="#privacy" data-t="隐私与安全|Privacy"></a>
+            <a href="#faq" data-t="常见问题|FAQ"></a>
+            <a href="#support" data-zh>支持项目</a>
           </div>
         </div>
         <div class="tools">
           <a
-            class="tool-gh"
+            class="tool-ic"
             href="https://github.com/Enzoo404/gravitybox"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="GitHub"
-            ><svg viewBox="0 0 24 24"><use href="#git" /></svg><span>GitHub</span></a
-          >
-          <button id="theme">
+            ><svg viewBox="0 0 24 24"><use href="#ic-git" /></svg
+          ></a>
+          <button class="tool-ic" id="theme">
             <svg viewBox="0 0 24 24" class="moon"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /></svg>
-            <svg class="sun" viewBox="0 0 24 24">
+            <svg viewBox="0 0 24 24" class="sun">
               <circle cx="12" cy="12" r="4" />
               <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
             </svg>
           </button>
-          <a id="lang" data-t="EN|中文"></a>
-          <button id="menu" aria-expanded="false" aria-controls="links" data-t="菜单|Menu"></button>
+          <a class="tool-lang" id="lang" data-t="EN|中文"></a>
+          <a class="nav-dl" href="#install" data-t="下载|Download"></a>
+          <button class="tool-lang" id="menu" aria-expanded="false" aria-controls="links" data-t="菜单|Menu"></button>
         </div>
       </nav>
     </header>
 
     <main>
-      <noscript
-        ><div class="wrap" style="padding: 64px 0; text-align: center">
+      <noscript>
+        <div class="wide" style="padding: 64px 0; text-align: center">
           <h1>GravityBox</h1>
-          <p style="margin-top: 16px">Google Antigravity · macOS / Windows</p>
-          <a
-            class="textlink"
-            style="margin-top: 16px"
-            href="https://github.com/Enzoo404/gravitybox/releases/latest"
-            >下载 / Download ↗</a
-          >
+          <p style="margin-top: 14px; color: var(--secondary)">Google Antigravity · macOS / Windows · MIT</p>
+          <p style="margin-top: 18px">
+            <a href="https://github.com/Enzoo404/gravitybox/releases/latest">下载 / Download ↗</a>
+          </p>
         </div>
         <style>
           main section,
@@ -1214,360 +2269,550 @@
           header .links {
             display: none;
           }
-        </style></noscript
-      >
+        </style>
+      </noscript>
 
-      <!-- Hero -->
+      <!-- Act 1: Hero + 1:1 Authentic Session HUD Stage -->
       <section id="hero">
-        <canvas id="field" aria-hidden="true"></canvas>
         <div class="hero-copy">
-          <div class="signature"><img src="brand-mark.png" alt="" />GravityBox</div>
           <h1 data-t="你的 Antigravity 专属工作台|Your Antigravity command center"></h1>
-          <p class="pitch" data-t="一眼看额度，一键切账号，随时查用量。|Check quotas, switch accounts and track usage in one place."></p>
-          <div class="actions">
-            <a class="primary btn" id="quick" href="#install"
-              ><span data-t="选择平台|Choose platform"></span><svg viewBox="0 0 24 24"><use href="#down" /></svg
-            ></a>
-            <a class="btn" id="explore" href="#stage">
-              <span data-t="体验主界面|Explore the app"></span
-              ><svg viewBox="0 0 24 24"><use href="#arrow-down" /></svg>
-            </a>
-          </div>
-          <a
-            class="minor"
-            href="#install"
-            data-t="macOS 与 Windows  ·  免费开源|macOS and Windows  ·  Free and open source"
-          ></a>
+          <p
+            class="dual-lead"
+            data-t="直读上下文，一眼看额度，安全切账号，本地查账单。|Live context, instant quotas, safe switching, and local usage."
+          ></p>
         </div>
-      </section>
 
-      <!-- Interactive 6-Page GravityBox Main App Stage -->
-      <section id="stage" aria-label="GravityBox main console">
-        <div class="app-shell" id="appShell">
-          <img id="appScreen" alt="" loading="eager" />
-          <!-- Pixel-calibrated hotspots over the 6 native sidebar navigation rows -->
-          <button class="side-spot" style="top: 11.118%" data-app-page="overview" aria-pressed="true"></button>
-          <button class="side-spot" style="top: 16.382%" data-app-page="accounts" aria-pressed="false"></button>
-          <button class="side-spot" style="top: 21.645%" data-app-page="usage" aria-pressed="false"></button>
-          <button class="side-spot" style="top: 26.908%" data-app-page="insights" aria-pressed="false"></button>
-          <button class="side-spot" style="top: 32.171%" data-app-page="settings" aria-pressed="false"></button>
-          <button class="side-spot" style="top: 37.434%" data-app-page="about" aria-pressed="false"></button>
-          <button class="content-zoom" id="appZoom"></button>
-          <span class="stage-hint" aria-hidden="true"
-            ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
-          ></span>
-        </div>
-        <div class="stage-dock">
-          <div class="app-tabs" id="appTabs" role="group" aria-label="GravityBox pages">
-            <button
-              data-app-page="overview"
-              aria-pressed="true"
-              data-t="总览|Overview"
-              data-cap="总览 · 一屏掌握双周期配额、今日 Token、等效费用与活跃模型（可直接点左侧栏切页）|Overview · Quotas, today's tokens, estimated API cost and active models at a glance (click sidebar items to explore)"
-            ></button>
-            <button
-              data-app-page="accounts"
-              aria-pressed="false"
-              data-t="账号|Accounts"
-              data-cap="多账号管理 · 退出 Antigravity 并确认后执行四阶段原子切号，自动同步同源 agy CLI，失败完整回滚|Accounts · Switch accounts after quitting and confirming, with four-stage atomic rollback and same-origin agy CLI sync"
-            ></button>
-            <button
-              data-app-page="usage"
-              aria-pressed="false"
-              data-t="用量|Usage"
-              data-cap="本地统一账本 · 桌面端、Remote-SSH 与 agy CLI 同源合账，按时段、模型与单次对话估算等效 API 费用|Usage · One local SQLite ledger merges desktop, Remote-SSH and agy CLI requests with per-model API cost estimates"
-            ></button>
-            <button
-              data-app-page="insights"
-              aria-pressed="false"
-              data-t="洞察|Insights"
-              data-cap="洞察与年度回顾 · 八张本地洞察卡透视模型偏好、缓存复用与编码节律，内置 Orbit 零隐私 PNG 海报导出|Insights · Eight local cards for model habits, cache hit rate and peak hours, plus offline Orbit year-in-review PNGs"
-            ></button>
-            <button
-              data-app-page="settings"
-              aria-pressed="false"
-              data-t="设置|Settings"
-              data-cap="轻量定制 · 独立控制显示语言与状态栏开关、免 TUN 应用代理、白名单存储清理及手动刷新策略|Settings · Configure display language, Session HUD, app-scoped no-TUN proxy, Trash-only cache cleanup and manual refresh"
-            ></button>
-            <button
-              data-app-page="about"
-              aria-pressed="false"
-              data-t="关于|About"
-              data-cap="透明可控 · 查看当前适配的 Antigravity 版本、本地数据目录与校验更新，全站零遥测开源可审计|About · Inspect target Antigravity version, local data folder and verified releases—MIT open source with zero telemetry"
-            ></button>
-          </div>
-          <p class="stage-caption" id="appCaption" aria-live="polite"></p>
-        </div>
-      </section>
-
-      <!-- Companion Surfaces Outside Main App: 01 IDE Session HUD + 02 Menu Bar Popover -->
-      <section id="showcase" aria-label="Companion surfaces outside main app">
-        <div class="wrap showcase-list">
-          <article class="case-row" data-case="0">
-            <div class="case-copy">
-              <span class="eyebrow" data-t="01 对话中 · IDE 内嵌状态栏|01 In the IDE · Session HUD"></span>
-              <h3 data-t="不离开输入框，随时直读上下文与缓存|Context and cache right below your prompt"></h3>
-              <p class="case-desc" data-case-desc></p>
-              <div class="tab-bar" role="group" aria-label="Session HUD cards">
-                <button
-                  data-shot="hud-context"
-                  aria-pressed="true"
-                  data-t="上下文|Context"
-                  data-desc="直接嵌在 Antigravity 对话输入框下方，实时查看当前上下文占用、缓存复用率与多模型执行/规划阶段，点开明细不抢光标焦点。|Sits right below your Antigravity prompt with live context fill, cache reuse and multi-model stage details—without stealing focus."
-                ></button>
-                <button
-                  data-shot="hud-tokens"
-                  aria-pressed="false"
-                  data-t="Token 与缓存|Tokens & cache"
-                  data-desc="按未缓存输入、缓存读取、缓存写入与输出完整拆解本轮消耗，同步估算等效 API 费用及缓存节省金额。|Breaks down uncached input, cache reads, cache writes and output tokens alongside estimated API cost and cache savings."
-                ></button>
-                <button
-                  data-shot="hud-session"
-                  aria-pressed="false"
-                  data-t="本轮速率|Speed & turns"
-                  data-desc="一目了然掌握当前会话轮次、本轮耗时与实时输出速率（tok/s），全程经隔离世界挂载，零修改官方安装包。|Tracks turns, elapsed step time and live tok/s output velocity via an isolated world—leaving official binaries untouched."
-                ></button>
+        <div class="wide">
+          <div class="hud-stage" aria-label="Interactive GravityBox Session HUD">
+            <!-- 1:1 Authentic Popover Card (Context / Tokens / Session Stats) -->
+            <div class="hud-inspector-wrap">
+              <div class="hud-popover" id="hudPopover" data-align="center" aria-live="polite">
+                <div class="hud-pop-body" id="hudPopBody"></div>
+                <span class="hud-arrow" aria-hidden="true"></span>
               </div>
             </div>
-            <button class="stage-btn" data-stage="0" data-current-shot="hud-context">
-              <img alt="" loading="lazy" />
-              <span class="stage-hint" aria-hidden="true"
-                ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
-              ></span>
-            </button>
+
+            <!-- 1:1 Antigravity Prompt Shell + 3-Segment HUD Dock -->
+            <div class="prompt-mock">
+              <div class="prompt-top" data-t="@ledger.ts 补充边界测试|@ledger.ts add edge-case migration tests"></div>
+              <div class="prompt-bottom">
+                <span class="prompt-model-pill">Gemini Hydrogen</span>
+                <span class="prompt-send" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#ic-up" /></svg></span>
+              </div>
+
+              <div class="hud-dock-wrap">
+                <div class="hud-bar-strip" role="group" aria-label="Session HUD segments">
+                  <button class="hud-seg" data-hud="session" aria-pressed="false">
+                    <i class="hud-dot"></i>
+                    <span class="num" data-t="3 轮 · 本轮 18s · 90 tok/s|3 turns · 18s · 90 tok/s"></span>
+                    <span class="hud-subagent" aria-hidden="true">
+                      <svg viewBox="0 0 12 12">
+                        <circle cx="3" cy="3" r="1.5" fill="currentColor" stroke="none" />
+                        <circle cx="9.2" cy="3.8" r="1.35" fill="currentColor" stroke="none" />
+                        <circle cx="9.2" cy="8.8" r="1.35" fill="currentColor" stroke="none" />
+                        <path d="M4.3 3.2H5.8C6.5 3.2 7 3.7 7 4.4M5.8 3.2V7.6C5.8 8.3 6.3 8.8 7 8.8H7.8" stroke-width="1.3" />
+                      </svg>2
+                    </span>
+                  </button>
+                  <span class="hud-seg-sep" aria-hidden="true"></span>
+                  <button class="hud-seg" data-hud="tokens" aria-pressed="true">
+                    <svg class="hud-spark" viewBox="0 0 16 16" aria-hidden="true"><use href="#ic-spark" /></svg>
+                    <span class="num" data-t="58.6M tok · 缓存命中 97%|58.6M tok · 97% cached"></span>
+                  </button>
+                  <span class="hud-seg-sep" aria-hidden="true"></span>
+                  <button class="hud-seg" data-hud="context" aria-pressed="false">
+                    <span>Hydrogen</span>
+                    <span class="hud-mini-track" aria-hidden="true"><i></i></span>
+                    <span class="num">66%</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Act 2: Companion Pair (1:1 Native macOS Menu Bar + Usage/Insights Panel) -->
+      <section id="companion">
+        <div class="wide pair-grid">
+          <!-- Left Card: 1:1 Authentic Menu Bar Popover -->
+          <article class="pair-card">
+            <h3 class="pair-head" data-t="菜单栏，一瞥即见。|Always a click away."></h3>
+
+            <div class="native-win" id="mbWin">
+              <div class="nw-top">
+                <span class="nw-brand"><img src="brand-mark.png" alt="" />GravityBox</span>
+                <div class="nw-top-btns">
+                  <button class="nw-pill-btn" id="mbRefreshBtn" data-t="刷新|Refresh"></button>
+                  <span class="nw-pill-btn dot" aria-hidden="true">···</span>
+                </div>
+              </div>
+
+              <!-- Exact App Order: 用量 | 配额 | 账号 -->
+              <div class="nw-seg" id="mbSeg" role="group" aria-label="Menu bar views">
+                <button data-mb="usage" aria-pressed="false" data-t="用量|Usage"></button>
+                <button data-mb="quota" aria-pressed="true" data-t="配额|Quotas"></button>
+                <button data-mb="accounts" aria-pressed="false" data-t="账号|Accounts"></button>
+              </div>
+
+              <!-- View 1: Quotas (Default, 1:1 from menubar-quota.png) -->
+              <div class="nw-body" data-mb-view="quota">
+                <div class="nw-subcard">
+                  <div class="mb-acc-top">
+                    <span class="mb-acc-name" id="qAccName">Lin</span>
+                    <span class="tier-ultra" id="qAccTier"><svg style="width: 10px; height: 10px" viewBox="0 0 16 16"><use href="#ic-ultra" /></svg>ULTRA</span>
+                    <button class="eye-btn" data-mask-trigger aria-pressed="false" aria-label="Privacy mask" title="⇧⌘M">
+                      <svg viewBox="0 0 24 24"><use href="#ic-eye" /><circle cx="12" cy="12" r="2.8" /></svg>
+                    </button>
+                  </div>
+                  <div class="mb-acc-mail sens" id="qAccMail">lin@example.invalid</div>
+                </div>
+
+                <div class="nw-subcard grow">
+                  <div class="q-group-head">
+                    <img class="brand-ic" src="brands/gemini.png" alt="" /><span>Gemini</span>
+                  </div>
+                  <div class="q-line">
+                    <div class="q-line-meta">
+                      <span data-t="5 小时|5 Hours"></span>
+                      <span class="q-line-right"><em data-t="2小时后重置|Resets in 2h"></em><strong id="qG5">91%</strong></span>
+                    </div>
+                    <div class="q-track"><i id="qG5Bar" style="width: 91%"></i></div>
+                  </div>
+                  <div class="q-line">
+                    <div class="q-line-meta">
+                      <span data-t="每周|Weekly"></span>
+                      <span class="q-line-right"><em data-t="2小时后重置|Resets in 2h"></em><strong id="qGW">64%</strong></span>
+                    </div>
+                    <div class="q-track"><i id="qGWBar" style="width: 64%"></i></div>
+                  </div>
+
+                  <div class="q-sep"></div>
+
+                  <div class="q-group-head">
+                    <img class="brand-ic" src="brands/claude.png" alt="" />
+                    <span>Claude</span>
+                  </div>
+                  <div class="q-line">
+                    <div class="q-line-meta">
+                      <span data-t="5 小时|5 Hours"></span>
+                      <span class="q-line-right"><em data-t="2小时后重置|Resets in 2h"></em><strong id="qC5">78%</strong></span>
+                    </div>
+                    <div class="q-track"><i id="qC5Bar" style="width: 78%"></i></div>
+                  </div>
+                  <div class="q-line">
+                    <div class="q-line-meta">
+                      <span data-t="每周|Weekly"></span>
+                      <span class="q-line-right"><em data-t="2小时后重置|Resets in 2h"></em><strong id="qCW">54%</strong></span>
+                    </div>
+                    <div class="q-track"><i id="qCWBar" style="width: 54%"></i></div>
+                  </div>
+                </div>
+                <div class="nw-stamp mb-time-stamp" data-t="更新于 13:43|Updated 13:43"></div>
+              </div>
+
+              <!-- View 2: Usage (1:1 from menubar.png with interactive range & metric switch) -->
+              <div class="nw-body" data-mb-view="usage" hidden>
+                <div class="mb-range" id="mbRange" role="group" aria-label="Usage range">
+                  <button data-range="today" aria-pressed="true" data-t="今日|Today"></button>
+                  <button data-range="7d" aria-pressed="false" data-t="近 7 天|7D"></button>
+                  <button data-range="30d" aria-pressed="false" data-t="近 30 天|30D"></button>
+                  <button data-range="all" aria-pressed="false" data-t="全部时间|All"></button>
+                </div>
+
+                <div class="mb-kpi-grid">
+                  <div class="mb-kpi-box">
+                    <span data-t="Token 用量|Tokens"></span>
+                    <strong id="mbKpiTok">98.2M</strong>
+                  </div>
+                  <div class="mb-kpi-box">
+                    <span data-t="请求数|Requests"></span>
+                    <strong id="mbKpiReq">756</strong>
+                  </div>
+                  <div class="mb-kpi-box">
+                    <span data-t="API 费用估算|Est. Cost"></span>
+                    <strong class="sens" id="mbKpiUsd">$23.78</strong>
+                  </div>
+                  <div class="mb-kpi-box">
+                    <span data-t="缓存命中率|Cache Hit"></span>
+                    <strong id="mbKpiCache">95.4%</strong>
+                  </div>
+                </div>
+
+                <div class="nw-subcard grow">
+                  <div class="trend-head">
+                    <strong id="mbTrendTitle" data-t="今日趋势|Today trend"></strong>
+                    <div class="trend-toggle" id="mbMetricToggle">
+                      <button data-metric="tokens" aria-pressed="true">Token</button>
+                      <button data-metric="requests" aria-pressed="false" data-t="请求|Reqs"></button>
+                    </div>
+                  </div>
+                  <div class="trend-plot" id="mbTrendPlot" aria-hidden="true"></div>
+                  <div class="trend-axis" id="mbTrendAxis">
+                    <span data-t="00时|00:00"></span>
+                    <span data-t="06时|06:00"></span>
+                    <span data-t="12时|12:00"></span>
+                    <span data-t="18时|18:00"></span>
+                    <span data-t="23时|23:00"></span>
+                  </div>
+                </div>
+                <div class="nw-stamp mb-time-stamp" data-t="更新于 13:43|Updated 13:43"></div>
+              </div>
+
+              <!-- View 3: Accounts (1:1 from menubar-accounts.png, clickable active switcher) -->
+              <div class="nw-body" data-mb-view="accounts" hidden>
+                <div class="mb-ac-head">
+                  <span class="mb-ac-head-l">
+                    <span data-t="已保存账号|Saved accounts"></span>
+                    <button class="eye-btn" data-mask-trigger aria-pressed="false" aria-label="Privacy mask">
+                      <svg viewBox="0 0 24 24"><use href="#ic-eye" /><circle cx="12" cy="12" r="2.8" /></svg>
+                    </button>
+                  </span>
+                  <span class="mb-ac-head-r" data-t="3 个账号|3 accounts"></span>
+                </div>
+
+                <button class="ac-card" data-ac="0" aria-pressed="true">
+                  <span class="ac-card-l">
+                    <span class="ac-radio"><svg viewBox="0 0 24 24"><use href="#ic-check" /></svg></span>
+                    <span>
+                      <span class="mb-acc-top"><span class="mb-acc-name" style="font-size: 13.5px">Lin</span><span class="tier-ultra"><svg style="width: 9.5px; height: 9.5px" viewBox="0 0 16 16"><use href="#ic-ultra" /></svg>ULTRA</span></span>
+                      <span class="mb-acc-mail sens" style="display: block">lin@example.invalid</span>
+                    </span>
+                  </span>
+                  <svg class="ac-chev" viewBox="0 0 24 24"><use href="#ic-chev-down" /></svg>
+                </button>
+
+                <button class="ac-card" data-ac="1" aria-pressed="false">
+                  <span class="ac-card-l">
+                    <span class="ac-radio"><svg viewBox="0 0 24 24"><use href="#ic-check" /></svg></span>
+                    <span>
+                      <span class="mb-acc-top"><span class="mb-acc-name" style="font-size: 13.5px">Team</span><span class="tier-pro"><svg style="width: 9px; height: 9px" viewBox="0 0 16 16"><use href="#ic-spark" /></svg>PRO</span></span>
+                      <span class="mb-acc-mail sens" style="display: block">team@example.invalid</span>
+                    </span>
+                  </span>
+                  <svg class="ac-chev" viewBox="0 0 24 24"><use href="#ic-chev-down" /></svg>
+                </button>
+
+                <button class="ac-card" data-ac="2" aria-pressed="false">
+                  <span class="ac-card-l">
+                    <span class="ac-radio"><svg viewBox="0 0 24 24"><use href="#ic-check" /></svg></span>
+                    <span>
+                      <span class="mb-acc-top"><span class="mb-acc-name" style="font-size: 13.5px">Standby</span><span class="tier-free">FREE</span></span>
+                      <span class="mb-acc-mail sens" style="display: block">standby@example.invalid</span>
+                    </span>
+                  </span>
+                  <svg class="ac-chev" viewBox="0 0 24 24"><use href="#ic-chev-down" /></svg>
+                </button>
+
+                <div class="nw-stamp" data-t="退出确认后四阶段原子切号 · 同步 agy CLI|Atomic switch after quit · syncs agy CLI"></div>
+              </div>
+
+              <div class="nw-foot">
+                <span class="nw-foot-btn" data-t="↗ 打开 Antigravity|↗ Open Antigravity"></span>
+                <span class="nw-foot-btn" id="mbFootTarget" data-t="打开总览页 ↗|Overview ↗"></span>
+              </div>
+            </div>
           </article>
 
-          <article class="case-row" data-case="1">
-            <div class="case-copy">
-              <span class="eyebrow" data-t="02 菜单栏 · 顶栏与托盘浮窗|02 Menu bar · Always a click away"></span>
-              <h3 data-t="不开主窗口，随手看额度、用量与账号|Check quotas, usage and accounts in one click"></h3>
-              <p class="case-desc" data-case-desc></p>
-              <div class="tab-bar" role="group" aria-label="Menu bar views">
-                <button
-                  data-shot="menubar-quota"
-                  aria-pressed="true"
-                  data-t="配额|Quotas"
-                  data-desc="常驻 Mac 菜单栏或 Windows 系统托盘，随时一瞥 Gemini 与 Claude/GPT 的 5 小时和每周双周期余量及重置倒计时，用完即隐。|Always available in your Mac menu bar or Windows tray to check five-hour and weekly quota windows without switching apps."
-                ></button>
-                <button
-                  data-shot="menubar-usage"
-                  aria-pressed="false"
-                  data-t="用量|Usage"
-                  data-desc="在紧凑浮窗里直接查看今日 / 近 7 天 / 近 30 天 Token、请求数、缓存命中率与活跃主力模型分布。|Review today, 7-day or 30-day tokens, requests, cache hit rate and top models right from the lightweight popover."
-                ></button>
-                <button
-                  data-shot="menubar-accounts"
-                  aria-pressed="false"
-                  data-t="账号|Accounts"
-                  data-desc="快速浏览已保存账号、订阅等级与剩余额度；支持 ⌘1 / ⌘2 / ⌘3 快捷键在用量、配额与账号视图间瞬间切换。|Browse saved accounts and balances cleanly, or press ⌘1 / ⌘2 / ⌘3 to jump between Usage, Quotas and Accounts."
-                ></button>
+          <!-- Right Card: 1:1 Authentic Usage Donut + Insights Panel -->
+          <article class="pair-card">
+            <h3 class="pair-head" data-t="三端合账，读懂节律。|One ledger. Clear rhythm."></h3>
+
+            <div class="native-win">
+              <div class="nw-top">
+                <span class="nw-brand" style="font-size: 13.5px" data-t="本地账本与洞察|Local Ledger & Insights"></span>
+                <div class="nw-seg two" id="ledgerSeg" role="group" aria-label="Ledger or Insights">
+                  <button data-lv="bill" aria-pressed="true" data-t="账单|Bill"></button>
+                  <button data-lv="insights" aria-pressed="false" data-t="洞察|Insights"></button>
+                </div>
+              </div>
+
+              <!-- View A: 1:1 Usage Bill + Interactive Hover Donut -->
+              <div class="nw-body" data-lv-view="bill">
+                <div class="nw-subcard">
+                  <div class="bill-top">
+                    <span data-t="API 费用估算|Est. API Cost"></span>
+                    <strong>$23.78</strong>
+                  </div>
+                  <div class="donut-row">
+                    <div class="donut-box">
+                      <svg viewBox="0 0 120 120" id="donutSvg">
+                        <circle cx="60" cy="60" r="46" stroke="var(--subtle)" stroke-width="11" />
+                        <circle class="donut-slice" data-slice="0" cx="60" cy="60" r="46" stroke="var(--accent-bar)" stroke-width="11" stroke-dasharray="141 289" stroke-dashoffset="0" />
+                        <circle class="donut-slice" data-slice="1" cx="60" cy="60" r="46" stroke="var(--green-chart)" stroke-width="11" stroke-dasharray="75 289" stroke-dashoffset="-145" />
+                        <circle class="donut-slice" data-slice="2" cx="60" cy="60" r="46" stroke="var(--violet)" stroke-width="11" stroke-dasharray="41 289" stroke-dashoffset="-224" />
+                        <circle class="donut-slice" data-slice="3" cx="60" cy="60" r="46" stroke="var(--amber)" stroke-width="11" stroke-dasharray="20 289" stroke-dashoffset="-269" />
+                      </svg>
+                      <div class="donut-center">
+                        <strong id="donutVal">$23.78</strong>
+                        <span id="donutSub" data-t="等效账单|Equiv. Bill"></span>
+                      </div>
+                    </div>
+
+                    <div class="model-legend" id="donutLegend">
+                      <button class="legend-btn" data-slice="0">
+                        <i class="legend-dot" style="background: var(--accent-bar)"></i>
+                        <span class="legend-txt"><strong>Gemini Neon</strong><span data-t="$12.02 · 占比 50%|$12.02 · 50%"></span></span>
+                      </button>
+                      <button class="legend-btn" data-slice="1">
+                        <i class="legend-dot" style="background: var(--green-chart)"></i>
+                        <span class="legend-txt"><strong>Claude Opus 5.5</strong><span data-t="$6.32 · 占比 27%|$6.32 · 27%"></span></span>
+                      </button>
+                      <button class="legend-btn" data-slice="2">
+                        <i class="legend-dot" style="background: var(--violet)"></i>
+                        <span class="legend-txt"><strong>Gemini Helium</strong><span data-t="$3.58 · 占比 15%|$3.58 · 15%"></span></span>
+                      </button>
+                      <button class="legend-btn" data-slice="3">
+                        <i class="legend-dot" style="background: var(--amber)"></i>
+                        <span class="legend-txt"><strong>Claude Sonnet 5.5</strong><span data-t="$1.86 · 占比 8%|$1.86 · 8%"></span></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="nw-subcard grow">
+                  <div class="eff-head">
+                    <div class="eff-head-l">
+                      <strong data-t="缓存命中率|Cache Hit Rate"></strong>
+                      <span data-t="读取 93.3M Token|Read 93.3M Tokens"></span>
+                    </div>
+                    <span class="eff-pct">95.4%</span>
+                  </div>
+                  <div class="q-track"><i style="width: 95.4%"></i></div>
+                  <div class="eff-foot">
+                    <div class="eff-stat">
+                      <span data-t="请求总数|Total Requests"></span>
+                      <strong data-t="756 次|756"></strong>
+                      <em data-t="均约 130K / 次|Avg ~130K / req"></em>
+                    </div>
+                    <div class="eff-stat">
+                      <span data-t="输出速率|Output Speed"></span>
+                      <strong>148.6 tok/s</strong>
+                      <em data-t="加权均值 · 124 次|Weighted · 124 runs"></em>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- View B: 1:1 Insights & Orbit Preview -->
+              <div class="nw-body" data-lv-view="insights" hidden>
+                <div class="orbit-banner">
+                  <strong data-t="✦ 2026 年度回顾 · 6 章本地记忆与 Orbit 长卷|✦ 2026 Year in Review · 6 local Orbit chapters"></strong>
+                  <span data-t="零隐私 PNG 导出|Zero-PII PNG"></span>
+                </div>
+
+                <div class="ins-two">
+                  <div class="nw-subcard">
+                    <div class="ins-label"><span data-t="开发画像|Persona"></span><span>›</span></div>
+                    <div class="persona-row">
+                      <svg class="radar-svg" viewBox="0 0 60 60" aria-hidden="true">
+                        <polygon points="30,6 53,23 44,50 16,50 7,23" stroke="var(--subtle)" stroke-width="1" />
+                        <polygon points="30,15 44,26 39,43 21,43 16,26" stroke="var(--subtle)" stroke-width="1" />
+                        <polygon points="30,9 49,25 41,47 20,44 13,24" fill="rgba(21,128,61,0.18)" stroke="var(--green)" stroke-width="1.6" />
+                      </svg>
+                      <div>
+                        <div class="persona-title" data-t="深夜架构师|Night Architect"></div>
+                        <div class="persona-tags">
+                          <span data-t="夜航选手|Night Owl"></span>
+                          <span data-t="缓存达人|Cache Pro"></span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="nw-subcard">
+                    <div class="ins-label"><span data-t="算力账单|Compute Bill"></span><span>›</span></div>
+                    <div class="ins-big">$410.25 <em data-t="已省 $184|saved $184"></em></div>
+                    <div class="ins-split-bar" aria-hidden="true">
+                      <span style="width: 66%; background: var(--accent-bar); border-radius: 999px"></span>
+                      <span style="width: 34%; background: var(--green-chart); border-radius: 999px"></span>
+                    </div>
+                    <div class="ins-sub" data-t="1.28 亿 tokens · 缓存省 $184|128M tokens · $184 saved"></div>
+                  </div>
+                </div>
+
+                <div class="nw-subcard grow">
+                  <div class="ins-label">
+                    <span data-t="编码节律|Coding Rhythm"></span>
+                    <span class="tier-pro" style="height: 18px; font-size: 10px" data-t="深夜极客|Late Coder"></span>
+                  </div>
+                  <div class="ins-big">22:00 <em style="color: var(--muted); font-weight: 500" data-t="峰值|Peak"></em></div>
+                  <div class="rhythm-bars" aria-hidden="true">
+                    <i style="height: 18%"></i><i style="height: 18%"></i><i style="height: 22%"></i><i style="height: 20%"></i>
+                    <i style="height: 26%"></i><i style="height: 32%"></i><i style="height: 38%"></i><i style="height: 30%"></i>
+                    <i style="height: 28%"></i><i style="height: 26%"></i><i style="height: 36%"></i><i style="height: 44%"></i>
+                    <i style="height: 40%"></i><i style="height: 32%"></i><i class="hi" style="height: 76%"></i>
+                    <i class="hi" style="height: 100%"></i><i class="hi" style="height: 62%"></i>
+                  </div>
+                  <div class="trend-axis" style="margin-bottom: 10px">
+                    <span>00:00</span><span>08:00</span><span>16:00</span><span>22:00</span>
+                  </div>
+                  <div class="ins-sub" data-t="活跃 42 天 · 支持 3:4 纵向画廊与长卷离线导出|42 active days · 3:4 gallery & scroll PNG export"></div>
+                </div>
+              </div>
+
+              <div class="nw-foot">
+                <span class="nw-foot-meta" data-t="桌面 · Remote-SSH · agy CLI 同源汇入本地 SQLite|Desktop · Remote-SSH · agy CLI in local SQLite"></span>
+                <span class="nw-foot-meta" id="ledgerFootHint" data-t="悬停环图查看占比|Hover ring to inspect"></span>
               </div>
             </div>
-            <button class="stage-btn" data-stage="1" data-current-shot="menubar-quota">
-              <img alt="" loading="lazy" />
-              <span class="stage-hint" aria-hidden="true"
-                ><svg viewBox="0 0 24 24"><use href="#expand-icon" /></svg
-              ></span>
-            </button>
           </article>
         </div>
       </section>
 
-      <!-- Fullscreen Gallery Dialog (All 12 Views) -->
-      <dialog id="viewer" aria-labelledby="shotName">
-        <div class="toolbar">
-          <strong id="shotName"></strong>
-          <button id="close" aria-label="Close">
-            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
-          </button>
-        </div>
-        <div class="paper">
-          <button id="zoom" aria-pressed="false"><img id="photo" alt="" /></button>
-          <span
-            id="error"
-            hidden
-            data-t="图片加载失败，请重新选择界面|Could not load image. Select another view."
-          ></span>
-        </div>
-        <div id="thumbnails" role="group" aria-label="macOS">
-          <button data-key="overview" data-t="总览|Overview"></button
-          ><button data-key="accounts" data-t="账号|Accounts"></button
-          ><button data-key="usage" data-t="用量|Usage"></button
-          ><button data-key="insights" data-t="洞察|Insights"></button
-          ><button data-key="settings" data-t="设置|Settings"></button
-          ><button data-key="about" data-t="关于|About"></button
-          ><button data-key="hud-context" data-t="HUD · 上下文|HUD · Context"></button
-          ><button data-key="hud-tokens" data-t="HUD · Token|HUD · Tokens"></button
-          ><button data-key="hud-session" data-t="HUD · 速率|HUD · Speed"></button
-          ><button data-key="menubar-quota" data-t="菜单栏 · 配额|Menu · Quotas"></button
-          ><button data-key="menubar-usage" data-t="菜单栏 · 用量|Menu · Usage"></button
-          ><button data-key="menubar-accounts" data-t="菜单栏 · 账号|Menu · Accounts"></button>
-        </div>
-      </dialog>
+      <!-- Act 3: Unified Privacy & Engineering Boundaries -->
+      <section id="privacy">
+        <div class="wide">
+          <div class="privacy-stage">
+            <div class="privacy-head">
+              <h2 data-t="留在本地，绝不越界。|Local by design. Zero interference."></h2>
+            </div>
 
-      <!-- GitHub High-Frequency FAQ -->
-      <section id="features">
-        <div class="wrap block">
-          <div class="lead">
-            <h2 data-t="常见问题|Frequently asked"></h2>
-            <p
-              data-t="汇总自 GitHub Issues 与社区置顶排障指南。GravityBox 全程本地运行，不修改官方安装包，也不代理你的 API 请求。|Distilled from GitHub issues and community troubleshooting. GravityBox runs locally without patching official binaries or proxying API requests."
-            ></p>
-          </div>
-          <div class="questions">
-            <details>
-              <summary>
-                <span data-t="首次打开提示「已损坏 / 无法打开 / 未验证开发者」怎么办？|Why do Gatekeeper or SmartScreen warn on first launch?"></span
-                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <p
-                data-t="开源预构建包未绑商业公证证书。macOS 将应用拖入「应用程序」后在终端执行一次 xattr -cr /Applications/GravityBox.app 即可；Windows 若弹出 SmartScreen，点击「更多信息 → 仍要运行」。所有正式包均附 .sha256 校验与 SLSA 构建溯源证明。|Open-source releases are not commercially notarized. On macOS, drag GravityBox to Applications and run xattr -cr /Applications/GravityBox.app once; on Windows SmartScreen, click More info → Run anyway. Every release includes .sha256 checksums and SLSA Build Provenance."
-              ></p>
-            </details>
-            <details>
-              <summary>
-                <span data-t="为什么一直提示「等待 Antigravity 连接」？|Stuck on “Waiting for Antigravity connection”?"></span
-                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <p
-                data-t="自 Antigravity 2.33.0 起，官方客户端从外部启动时不再默认开启本地调试端口。建议直接从 GravityBox 左下角点「打开 Antigravity」（或开启启动时自动打开），或点击总览页「安全重启以连接」优雅重连，无需修改官方安装包。|Starting with Antigravity 2.33.0, launching externally no longer enables the loopback debugging port by default. Launch Antigravity from GravityBox (or enable Auto-Open on Launch), or click Safe Relaunch to Connect on Overview—no app patching required."
-              ></p>
-            </details>
-            <details>
-              <summary>
-                <span data-t="监控配额或切换账号会有封号、云端风控隐患吗？|Does quota tracking or account switching risk a ban?"></span
-                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <p
-                data-t="不会。已彻底退役所有云端配额直连与保活请求，配额 100% 仅从正在运行的本机或 SSH 官方语言服务只读读取；刷新频率可设为「仅手动」实现零后台刷新，截图前可按 ⇧⌘M（Windows 为 Ctrl+Shift+M）一键隐藏敏感信息。|No. All cloud quota polling and keep-alive requests are retired. Quotas are read solely from running local or SSH language servers, with a Manual-Only mode for zero background refresh and ⇧⌘M (Ctrl+Shift+M on Windows) instant privacy masking."
-              ></p>
-            </details>
-            <details>
-              <summary>
-                <span data-t="为什么切号前要先退出 Antigravity？会同步 agy CLI 吗？|Why quit before switching, and does it sync agy CLI?"></span
-                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <p
-                data-t="运行中的 Antigravity 会锁定本地数据库与凭据。确认优雅退出后，GravityBox 会安全检测孤儿后台进程、以四阶段快照事务写入并自动同步同源 agy CLI 凭据（与 @google/gemini-cli 隔离），失败完整回滚。|Running Antigravity locks its database and credentials. After graceful exit and confirmation, GravityBox safely checks leftover sidecars, applies a four-stage snapshot transaction, syncs same-origin agy CLI credentials (isolated from @google/gemini-cli), and rolls back on failure."
-              ></p>
-            </details>
-            <details>
-              <summary>
-                <span data-t="支持免 TUN 代理、SSH 远程开发与哪些平台版本？|How about no-TUN proxy, Remote-SSH and supported platforms?"></span
-                ><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <p
-                data-t="支持在设置中免 TUN 单独为 Antigravity 注入 HTTP/HTTPS 代理；Remote-SSH 窗口无需额外 SSH 密钥或拉起外部 ssh 进程，即可自动隔离展示远端配额并合账 Token。已验证 Antigravity 正式版 2.23.0–2.43.1，支持 macOS 14+（Apple Silicon 预构建 / Intel 源码构建）与 Windows 10/11 x64 社区版。|Configure app-scoped HTTP/HTTPS proxy forwarding without TUN in Settings. Remote-SSH windows track isolated remote quotas and merge tokens without extra SSH keys or external ssh processes. Tested with stable Antigravity 2.23.0–2.43.1 on macOS 14+ (Apple Silicon prebuilt, Intel from source) and Windows 10/11 x64."
-              ></p>
-            </details>
+            <div class="boundary-grid">
+              <div class="boundary-item">
+                <strong data-t="零改包挂载|Zero binary patching"></strong>
+                <span
+                  data-t="IDE 状态栏全程通过隔离世界挂载，官方 Antigravity 应用签名与二进制保持 100% 完整。|Session HUD attaches via an isolated world, leaving official Antigravity signatures untouched."
+                ></span>
+              </div>
+              <div class="boundary-item">
+                <strong data-t="零云端风控|Zero cloud polling"></strong>
+                <span
+                  data-t="彻底退役云端接口保活，配额仅只读本机与 SSH 语言服务，支持「仅手动」零后台刷新与 ⇧⌘M 隐私打码。|Quotas are read strictly from active local or SSH language servers, with manual-only refresh and ⇧⌘M masking."
+                ></span>
+              </div>
+              <div class="boundary-item">
+                <strong data-t="四阶段原子切号|Four-stage atomic switching"></strong>
+                <span
+                  data-t="确认 Antigravity 优雅退出后以快照事务写入凭据，同步同源 agy CLI（与 gemini-cli 隔离），失败完整回滚。|Applies a snapshot transaction after graceful exit, syncing same-origin agy CLI with full rollback on failure."
+                ></span>
+              </div>
+              <div class="boundary-item">
+                <strong data-t="免 TUN 代理与双端原生|No-TUN proxy & native apps"></strong>
+                <span
+                  data-t="支持单独为 Antigravity 注入本地代理而不接管全局网卡；macOS 原生 Swift 6 / AppKit，Windows 社区共建 Tauri 2 / Mica。|App-scoped HTTP/HTTPS proxy without system TUN. Swift 6 on macOS and Tauri 2 Mica on Windows."
+                ></span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Integrated Download Section -->
-      <section id="install" aria-labelledby="install-heading">
-        <div class="wrap block">
-          <div class="lead">
-            <h2 id="install-heading" data-t="获取 GravityBox|Get GravityBox"></h2>
-            <p id="version"></p>
-            <a
-              class="textlink"
-              href="https://github.com/Enzoo404/gravitybox/releases"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-t="查看全部版本 ↗|All releases ↗"
-            ></a>
+      <!-- Act 4: Asymmetric Editorial FAQ -->
+      <section id="faq">
+        <div class="wide faq-stage">
+          <div class="faq-head">
+            <h2 data-t="常见问题|FAQ"></h2>
           </div>
-          <div class="options">
-            <div class="switch" id="os"><button>macOS</button><button>Windows</button></div>
-            <p aria-live="polite" id="requirements"></p>
-            <div class="actions">
-              <a id="binary" class="btn primary" rel="noopener noreferrer"
-                ><svg viewBox="0 0 24 24"><use href="#down" /></svg><span></span
-              ></a>
-              <div class="sub-links">
-                <a class="textlink" id="alternate" target="_blank" rel="noopener noreferrer"></a>
-                <a class="textlink" id="checksum" target="_blank" rel="noopener noreferrer">SHA-256 ↗</a>
+          <div class="faq-list">
+            <div class="faq-item" data-open="false">
+              <button class="faq-q" aria-expanded="false">
+                <span data-t="首次打开提示「已损坏 / 未验证开发者」怎么办？|Why do Gatekeeper or SmartScreen warn on first launch?"></span>
+                <svg viewBox="0 0 24 24"><use href="#ic-plus" /></svg>
+              </button>
+              <div class="faq-a-wrap">
+                <div class="faq-a">
+                  <p
+                    data-t="开源预构建包未绑商业公证证书。macOS 拖入「应用程序」后在终端执行一次 xattr -cr /Applications/GravityBox.app 即可；Windows 若弹出 SmartScreen，点「更多信息 → 仍要运行」。所有正式包均附 .sha256 校验与 SLSA 构建溯源证明。|Open-source builds are not commercially notarized. On macOS, move GravityBox to Applications and run xattr -cr /Applications/GravityBox.app once; on Windows SmartScreen, choose More info → Run anyway. Every release includes .sha256 checksums and SLSA Build Provenance."
+                  ></p>
+                </div>
               </div>
             </div>
-            <details id="commands">
-              <summary>
-                <span id="shell"></span><svg class="plus" viewBox="0 0 24 24"><use href="#plus" /></svg>
-              </summary>
-              <div class="terminal">
-                <button id="copy"><span aria-live="polite" data-t="复制|Copy"></span></button>
-                <pre id="cmd"></pre>
+
+            <div class="faq-item" data-open="false">
+              <button class="faq-q" aria-expanded="false">
+                <span data-t="为什么提示「等待 Antigravity 连接」？|Stuck on “Waiting for Antigravity connection”?"></span>
+                <svg viewBox="0 0 24 24"><use href="#ic-plus" /></svg>
+              </button>
+              <div class="faq-a-wrap">
+                <div class="faq-a">
+                  <p
+                    data-t="自 Antigravity 2.33.0 起，外部启动不再默认开启本地调试端口。建议直接从 GravityBox 点「打开 Antigravity」（或开启启动时自动打开），或点总览页「安全重启以连接」优雅重连，无需改包。|Since Antigravity 2.33.0, launching externally no longer enables the loopback debugging port by default. Open Antigravity from GravityBox or click Safe Relaunch to Connect on Overview—no patching needed."
+                  ></p>
+                </div>
               </div>
-            </details>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button class="faq-q" aria-expanded="false">
+                <span data-t="监控配额或切换账号会有封号风控隐患吗？|Does quota tracking or account switching risk a ban?"></span>
+                <svg viewBox="0 0 24 24"><use href="#ic-plus" /></svg>
+              </button>
+              <div class="faq-a-wrap">
+                <div class="faq-a">
+                  <p
+                    data-t="不会。已彻底退役所有云端直连与保活，配额 100% 只读运行中的本机或 SSH 语言服务；刷新可设「仅手动」实现零后台刷新，切号前须确认优雅退出并支持失败自动回滚。|No. Cloud quota polling and keep-alive requests are completely retired. Quotas are read strictly from active local or SSH language servers, with manual-only refresh and atomic rollback on account switch."
+                  ></p>
+                </div>
+              </div>
+            </div>
+
+            <div class="faq-item" data-open="false">
+              <button class="faq-q" aria-expanded="false">
+                <span data-t="支持 Remote-SSH、agy CLI 与哪些系统版本？|How about Remote-SSH, agy CLI and supported OS versions?"></span>
+                <svg viewBox="0 0 24 24"><use href="#ic-plus" /></svg>
+              </button>
+              <div class="faq-a-wrap">
+                <div class="faq-a">
+                  <p
+                    data-t="Remote-SSH 无需额外密钥或外部 ssh 进程，经 SHA-256 防伪核验后即可隔离展示远端配额并自动合账；切号同步同源 agy CLI。支持 macOS 14+（Apple Silicon 预构建 / Intel 源码构建）与 Windows 10/11 x64。|Remote-SSH requires no extra keys or external ssh processes and verifies remote bundles via SHA-256 while merging tokens automatically. Supports macOS 14+ (Apple Silicon prebuilt, Intel from source) and Windows 10/11 x64."
+                  ></p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Support -->
-      <section id="support">
-        <div class="wrap split">
-          <div>
-            <h2 data-t="喜欢它，就点颗星吧|Enjoying GravityBox?"></h2>
-            <p
-              data-t="GravityBox 免费开源，一颗 GitHub Star 就能让更多人发现它。|A GitHub star helps others discover this free, open-source project. You can also report an issue or suggest an improvement."
-            ></p>
-            <div class="actions">
-              <a
-                class="btn primary"
-                href="https://github.com/Enzoo404/gravitybox"
-                target="_blank"
-                rel="noopener noreferrer"
-                ><svg viewBox="0 0 24 24"><use href="#star" /></svg>GitHub Star</a
-              >
-              <a
-                class="btn"
-                href="https://github.com/Enzoo404/gravitybox/issues"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-t="反馈问题 ↗|Feedback & Issues ↗"
-              ></a>
-              <a
-                class="btn"
-                data-en
-                href="https://github.com/Enzoo404/gravitybox/releases/latest"
-                target="_blank"
-                rel="noopener noreferrer"
-                >Latest release ↗</a
-              >
+      <!-- Act 5: Centered Download Stage -->
+      <section id="install">
+        <div class="wide install-stage">
+          <div class="install-box">
+            <h2 data-t="免费开源，即刻开始。|Free, open source, ready now."></h2>
+
+            <div class="os-tabs" id="osTabs" role="group" aria-label="Operating system">
+              <button data-os="0" aria-pressed="true">macOS</button>
+              <button data-os="1" aria-pressed="false">Windows</button>
             </div>
-            <p data-zh style="margin-top: 24px">
-              微信赞赏完全自愿，用于适配 Antigravity 新版本的 Token
-              消耗和日常维护。所有功能和支持都对大家同等开放。
-            </p>
-            <p data-en style="margin-top: 24px">International sponsorship is currently unavailable.</p>
+
+            <div class="dl-stack">
+              <a class="btn-main" id="binary" rel="noopener noreferrer"></a>
+              <p class="dl-meta">
+                <span id="requirements"></span>
+                <span aria-hidden="true">·</span>
+                <a id="alternate" target="_blank" rel="noopener noreferrer"></a>
+              </p>
+            </div>
+
+            <div class="cli-card">
+              <div class="cli-head">
+                <span class="cli-title" id="cliTitle"></span>
+                <button class="cli-copy" id="copy"><span aria-live="polite" data-t="复制|Copy"></span></button>
+              </div>
+              <pre id="cmd"></pre>
+            </div>
           </div>
-          <figure class="reward" data-zh>
-            <img id="qr" alt="微信赞赏码" loading="eager" width="512" height="512" style="height: auto" />
-            <figcaption>
-              <svg
-                viewBox="0 0 24 24"
-                style="fill: #07c160; stroke: none; width: 16px; height: 16px"
-                aria-hidden="true"
-              >
-                <path
-                  d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z"
-                /></svg
-              >微信扫一扫赞赏
-            </figcaption>
-          </figure>
         </div>
       </section>
     </main>
 
-    <!-- Compact Weightless Wordmark Footer -->
-    <footer id="footer">
-      <div class="wrap">
-        <div class="wordmark-wrap">
-          <div class="grav-wordmark" id="gravWordmark" aria-label="GravityBox"></div>
+    <footer id="support">
+      <div class="wide">
+        <div class="closing-stage" data-zh>
+          <h2 class="closing-title">支持 GravityBox</h2>
+
+          <figure class="reward-card">
+            <img id="qr" alt="微信赞赏码" decoding="async" width="512" height="512" />
+            <figcaption class="reward-text">
+              <strong>微信扫码赞赏</strong>
+              完全自愿，用于新版本适配与日常维护
+            </figcaption>
+          </figure>
         </div>
+
         <div class="foot-bar">
           <span>GravityBox · MIT</span>
-          <div>
+          <div class="foot-links">
             <a
               href="https://github.com/Enzoo404/gravitybox/releases"
               target="_blank"
@@ -1587,7 +2832,7 @@
               data-t="开源协议|License"
             ></a>
             <a href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer"
-              >Issues ↗</a
+              >Issues</a
             >
           </div>
         </div>
@@ -1598,772 +2843,576 @@
       const $ = (s) => document.querySelector(s),
         $$ = (s) => [...document.querySelectorAll(s)],
         t = (s) => s.split("|")[zh ? 0 : 1];
+
       $$("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
       $$(zh ? "[data-en]" : "[data-zh]").forEach((el) => el.remove());
       if (zh) $("#qr").src = "wechat-reward.png";
 
       let manual = ["light", "dark"].includes(preference);
-      function links() {
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+
+      function syncLangLink() {
         const next = new URL(location.href);
         next.searchParams.set("lang", zh ? "en" : "zh-CN");
         if (manual) next.searchParams.set("theme", root.dataset.theme);
+        else next.searchParams.delete("theme");
         $("#lang").href = next.href;
       }
-      window.addEventListener("hashchange", links);
+      window.addEventListener("hashchange", syncLangLink);
 
-      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-
-      // ===== 1. Live 60fps Anti-Gravity Orbital Particle Field (#field) =====
-      const heroEl = $("#hero"),
-        fieldCanvas = $("#field"),
-        fCtx = fieldCanvas.getContext("2d");
-      let fW = 0,
-        fH = 0,
-        fScale = 1,
-        particles = [],
-        heroInView = true,
-        heroRaf = 0,
-        lastNow = 0;
-      const pointer = { active: false, x: 0, y: 0, vx: 0, vy: 0 };
-
-      function heroPalette() {
-        return root.dataset.theme === "dark"
-          ? ["#60a5fa", "#38bdf8", "#818cf8", "#34d399", "#fbbf24", "#fb7185"]
-          : ["#2563eb", "#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ef4444"];
-      }
-
-      function rebuildHeroParticles() {
-        const w = heroEl.clientWidth,
-          h = heroEl.clientHeight;
-        if (!w || !h || !fCtx) return;
-        fScale = Math.min(2, devicePixelRatio || 1, 3000 / w);
-        fW = w;
-        fH = h;
-        fieldCanvas.width = Math.round(w * fScale);
-        fieldCanvas.height = Math.round(h * fScale);
-        const small = w < 700;
-        const count = small ? 120 : 240;
-        let seed = 20269;
-        const rand = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
-        const cx = w * 0.5,
-          cy = h * 0.51;
-        const rx = w * (small ? 0.44 : 0.345),
-          ry = h * (small ? 0.44 : 0.47);
-        particles = [];
-        for (let i = 0; i < count; i++) {
-          const theta = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.24;
-          const band = 0.64 + Math.pow(rand(), 0.78) * 0.8;
-          const x0 = cx + Math.cos(theta) * rx * band;
-          const y0 = cy + Math.sin(theta) * ry * band;
-          const nx = (x0 - cx) / (w * (small ? 0.39 : 0.265));
-          const ny = (y0 - cy) / (h * (small ? 0.36 : 0.385));
-          const dist = Math.hypot(nx, ny);
-          if (dist < 1) continue;
-          const edgeFade = Math.max(0, 1 - Math.max(0, band - 1.06) * 1.45);
-          const innerFade = Math.min(1, (dist - 1) * 1.85);
-          const baseAlpha = edgeFade * innerFade * (0.48 + 0.52 * rand());
-          if (baseAlpha < 0.08) continue;
-          const colorIdx =
-            rand() < 0.76
-              ? Math.floor((((Math.sin(theta + 0.7) + 1) * 0.5) * 6) % 6)
-              : Math.floor(rand() * 6);
-          particles.push({
-            theta,
-            band,
-            rx,
-            ry,
-            orbit: (rand() > 0.2 ? 1 : -1) * (0.032 + rand() * 0.048),
-            bAmp: (small ? 3.5 : 5.5) + rand() * (small ? 4 : 7),
-            bFreq: 0.7 + rand() * 0.9,
-            bPhase: rand() * Math.PI * 2,
-            len: (small ? 3.8 : 5.2) + rand() * (small ? 3.2 : 4.8),
-            lw: (small ? 1.6 : 2.0) + rand() * 0.85,
-            baseAlpha,
-            colorIdx,
-            jitter: (rand() - 0.5) * 0.32,
-            x: x0,
-            y: y0,
-            vx: 0,
-            vy: 0,
-            angle: theta + Math.PI * 0.45,
-          });
-        }
-        drawHeroFrame(performance.now(), 0.016);
-      }
-
-      function drawHeroFrame(now, dt) {
-        if (!fCtx || !fW || !fH) return;
-        const pal = heroPalette();
-        const dark = root.dataset.theme === "dark";
-        const cx = fW * 0.5,
-          cy = fH * 0.51;
-        const tSec = now * 0.001;
-        const radius = fW < 700 ? 120 : 195;
-        const r2 = radius * radius;
-        const step = Math.min(dt, 0.04) * 60;
-
-        fCtx.setTransform(fScale, 0, 0, fScale, 0, 0);
-        fCtx.clearRect(0, 0, fW, fH);
-        fCtx.lineCap = "round";
-
-        for (let i = 0; i < particles.length; i++) {
-          const p = particles[i];
-          const curTheta = reduced.matches ? p.theta : p.theta + tSec * p.orbit;
-          const breath = reduced.matches ? 0 : Math.sin(tSec * p.bFreq + p.bPhase) * p.bAmp;
-          const tx = cx + Math.cos(curTheta) * (p.rx * p.band + breath);
-          const ty = cy + Math.sin(curTheta) * (p.ry * p.band + breath);
-
-          if (reduced.matches) {
-            p.x = tx;
-            p.y = ty;
-          } else {
-            p.vx += (tx - p.x) * 0.072 * step;
-            p.vy += (ty - p.y) * 0.072 * step;
-            if (pointer.active) {
-              const dx = p.x - pointer.x,
-                dy = p.y - pointer.y;
-              const d2 = dx * dx + dy * dy;
-              if (d2 > 1 && d2 < r2) {
-                const d = Math.sqrt(d2);
-                const f = 1 - d / radius;
-                const push = f * f * 5.2 * step;
-                p.vx += (dx / d) * push + pointer.vx * f * 0.09;
-                p.vy += (dy / d) * push + pointer.vy * f * 0.09;
-              }
-            }
-            const damp = Math.pow(0.83, step);
-            p.vx *= damp;
-            p.vy *= damp;
-            p.x += p.vx * step;
-            p.y += p.vy * step;
-          }
-
-          const speed = Math.hypot(p.vx, p.vy);
-          const targetAngle =
-            speed > 0.65 ? Math.atan2(p.vy, p.vx) : curTheta + Math.PI * 0.44 + p.jitter;
-          let diff = targetAngle - p.angle;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          p.angle += diff * (speed > 0.65 ? 0.28 : 0.12);
-
-          const boost = Math.min(0.32, speed * 0.045);
-          const stretch = 1 + Math.min(0.45, speed * 0.06);
-          const half = p.len * stretch * 0.5;
-          const ca = Math.cos(p.angle),
-            sa = Math.sin(p.angle);
-
-          fCtx.globalAlpha = Math.min(1, p.baseAlpha * (dark ? 0.78 : 0.88) + boost);
-          fCtx.lineWidth = p.lw;
-          fCtx.strokeStyle = pal[p.colorIdx];
-          fCtx.beginPath();
-          fCtx.moveTo(p.x - half * ca, p.y - half * sa);
-          fCtx.lineTo(p.x + half * ca, p.y + half * sa);
-          fCtx.stroke();
-        }
-        pointer.vx *= 0.72;
-        pointer.vy *= 0.72;
-      }
-
-      function tickHero(now) {
-        if (!heroInView || document.hidden || reduced.matches) {
-          heroRaf = 0;
-          return;
-        }
-        const dt = lastNow ? (now - lastNow) * 0.001 : 0.016;
-        lastNow = now;
-        drawHeroFrame(now, dt);
-        heroRaf = requestAnimationFrame(tickHero);
-      }
-      function ensureHeroLoop() {
-        if (reduced.matches || !heroInView || document.hidden) {
-          cancelAnimationFrame(heroRaf);
-          heroRaf = 0;
-          drawHeroFrame(performance.now(), 0.016);
-          return;
-        }
-        if (!heroRaf) {
-          lastNow = performance.now();
-          heroRaf = requestAnimationFrame(tickHero);
-        }
-      }
-
-      heroEl.addEventListener("pointermove", (e) => {
-        if (e.pointerType !== "mouse" || reduced.matches) return;
-        const r = heroEl.getBoundingClientRect();
-        const nx = e.clientX - r.left,
-          ny = e.clientY - r.top;
-        pointer.vx = pointer.active ? Math.max(-24, Math.min(24, nx - pointer.x)) : 0;
-        pointer.vy = pointer.active ? Math.max(-24, Math.min(24, ny - pointer.y)) : 0;
-        pointer.x = nx;
-        pointer.y = ny;
-        pointer.active = true;
-      });
-      heroEl.addEventListener("pointerleave", () => {
-        pointer.active = false;
-      });
-
-      function paintAll() {
-        rebuildHeroParticles();
-        ensureHeroLoop();
-      }
-
-      if (window.ResizeObserver) {
-        const ro = new ResizeObserver(paintAll);
-        ro.observe(heroEl);
-      } else window.addEventListener("resize", paintAll);
-
-      // Subtle header hairline only after scrolling past the top
       const headerEl = $("#header");
       const syncHeaderLine = () => headerEl.classList.toggle("scrolled", scrollY > 12);
       window.addEventListener("scroll", syncHeaderLine, { passive: true });
       syncHeaderLine();
 
-      // ===== 3. Interactive 6-Page Main App Stage + 2 Companion Rows + Lightbox =====
-      const viewer = $("#viewer"),
-        photo = $("#photo"),
-        zoom = $("#zoom"),
-        thumbs = [...$("#thumbnails").children];
-      const shotLabels = Object.fromEntries(thumbs.map((b) => [b.dataset.key, b.textContent]));
-      function shotSrc(key) {
-        return "shots/" + (zh ? "zh" : "en") + "-" + root.dataset.theme + "/" + key + ".avif";
+      // ===== 1. 1:1 Authentic Session HUD Popover =====
+      const hudSegs = $$(".hud-seg"),
+        hudPopover = $("#hudPopover"),
+        hudPopBody = $("#hudPopBody");
+
+      function hudRowHtml(label, val, opts = {}) {
+        const dot = opts.dot ? `<i class="hud-leg-dot" style="background:${opts.dot}"></i>` : "";
+        const cls = opts.save ? "hud-row-v save" : "hud-row-v";
+        return `<div class="hud-row"><span class="hud-row-l">${dot}${t(label)}</span><span class="${cls}">${val.includes("|") ? t(val) : val}</span></div>`;
       }
 
-      const appPages = ["overview", "accounts", "usage", "insights", "settings", "about"];
-      const appScreen = $("#appScreen"),
-        appCaption = $("#appCaption"),
-        appZoom = $("#appZoom"),
-        appTabs = [...$("#appTabs").children],
-        sideSpots = $$(".side-spot");
-      let activeAppPage = "overview";
-      const preloadedThemes = new Set();
+      const hudTemplates = {
+        context: () => `
+          <div class="hud-pop-head">
+            <span class="hud-pop-title">
+              <span>${t("当前上下文 · Hydrogen|Context · Hydrogen")}</span>
+              <span class="hud-role-pill">${t("执行|Exec")}</span>
+              <span class="num">66.2%</span>
+            </span>
+            <span class="hud-cap-badge">339K / 512K</span>
+          </div>
+          <div class="hud-ctx-track">
+            <span style="width:65.6%;background:var(--accent-bar)"></span>
+            <span style="width:0.6%;background:var(--cyan)"></span>
+          </div>
+          <div class="hud-rows">
+            ${hudRowHtml("缓存复用上下文|Cached context", "337K tok", { dot: "var(--accent-bar)" })}
+            ${hudRowHtml("本步新增输入|Uncached input", "2.46K tok", { dot: "var(--cyan)" })}
+            ${hudRowHtml("本步生成输出|Step output", "346 tok")}
+            ${hudRowHtml("本步缓存复用|Step cache reuse", "99.4%", { save: true })}
+          </div>
+          <div class="hud-div-dashed"></div>
+          <div class="hud-rows">
+            ${hudRowHtml("当前模型峰值|Model peak", "466K tok")}
+          </div>
+          <div class="hud-stage-block">
+            <div class="hud-stage-kicker">${t("曾用模型上下文|Previous model context")}</div>
+            <div class="hud-stage-item">
+              <span class="hud-stage-l"><i class="hud-stage-o"></i>Neon<span class="hud-role-pill">${t("规划|Plan")}</span><span class="hud-count-badge">2</span></span>
+              <span class="hud-row-v">61.8% · 316K / 512K</span>
+            </div>
+            <div class="hud-stage-mini-bar"><i></i></div>
+          </div>
+        `,
+        tokens: () => `
+          <div class="hud-pop-head">
+            <span class="hud-pop-title">
+              <svg class="hud-spark" viewBox="0 0 16 16"><use href="#ic-spark"/></svg>
+              <span>${t("Token 用量|Token Usage")}</span>
+            </span>
+            <span class="hud-cap-badge">58.6M tok</span>
+          </div>
+          <div class="hud-div-solid"></div>
+          <div class="hud-rows">
+            ${hudRowHtml("缓存命中|Cache hit", "96.7%")}
+            ${hudRowHtml("未缓存输入|Uncached input", "1.83M tok")}
+            ${hudRowHtml("缓存读取|Cache reads", "56.6M tok")}
+            ${hudRowHtml("缓存写入|Cache writes", "100K tok")}
+            ${hudRowHtml("输出|Output", "105K tok")}
+            ${hudRowHtml("思维链 / 回复|Reasoning / reply", "42.8K / 62.2K tok")}
+          </div>
+          <div class="hud-div-dashed"></div>
+          <div class="hud-rows">
+            ${hudRowHtml("估算费用|Estimated cost", "~$0.18")}
+            ${hudRowHtml("缓存节省|Cache savings", "~$1.02", { save: true })}
+          </div>
+        `,
+        session: () => `
+          <div class="hud-pop-head">
+            <span class="hud-pop-title">
+              <i class="hud-dot"></i>
+              <span>${t("对话统计|Session Stats")}</span>
+            </span>
+            <span class="hud-cap-badge">${t("3 轮 19 步|3 turns 19 steps")}</span>
+          </div>
+          <div class="hud-div-solid"></div>
+          <div class="hud-rows">
+            ${hudRowHtml("模型用时|Model time", "1分12秒|1m 12s")}
+            ${hudRowHtml("工具调用用时|Tool time", "28秒|28s")}
+            ${hudRowHtml("首 Token 平均 (TTFT)|Avg TTFT", "1.42 秒|1.42 s")}
+            ${hudRowHtml("输出速度 (TPS)|Throughput (TPS)", "90.4 tok/s")}
+          </div>
+          <div class="hud-div-dashed"></div>
+          <div class="hud-rows">
+            ${hudRowHtml("本轮用时|Current turn", "18秒|18s")}
+            ${hudRowHtml("最近一步 TTFT|Latest TTFT", "1.18 秒|1.18 s")}
+            ${hudRowHtml("最近一步 TPS|Latest TPS", "96.2 tok/s")}
+            ${hudRowHtml("子智能体状态|Subagents", "2 个运行中 (8 步)|2 running (8 steps)")}
+          </div>
+        `,
+      };
 
-      // Label hotspots for screen readers
-      sideSpots.forEach((spot) => {
-        const k = spot.dataset.appPage;
-        spot.setAttribute("aria-label", shotLabels[k] || k);
-      });
+      const hudAlign = { session: "left", tokens: "center", context: "right" };
+      const hudShift = { left: -118, center: -4, right: 108 };
+      let activeHudKey = "tokens";
 
-      function preloadMainAppPages() {
-        const themeKey = (zh ? "zh" : "en") + "-" + root.dataset.theme;
-        if (preloadedThemes.has(themeKey)) return;
-        preloadedThemes.add(themeKey);
-        const start = () => {
-          appPages.forEach((p) => {
-            if (p === activeAppPage) return;
-            const img = new Image();
-            img.decoding = "async";
-            img.src = shotSrc(p);
-          });
-        };
-        if ("requestIdleCallback" in window) requestIdleCallback(start, { timeout: 1200 });
-        else setTimeout(start, 300);
+      function syncHudArrow(key) {
+        const seg = hudSegs.find((b) => b.dataset.hud === key);
+        const wrap = hudPopover.parentElement;
+        if (!seg || !wrap) return;
+        const wrapRect = wrap.getBoundingClientRect();
+        const segRect = seg.getBoundingClientRect();
+        const popW = hudPopover.offsetWidth;
+        if (!popW) return;
+        const align = hudAlign[key] || "right";
+        const dx = window.innerWidth > 980 ? hudShift[align] || 0 : 0;
+        const popLeft = wrapRect.left + (wrapRect.width - popW) / 2 + dx;
+        const segCenter = segRect.left + segRect.width / 2;
+        const x = Math.max(26, Math.min(popW - 26, segCenter - popLeft));
+        hudPopover.style.setProperty("--arrow-x", x.toFixed(1) + "px");
       }
 
-      function selectAppPage(pageKey, animate) {
-        activeAppPage = pageKey;
-        const tabBtn = appTabs.find((b) => b.dataset.appPage === pageKey) || appTabs[0];
-        appTabs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.appPage === pageKey));
-        sideSpots.forEach((b) => b.setAttribute("aria-pressed", b.dataset.appPage === pageKey));
-        const label = "macOS · " + (shotLabels[pageKey] || pageKey);
-        appScreen.alt = label;
-        appZoom.setAttribute("aria-label", label + " — " + t("点击放大查看|Click to inspect"));
-        const nextSrc = shotSrc(pageKey);
-        if (appScreen.getAttribute("src") !== nextSrc) appScreen.src = nextSrc;
-        const nextCap = t(tabBtn.dataset.cap);
-        if (animate && !reduced.matches && appCaption.textContent !== nextCap) {
-          appCaption.style.opacity = "0.25";
-          requestAnimationFrame(() => {
-            appCaption.textContent = nextCap;
-            appCaption.style.opacity = "1";
-          });
+      function setHud(key, animate) {
+        activeHudKey = key;
+        hudSegs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.hud === key));
+        hudPopover.dataset.align = hudAlign[key] || "right";
+        syncHudArrow(key);
+        const render = () => (hudPopBody.innerHTML = (hudTemplates[key] || hudTemplates.context)());
+        if (animate && !reduced.matches) {
+          hudPopBody.style.opacity = "0";
+          setTimeout(() => {
+            render();
+            hudPopBody.style.opacity = "1";
+          }, 100);
         } else {
-          appCaption.textContent = nextCap;
+          render();
         }
       }
+      hudSegs.forEach((b) => (b.onclick = () => setHud(b.dataset.hud, true)));
+      window.addEventListener("resize", () => syncHudArrow(activeHudKey), { passive: true });
+      setHud("tokens", false);
 
-      appTabs.forEach((b) => (b.onclick = () => selectAppPage(b.dataset.appPage, true)));
-      sideSpots.forEach((b) => (b.onclick = () => selectAppPage(b.dataset.appPage, true)));
-      appZoom.onclick = () => openViewerByKey(activeAppPage);
-      $("#appTabs").addEventListener("keydown", (e) => {
-        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-        e.preventDefault();
-        const cur = appPages.indexOf(activeAppPage);
-        const nextIdx = (cur + (e.key === "ArrowRight" ? 1 : appPages.length - 1)) % appPages.length;
-        selectAppPage(appPages[nextIdx], true);
-        appTabs[nextIdx].focus();
-      });
-
-      // Companion 2-step rows (01 IDE HUD + 02 Menu Bar)
-      const stages = $$(".stage-btn");
-      function updateStage(stageEl, key, fade) {
-        stageEl.dataset.currentShot = key;
-        const img = stageEl.querySelector("img");
-        const nextSrc = shotSrc(key);
-        const label = "macOS · " + (shotLabels[key] || key);
-        img.alt = label;
-        stageEl.setAttribute("aria-label", label + " — " + t("点击放大查看|Click to inspect"));
-        if (img.getAttribute("src") === nextSrc) return;
-        if (fade && !reduced.matches) {
-          img.style.opacity = "0";
-          img.style.transform = "scale(0.985)";
-          img.onload = () => {
-            img.style.opacity = "1";
-            img.style.transform = "";
-          };
-        }
-        img.src = nextSrc;
-      }
-
-      $$(".case-row").forEach((row) => {
-        const stageEl = row.querySelector(".stage-btn");
-        const descEl = row.querySelector("[data-case-desc]");
-        const tabBtns = [...row.querySelectorAll(".tab-bar button")];
-        function activateTab(btn, animate) {
-          tabBtns.forEach((el) => el.setAttribute("aria-pressed", el === btn));
-          if (descEl && btn.dataset.desc) {
-            const nextText = t(btn.dataset.desc);
-            if (animate && !reduced.matches && descEl.textContent !== nextText) {
-              descEl.style.opacity = "0.25";
-              requestAnimationFrame(() => {
-                descEl.textContent = nextText;
-                descEl.style.opacity = "1";
-              });
-            } else {
-              descEl.textContent = nextText;
-            }
-          }
-          updateStage(stageEl, btn.dataset.shot, animate);
-        }
-        if (tabBtns.length) {
-          activateTab(tabBtns[0], false);
-          tabBtns.forEach((btn) => (btn.onclick = () => activateTab(btn, true)));
-        }
-        stageEl.onclick = () => openViewerByKey(stageEl.dataset.currentShot);
-      });
-
-      function syncAllShots() {
-        selectAppPage(activeAppPage, false);
-        preloadMainAppPages();
-        stages.forEach((el) => updateStage(el, el.dataset.currentShot, false));
-      }
-
-      // Lightbox Dialog
-      let selected = 0;
-      function zoomState(on) {
-        zoom.setAttribute("aria-pressed", on);
-        zoom.title = on ? t("适应窗口|Fit to window") : t("放大查看|Zoom in");
-        zoom.setAttribute("aria-label", zoom.title);
-      }
-      function selectShot(i) {
-        selected = (i + thumbs.length) % thumbs.length;
-        zoomState(false);
-        const b = thumbs[selected];
-        viewer.dataset.shot = b.dataset.key;
-        thumbs.forEach((el, k) => el.setAttribute("aria-pressed", k === selected));
-        photo.alt = $("#shotName").textContent = "macOS  ·  " + b.textContent;
-        photo.style.opacity = "0";
-        $("#error").hidden = true;
-        zoom.hidden = false;
-        photo.src = shotSrc(b.dataset.key);
-      }
-      function openViewerByKey(key) {
-        const idx = thumbs.findIndex((b) => b.dataset.key === key);
-        viewer.showModal();
-        selectShot(idx >= 0 ? idx : 0);
-      }
-      photo.onload = () => {
-        photo.style.opacity = "1";
-        $(".paper").scrollTo(0, 0);
+      // ===== 2. 1:1 Authentic Menu Bar Popover =====
+      const mbWin = $("#mbWin"),
+        mbSegBtns = $$("#mbSeg button"),
+        mbViews = $$("[data-mb-view]"),
+        mbFootTarget = $("#mbFootTarget");
+      const mbFootMap = {
+        quota: "打开总览页 ↗|Overview ↗",
+        usage: "打开用量页 ↗|Usage ↗",
+        accounts: "打开账号页 ↗|Accounts ↗",
       };
-      photo.onerror = () => {
-        zoom.hidden = true;
-        $("#error").hidden = false;
-      };
-      thumbs.forEach((b, i) => (b.onclick = () => selectShot(i)));
-      $("#close").ariaLabel = t("关闭|Close");
-      $("#close").onclick = () => viewer.close();
-      viewer.addEventListener("click", (e) => {
-        if (e.target !== viewer) return;
-        const r = viewer.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
-          viewer.close();
-      });
-      viewer.addEventListener("keydown", (e) => {
-        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-          e.preventDefault();
-          selectShot(selected + (e.key === "ArrowRight" ? 1 : -1));
-          if ($("#thumbnails").contains(document.activeElement)) thumbs[selected].focus();
-        }
-      });
-      zoom.onclick = () => {
-        const on = zoom.getAttribute("aria-pressed") !== "true";
-        if (on) zoom.style.setProperty("--fit-zoom", Math.ceil(photo.clientWidth * 1.5) + "px");
-        zoomState(on);
-        const paper = $(".paper");
-        const hud = (viewer.dataset.shot || "").startsWith("hud-");
-        paper.scrollTo(
-          paper.scrollWidth * (hud ? 0.68 : 0.5) - paper.clientWidth / 2,
-          paper.scrollHeight * (hud ? 0.58 : 0.39) - paper.clientHeight / 2,
-        );
-      };
-      let origin;
-      $(".paper").addEventListener(
-        "touchstart",
-        (e) => {
-          origin = e.touches.length === 1 ? e.touches[0] : null;
-        },
-        { passive: true },
-      );
-      $(".paper").addEventListener(
-        "touchend",
-        (e) => {
-          if (!origin || zoom.getAttribute("aria-pressed") === "true") return;
-          const dx = e.changedTouches[0].clientX - origin.clientX,
-            dy = e.changedTouches[0].clientY - origin.clientY;
-          if (Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.6) selectShot(selected + (dx < 0 ? 1 : -1));
-          origin = null;
-        },
-        { passive: true },
-      );
 
-      // ===== 4. Weightless Footer Wordmark =====
-      const wordmarkEl = $("#gravWordmark");
-      const letters = [..."GravityBox"].map((ch, idx) => {
-        const span = document.createElement("span");
-        span.className = "grav-ch";
-        span.textContent = ch;
-        span.setAttribute("aria-hidden", "true");
-        wordmarkEl.append(span);
-        return {
-          el: span,
-          idx,
-          y: 0,
-          vy: 0,
-          rot: 0,
-          vrot: 0,
-          phase: idx * 0.68,
-          freq: 1.15 + (idx % 4) * 0.17,
-          amp: 1.8 + (idx % 3) * 0.65,
+      mbSegBtns.forEach((b) => {
+        b.onclick = () => {
+          const k = b.dataset.mb;
+          mbSegBtns.forEach((el) => el.setAttribute("aria-pressed", el === b));
+          mbViews.forEach((v) => (v.hidden = v.dataset.mbView !== k));
+          mbFootTarget.textContent = t(mbFootMap[k]);
         };
       });
-      let footInView = false,
-        footRaf = 0,
-        footEntered = false,
-        footEnterTime = 0;
-      const footPtr = { active: false, x: 0, y: 0 };
 
-      wordmarkEl.addEventListener("pointermove", (e) => {
-        if (e.pointerType !== "mouse" || reduced.matches) return;
-        footPtr.active = true;
-        footPtr.x = e.clientX;
-        footPtr.y = e.clientY;
-      });
-      wordmarkEl.addEventListener("pointerleave", () => {
-        footPtr.active = false;
-      });
+      // Refresh micro-feedback
+      $("#mbRefreshBtn").onclick = () => {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0"),
+          mm = String(now.getMinutes()).padStart(2, "0");
+        $$(".mb-time-stamp").forEach((el) => (el.textContent = t("更新于 |Updated ") + hh + ":" + mm));
+      };
 
-      function tickWordmark(now) {
-        if (!footInView || document.hidden || reduced.matches) {
-          footRaf = 0;
-          return;
-        }
-        const tSec = now * 0.001;
-        const sinceEnter = footEntered ? (now - footEnterTime) * 0.001 : 10;
-        for (let i = 0; i < letters.length; i++) {
-          const item = letters[i];
-          const enterDelay = i * 0.022;
-          const enterP = Math.max(0, Math.min(1, (sinceEnter - enterDelay) / 0.38));
-          const easeOut = 1 - Math.pow(1 - enterP, 3);
-          const entryOffset = (1 - easeOut) * 14;
-          const idleY = Math.sin(tSec * item.freq + item.phase) * item.amp;
-          const idleRot = Math.cos(tSec * item.freq * 0.8 + item.phase) * 0.85;
-
-          let targetLift = 0,
-            targetRot = 0;
-          if (footPtr.active) {
-            const rect = item.el.getBoundingClientRect();
-            const lcx = rect.left + rect.width * 0.5;
-            const lcy = rect.top + rect.height * 0.5;
-            const dx = lcx - footPtr.x;
-            const dy = lcy - footPtr.y;
-            const dist = Math.hypot(dx, dy);
-            const influence = 145;
-            if (dist < influence) {
-              const f = 1 - dist / influence;
-              const quad = f * f;
-              targetLift = -18 * quad;
-              targetRot = (dx / influence) * 10 * f;
-            }
-          }
-          item.vy += (targetLift - item.y) * 0.16;
-          item.vy *= 0.76;
-          item.y += item.vy;
-
-          item.vrot += (targetRot - item.rot) * 0.16;
-          item.vrot *= 0.76;
-          item.rot += item.vrot;
-
-          item.el.style.opacity = enterP >= 1 ? "1" : String(0.55 + 0.45 * easeOut);
-          item.el.style.transform =
-            "translate3d(0," +
-            (idleY + item.y + entryOffset).toFixed(2) +
-            "px,0) rotate(" +
-            (idleRot + item.rot).toFixed(2) +
-            "deg)";
-        }
-        footRaf = requestAnimationFrame(tickWordmark);
+      // Privacy mask eye buttons + ⇧⌘M shortcut
+      const maskBtns = $$("[data-mask-trigger]");
+      function toggleMask() {
+        const next = !mbWin.classList.contains("masked");
+        mbWin.classList.toggle("masked", next);
+        maskBtns.forEach((b) => b.setAttribute("aria-pressed", String(next)));
       }
+      maskBtns.forEach((b) => (b.onclick = toggleMask));
+      document.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+          e.preventDefault();
+          toggleMask();
+        }
+      });
 
-      function ensureFooterLoop() {
-        if (reduced.matches) {
-          cancelAnimationFrame(footRaf);
-          footRaf = 0;
-          letters.forEach((l) => {
-            l.el.style.opacity = "1";
-            l.el.style.transform = "";
+      // Usage tab range & metric interactive simulation
+      const usageData = {
+        today: {
+          tok: "98.2M",
+          req: "756",
+          usd: "$23.78",
+          cache: "95.4%",
+          title: "今日趋势|Today trend",
+          axis: ["00时|00:00", "06时|06:00", "12时|12:00", "18时|18:00", "23时|23:00"],
+          tokens: [0, 0, 0, 0, 0, 0, 0, 28, 66, 52, 0, 0, 96, 78, 60, 0, 0, 44, 34, 0],
+          requests: [0, 0, 0, 0, 0, 0, 0, 38, 72, 60, 0, 0, 88, 94, 52, 0, 0, 48, 30, 0],
+        },
+        "7d": {
+          tok: "612M",
+          req: "4,820",
+          usd: "$148.60",
+          cache: "94.1%",
+          title: "近 7 天趋势|7-day trend",
+          axis: ["7天前|7d ago", "5天前|5d ago", "3天前|3d ago", "昨天|Yesterday", "今天|Today"],
+          tokens: [42, 68, 54, 86, 94, 72, 60, 48, 76, 88, 64, 58, 92, 82, 70, 56, 62, 78, 84, 50],
+          requests: [50, 62, 58, 80, 90, 68, 54, 44, 72, 84, 60, 66, 96, 78, 68, 52, 60, 74, 80, 46],
+        },
+        "30d": {
+          tok: "1.94B",
+          req: "15,340",
+          usd: "$296.40",
+          cache: "93.8%",
+          title: "近 30 天趋势|30-day trend",
+          axis: ["30天前|30d ago", "20天前|20d ago", "10天前|10d ago", "今天|Today"],
+          tokens: [36, 48, 62, 54, 70, 82, 76, 64, 58, 88, 94, 80, 72, 66, 78, 84, 90, 74, 68, 62],
+          requests: [40, 52, 60, 58, 74, 78, 72, 68, 62, 86, 92, 84, 70, 64, 76, 80, 88, 72, 66, 58],
+        },
+        all: {
+          tok: "3.00B",
+          req: "27,175",
+          usd: "$410.25",
+          cache: "94.6%",
+          title: "全部趋势|All-time trend",
+          axis: ["2025 Q4|2025 Q4", "2026 Q2|2026 Q2", "2026 Q3|2026 Q3", "现在|Now"],
+          tokens: [24, 34, 46, 58, 52, 68, 74, 82, 78, 88, 96, 84, 76, 80, 92, 86, 74, 82, 90, 78],
+          requests: [28, 38, 50, 60, 54, 70, 72, 80, 76, 84, 94, 82, 74, 78, 88, 84, 72, 80, 86, 74],
+        },
+      };
+      let activeRange = "today",
+        activeMetric = "tokens";
+      const rangeBtns = $$("#mbRange button"),
+        metricBtns = $$("#mbMetricToggle button"),
+        trendPlot = $("#mbTrendPlot"),
+        trendAxis = $("#mbTrendAxis");
+
+      function renderUsagePanel() {
+        const d = usageData[activeRange];
+        $("#mbKpiTok").textContent = d.tok;
+        $("#mbKpiReq").textContent = d.req;
+        $("#mbKpiUsd").textContent = d.usd;
+        $("#mbKpiCache").textContent = d.cache;
+        $("#mbTrendTitle").textContent = t(d.title);
+        const series = d[activeMetric];
+        trendPlot.replaceChildren(
+          ...series.map((v) => {
+            const bar = document.createElement("i");
+            if (v <= 0) bar.className = "zero";
+            else bar.style.height = v + "%";
+            return bar;
+          }),
+        );
+        trendAxis.replaceChildren(
+          ...d.axis.map((label) => {
+            const sp = document.createElement("span");
+            sp.textContent = t(label);
+            return sp;
+          }),
+        );
+      }
+      rangeBtns.forEach((b) => {
+        b.onclick = () => {
+          activeRange = b.dataset.range;
+          rangeBtns.forEach((el) => el.setAttribute("aria-pressed", el === b));
+          renderUsagePanel();
+        };
+      });
+      metricBtns.forEach((b) => {
+        b.onclick = () => {
+          activeMetric = b.dataset.metric;
+          metricBtns.forEach((el) => el.setAttribute("aria-pressed", el === b));
+          renderUsagePanel();
+        };
+      });
+      renderUsagePanel();
+
+      // Accounts tab interactive active selection (synced live with Quotas tab)
+      const acProfiles = [
+        { name: "Lin", mail: "lin@example.invalid", tier: "ultra", q: [91, 64, 78, 54] },
+        { name: "Team", mail: "team@example.invalid", tier: "pro", q: [100, 86, 94, 72] },
+        { name: "Standby", mail: "standby@example.invalid", tier: "free", q: [48, 35, 30, 22] },
+      ];
+      const tierMarkup = {
+        ultra: '<svg style="width: 10px; height: 10px" viewBox="0 0 16 16"><use href="#ic-ultra" /></svg>ULTRA',
+        pro: '<svg style="width: 10px; height: 10px" viewBox="0 0 16 16"><use href="#ic-spark" /></svg>PRO',
+        free: "FREE",
+      };
+      const acCards = $$(".ac-card");
+      acCards.forEach((card, idx) => {
+        card.onclick = () => {
+          acCards.forEach((c) => c.setAttribute("aria-pressed", c === card));
+          const p = acProfiles[idx] || acProfiles[0];
+          $("#qAccName").textContent = p.name;
+          $("#qAccMail").textContent = p.mail;
+          const tier = $("#qAccTier");
+          tier.className = "tier-" + p.tier;
+          tier.innerHTML = tierMarkup[p.tier] || "FREE";
+          const ids = ["qG5", "qGW", "qC5", "qCW"];
+          p.q.forEach((pct, i) => {
+            $("#" + ids[i]).textContent = pct + "%";
+            $("#" + ids[i] + "Bar").style.width = pct + "%";
           });
+        };
+      });
+
+      // ===== 3. Right Panel: Bill / Insights Switch + Interactive Hover Donut =====
+      const ledgerBtns = $$("#ledgerSeg button"),
+        ledgerViews = $$("[data-lv-view]"),
+        ledgerFootHint = $("#ledgerFootHint");
+      const ledgerHintMap = {
+        bill: "悬停环图查看占比|Hover ring to inspect",
+        insights: "纯离线计算 · 零隐私上传|Offline · Zero-PII",
+      };
+      ledgerBtns.forEach((b) => {
+        b.onclick = () => {
+          ledgerBtns.forEach((el) => el.setAttribute("aria-pressed", el === b));
+          ledgerViews.forEach((v) => (v.hidden = v.dataset.lvView !== b.dataset.lv));
+          ledgerFootHint.textContent = t(ledgerHintMap[b.dataset.lv] || ledgerHintMap.bill);
+        };
+      });
+
+      const sliceInfo = [
+        { val: "$12.02", sub: "占比 50%|50% share" },
+        { val: "$6.32", sub: "占比 27%|27% share" },
+        { val: "$3.58", sub: "占比 15%|15% share" },
+        { val: "$1.86", sub: "占比 8%|8% share" },
+      ];
+      const slices = $$(".donut-slice"),
+        legendBtns = $$("#donutLegend .legend-btn"),
+        donutVal = $("#donutVal"),
+        donutSub = $("#donutSub");
+
+      function highlightSlice(idx) {
+        if (idx === null) {
+          donutVal.textContent = "$23.78";
+          donutSub.textContent = t("等效账单|Equiv. Bill");
+          slices.forEach((s) => {
+            s.style.strokeWidth = "11";
+            s.style.opacity = "1";
+          });
+          legendBtns.forEach((b) => b.removeAttribute("data-active"));
           return;
         }
-        if (footInView && !document.hidden && !footRaf) {
-          footRaf = requestAnimationFrame(tickWordmark);
-        } else if ((!footInView || document.hidden) && footRaf) {
-          cancelAnimationFrame(footRaf);
-          footRaf = 0;
-        }
+        const info = sliceInfo[idx];
+        donutVal.textContent = info.val;
+        donutSub.textContent = t(info.sub);
+        slices.forEach((s, i) => {
+          s.style.strokeWidth = i === idx ? "13.5" : "10";
+          s.style.opacity = i === idx ? "1" : "0.42";
+        });
+        legendBtns.forEach((b, i) => {
+          if (i === idx) b.setAttribute("data-active", "true");
+          else b.removeAttribute("data-active");
+        });
+      }
+      slices.forEach((s, i) => {
+        s.addEventListener("pointerenter", () => highlightSlice(i));
+        s.addEventListener("pointerleave", () => highlightSlice(null));
+      });
+      legendBtns.forEach((b, i) => {
+        b.addEventListener("pointerenter", () => highlightSlice(i));
+        b.addEventListener("pointerleave", () => highlightSlice(null));
+        b.onclick = () => highlightSlice(b.hasAttribute("data-active") ? null : i);
+      });
+
+      // ===== 4. FAQ Smooth Accordion =====
+      $$(".faq-item").forEach((item) => {
+        const btn = item.querySelector(".faq-q");
+        btn.onclick = () => {
+          const open = item.dataset.open !== "true";
+          item.dataset.open = String(open);
+          btn.setAttribute("aria-expanded", String(open));
+        };
+      });
+
+      // ===== 5. Download & Release API =====
+      const RELEASES_LATEST = "https://github.com/Enzoo404/gravitybox/releases/latest";
+      const isHttp = location.protocol === "http:" || location.protocol === "https:";
+      const winPC = /Windows NT/.test(navigator.userAgent);
+      let currentWin = winPC ? 1 : 0;
+      let releaseInfo = { tag: null, releaseUrl: RELEASES_LATEST, assets: {} };
+
+      function installerUrl(win) {
+        return (
+          (win ? releaseInfo.assets.winExe : releaseInfo.assets.macDmg) ||
+          (isHttp ? (win ? "/download/win" : "/download/mac") : RELEASES_LATEST)
+        );
+      }
+      function portableUrl() {
+        return releaseInfo.assets.winZip || (isHttp ? "/download/win-zip" : RELEASES_LATEST);
       }
 
-      // ===== 5. Theme, Nav, Download & Observers =====
-      function render() {
-        links();
+      function applyReleaseUI() {
+        const win = currentWin === 1;
+        const ref = releaseInfo.tag || "main";
+        $("#binary").href = installerUrl(win);
+        $("#binary").textContent = win
+          ? t("下载 Windows x64 (.exe)|Download EXE · x64")
+          : t("下载 Mac 版 · Apple Silicon (.dmg)|Download DMG · Apple Silicon");
+        $("#requirements").textContent = win ? "Windows 10 / 11 x64" : "macOS 14+";
+        $("#alternate").href = win
+          ? portableUrl()
+          : "https://github.com/Enzoo404/gravitybox/blob/" + ref + t("/README_ZH.md#架构与源码构建|/README.md#architecture--build");
+        $("#alternate").textContent = win ? t("便携版 ZIP ↗|Portable ZIP ↗") : t("Intel 源码编译 ↗|Intel source build ↗");
+        $("#cliTitle").textContent = win
+          ? t("或通过 Scoop 安装|Or install via Scoop")
+          : t("或通过 Homebrew 安装|Or install via Homebrew");
+        $("#cmd").textContent = win
+          ? "scoop bucket add enzoo404 https://github.com/Enzoo404/scoop-bucket\nscoop install gravitybox"
+          : "brew install --cask enzoo404/tap/gravitybox\nxattr -cr /Applications/GravityBox.app";
+      }
+
+      const osBtns = $$("#osTabs button");
+      osBtns.forEach((b, i) => {
+        b.onclick = () => {
+          currentWin = i;
+          osBtns.forEach((el, idx) => el.setAttribute("aria-pressed", idx === i));
+          applyReleaseUI();
+        };
+      });
+      osBtns[currentWin].click();
+
+      let copyTimer;
+      const copySpan = $("#copy span");
+      $("#copy").onclick = async () => {
+        clearTimeout(copyTimer);
+        try {
+          await navigator.clipboard.writeText($("#cmd").textContent);
+          copySpan.textContent = t("已复制 ✓|Copied ✓");
+        } catch {
+          copySpan.textContent = t("请手动复制|Copy manually");
+        }
+        copyTimer = setTimeout(() => (copySpan.textContent = t(copySpan.dataset.t)), 2000);
+      };
+
+      if (isHttp) {
+        fetch("/api/latest", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data || !data.ok || !data.tag) return;
+            releaseInfo = data;
+            applyReleaseUI();
+          })
+          .catch(() => {});
+      }
+
+      // ===== 6. Auto System Theme, Menu & Zero-Flash Reveal =====
+      function syncThemeMeta() {
+        syncLangLink();
         const dark = root.dataset.theme === "dark";
         $("#theme").title = dark ? t("切换浅色|Light mode") : t("切换深色|Dark mode");
         $("#theme").ariaLabel = $("#theme").title;
-        syncAllShots();
-        if (viewer.open) selectShot(selected);
-        paintAll();
       }
+
       $("#theme").onclick = () => {
-        manual = true;
-        applyTheme(root.dataset.theme !== "dark");
+        const nextDark = root.dataset.theme !== "dark";
+        const matchesSystem = nextDark === scheme.matches;
+        manual = !matchesSystem;
+        applyTheme(nextDark);
         try {
-          localStorage.setItem("gb_theme", root.dataset.theme);
+          if (matchesSystem) sessionStorage.removeItem("gb_theme");
+          else sessionStorage.setItem("gb_theme", root.dataset.theme);
         } catch {}
         if (location.protocol !== "file:" && history.replaceState) {
           const cur = new URL(location.href);
-          cur.searchParams.set("theme", root.dataset.theme);
+          if (matchesSystem) cur.searchParams.delete("theme");
+          else cur.searchParams.set("theme", root.dataset.theme);
           history.replaceState(null, "", cur.pathname + cur.search + cur.hash);
         }
-        render();
+        syncThemeMeta();
       };
-      scheme.onchange = () => {
-        if (manual) return;
-        applyTheme(scheme.matches);
-        render();
+      const onSchemeChange = (e) => {
+        manual = false;
+        try {
+          sessionStorage.removeItem("gb_theme");
+        } catch {}
+        applyTheme(e.matches);
+        if (location.protocol !== "file:" && history.replaceState) {
+          const cur = new URL(location.href);
+          if (cur.searchParams.has("theme")) {
+            cur.searchParams.delete("theme");
+            history.replaceState(null, "", cur.pathname + cur.search + cur.hash);
+          }
+        }
+        syncThemeMeta();
       };
-      reduced.onchange = () => {
-        ensureHeroLoop();
-        ensureFooterLoop();
-      };
-      document.addEventListener("visibilitychange", () => {
-        ensureHeroLoop();
-        ensureFooterLoop();
+      if (scheme.addEventListener) scheme.addEventListener("change", onSchemeChange);
+      else scheme.onchange = onSchemeChange;
+
+      const menuBtn = $("#menu");
+      function showMenu(open) {
+        $("#links").classList.toggle("open", open);
+        menuBtn.setAttribute("aria-expanded", String(open));
+      }
+      menuBtn.onclick = () => showMenu(menuBtn.getAttribute("aria-expanded") !== "true");
+      $$("#links a").forEach((a) => (a.onclick = () => showMenu(false)));
+      document.addEventListener("click", (e) => {
+        if (!menuBtn.contains(e.target) && !$("#links").contains(e.target)) showMenu(false);
       });
 
-      {
-        const menu = $("#menu");
-        function showMenu(open) {
-          $("#links").classList.toggle("open", open);
-          menu.setAttribute("aria-expanded", open);
-        }
-        menu.onclick = () => showMenu(menu.getAttribute("aria-expanded") !== "true");
-        document.addEventListener("click", (e) => {
-          if (!menu.contains(e.target)) showMenu(false);
-        });
-        document.addEventListener("keydown", (e) => {
-          if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
-            showMenu(false);
-            menu.focus();
-          }
-        });
-
-        const RELEASES_LATEST = "https://github.com/Enzoo404/gravitybox/releases/latest";
-        const isHttp = location.protocol === "http:" || location.protocol === "https:";
-        const winPC = /Windows NT/.test(navigator.userAgent);
-        const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
-        let currentWin = winPC ? 1 : 0;
-        let releaseInfo = { tag: null, releaseUrl: RELEASES_LATEST, assets: {} };
-
-        function platformInstallerUrl(win) {
-          const direct = win ? releaseInfo.assets.winExe : releaseInfo.assets.macDmg;
-          if (direct) return direct;
-          return isHttp ? (win ? "/download/win" : "/download/mac") : RELEASES_LATEST;
-        }
-        function platformPortableUrl() {
-          if (releaseInfo.assets.winZip) return releaseInfo.assets.winZip;
-          return isHttp ? "/download/win-zip" : RELEASES_LATEST;
-        }
-        function platformChecksumUrl(win) {
-          return (win ? releaseInfo.assets.winExeSha256 : releaseInfo.assets.macDmgSha256) || RELEASES_LATEST;
-        }
-        function applyReleaseUI() {
-          if (winPC || mac) {
-            $("#quick").href = platformInstallerUrl(winPC);
-            $("#quick span").textContent = winPC
-              ? t("下载 Windows x64|Get Windows x64")
-              : t("下载 Mac 版 · M 系列|Mac · Apple Silicon");
-          }
-          $("#version").textContent =
-            (releaseInfo.tag || t("最新正式版|Latest release")) +
-            t(" · MIT 开源 · 免费使用| · MIT license · Free to use");
-          const win = currentWin === 1;
-          const ref = releaseInfo.tag || "main";
-          $("#binary").href = platformInstallerUrl(win);
-          $("#binary span").textContent = win
-            ? t("下载 EXE · x64|Download EXE · x64")
-            : t("下载 DMG · M 系列|Download DMG · ARM64");
-          $("#alternate").href = win
-            ? platformPortableUrl()
-            : "https://github.com/Enzoo404/gravitybox/blob/" +
-              ref +
-              t("/README_ZH.md#架构与源码构建|/README.md#architecture--build");
-          $("#alternate").textContent = win
-            ? t("便携版 ZIP|Portable ZIP")
-            : t("Intel 编译说明 ↗|Intel build guide ↗");
-          $("#checksum").href = platformChecksumUrl(win);
-          $("#requirements").textContent = win
-            ? t("Windows 10 / 11 x64 · 社区共建版|Windows 10 / 11 x64 · Community edition")
-            : t(
-                "macOS 14+ · 预构建版适用 Apple Silicon。Intel Mac 可从源码编译。|macOS 14+ · Prebuilt for Apple Silicon. Build from source on Intel Macs.",
-              );
-          $("#shell").textContent = win ? "Scoop · PowerShell" : "Homebrew · Terminal";
-          $("#cmd").textContent = win
-            ? "scoop bucket add enzoo404 https://github.com/Enzoo404/scoop-bucket\nscoop install gravitybox"
-            : "brew install --cask enzoo404/tap/gravitybox\nxattr -cr /Applications/GravityBox.app";
-        }
-
-        if (window.IntersectionObserver) {
-          new IntersectionObserver(
-            ([entry]) => {
-              heroInView = entry.isIntersecting;
-              ensureHeroLoop();
-            },
-            { threshold: 0.01 },
-          ).observe(heroEl);
-
-          new IntersectionObserver(
-            ([entry]) => {
-              footInView = entry.isIntersecting;
-              if (footInView && !footEntered) {
-                footEntered = true;
-                footEnterTime = performance.now();
-              }
-              ensureFooterLoop();
-            },
-            { threshold: 0.05 },
-          ).observe($("#footer"));
-
-          if (!reduced.matches) {
-            const reveal = new IntersectionObserver(
-              (entries) => {
-                for (const e of entries)
-                  if (e.isIntersecting) {
-                    reveal.unobserve(e.target);
-                    if (e.boundingClientRect.top > 80)
-                      e.target.animate(
-                        [
-                          { opacity: 0.28, transform: "translateY(16px)" },
-                          { opacity: 1, transform: "none" },
-                        ],
-                        { duration: 520, easing: "cubic-bezier(.22,1,.36,1)" },
-                      );
-                  }
-              },
-              { threshold: 0.08 },
-            );
-            $$(".case-row,.block,.split,#install").forEach((el) => reveal.observe(el));
-          }
-
-          const navItems = $$("#links a");
-          const visibleIds = new Set();
-          const sectionMap = [
-            ["stage", "#stage"],
-            ["showcase", "#stage"],
-            ["features", "#features"],
-            ["install", "#install"],
-            ["support", "#support"],
-          ];
-          const syncNavHighlight = () => {
-            let activeHash = null;
-            for (const [id, hash] of sectionMap) {
-              if (visibleIds.has(id)) activeHash = hash;
+      // Scroll-spy active nav indicator
+      const navLinks = $$("#links a");
+      const navSections = navLinks.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const clearNavCurrent = () => navLinks.forEach((a) => a.removeAttribute("aria-current"));
+      if (window.IntersectionObserver && navSections.length) {
+        const navObs = new IntersectionObserver(
+          (entries) => {
+            if (scrollY < 260) {
+              clearNavCurrent();
+              return;
             }
-            navItems.forEach((a) => {
-              if (a.hash === activeHash) a.setAttribute("aria-current", "true");
-              else a.removeAttribute("aria-current");
-            });
-          };
-          const highlight = new IntersectionObserver(
-            (entries) => {
-              for (const e of entries) {
-                if (e.isIntersecting) visibleIds.add(e.target.id);
-                else visibleIds.delete(e.target.id);
-              }
-              syncNavHighlight();
-            },
-            { rootMargin: "-20% 0px -35% 0px" },
-          );
-          sectionMap.forEach(([id]) => {
-            const target = $("#" + id);
-            if (target) highlight.observe(target);
-          });
-        }
-
-        function toggle(selector, initial, change) {
-          const buttons = [...$(selector).children];
-          buttons.forEach(
-            (b, i) =>
-              (b.onclick = () => {
-                buttons.forEach((el) => el.setAttribute("aria-pressed", el === b));
-                change(i, b);
-              }),
-          );
-          buttons[initial].click();
-        }
-        let timer;
-        const label = $("#copy span");
-        toggle("#os", winPC ? 1 : 0, (win) => {
-          currentWin = win;
-          label.textContent = t(label.dataset.t);
-          applyReleaseUI();
-        });
-        if (isHttp) {
-          fetch("/api/latest", { headers: { Accept: "application/json" } })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data) => {
-              if (!data || !data.ok || !data.tag) return;
-              releaseInfo = data;
-              applyReleaseUI();
-            })
-            .catch(() => {});
-        }
-        $("#copy").onclick = async () => {
-          clearTimeout(timer);
-          const value = $("#cmd").textContent;
-          try {
-            await navigator.clipboard.writeText(value);
-            if ($("#cmd").textContent !== value) return;
-            label.textContent = t("已复制|Copied");
-          } catch {
-            const range = document.createRange();
-            range.selectNodeContents($("#cmd"));
-            getSelection().removeAllRanges();
-            getSelection().addRange(range);
-            label.textContent = t("请手动复制|Copy manually");
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const id = "#" + entry.target.id;
+              navLinks.forEach((a) => {
+                if (a.getAttribute("href") === id) a.setAttribute("aria-current", "true");
+                else a.removeAttribute("aria-current");
+              });
+            }
+          },
+          { rootMargin: "-35% 0px -55% 0px" },
+        );
+        navSections.forEach((s) => navObs.observe(s));
+        window.addEventListener("scroll", () => {
+          if (scrollY < 260) clearNavCurrent();
+          else if (scrollY + innerHeight >= document.documentElement.scrollHeight - 40) {
+            const supLink = navLinks.find((a) => a.getAttribute("href") === "#support");
+            if (supLink) {
+              navLinks.forEach((a) => {
+                if (a === supLink) a.setAttribute("aria-current", "true");
+                else a.removeAttribute("aria-current");
+              });
+            }
           }
-          timer = setTimeout(() => (label.textContent = t(label.dataset.t)), 2400);
-        };
+        }, { passive: true });
       }
-      render();
+
+      if (window.IntersectionObserver && !reduced.matches) {
+        const targets = $$(".pair-card, .privacy-stage, #install .install-box, #faq .faq-stage");
+        const revObs = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((e) => {
+              if (!e.isIntersecting) return;
+              e.target.classList.add("reveal-in");
+              e.target.classList.remove("reveal-ready");
+              revObs.unobserve(e.target);
+            });
+          },
+          { threshold: 0.08 },
+        );
+        targets.forEach((el) => {
+          if (el.getBoundingClientRect().top > innerHeight * 0.92) {
+            el.classList.add("reveal-ready");
+            revObs.observe(el);
+          }
+        });
+      }
+
+      syncThemeMeta();
     </script>
   </body>
 </html>
