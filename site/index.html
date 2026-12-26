@@ -1992,7 +1992,7 @@
         background: var(--bg);
         font-size: 13px;
         color: var(--muted);
-        scroll-margin-top: 72px;
+        scroll-margin-top: 0;
       }
 
       .closing-stage {
@@ -2002,7 +2002,7 @@
         text-align: center;
         border-top: 1px solid var(--hairline);
         border-bottom: 1px solid var(--hairline);
-        padding: clamp(84px, 9.5vw, 132px) 0;
+        padding: clamp(56px, 6.5vw, 88px) 0;
       }
 
       .closing-title {
@@ -3410,6 +3410,36 @@
             revObs.observe(el);
           }
         });
+      }
+
+      // Ensure #support (from GravityBox Sponsor button, /donate redirect, or nav click) scrolls cleanly to the bottom
+      function scrollToSupportBottom(smooth) {
+        const top = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        window.scrollTo({ top, behavior: smooth && !reduced.matches ? "smooth" : "instant" });
+      }
+      const supportNavLink = navLinks.find((a) => a.getAttribute("href") === "#support");
+      if (supportNavLink) {
+        supportNavLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          showMenu(false);
+          if (location.hash !== "#support" && history.pushState) {
+            history.pushState(null, "", location.pathname + location.search + "#support");
+          }
+          scrollToSupportBottom(true);
+        });
+      }
+      window.addEventListener("hashchange", () => {
+        if (zh && location.hash === "#support") {
+          setTimeout(() => scrollToSupportBottom(false), 0);
+        }
+      });
+      if (zh && location.hash === "#support") {
+        requestAnimationFrame(() => scrollToSupportBottom(false));
+        window.addEventListener(
+          "load",
+          () => setTimeout(() => scrollToSupportBottom(false), 0),
+          { once: true },
+        );
       }
 
       syncThemeMeta();
