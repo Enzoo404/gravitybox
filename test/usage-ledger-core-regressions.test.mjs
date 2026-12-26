@@ -2064,5 +2064,18 @@ test('v2 冻结账本 aggregate 走只读兼容回退不触发后台 event_index
   }
 });
 
+test('UsageLedger.recycleWorker drains pending work behind a queue barrier and remains usable afterwards', async () => withTmpDir(async (dir) => {
+  const ledger = new UsageLedger(dir);
+  try {
+    const before = await ledger.ledgerState();
+    assert.equal(before.exists, false);
+    await ledger.recycleWorker(500);
+    const after = await ledger.ledgerState();
+    assert.equal(after.exists, false);
+  } finally {
+    await ledger.close(1000);
+  }
+}));
+
 
 

@@ -206,18 +206,20 @@ export class UsageLedger {
             }
             this.activeRequestCount += 1;
             try {
-                const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
-                if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
+                const runWithLease = async () => {
                     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
                     return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
+                };
+                const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
+                if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
+                    return await runWithLease();
                 }
                 try {
                     return await runWithTerminateBarrier(false);
                 } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err);
                     if (msg.includes('[GB_MIGRATION_IN_PROGRESS]') || hasPendingV3MigrationArtifacts(this.path)) {
-                        await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-                        return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
+                        return await runWithLease();
                     }
                     throw err;
                 }
@@ -513,7 +515,7 @@ export class UsageLedger {
         return this.request('query-annual-report', undefined, options, control);
     }
 
-    private async drainAndTerminateWorker(timeoutMs: number, markClosed: boolean): Promise<void> {
+    private async drainAndTerminateWorker(timeoutMs: number, markClosed: boolean, queueToDrain: Promise<unknown> = this.workerQueue): Promise<void> {
         if (markClosed) {
             this.closed = true;
         }
@@ -521,7 +523,7 @@ export class UsageLedger {
         let queueTimer: NodeJS.Timeout | undefined;
         try {
             await Promise.race([
-                this.workerQueue.catch(() => {}),
+                queueToDrain.catch(() => {}),
                 new Promise<void>((resolve) => {
                     queueTimer = setTimeout(resolve, waitMs);
                     queueTimer.unref?.();
@@ -553,48 +555,17 @@ export class UsageLedger {
     /** Recycle the active worker after an external restore while keeping the UsageLedger instance usable. */
     async recycleWorker(timeoutMs = 1000): Promise<void> {
         if (this.closed) return;
-        const waitMs = Math.max(0, Math.floor(timeoutMs));
         let releaseBarrier!: () => void;
         const barrierReady = new Promise<void>((resolve) => {
             releaseBarrier = resolve;
         });
-        let barrierEntered = false;
-        const prevQueue = this.workerQueue.catch(() => {});
-        const barrierTask = prevQueue.then(async () => {
-            barrierEntered = true;
-            await barrierReady;
-        });
-        this.workerQueue = barrierTask.catch(() => {});
-        let queueTimer: NodeJS.Timeout | undefined;
+        const prevQueue = this.workerQueue;
+        const holdBarrier = () => barrierReady;
+        this.workerQueue = prevQueue.then(holdBarrier, holdBarrier);
         try {
-            await Promise.race([
-                prevQueue,
-                new Promise<void>((resolve) => {
-                    queueTimer = setTimeout(resolve, waitMs);
-                    queueTimer.unref?.();
-                }),
-            ]);
-            this.destroyWorker();
-            if (this.pendingTerminate) {
-                let termTimer: NodeJS.Timeout | undefined;
-                try {
-                    await Promise.race([
-                        this.pendingTerminate.catch(() => {}),
-                        new Promise<void>((resolve) => {
-                            termTimer = setTimeout(resolve, Math.min(1000, waitMs));
-                            termTimer.unref?.();
-                        }),
-                    ]);
-                } finally {
-                    if (termTimer) clearTimeout(termTimer);
-                }
-            }
+            await this.drainAndTerminateWorker(timeoutMs, false, prevQueue);
         } finally {
-            if (queueTimer) clearTimeout(queueTimer);
             releaseBarrier();
-            if (!barrierEntered) {
-                void barrierTask.catch(() => {});
-            }
         }
     }
 

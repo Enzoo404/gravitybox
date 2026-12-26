@@ -134,6 +134,43 @@ test('hud-coordinator: bootHud cache, bridge delegation, ensureMounted, disableS
   await coord.bootstrapHudOnlySession(localSess, { id: 'f1', url: 'http://127.0.0.1:9222/a' });
   assert.equal(syncCalls.length, 2);
 
+  // bootstrapHudOnlySession: remote session enforces verifiedOrigin match (closes Origin TOCTOU)
+  const remoteMismatchSess = {
+    targetId: 't-remote-mismatch',
+    url: 'http://127.0.0.1:41001/a',
+    cdp: fakeCdp,
+    sourceKind: 'remote',
+    verifiedOrigin: 'http://127.0.0.1:41001',
+    remoteKey: 'rk-mismatch',
+    hostLabel: 'prod',
+  };
+  await assert.rejects(
+    () => coord.bootstrapHudOnlySession(remoteMismatchSess, { id: 'f1', url: 'http://127.0.0.1:49999/hijack' }),
+    /page_unverified/,
+  );
+  await assert.rejects(
+    () => coord.bootstrapHudOnlySession(remoteMismatchSess, { id: 'f1', url: 'not-a-valid-url' }),
+    /page_unverified/,
+  );
+  const remoteOkSess = {
+    targetId: 't-remote-ok',
+    url: 'http://127.0.0.1:41001/a',
+    cdp: fakeCdp,
+    contextId: 10,
+    navigationGeneration: 1,
+    sourceKind: 'remote',
+    verifiedOrigin: 'http://127.0.0.1:41001',
+    remoteKey: 'rk-ok',
+    hostLabel: 'prod',
+  };
+  evalBehavior = async (_s, _cid, _gen, expr) => {
+    if (expr.includes('__GRAVITYBOX_HUD_V1__ ?')) return { active: true, runtimeId: coord.hudRuntimeId };
+    return undefined;
+  };
+  await coord.bootstrapHudOnlySession(remoteOkSess, { id: 'f1', url: 'http://127.0.0.1:41001/next' });
+  assert.equal(remoteOkSess.url, 'http://127.0.0.1:41001/next');
+  coord.detachTarget('t-remote-ok');
+
   coord.detachTarget('t-1');
   coord.dispose();
 });

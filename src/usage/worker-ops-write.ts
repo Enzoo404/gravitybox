@@ -336,17 +336,14 @@ export function handleRecordQuotaSnapshotsOp(
                 const prevMin = Number(existingRow.min_remaining_pct ?? 100);
                 const prevLatest = Number(existingRow.latest_remaining_pct ?? 100);
                 const prevAccId = typeof existingRow.account_id === 'string' ? existingRow.account_id.trim() : '';
-                const prevEmail = typeof existingRow.account_email_lower === 'string' ? existingRow.account_email_lower.trim() : '';
                 const prevTier = typeof existingRow.subscription_tier === 'string' ? existingRow.subscription_tier.trim() : '';
                 return (
                     countsAsNewObservation ||
-                    obsWouldMutate ||
                     item.observed_at > prevLast ||
                     item.observed_at < prevFirst ||
                     item.remaining_pct < prevMin - 0.000001 ||
                     (item.observed_at === prevLast && item.remaining_pct < prevLatest - 0.000001) ||
                     (prevAccId === '' && incomingAccId !== '') ||
-                    (prevEmail === '' && item.account_email.trim() !== '') ||
                     (prevTier === '' && item.subscription_tier.trim() !== '') ||
                     obsDeepens
                 );

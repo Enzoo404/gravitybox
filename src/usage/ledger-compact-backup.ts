@@ -4,15 +4,6 @@ import { getActivePinBounds, hasEventSeqColumns, hasTable } from './ledger-stora
 
 const RETRY_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
-function sleepSyncMs(ms: number): void {
-  if (ms <= 0) return;
-  try {
-    Atomics.wait(RETRY_SLEEP_BUF, 0, 0, ms);
-  } catch {
-    // fallback no-op if Atomics.wait unavailable on main thread
-  }
-}
-
 function assertNotSymlinkIfPresent(filePath: string): void {
   try {
     const st = lstatSync(filePath);
@@ -51,7 +42,9 @@ function renameSyncWithRetry(src: string, dst: string): void {
       const code = (err as NodeJS.ErrnoException)?.code;
       const retryable = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
       if (!retryable || attempt >= maxAttempts - 1) throw err;
-      sleepSyncMs(Math.min(200, 20 * (attempt + 1)));
+      try {
+        Atomics.wait(RETRY_SLEEP_BUF, 0, 0, Math.min(200, 20 * (attempt + 1)));
+      } catch {}
     }
   }
 }
