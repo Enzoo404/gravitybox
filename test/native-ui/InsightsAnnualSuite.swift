@@ -1119,6 +1119,151 @@ extension FixtureContext {
             raceSheet.fetchAnnualReport(preserveSlideIndex: false)
             check(raceSheet.previewRequestSeq > prevPreviewSeq, "fetchAnnualReport must bump previewRequestSeq so in-flight preview SVGs from prior year cannot overwrite new year")
             check(raceSheet.reportSnapshotId == nil, "fetchAnnualReport without preserveSlideIndex must clear stale reportSnapshotId immediately")
+
+            // UX-3 regression: failed year/theme/language/nickname switches must cleanly roll back to committed state without freezing navigation or clearing stage
+            do {
+                let originalReply = assistant.bridge.fixtureReply
+                defer { assistant.bridge.fixtureReply = originalReply }
+
+                var failReportYear: Int? = nil
+                var failReportLocale: String? = nil
+                var failSvgYear: Int? = nil
+                var failSvgTheme: String? = nil
+                var failSvgNickname: String? = nil
+
+                assistant.bridge.fixtureReply = { payload in
+                    let cmd = payload["command"] as? String ?? ""
+                    if cmd == "annual_report" {
+                        if let reqYear = payload["year"] as? Int, reqYear == failReportYear {
+                            return ["ok": false, "error": "Simulated annual_report failure for \(reqYear)"]
+                        }
+                        if let reqLocale = payload["locale"] as? String, reqLocale == failReportLocale {
+                            return ["ok": false, "error": "Simulated annual_report locale failure"]
+                        }
+                        var base = originalReply?(payload) ?? ["ok": false]
+                        if var rep = base["report"] as? [String: Any] {
+                            let reqYear = (payload["year"] as? Int) ?? 2026
+                            rep["snapshot_id"] = "snap-\(reqYear)"
+                            rep["available_years"] = [2026, 2025]
+                            base["report"] = rep
+                        }
+                        return base
+                    }
+                    if cmd == "insights_poster_svg" {
+                        if let reqYear = payload["year"] as? Int, reqYear == failSvgYear {
+                            return ["ok": false, "error": "Simulated preview SVG failure for \(reqYear)"]
+                        }
+                        if let reqTheme = payload["theme"] as? String, reqTheme == failSvgTheme {
+                            return ["ok": false, "error": "Simulated preview theme failure"]
+                        }
+                        if let reqNick = payload["nickname"] as? String, reqNick == failSvgNickname {
+                            return ["ok": false, "error": "Simulated preview nickname failure"]
+                        }
+                    }
+                    return originalReply?(payload) ?? ["ok": false]
+                }
+
+                let rollbackSheet = AnnualReportSheetController(
+                    app: assistant,
+                    availableYears: [2026, 2025],
+                    accountId: "all",
+                    environmentId: "all",
+                    initialYear: 2026,
+                    scopeLabel: nil
+                )
+                rollbackSheet.present(on: window); pump()
+                waitUntil(step: 0.02, description: "UX-3 initial committed annual report to load") {
+                    !rollbackSheet.isLoadingPreview && rollbackSheet.previewPageSvgs.count == 7 && rollbackSheet.reportSnapshotId == "snap-2026"
+                }
+                rollbackSheet.jumpToSlide(2); pump()
+                check(rollbackSheet.currentSlideIndex == 2, "UX-3 precondition: jumped to slide 2")
+
+                // 1. Year switch where annual_report fails -> rollback to 2026, slide 2, snap-2026, navigation still alive
+                failReportYear = 2025
+                rollbackSheet.selectYearToken("2025")
+                check(rollbackSheet.reportSnapshotId == nil, "UX-3: switching year must still clear reportSnapshotId synchronously while request is in flight")
+                waitUntil(step: 0.02, description: "UX-3 year switch report failure to settle") {
+                    !rollbackSheet.isLoadingPreview
+                }
+                check(rollbackSheet.selectedYearToken == "2026", "UX-3: failed year switch must restore selectedYearToken to 2026 (got \(rollbackSheet.selectedYearToken))")
+                check((rollbackSheet.yearPopup.selectedItem?.representedObject as? String) == "2026", "UX-3: failed year switch must restore yearPopup selection")
+                check(rollbackSheet.hasData && rollbackSheet.dataAvailability == "complete", "UX-3: failed year switch must keep hasData & complete availability")
+                check(rollbackSheet.reportSnapshotId == "snap-2026", "UX-3: failed year switch must restore committed reportSnapshotId")
+                check(rollbackSheet.previewPageSvgs.count == 7 && rollbackSheet.previewPageSvgs.allSatisfy { !$0.isEmpty }, "UX-3: failed year switch must preserve committed previewPageSvgs")
+                check(rollbackSheet.currentSlideIndex == 2, "UX-3: failed year switch must restore slide index 2 (got \(rollbackSheet.currentSlideIndex))")
+                check(rollbackSheet.emptyStateHost.isHidden && !rollbackSheet.posterStage.isHidden, "UX-3: failed year switch must not blank stage into empty state")
+                rollbackSheet.stepSlide(1); pump()
+                check(rollbackSheet.currentSlideIndex == 3, "UX-3: slide navigation must remain functional after failed year switch")
+                rollbackSheet.stepSlide(-1); pump()
+                check(rollbackSheet.currentSlideIndex == 2, "UX-3: slide navigation back to 2 must remain functional")
+                failReportYear = nil
+
+                // 2. Year switch where annual_report succeeds for 2025 but insights_poster_svg fails -> rollback to 2026
+                failSvgYear = 2025
+                rollbackSheet.selectYearToken("2025")
+                waitUntil(step: 0.02, description: "UX-3 year switch SVG failure to settle") {
+                    !rollbackSheet.isLoadingPreview
+                }
+                check(rollbackSheet.selectedYearToken == "2026", "UX-3: SVG failure after year switch must roll back yearToken to 2026")
+                check(rollbackSheet.reportSnapshotId == "snap-2026", "UX-3: SVG failure after year switch must roll back reportSnapshotId to snap-2026")
+                check(rollbackSheet.previewPageSvgs.count == 7 && rollbackSheet.hasData, "UX-3: SVG failure after year switch must preserve committed deck")
+                check(rollbackSheet.currentSlideIndex == 2, "UX-3: SVG failure after year switch must restore slide index 2")
+                check(rollbackSheet.emptyStateHost.isHidden, "UX-3: SVG failure after year switch must not show unavailable empty state")
+                failSvgYear = nil
+
+                // 3. Theme switch where insights_poster_svg fails -> rollback themeSegment without clearing stage
+                failSvgTheme = "light"
+                rollbackSheet.themeSegment.selectedSegment = 1
+                rollbackSheet.themeChanged()
+                waitUntil(step: 0.02, description: "UX-3 theme switch SVG failure to settle") {
+                    !rollbackSheet.isLoadingPreview
+                }
+                check(rollbackSheet.themeSegment.selectedSegment == 0, "UX-3: failed theme switch must roll back themeSegment to 0")
+                check(rollbackSheet.hasData && rollbackSheet.previewPageSvgs.count == 7, "UX-3: failed theme switch must preserve committed previewPageSvgs")
+                check(rollbackSheet.emptyStateHost.isHidden, "UX-3: failed theme switch must not clear stage")
+                failSvgTheme = nil
+
+                // 4. Nickname apply where insights_poster_svg fails -> rollback appliedNickname & field
+                failSvgNickname = "NightCoder"
+                rollbackSheet.nicknameField.stringValue = "NightCoder"
+                rollbackSheet.applyNicknameAction()
+                waitUntil(step: 0.02, description: "UX-3 nickname apply SVG failure to settle") {
+                    !rollbackSheet.isLoadingPreview
+                }
+                check(rollbackSheet.appliedNickname.isEmpty && rollbackSheet.nicknameField.stringValue.isEmpty, "UX-3: failed nickname apply must roll back appliedNickname and field")
+                check(rollbackSheet.hasData && rollbackSheet.previewPageSvgs.count == 7, "UX-3: failed nickname apply must preserve committed previewPageSvgs")
+                failSvgNickname = nil
+
+                // 5. Language switch where annual_report fails -> rollback languageSegment
+                failReportLocale = "en"
+                rollbackSheet.languageSegment.selectedSegment = 1
+                rollbackSheet.languageChanged()
+                waitUntil(step: 0.02, description: "UX-3 language switch report failure to settle") {
+                    !rollbackSheet.isLoadingPreview
+                }
+                check(rollbackSheet.languageSegment.selectedSegment == 0, "UX-3: failed language switch must roll back languageSegment to 0")
+                check(rollbackSheet.hasData && rollbackSheet.previewPageSvgs.count == 7, "UX-3: failed language switch must preserve committed previewPageSvgs")
+                failReportLocale = nil
+
+                rollbackSheet.dismissSheet(); pump()
+
+                // 6. Fresh sheet with no committed state failing on initial load -> must still enter unavailable empty state
+                failReportYear = 2025
+                let freshFailedSheet = AnnualReportSheetController(
+                    app: assistant,
+                    availableYears: [2026, 2025],
+                    accountId: "all",
+                    environmentId: "all",
+                    initialYear: 2025,
+                    scopeLabel: nil
+                )
+                waitUntil(step: 0.02, description: "UX-3 fresh failed annual report to settle") {
+                    !freshFailedSheet.isLoadingPreview
+                }
+                check(!freshFailedSheet.hasData && freshFailedSheet.dataAvailability == "unavailable", "UX-3: initial load failure with no committed state must enter unavailable state")
+                check(!freshFailedSheet.emptyStateHost.isHidden, "UX-3: initial load failure must display emptyStateHost")
+                freshFailedSheet.dismissSheet(); pump()
+            }
         }
     }
 }

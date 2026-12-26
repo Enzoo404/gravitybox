@@ -1,4 +1,12 @@
 import { OverviewUsageBentoRow } from './overview/OverviewUsageBentoRow';
+import {
+  resolveHeroQuotaRefreshError,
+  resolveOverviewQuotaScope,
+  type ScopedQuotaRefreshError,
+  shouldApplyScopedQuotaRefreshError,
+  shouldClearScopedQuotaRefreshError,
+  shouldShowOverviewPrivacyToggle,
+} from './overview/overview-state';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
@@ -67,12 +75,15 @@ export function OverviewPage() {
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [selectedEnvId, setSelectedEnvId] = useState<string>('all');
   const [scopedDashboard, setScopedDashboard] = useState<DashboardSummaryReply | null>(null);
-  const [liveQuotaRefreshError, setLiveQuotaRefreshError] = useState<string>('');
+  const [liveQuotaRefreshError, setLiveQuotaRefreshError] = useState<ScopedQuotaRefreshError | null>(null);
   const [scopedEnvKey, setScopedEnvKey] = useState<string>('');
   const [scopedLoading, setScopedLoading] = useState(false);
   const [scopedError, setScopedError] = useState(false);
   const [scopedRetryNonce, setScopedRetryNonce] = useState(0);
   const envFetchSeqRef = useRef(0);
+  const quotaRefreshSeqRef = useRef(0);
+  const currentQuotaScopeRef = useRef<string>('all');
+  const quotaUpdatedTsRef = useRef<number>(0);
   const prevScopedEnvRef = useRef<string>('all');
 
   const normalizedSshHosts = useMemo(
@@ -102,6 +113,8 @@ export function OverviewPage() {
     ) {
       prevScopedEnvRef.current = 'all';
       envFetchSeqRef.current += 1;
+      quotaRefreshSeqRef.current += 1;
+      setLiveQuotaRefreshError(null);
       setSelectedEnvId('all');
       setScopedDashboard(null);
       setScopedEnvKey('');
@@ -166,6 +179,8 @@ export function OverviewPage() {
   }, [selectedEnvId, reachable, dashboardRefreshMarker, scopedRetryNonce, fetchDashboard]);
 
   const handleSelectEnv = (nextEnv: string) => {
+    quotaRefreshSeqRef.current += 1;
+    setLiveQuotaRefreshError(null);
     setSelectedEnvId(nextEnv);
     setHoveredPt(null);
   };
@@ -213,13 +228,42 @@ export function OverviewPage() {
     [dashAccounts, locale, selectedSshHost],
   );
 
+  const activeQuotaScope = resolveOverviewQuotaScope(selectedEnvId, selectedSshHost?.id);
+  currentQuotaScopeRef.current = activeQuotaScope;
+
   const quotaUpdatedTs = selectedSshHost
     ? selectedSshHost.quotaLastUpdated
     : Number(dashAccounts?.quotaLastUpdated ?? dashAccounts?.lastUpdated ?? 0);
+  quotaUpdatedTsRef.current = quotaUpdatedTs;
 
-  const heroQuotaRefreshError = selectedSshHost
-    ? selectedSshHost.lastError
-    : (liveQuotaRefreshError || dashAccounts?.quotaRefreshError || dashAccounts?.quota_refresh_error || '');
+  const localBackendQuotaError = (dashAccounts?.quotaRefreshError || dashAccounts?.quota_refresh_error || '').trim();
+  const currentScopeBackendError = selectedSshHost ? selectedSshHost.lastError : localBackendQuotaError;
+
+  useEffect(() => {
+    if (
+      shouldClearScopedQuotaRefreshError({
+        liveQuotaRefreshError,
+        currentScope: activeQuotaScope,
+        quotaUpdatedTs,
+        backendError: currentScopeBackendError,
+      })
+    ) {
+      setLiveQuotaRefreshError(null);
+    }
+  }, [activeQuotaScope, currentScopeBackendError, liveQuotaRefreshError, quotaUpdatedTs]);
+
+  const showPrivacyToggle = shouldShowOverviewPrivacyToggle({
+    rawActiveEmail,
+    selectedSshHostLabel: selectedSshHost?.hostLabel,
+    sshHostCount: normalizedSshHosts.length,
+  });
+
+  const heroQuotaRefreshError = resolveHeroQuotaRefreshError({
+    selectedEnvId,
+    selectedSshHost,
+    liveQuotaRefreshError,
+    localBackendError: localBackendQuotaError,
+  });
   const heroStaleGroups = selectedSshHost
     ? []
     : (dashAccounts?.staleGroups ?? dashAccounts?.stale_groups ?? []);
@@ -496,7 +540,7 @@ export function OverviewPage() {
                   </span>
                 </span>
               )}
-              {rawActiveEmail && (
+              {showPrivacyToggle && (
                 <button
                   type="button"
                   className="gb-btn gb-privacy-eye-btn gb-icon-btn"
@@ -538,15 +582,32 @@ export function OverviewPage() {
             className="gb-btn gb-btn-sm"
             disabled={!reachable || (selectedSshHost ? remoteSyncing : quotaRefreshing)}
             onClick={() => {
-              setLiveQuotaRefreshError('');
+              const targetScope = activeQuotaScope;
+              const seq = ++quotaRefreshSeqRef.current;
+              const tsAtStart = quotaUpdatedTsRef.current;
+              setLiveQuotaRefreshError((prev) => (prev && prev.scope === targetScope ? null : prev));
               void (selectedSshHost
                 ? refreshRemoteEnvironments(selectedSshHost.id, { rethrow: true })
                 : refreshAllQuotas({ rethrow: true })
-              ).catch(
-                (err: unknown) => {
-                  setLiveQuotaRefreshError(err instanceof Error ? err.message : String(err));
-                },
-              );
+              ).catch((err: unknown) => {
+                if (
+                  !shouldApplyScopedQuotaRefreshError({
+                    requestSeq: seq,
+                    currentSeq: quotaRefreshSeqRef.current,
+                    targetScope,
+                    currentScope: currentQuotaScopeRef.current,
+                  })
+                ) {
+                  return;
+                }
+                const message = (err instanceof Error ? err.message : String(err)).trim();
+                if (!message) return;
+                setLiveQuotaRefreshError({
+                  scope: targetScope,
+                  message,
+                  quotaUpdatedTsAtError: Math.max(tsAtStart, quotaUpdatedTsRef.current),
+                });
+              });
             }}
           >
             <RotateCw

@@ -57,10 +57,25 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     var nicknameApplyButton: NSButton!
     let nicknameWarningLabel = text("", size: 10.5, weight: .medium, color: Design.warningText, wrap: true)
 
+    struct CommittedState {
+        let yearToken: String
+        let languageSegmentIndex: Int
+        let themeSegmentIndex: Int
+        let appliedNickname: String
+        let slideIndex: Int
+        let report: [String: Any]?
+        let reportSnapshotId: String?
+        let slides: [[String: Any]]
+        let previewPageSvgs: [String]
+        let hasData: Bool
+        let dataAvailability: String
+    }
+
     var report: [String: Any]?
     var reportSnapshotId: String?
     var slides: [[String: Any]] = []
     var previewPageSvgs: [String] = []
+    var committedState: CommittedState?
     var hasData = true
     var dataAvailability: String = "complete"
     var isLoadingPreview = false
@@ -423,7 +438,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         selectedYearToken = token
         rebuildYearPopup()
         currentSlideIndex = 0
-        previewPageSvgs = []
         fetchAnnualReport(preserveSlideIndex: false)
     }
 
@@ -694,19 +708,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     @objc func yearChanged() {
         selectedYearToken = (yearPopup.selectedItem?.representedObject as? String) ?? "rolling_365"
         currentSlideIndex = 0
-        previewPageSvgs = []
         fetchAnnualReport(preserveSlideIndex: false)
     }
 
     @objc func themeChanged() {
         guard hasData else { return }
-        previewPageSvgs = []
         fetchPreviewSvgs()
     }
 
     @objc func languageChanged() {
         guard hasData else { return }
-        previewPageSvgs = []
         fetchAnnualReport(preserveSlideIndex: true)
     }
 
