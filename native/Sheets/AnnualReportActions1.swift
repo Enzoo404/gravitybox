@@ -28,7 +28,6 @@ extension AnnualReportSheetController {
         appliedNickname = trimmed
         stylePopover?.performClose(nil)
         if changed && hasData {
-            previewPageSvgs = []
             fetchPreviewSvgs()
         }
     }
@@ -52,11 +51,66 @@ extension AnnualReportSheetController {
         hasData && currentSlideIndex == slides.count
     }
 
+    func commitCurrentState() {
+        guard hasData, !previewPageSvgs.isEmpty, previewPageSvgs.contains(where: { !$0.isEmpty }) else { return }
+        committedState = CommittedState(
+            yearToken: selectedYearToken,
+            languageSegmentIndex: languageSegment.selectedSegment,
+            themeSegmentIndex: themeSegment.selectedSegment,
+            appliedNickname: appliedNickname,
+            slideIndex: currentSlideIndex,
+            report: report,
+            reportSnapshotId: reportSnapshotId,
+            slides: slides,
+            previewPageSvgs: previewPageSvgs,
+            hasData: hasData,
+            dataAvailability: dataAvailability
+        )
+    }
+
+    func syncCommittedSlideIndexIfSettled() {
+        guard !isLoadingPreview, let existing = committedState else { return }
+        guard existing.yearToken == selectedYearToken,
+              existing.languageSegmentIndex == languageSegment.selectedSegment,
+              existing.themeSegmentIndex == themeSegment.selectedSegment,
+              existing.appliedNickname == appliedNickname else { return }
+        commitCurrentState()
+    }
+
+    @discardableResult
+    func rollbackToCommittedStateIfAvailable() -> Bool {
+        guard let committed = committedState,
+              committed.hasData,
+              !committed.previewPageSvgs.isEmpty,
+              committed.previewPageSvgs.contains(where: { !$0.isEmpty }) else {
+            return false
+        }
+        selectedYearToken = committed.yearToken
+        rebuildYearPopup()
+        languageSegment.selectedSegment = committed.languageSegmentIndex
+        themeSegment.selectedSegment = committed.themeSegmentIndex
+        appliedNickname = committed.appliedNickname
+        nicknameField.stringValue = committed.appliedNickname
+        report = committed.report
+        reportSnapshotId = committed.reportSnapshotId
+        slides = committed.slides
+        previewPageSvgs = committed.previewPageSvgs
+        hasData = committed.hasData
+        dataAvailability = committed.dataAvailability
+        let pageCount = max(1, totalGalleryPages)
+        rebuildProgressBars(count: pageCount)
+        currentSlideIndex = max(0, min(pageCount - 1, committed.slideIndex))
+        applyDataAvailabilityState()
+        renderCurrentSlide(direction: 0)
+        return true
+    }
+
     func jumpToSlide(_ idx: Int) {
         guard hasData, idx >= 0, idx < totalGalleryPages, idx != currentSlideIndex else { return }
         let dir = idx > currentSlideIndex ? 1 : -1
         currentSlideIndex = idx
         renderCurrentSlide(direction: dir)
+        syncCommittedSlideIndexIfSettled()
     }
 
     @objc func prevSlide() { stepSlide(-1) }
@@ -68,6 +122,7 @@ extension AnnualReportSheetController {
         if next != currentSlideIndex {
             currentSlideIndex = next
             renderCurrentSlide(direction: delta)
+            syncCommittedSlideIndexIfSettled()
         }
     }
 
@@ -108,7 +163,7 @@ extension AnnualReportSheetController {
                 switch result {
                 case .failure(let err):
                     self.setLoadingOverlayVisible(false)
-                    if self.report == nil {
+                    if !self.rollbackToCommittedStateIfAvailable() {
                         self.hasData = false
                         self.dataAvailability = "unavailable"
                         self.posterStage.clear()
@@ -119,7 +174,7 @@ extension AnnualReportSheetController {
                 case .success(let value):
                     guard let rep = value["report"] as? [String: Any] else {
                         self.setLoadingOverlayVisible(false)
-                        if self.report == nil {
+                        if !self.rollbackToCommittedStateIfAvailable() {
                             self.hasData = false
                             self.dataAvailability = "unavailable"
                             self.posterStage.clear()
@@ -151,12 +206,10 @@ extension AnnualReportSheetController {
                         self.currentSlideIndex = preserveSlideIndex
                             ? max(0, min(pageCount - 1, self.currentSlideIndex))
                             : 0
-                        if !preserveSlideIndex {
-                            self.previewPageSvgs = []
-                        }
                         self.renderCurrentSlide(direction: 0)
                         self.fetchPreviewSvgs()
                     } else {
+                        self.committedState = nil
                         self.previewPageSvgs = []
                         self.posterStage.clear()
                         self.setLoadingOverlayVisible(false)
@@ -290,6 +343,7 @@ extension AnnualReportSheetController {
                             scrollableIndex: longScrollIdx
                         )
                         self.setLoadingOverlayVisible(false)
+                        self.commitCurrentState()
                     }
                 }
             }
@@ -352,6 +406,7 @@ extension AnnualReportSheetController {
                             scrollableIndex: longScrollIdx
                         )
                         self.setLoadingOverlayVisible(false)
+                        self.commitCurrentState()
                     }
                 }
             }
@@ -367,14 +422,14 @@ extension AnnualReportSheetController {
             self.setLoadingOverlayVisible(false)
             guard !slideSvgs.isEmpty || longSvg != nil else {
                 let errText = firstPreviewError ?? L10n.t("insights.ui.export.err_render", fallback: "海报预览渲染失败，请重试")
-                self.showToast(errText, isError: true)
-                if !firstFrameApplied && self.previewPageSvgs.allSatisfy({ $0.isEmpty }) {
+                if !firstFrameApplied && !self.rollbackToCommittedStateIfAvailable() {
                     self.hasData = false
                     self.dataAvailability = "unavailable"
                     self.posterStage.clear()
                     self.applyDataAvailabilityState()
                     self.rebuildEmptyActions()
                 }
+                self.showToast(errText, isError: true)
                 return
             }
             self.snapshotExpiredRetryCount = 0
@@ -404,6 +459,7 @@ extension AnnualReportSheetController {
             } else {
                 self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
             }
+            self.commitCurrentState()
         }
     }
 

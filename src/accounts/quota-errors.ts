@@ -404,7 +404,9 @@ export function accountCredentialReadiness(account: Account, now = Date.now() / 
   const rawError = account.quota_refresh_error ?? '';
   const errorCode = account.quota_refresh_error_code ?? null;
   // Keep official HTTP 403 / #3501 license checks in 'ready' unless explicit auth failure also occurred.
-  const isHttp403Only = /HTTP\s*403|\b3501\b/i.test(rawError) && !/invalid_grant|HTTP\s*401/i.test(rawError);
+  const isHttp403Only =
+    /HTTP\s*403|\b3501\b|Official product license verification failed|官方产品许可校验未通过/i.test(rawError) &&
+    !/invalid_grant|HTTP\s*401/i.test(rawError);
   // Missing local OAuth client config only blocks background auto-refresh; switching or re-saving still works.
   const isMissingOAuthClient = errorCode === 'missing_oauth_client' || MISSING_OAUTH_CLIENT_PATTERN.test(rawError.trim());
   const isKnownNonAuthCode = Boolean(errorCode && NON_AUTH_ERROR_CODES.has(errorCode));
@@ -424,7 +426,7 @@ const STORED_QUOTA_ERROR_PATTERNS: Array<[RegExp, string]> = [
   [/^(?:Overall budget timed out; partial results saved|整体预算超时，已保存部分结果)$/, 'account_cloud.refresh_state.budget_timeout'],
   [/^(?:Overall quota refresh budget timed out|配额刷新整体预算超时)$/, 'account_cloud.err.budget_timeout'],
   [/^(?:Unable to retrieve quota for this account; previous record retained|未能取得此账号的配额，已保留上次记录)$/, 'account_cloud.err.no_quota_kept'],
-  [/^HTTP 403\s*(?:\(Official product license verification failed, error 3501; check this account in the official app\)|（官方产品许可校验未通过，错误码 3501；请在官方应用核对该账号状态）)$/, 'account_cloud.err.http_3501'],
+  [/^(?:HTTP 403\s*(?:\(Official product license verification failed, error 3501; check this account in the official app\)|（官方产品许可校验未通过，错误码 3501；请在官方应用核对该账号状态）)|Official product license verification failed; check this account in the official app|官方产品许可校验未通过，请在官方应用核对该账号状态)$/, 'account_cloud.err.http_3501'],
   [/^(?:Project context returned no verifiable quota|项目上下文未返回可验证配额)$/, 'account_cloud.err.project_no_verifiable_quota'],
   [/^(?:This account is missing login credentials; please add it again|此账号缺少登录凭据，请重新添加)$/, 'account_cloud.err.missing_refresh_token'],
   [MISSING_OAUTH_CLIENT_ACTIVE_LIVE_PATTERN, 'account_cloud.err.missing_oauth_client_active_live'],
@@ -439,7 +441,7 @@ const STORED_QUOTA_ERROR_PATTERNS: Array<[RegExp, string]> = [
   [/^(?:Unable to confirm Antigravity's live quota service; launch the official app first \(did not fall back to another environment's default quota\)|无法确认 Antigravity 实际配额服务，请先运行官方应用；未采用其他环境的默认配额)$/, 'accounts.err.provider_unverified'],
   [/^(?:Refresh failed; please try again later|刷新失败，请稍后重试)$/, 'accounts.err.refresh_failed_retry'],
   [/^(?:Refresh failed|刷新失败)$/, 'accounts.err.refresh_failed'],
-  [/^(?:Local RPC timed out|本地 RPC 超时)$/, 'account_probe.err.rpc_timeout'],
+  [/^(?:Local RPC timed out|本地 RPC 超时|Local quota check timed out|本地配额读取超时)$/, 'account_probe.err.rpc_timeout'],
   [/^(?:Read failed|读取失败)$/, 'account_cloud.reason.read_failed'],
   [/^(?:No quota window returned|未返回额度窗口)$/, 'account_cloud.reason.no_window'],
   [/^(?:Cancelled|已取消)$/, 'account_cloud.err.aborted'],

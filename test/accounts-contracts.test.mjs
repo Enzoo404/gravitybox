@@ -893,8 +893,39 @@ test('P1-16 & P1-20: 落盘配额告警/错误跨语种动态重翻译并语义�
   assert.ok(overview.quotaWarnings.some(w => w.startsWith('REFRESH_BUDGET_TIMEOUT: Quota refresh exceeded overall budget')));
   assert.ok(overview.quotaWarnings.some(w => w.startsWith('FALLBACK_ENDPOINT: Production endpoint failed')));
   assert.ok(!overview.quotaWarnings.some(w => /[\u4e00-\u9fff]/.test(w)), `切为英文后不得残留中文告警: ${JSON.stringify(overview.quotaWarnings)}`);
-  assert.ok(projected.quota.quota_warnings.some(w => w === 'UNVERIFIED_CLOUD_SCOPE: HTTP 403 (Official product license verification failed, error 3501; check this account in the official app)'));
+  assert.ok(projected.quota.quota_warnings.some(w => w === 'UNVERIFIED_CLOUD_SCOPE: Official product license verification failed; check this account in the official app'));
   assert.equal(cleanAndLocalizeRefreshError('历史双周期报错'), null);
+
+  // UX-4: localizeStoredQuotaError must match both legacy and polished copy for http_3501 and rpc_timeout
+  for (const legacyOrNew3501 of [
+    'HTTP 403 (Official product license verification failed, error 3501; check this account in the official app)',
+    'HTTP 403（官方产品许可校验未通过，错误码 3501；请在官方应用核对该账号状态）',
+    'Official product license verification failed; check this account in the official app',
+    '官方产品许可校验未通过，请在官方应用核对该账号状态',
+  ]) {
+    setActiveLocale('en');
+    assert.equal(
+      cleanAndLocalizeRefreshError(legacyOrNew3501),
+      'Official product license verification failed; check this account in the official app',
+    );
+    setActiveLocale('zh-Hans');
+    assert.equal(
+      cleanAndLocalizeRefreshError(legacyOrNew3501),
+      '官方产品许可校验未通过，请在官方应用核对该账号状态',
+    );
+  }
+  for (const legacyOrNewTimeout of [
+    'Local RPC timed out',
+    '本地 RPC 超时',
+    'Local quota check timed out',
+    '本地配额读取超时',
+  ]) {
+    setActiveLocale('en');
+    assert.equal(cleanAndLocalizeRefreshError(legacyOrNewTimeout), 'Local quota check timed out');
+    setActiveLocale('zh-Hans');
+    assert.equal(cleanAndLocalizeRefreshError(legacyOrNewTimeout), '本地配额读取超时');
+  }
+  setActiveLocale('en');
 
   await mgr.loadIndex();
   const extra = {
