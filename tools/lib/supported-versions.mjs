@@ -5,6 +5,8 @@
  * 供 `tools/release-scope.mjs`、`tools/package-mac.mjs`、`tools/package-win.mjs`、`tools/check-docs.mjs` 共用。
  */
 
+import { compareSemver as compareSemverBase } from './common.mjs';
+
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 
 export const SUPPORTED_APP_VERSIONS = Object.freeze([
@@ -40,15 +42,7 @@ export const LATEST_SUPPORTED_APP_VERSION = SUPPORTED_APP_VERSIONS[SUPPORTED_APP
 /** 兼容旧调用方按 `SUPPORTED_BUNDLES` 读取受支持版本列表的导出别名。 */
 export const SUPPORTED_BUNDLES = SUPPORTED_APP_VERSIONS;
 
-function compareSemver(left, right) {
-  const a = String(left).split('.').map(Number);
-  const b = String(right).split('.').map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return String(left).localeCompare(String(right));
-}
+const compareSemver = (left, right) => compareSemverBase(left, right) || String(left).localeCompare(String(right));
 
 /**
  * 纯静态解析 `tools/lib/supported-versions.mjs` 中的 `SUPPORTED_APP_VERSIONS` 列表。

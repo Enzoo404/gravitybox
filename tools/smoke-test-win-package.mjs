@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, } from 'node:url';
 import { promisify } from 'node:util';
-import { SHA256_HEX_RE } from './lib/common.mjs';
+import { cliFlagValue, SHA256_HEX_RE } from './lib/common.mjs';
 import {
   assertPeX64,
   fileSha256,
@@ -47,23 +47,6 @@ export {
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
-
-function cliFlagValue(args, flag) {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      const next = args[i + 1];
-      if (!next || next.startsWith('--')) throw new Error(`${flag} 缺少有效值`);
-      return next;
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      const val = arg.slice(flag.length + 1);
-      if (!val) throw new Error(`${flag} 缺少有效值`);
-      return val;
-    }
-  }
-  return null;
-}
 
 async function resolveSpaceFreeTempBase(projectRoot) {
   const sysTmp = tmpdir();

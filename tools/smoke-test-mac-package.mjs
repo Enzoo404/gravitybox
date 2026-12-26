@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { cliFlagValue, SHA256_HEX_RE } from './lib/common.mjs';
 import { sourceDigest, verifySha256Sidecar } from './release-integrity.mjs';
 import { releaseDmgName } from './native-target.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const FATAL_LOG_RE = /ERR_MODULE_NOT_FOUND|SyntaxError|ReferenceError|UnhandledPromiseRejection|TypeError:/;
 
 export const REQUIRED_MAC_BUNDLE_FILES = [
@@ -76,23 +76,6 @@ export function renderMacSmokeSummaryMarkdown(report) {
     '',
   ];
   return lines.join('\n');
-}
-
-function cliFlagValue(args, flag) {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      const next = args[i + 1];
-      if (!next || next.startsWith('--')) throw new Error(`${flag} 缺少有效值`);
-      return next;
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      const val = arg.slice(flag.length + 1);
-      if (!val) throw new Error(`${flag} 缺少有效值`);
-      return val;
-    }
-  }
-  return null;
 }
 
 function sendNdjsonUnixRequest(sockPath, payload, timeoutMs = 10_000) {

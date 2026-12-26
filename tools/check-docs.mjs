@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { compareSemver } from './lib/common.mjs';
 import {
   LATEST_SUPPORTED_APP_VERSION,
   MIN_SUPPORTED_APP_VERSION,
@@ -110,15 +111,6 @@ export function parseSwiftFallbackBuildNumber(swiftText) {
 function computeExpectedBuildNumber(version) {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? '').trim());
   return m ? String(Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3])) : null;
-}
-
-function compareSemver(a, b) {
-  const pa = String(a).split('.').map(Number);
-  const pb = String(b).split('.').map(Number);
-  for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
-  }
-  return 0;
 }
 
 /** 判断 docs/*.md 是否为中文文档，避免英文受众隔离检查误伤中文技术文档。 */
