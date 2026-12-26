@@ -463,4 +463,99 @@ test('P1-11(F06核实): gemini-2.5-flash 维持 F06 既有本地核价边界契�
   assert.ok(after !== null);
   assert.equal(after.input, 0.3);
 });
+
+test('pricing/provenance-i18n: 全量覆盖英文条款翻译、WeakMap 缓存失效与内置目录无残留中文', async () => {
+  const { localizePricingProvenance, localizePricingTable } = await import('../dist/pricing.js');
+  const { readFileSync } = await import('node:fs');
+
+  // 1. 空值与非英文 locale 透传
+  assert.equal(localizePricingProvenance(null, 'en'), null);
+  assert.equal(localizePricingProvenance(undefined, 'en'), undefined);
+  const zhProv = { platform: 'Google Cloud 标准 Global API', conditions: '标准全量定价' };
+  assert.equal(localizePricingProvenance(zhProv, 'zh-Hans'), zhProv);
+
+  // 2. WeakMap 缓存命中与原地字段变更后自动失效
+  const firstEn = localizePricingProvenance(zhProv, 'en');
+  assert.equal(firstEn?.platform, 'Google Cloud Standard Global API');
+  assert.equal(firstEn?.conditions, 'Standard list pricing');
+  assert.equal(localizePricingProvenance(zhProv, 'en'), firstEn, '相同字段应命中 WeakMap 缓存返回同一引用');
+  zhProv.conditions = '文本基准；恢复为标准全量定价';
+  const updatedEn = localizePricingProvenance(zhProv, 'en');
+  assert.notEqual(updatedEn, firstEn);
+  assert.equal(updatedEn?.conditions, 'Text benchmark; reverted to standard list pricing');
+
+  // 3. 显式 platformEn/conditionsEn 优先；纯英文无变化返回原对象引用
+  const alreadyEn = { platform: 'Custom API', conditions: 'Already English (<=200k tokens)' };
+  assert.equal(localizePricingProvenance(alreadyEn, 'en'), alreadyEn);
+  const explicitOverride = {
+    platform: 'Anthropic 标准 API',
+    platformEn: 'Anthropic Direct',
+    conditions: '标准全量定价',
+    conditionsEn: 'Direct list rate',
+  };
+  const overrideRes = localizePricingProvenance(explicitOverride, 'en');
+  assert.equal(overrideRes?.platform, 'Anthropic Direct');
+  assert.equal(overrideRes?.conditions, 'Direct list rate');
+
+  // 4. 覆盖全量平台映射与条款翻译分支
+  const samples = [
+    ['Google Cloud 标准 Global API', 'Google Cloud 官方推广期标准 Global API 文本基准；优惠截至2026-12-31'],
+    ['Anthropic 标准 API', 'Anthropic 官方 Claude 4.5 标准 API 最新降价（2026-12-01生效）'],
+    ['OpenAI 标准 API', '参考 GPT-5 标准文本基准估算（<=200k Tokens；缓存写入 $1.25 自 2026-11-01 起生效）'],
+    ['开放权重模型 API 参考基准', '参考同类开放权重 120B 模型公开 API 基准估算（含 Medium / High / Thinking 变体）'],
+    ['未知平台', 'Google Cloud 标准文本参考价；2026-11-12为本地核价起点，不代表官方调价日期'],
+    [undefined, '文本基准；缓存读取 $0.3/MTok，缓存写入 $3.75/MTok；不含工具费用'],
+  ];
+  for (const [platform, conditions] of samples) {
+    const res = localizePricingProvenance({ ...(platform ? { platform } : {}), conditions }, 'en');
+    assert.ok(res?.conditions && !/[\u4e00-\u9fff]/.test(res.conditions), `条款应完成英文化: ${res?.conditions}`);
+  }
+
+  // 5. localizePricingTable（非英文透传 + 英文递归处理顶层与 intervals[].provenance）
+  const sampleTable = {
+    'model-a': {
+      model: 'model-a',
+      input: 1,
+      output: 2,
+      cached: 0.1,
+      provenance: { platform: 'OpenAI 标准 API', conditions: '标准全量定价' },
+      intervals: [
+        {
+          model: 'model-a',
+          input: 0.5,
+          output: 1,
+          cached: 0.05,
+          validFrom: '2026-01-01T00:00:00Z',
+          validUntil: '2026-06-01T00:00:00Z',
+          provenance: { platform: 'Google Cloud 标准 Global API', conditions: '文本基准；输入/输出采用限时优惠；优惠截至2026-06-01' },
+        },
+        {
+          model: 'model-a',
+          input: 1,
+          output: 2,
+          cached: 0.1,
+          validFrom: '2026-06-01T00:00:00Z',
+        },
+      ],
+    },
+    'model-b': { model: 'model-b', input: 2, output: 4, cached: 0.2 },
+  };
+  assert.equal(localizePricingTable(sampleTable, 'zh-Hans'), sampleTable);
+  const enTable = localizePricingTable(sampleTable, 'en');
+  assert.equal(enTable['model-a'].provenance?.platform, 'OpenAI Standard API');
+  assert.equal(enTable['model-a'].intervals?.[0]?.provenance?.platform, 'Google Cloud Standard Global API');
+  assert.equal(enTable['model-a'].intervals?.[1]?.provenance, undefined);
+  assert.equal(enTable['model-b'].provenance, undefined);
+
+  // 6. 对真实 assets/model-catalog.json 全量定价条目做英文渲染验证，确保所有内置中文条款均有翻译规则覆盖
+  const catalog = JSON.parse(readFileSync(join(ROOT, 'assets/model-catalog.json'), 'utf8'));
+  const localizedCatalog = localizePricingTable(catalog.prices, 'en');
+  for (const [key, entry] of Object.entries(localizedCatalog)) {
+    const provs = [entry.provenance, ...(entry.intervals ?? []).map((iv) => iv.provenance)].filter(Boolean);
+    for (const prov of provs) {
+      if (prov.platform) assert.ok(!/[\u4e00-\u9fff]/.test(prov.platform), `${key} platform 未翻译: ${prov.platform}`);
+      if (prov.conditions) assert.ok(!/[\u4e00-\u9fff]/.test(prov.conditions), `${key} conditions 未翻译: ${prov.conditions}`);
+    }
+  }
+});
 }

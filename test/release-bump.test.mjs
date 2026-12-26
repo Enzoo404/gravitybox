@@ -84,3 +84,15 @@ test('release-bump: 沙盒全量同步双端清单与封版 CHANGELOG，dry-run 
   assert.match(swiftAfter, /return "1\.5\.0"/);
   assert.match(swiftAfter, /return buildStr\.isEmpty \? "10500" : buildStr/);
 });
+
+test('release-bump: 关键文件版本锚点失配时立即报错而非静默跳过', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-bump-miss-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'native'), { recursive: true });
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'gravitybox', version: '1.4.0' }, null, 2) + '\n');
+  await writeFile(join(dir, 'native/AppUpdateManager.swift'), 'return "9.9.9"\n');
+  await assert.rejects(
+    bumpProjectVersion({ root: dir, nextVersion: '1.5.0', dryRun: true }),
+    /AppUpdateManager\.swift/,
+  );
+});

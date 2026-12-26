@@ -119,11 +119,15 @@ export async function bumpProjectVersion({
   const escapedPrev = escapeRegExp(prevVersion);
 
   const updates = [];
-  const planEdit = async (rel, transform) => {
+  const sameVersion = prevVersion === parsed.text;
+  const planEdit = async (rel, transform, { requireChange = false } = {}) => {
     const abs = join(root, ...rel.split('/'));
     if (!existsSync(abs)) return;
     const before = await readFile(abs, 'utf8');
     const after = transform(before);
+    if (requireChange && !sameVersion && after === before) {
+      throw new Error(`release-bump 未在 ${rel} 命中预期的旧版本 ${prevVersion}，请检查文件格式是否已变更`);
+    }
     if (after !== before) {
       updates.push({ rel, abs, after });
     }
@@ -150,43 +154,48 @@ export async function bumpProjectVersion({
   const prevParsed = parseStrictSemver(prevVersion);
   const prevBuildNumber = String(prevParsed.major * 10000 + prevParsed.minor * 100 + prevParsed.patch);
 
-  await planEdit('native/AppUpdateManager.swift', (raw) =>
-    raw
-      .replace(new RegExp(`(return\\s+)"${escapedPrev}"`), `$1"${parsed.text}"`)
-      .replace(new RegExp(`(return\\s+buildStr\\.isEmpty\\s*\\?\\s*)"${escapeRegExp(prevBuildNumber)}"(\\s*:\\s*buildStr)`), `$1"${nextBuildNumber}"$2`),
-  );
+  await planEdit('native/AppUpdateManager.swift', (raw) => {
+    const verRe = new RegExp(`(return\\s+)"${escapedPrev}"`);
+    const buildRe = new RegExp(`(return\\s+buildStr\\.isEmpty\\s*\\?\\s*)"${escapeRegExp(prevBuildNumber)}"(\\s*:\\s*buildStr)`);
+    if (!sameVersion && (!verRe.test(raw) || !buildRe.test(raw))) {
+      throw new Error(`release-bump 未在 native/AppUpdateManager.swift 同时命中版本号 ${prevVersion} 与构建号 ${prevBuildNumber}`);
+    }
+    return raw
+      .replace(verRe, `$1"${parsed.text}"`)
+      .replace(buildRe, `$1"${nextBuildNumber}"$2`);
+  }, { requireChange: true });
   await planEdit('windows/app/src/pages/AboutPage.tsx', (raw) =>
     raw.replace(new RegExp(`(__APP_VERSION__\\s*:\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
-  );
+  { requireChange: true });
   await planEdit('windows/app/src/lib/tauri.ts', (raw) =>
     raw.replace(new RegExp(`(__APP_VERSION__\\s*:\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
-  );
+  { requireChange: true });
   await planEdit('tools/generate-screenshots.swift', (raw) =>
     raw.replace(new RegExp(`(return\\s+)"${escapedPrev}"`), `$1"${parsed.text}"`),
-  );
+  { requireChange: true });
   await planEdit('windows/app/scripts/capture-screenshots.mjs', (raw) =>
     raw.replace(new RegExp(`(pkg\\.version\\s*\\|\\|\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
-  );
+  { requireChange: true });
   await planEdit('windows/app/scripts/smoke-ui.mjs', (raw) =>
     raw.replace(new RegExp(`(version\\s*=\\s*|pkg\\.version\\s*\\|\\|\\s*)'${escapedPrev}'`, 'g'), `$1'${parsed.text}'`),
-  );
+  { requireChange: true });
   await planEdit('windows/app/scripts/lib/mock-ipc.mjs', (raw) =>
     raw.replace(new RegExp(`(version\\s*=\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
-  );
+  { requireChange: true });
 
   await planEdit('PROJECT.md', (raw) =>
     raw.replace(new RegExp(`(GravityBox\\s*\\(\`?)${escapedPrev}(\`?\\))`), `$1${parsed.text}$2`),
-  );
+  { requireChange: true });
   await planEdit('AGENTS.md', (raw) =>
     raw.replace(new RegExp(`(GravityBox\\s*\\(\`?v?)${escapedPrev}(\`?\\))`), `$1${parsed.text}$2`),
-  );
+  { requireChange: true });
   await planEdit('SECURITY.md', (raw) => updateSecurityMinorSeries(raw, parsed));
   await planEdit('assets/screenshots/README.md', (raw) =>
     raw.replace(new RegExp(`(about\\.png\`,\\s*\`v|Main · About\\*\\* \\(\`v)${escapedPrev}(\`)`, 'g'), `$1${parsed.text}$2`),
-  );
+  { requireChange: true });
   await planEdit('.github/ISSUE_TEMPLATE/bug_report.yml', (raw) =>
     raw.replace(new RegExp(`(placeholder:\\s*"e\\.g\\.\\s*)${escapedPrev}(")`), `$1${parsed.text}$2`),
-  );
+  { requireChange: true });
   await planEdit('CHANGELOG.md', (raw) => updateChangelogText(raw, prevVersion, parsed.text, dateIso, sealChangelog));
 
   if (!dryRun) {
