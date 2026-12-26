@@ -1171,4 +1171,27 @@ test('P2-05: src/bootstrap 在显式指定 --app 与 --profile 时跳过 detectI
   assert.match(cliConfigSrc, /const hasExplicitAppAndProfile = Boolean\(explicitAppArg && explicitProfileArg\);/);
   assert.match(runtimeServicesSrc, /const installState = explicitInstallState \?\? detectInstalledChannels\(channel\);/);
 });
+
+test('R8-WIN-DISCOVERY: Windows inspectPageService 兼容架构后缀 language_server 且 discoverSingle 拒绝跨用户 SID', async () => {
+  const { isOfficialWinPageServiceBinary } = await import('../dist/discovery.js');
+  const appPath = 'C:\\Users\\Alice\\AppData\\Local\\Programs\\Antigravity';
+  assert.equal(
+    isOfficialWinPageServiceBinary(`${appPath}\\resources\\app\\extensions\\antigravity\\bin\\language_server_windows_x64.exe`, appPath),
+    true,
+  );
+  assert.equal(
+    isOfficialWinPageServiceBinary(`${appPath}\\resources\\bin\\language_server.exe`, appPath),
+    true,
+  );
+  assert.equal(
+    isOfficialWinPageServiceBinary(`${appPath}\\Antigravity.exe`, appPath),
+    true,
+  );
+  assert.equal(
+    isOfficialWinPageServiceBinary('C:\\Temp\\evil\\language_server_windows_x64.exe', appPath),
+    false,
+  );
+  const discoverySrc = await readFile(join(repoRoot, 'src/discovery.ts'), 'utf8');
+  assert.match(discoverySrc, /if\s*\(owners\.some\(\(o\)\s*=>\s*o\.sameUserSid\s*===\s*false\)\)\s*return\s+undefined;/);
+});
 }

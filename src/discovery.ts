@@ -281,6 +281,7 @@ async function discoverSingle(appPath: string, profile: string): Promise<Endpoin
     for (const owner of owners) {
       if (!isLoopbackAddress(owner.localAddress)) throw new Error(bt('discovery.non_loopback'));
     }
+    if (owners.some((o) => o.sameUserSid === false)) return undefined;
     const uniquePids = Array.from(new Set(owners.map((o) => o.pid)));
     if (uniquePids.length !== 1) return undefined;
     const matched = owners.find(
@@ -415,6 +416,14 @@ export function isOfficialMacPageServiceBinary(binPath: string, appPath: string)
   );
 }
 
+export function isOfficialWinPageServiceBinary(exePath: string, appPath: string): boolean {
+  const layout = resolveBundleLayout(appPath);
+  return (
+    isLanguageServerExecutableForApp(exePath, appPath, true) ||
+    pathsEqual(exePath, layout.executablePath, 'win32')
+  );
+}
+
 export async function inspectPageService(url: string, appPath: string): Promise<PageServiceKind> {
   if (!allowedTarget({ type: 'page', url })) return 'foreign';
   const port = Number(new URL(url).port);
@@ -430,7 +439,6 @@ export async function inspectPageService(url: string, appPath: string): Promise<
 
   if (isWindows()) {
     try {
-      const layout = resolveBundleLayout(appPath);
       const owners = await portOwner(port);
       if (owners.length === 0) {
         verifiedPortCache.delete(cacheKey);
@@ -445,10 +453,7 @@ export async function inspectPageService(url: string, appPath: string): Promise<
         verifiedPortCache.delete(cacheKey);
         return 'foreign';
       }
-      const mainExePath = join(appPath, 'Antigravity.exe');
-      const valid = owners.some(
-        (o) => pathsEqual(o.exePath, layout.languageServerPath, 'win32') || pathsEqual(o.exePath, mainExePath, 'win32'),
-      );
+      const valid = owners.some((o) => isOfficialWinPageServiceBinary(o.exePath, appPath));
       if (valid) {
         setBoundedDiscoveryCache(
           verifiedPortCache,
