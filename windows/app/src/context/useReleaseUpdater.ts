@@ -263,10 +263,18 @@ export function useReleaseUpdater({
     }
   }, []);
 
-  // 仅在下载/校验活跃期每 300ms 轮询状态，进入就绪/失败/空闲后立即停表（零后台空转）
+  // 仅在下载/校验活跃期串行 300ms 轮询状态（单飞防叠加乱序），进入就绪/失败/空闲后立即停表
   useEffect(() => {
     if (updateCheck.status !== 'downloading' && updateCheck.status !== 'verifying') return;
     let active = true;
+    let timer: number | null = null;
+    const scheduleNext = () => {
+      if (!active || !mountedRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll();
+      }, 300);
+    };
     const poll = async () => {
       try {
         const res = await backendRequestRaw<ReleaseUpdateDownloadReply>({
@@ -276,12 +284,17 @@ export function useReleaseUpdater({
         applyDownloadStatusSnapshot(res.state);
       } catch {
         // Ignore transient poll errors
+      } finally {
+        scheduleNext();
       }
     };
-    const timer = window.setInterval(() => void poll(), 300);
+    scheduleNext();
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
     };
   }, [updateCheck.status, applyDownloadStatusSnapshot]);
 

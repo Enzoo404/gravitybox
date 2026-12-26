@@ -222,6 +222,7 @@ export function useAppLifecycle({
       listenEvent<PostUpdateNotice>('post-update-notice', (notice) => {
         if (!mounted || windowRole !== 'main' || !notice || postUpdateHandledRef.current) return;
         postUpdateHandledRef.current = true;
+        void consumePostUpdateNotice().catch(() => {});
         const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
         const tag = notice.version.startsWith('v') ? notice.version : `v${notice.version}`;
         if (notice.status === 'succeeded') {
@@ -239,7 +240,7 @@ export function useAppLifecycle({
         }
       }),
       listenEvent<UiConfig>('ui-config-changed', (nextCfg) => {
-        if (!nextCfg || typeof nextCfg !== 'object' || typeof nextCfg.schema !== 'number') {
+        if (!mounted || !nextCfg || typeof nextCfg !== 'object' || typeof nextCfg.schema !== 'number') {
           return;
         }
         configRevisionRef.current += 1;
@@ -247,7 +248,7 @@ export function useAppLifecycle({
         setConfig(nextCfg);
       }),
       listenEvent<{ privacyMaskAccounts?: boolean }>('ui-privacy-mask-session', (payload) => {
-        if (!payload || typeof payload.privacyMaskAccounts !== 'boolean') {
+        if (!mounted || !payload || typeof payload.privacyMaskAccounts !== 'boolean') {
           return;
         }
         configRevisionRef.current += 1;
@@ -259,11 +260,13 @@ export function useAppLifecycle({
         setConfig(nextCfg);
       }),
       listenEvent<string>('navigate-page', (page) => {
+        if (!mounted) return;
         if (PAGE_INDEX_MAP.includes(page as PageKey)) {
           setActivePageState(page as PageKey);
         }
       }),
       listenEvent<{ command?: string } | string | null>('backend-data-changed', (payload) => {
+        if (!mounted) return;
         const cmd = typeof payload === 'string' ? payload : payload?.command ?? '';
         if (cmd === 'pause' || cmd === 'resume') {
           void loadUiConfig()
@@ -299,19 +302,22 @@ export function useAppLifecycle({
         }
       }),
       listenEvent<{ message: string; error?: boolean }>('toast-message', (msg) => {
+        if (!mounted) return;
         showToastRef.current(msg.message, Boolean(msg.error));
       }),
       listenEvent<{ message?: string }>('confirm-background-relaunch', (payload) => {
-        if (windowRole !== 'main') return;
+        if (!mounted || windowRole !== 'main') return;
         void (async () => {
           const ok = await askBackgroundExitConfirmationRef.current(payload?.message ?? '', 'relaunch');
-          if (!ok) return;
+          if (!ok || !mounted) return;
           setRelaunching(true);
           try {
             const res = await safeRelaunchAntigravity(true);
+            if (!mounted) return;
             showToastRef.current(res.message, !res.ok);
             scheduleTimerRef.current(() => void refreshAllRef.current(true), 1200);
           } catch (err) {
+            if (!mounted) return;
             showToastRef.current(
               tRef.current('assistant.safe_relaunch_failed', {
                 detail: err instanceof Error ? err.message : String(err),
@@ -319,11 +325,12 @@ export function useAppLifecycle({
               true,
             );
           } finally {
-            setRelaunching(false);
+            if (mounted) setRelaunching(false);
           }
         })();
       }),
       listenEvent<void>('tray-opened', () => {
+        if (!mounted) return;
         if (windowRole === 'tray') {
           if (wakeTrayPollingRef.current) {
             wakeTrayPollingRef.current();
@@ -341,7 +348,7 @@ export function useAppLifecycle({
     return () => {
       mounted = false;
       for (const p of unlisteners) {
-        void p.then((fn) => fn());
+        void p.then((fn) => fn()).catch(() => {});
       }
     };
   }, [windowRole]);

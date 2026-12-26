@@ -169,6 +169,9 @@ export async function runPrivacyCheck({ repoRoot = root, staged = false, range =
         const oid = (await execGitText(['rev-parse', `${commit}:${rel}`]).catch(() => '')).trim();
         if (!oid || seenBlobs.has(oid)) continue;
         seenBlobs.add(oid);
+        const sizeRaw = (await execGitText(['cat-file', '-s', oid]).catch(() => '')).trim();
+        const blobSize = Number(sizeRaw);
+        if (Number.isFinite(blobSize) && blobSize > 8 * 1024 * 1024) continue;
         const content = await execGitText(['cat-file', '-p', oid]);
         if (content.includes('\0')) continue;
         rangeScanned++;

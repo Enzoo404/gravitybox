@@ -321,6 +321,9 @@ export function AnnualReportGallery({
         }
       }
     })();
+    return () => {
+      reportSeqRef.current += 1;
+    };
   }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, reloadNonce, showFloatingToast]);
 
   const slides: AnnualReportSlide[] = useMemo(
@@ -440,6 +443,9 @@ export function AnnualReportGallery({
         }
       }
     })();
+    return () => {
+      previewSeqRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     active,

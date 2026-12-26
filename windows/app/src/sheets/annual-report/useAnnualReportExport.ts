@@ -185,9 +185,12 @@ export function useAnnualReportExport({
     environmentId,
     posterTheme,
     posterLocale,
+    isOnLongScrollPage,
     currentSlide,
     locale,
     showFloatingToast,
+    isSnapshotExpiredFailure,
+    handleSnapshotExpired,
     t,
   ]);
 

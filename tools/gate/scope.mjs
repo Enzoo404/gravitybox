@@ -32,7 +32,7 @@ const WINDOWS_CROSS_PLATFORM_JS_RE =
   /^(?:tools\/(?:package-win\.mjs|dev-win\.mjs|smoke-test-win-package\.mjs|lib\/win-smoke-contracts\.mjs|update-scoop-manifest\.mjs)|test\/windows-platform\.test\.mjs)$/;
 
 const MAC_ONLY_FOR_WINDOWS_RE =
-  /^(?:native\/|tools\/(?:package-mac\.mjs|native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|capture-hud-screenshots\.mjs|poster-void-(?:audit|geometry)\.mjs|generate-screenshots\.swift|smoke-test-mac-package\.mjs|homebrew\/|update-homebrew-cask\.mjs)|test\/native-.*\.test\.mjs$|test\/native-ui(?:\.|\/)|test\/browser(?:\.mjs$|\/)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml|pricing-watch\.yml)$)/;
+  /^(?:native\/|tools\/(?:package-mac\.mjs|native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|capture-hud-screenshots\.mjs|poster-(?:audit-fixtures|void-(?:audit|geometry))\.mjs|generate-screenshots\.swift|smoke-test-mac-package\.mjs|homebrew\/|update-homebrew-cask\.mjs)|test\/native-.*\.test\.mjs$|test\/native-ui(?:\.|\/)|test\/browser(?:\.mjs$|\/)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml|pricing-watch\.yml)$)/;
 
 const CI_IGNORED_AUX_WORKFLOWS_RE = /^\.github\/workflows\/(?:pricing-watch\.yml)$/;
 

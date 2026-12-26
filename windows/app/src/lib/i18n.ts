@@ -28,6 +28,7 @@ const WINDOWS_OVERRIDES: Record<ResolvedLocale, Record<string, string>> = {
     'about.reveal_data': '在资源管理器中显示',
     'maintenance.simple.btn_show_finder': '在资源管理器中查看',
     'menu_panel.quota.empty_footer': '保存账号后即可在系统托盘实时查看各模型周期配额',
+    'menu_panel.chart.requests_a11y': '系统托盘请求数趋势图',
   },
   en: {
     'settings.login.subtitle': 'Automatically stay in the system tray when signing into Windows',
@@ -40,6 +41,7 @@ const WINDOWS_OVERRIDES: Record<ResolvedLocale, Record<string, string>> = {
     'about.reveal_data': 'Show in Explorer',
     'maintenance.simple.btn_show_finder': 'Show in Explorer',
     'menu_panel.quota.empty_footer': 'Save an account to monitor model quotas in the system tray',
+    'menu_panel.chart.requests_a11y': 'System Tray Request Count Trend',
     'menu_panel.env.a11y': 'Filter System Tray Usage by Environment',
   },
 };

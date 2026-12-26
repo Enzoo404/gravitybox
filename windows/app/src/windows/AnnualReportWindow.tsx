@@ -154,9 +154,9 @@ export function AnnualReportWindow() {
 
     return () => {
       alive = false;
-      void unlistenParamsPromise.then((fn) => fn());
-      void unlistenConfigPromise.then((fn) => fn());
-      void unlistenPrivacyPromise.then((fn) => fn());
+      void unlistenParamsPromise.then((fn) => fn()).catch(() => {});
+      void unlistenConfigPromise.then((fn) => fn()).catch(() => {});
+      void unlistenPrivacyPromise.then((fn) => fn()).catch(() => {});
     };
   }, [applyUiConfig]);
 

@@ -362,60 +362,70 @@ export function useBackendQueries({
           if (!commit.accepted) {
             return commit.latestCached;
           }
+          if (!mountedRef.current) return commit.latestCached ?? res;
           setUsageErrors((prev) => (prev[cacheKey] !== undefined ? { ...prev, [cacheKey]: undefined } : prev));
           if (Object.keys(commit.acceptedPeriods).length) {
             setUsageByPeriod(prev => ({ ...prev, ...commit.acceptedPeriods }));
           }
           return commit.latestCached ?? res;
         } catch (err) {
-          if (coord.isTokenCurrent(token)) {
+          if (mountedRef.current && coord.isTokenCurrent(token)) {
             const msg = err instanceof Error ? err.message : String(err);
             setUsageErrors((prev) => ({ ...prev, [cacheKey]: msg }));
           }
           return null;
         } finally {
           const stillLoading = coord.finishRequest(token, run);
-          setUsageLoading((prev) => ({ ...prev, [period]: stillLoading }));
+          if (mountedRef.current) {
+            setUsageLoading((prev) => ({ ...prev, [period]: stillLoading }));
+          }
         }
       })();
       coord.inFlight.set(cacheKey, run);
       return run;
     },
-    [commitReachability],
+    [commitReachability, mountedRef],
   );
 
-
+  const maintenanceSeqRef = useRef(0);
   const fetchMaintenanceScan = useCallback(
     async (retentionDays = 7, _force = false): Promise<MaintenanceScanReply | null> => {
+      const seq = ++maintenanceSeqRef.current;
       try {
         const res = await backendRequest<MaintenanceScanReply>({
           command: 'maintenance_scan',
           retentionDays,
         });
-        setMaintenanceScan(res);
+        if (mountedRef.current && seq === maintenanceSeqRef.current) {
+          setMaintenanceScan(res);
+        }
         return res;
       } catch {
         return null;
       }
     },
-    [],
+    [mountedRef],
   );
 
+  const proxySeqRef = useRef(0);
   const fetchProxy = useCallback(async (force = false): Promise<ProxyInfo | null> => {
+    const seq = ++proxySeqRef.current;
     try {
       const res = await backendRequest<{ proxy?: ProxyInfo }>({
         command: 'proxy_get',
         ...(force ? { force: true } : {}),
       });
       if (res?.proxy) {
-        setProxyInfo(res.proxy);
+        if (mountedRef.current && seq === proxySeqRef.current) {
+          setProxyInfo(res.proxy);
+        }
         return res.proxy;
       }
       return null;
     } catch {
       return null;
     }
-  }, []);
+  }, [mountedRef]);
 
 
   return {

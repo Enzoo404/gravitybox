@@ -423,7 +423,7 @@ export function auditRustCredentialStructs(rootDir) {
   const SECRET_VALUE_TYPE_RE =
     /(?:(?:Option|Arc|Box|Vec|Zeroizing|Secret|Cow)\s*<\s*(?:'[a-z_]+\s*,\s*)?)*\b(?:String|Zeroizing|ZeroizingString|SecretString|str|u8)\b/;
   const STRONG_SECRET_FIELD_RE = new RegExp(
-    `\\b(?:secret|password|passwd|credential|access_token|refresh_token|oauth_token|auth_token|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,
+    `\\b(?:secret|password|passwd|credential|access_token|refresh_token|oauth_token|auth_token|csrf_token|request_line|response_line|content_base64|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,
   );
   const FILE_SCOPED_SECRET_FIELD_RE = new RegExp(
     `\\b(?:value|token|http_url|https_url)\\s*:\\s*${SECRET_VALUE_TYPE_RE.source}`,

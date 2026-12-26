@@ -113,9 +113,16 @@ export function AddAccountModal({
   };
 
   useEffect(() => {
+    const cancelActiveOauthIfNeeded = () => {
+      const pendingId = activeOauthSessionIdRef.current;
+      activeOauthSessionIdRef.current = null;
+      if (pendingId) {
+        void backendRequest({ command: 'account_oauth_cancel', id: pendingId }).catch(() => {});
+      }
+    };
     if (!open) {
       oauthGenerationRef.current += 1;
-      activeOauthSessionIdRef.current = null;
+      cancelActiveOauthIfNeeded();
       stopPolling();
       if (copyTimerRef.current) {
         window.clearTimeout(copyTimerRef.current);
@@ -134,7 +141,7 @@ export function AddAccountModal({
     }
     return () => {
       oauthGenerationRef.current += 1;
-      activeOauthSessionIdRef.current = null;
+      cancelActiveOauthIfNeeded();
       stopPolling();
       if (copyTimerRef.current) {
         window.clearTimeout(copyTimerRef.current);
