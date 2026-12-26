@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { mkdtemp as zHudMkdtemp, rm as zHudRm } from 'node:fs/promises';
+import { tmpdir as zHudTmpdir } from 'node:os';
+import { join as zHudJoin } from 'node:path';
 
 function makeDeterministicBlob(size, seed = 0x31) {
   const buf = Buffer.alloc(size);
@@ -308,3 +311,60 @@ test('hud-scan: in-place equal-length head/mid/tail mutations & historical delet
   assert.equal(delRes.stepsMode, 'full', '历史 steps 行删除必须触发 full 回退');
   assert.equal(delRes.genMode, 'full', '历史 gen_metadata 行删除必须触发 full 回退');
 });
+
+{
+  const mkdtemp = zHudMkdtemp, rm = zHudRm, tmpdir = zHudTmpdir, join = zHudJoin;
+test('P0-01: hud-scan projectedGenBlobCache 经 postMessage transfer 后二次扫描仍保持完整数据', async () => {
+  const { executeHudScan } = await import('../dist/sqlite/hud-scan.js');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p0-01-'));
+  const dbPath = join(dir, 'conv.sqlite');
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY,
+        step_type INTEGER,
+        status INTEGER,
+        metadata BLOB,
+        data BLOB,
+        render_info BLOB,
+        step_payload BLOB
+      );
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE chat_turn (idx INTEGER PRIMARY KEY, data BLOB);
+    `);
+    // 构造 > 64KB 的 protobuf gen_metadata 行：顶层保留字段 2 (0x12) + 大填充未知字段 99
+    const modelBytes = Buffer.from('gemini-3.8-pro', 'utf8');
+    const field2 = Buffer.concat([Buffer.from([0x12, modelBytes.length]), modelBytes]);
+    const paddingLen = 70_000;
+    const varintLen = [];
+    let v = paddingLen;
+    while (v >= 0x80) {
+      varintLen.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    varintLen.push(v);
+    // field 99 wire type 2 => (99 << 3) | 2 = 794 => varint [0x9a, 0x06]
+    const field99 = Buffer.concat([Buffer.from([0x9a, 0x06, ...varintLen]), Buffer.alloc(paddingLen, 0x41)]);
+    const bigBlob = Buffer.concat([field2, field99]);
+    db.prepare('INSERT INTO gen_metadata(idx, data) VALUES(?, ?)').run(0, bigBlob);
+    db.close();
+
+    // 第一次扫描 + 模拟 sqlite-worker postMessage transfer 转移所有权
+    const out1 = executeHudScan({ dbPath, genMode: 'full', maxGenBytes: 1024 * 1024 });
+    assert.equal(out1.result.genBlobs.length, 1);
+    assert.ok(out1.result.genBlobs[0].data.byteLength > 0);
+    const { port1, port2 } = new MessageChannel();
+    port1.postMessage({ res: out1.result }, out1.transfers);
+    port1.close();
+    port2.close();
+
+    // 第二次扫描命中同一常驻 projectedGenBlobCache：不得因前次 transfer 变成 0 字节僵尸缓存
+    const out2 = executeHudScan({ dbPath, genMode: 'full', maxGenBytes: 1024 * 1024 });
+    assert.equal(out2.result.genBlobs.length, 1);
+    assert.ok(out2.result.genBlobs[0].data.byteLength > 0, '二次扫描命中的缓存数据不得被抽空为 0 字节');
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+}

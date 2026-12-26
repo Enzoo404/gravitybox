@@ -1,25 +1,33 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, chmodSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import test from 'node:test';
+import { GoogleAccountLogin } from '../dist/account-oauth.js';
 import {
-  ProxyConfigurationError,
   getRuntimeProxyConfig,
   loadProxyConfigFromStateDir,
+  ProxyConfigurationError,
   resolveEffectiveProxy,
   setRuntimeProxyConfig,
 } from '../dist/proxy/config.js';
-import { createProxyFetch } from '../dist/proxy/transport.js';
 import { downloadFileWithProxy } from '../dist/proxy/stream-download.js';
+import { createProxyFetch } from '../dist/proxy/transport.js';
 import { ReleaseUpdateDownloader } from '../dist/release-update-downloader.js';
-import { exportAccountsBackupWithHost } from '../dist/accounts/backup-transfer.js';
-import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
 import { resolveOpensslBin } from './test-ipc.mjs';
 
 function makeTempDir(prefix) {
@@ -28,6 +36,44 @@ function makeTempDir(prefix) {
 
 function sha256File(p) {
   return createHash('sha256').update(readFileSync(p)).digest('hex');
+}
+
+async function waitForFileRemoved(filePath, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (existsSync(filePath) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(existsSync(filePath), false, `expected leftover file to be removed: ${filePath}`);
+}
+
+function createSelfSignedCert(dir, commonName, san) {
+  const keyPath = join(dir, `${commonName}.key`);
+  const certPath = join(dir, `${commonName}.crt`);
+  execFileSync(
+    resolveOpensslBin(),
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      `/CN=${commonName}`,
+      '-addext',
+      `subjectAltName=${san}`,
+      '-days',
+      '1',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  return {
+    key: readFileSync(keyPath),
+    cert: readFileSync(certPath),
+  };
 }
 
 test('11: invalid manual proxy blocks external fetch, stream download, and cross-origin redirect with 0 direct/tunnel/disk writes and no secret leak', async (t) => {
@@ -54,11 +100,11 @@ test('11: invalid manual proxy blocks external fetch, stream download, and cross
     },
   });
 
-  // Cover pricing / dictionary / version-check style external URLs
+  // Cover pricing / release / CDN style external URLs
   for (const url of [
     'https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json',
     'https://api.github.com/repos/Enzoo404/gravitybox/releases/latest',
-    'https://cdn.jsdelivr.net/gh/Enzoo404/gravitybox@main/dict/manifest.json',
+    'https://cdn.jsdelivr.net/gh/Enzoo404/gravitybox@main/assets/model-catalog.json',
   ]) {
     let err = null;
     try {
@@ -253,198 +299,6 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
   assert.equal(await offResp.text(), 'direct');
   assert.equal(directCount, 1);
 });
-
-test('12: full & explicit account backup rejects unreadable, null, missing refresh_token, duplicate index, and write errors without overwriting old backup', async (t) => {
-  const root = makeTempDir('gb-b6-12-matrix-');
-  const stateDir = join(root, 'state');
-  mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  const backupPath = join(root, 'existing-backup.json');
-  writeFileSync(backupPath, '{"golden":true,"accounts":[{"email":"keep@example.invalid"}]}');
-  const goldenSha = sha256File(backupPath);
-
-  const validA = {
-    id: 'A',
-    email: 'a-secret@example.invalid',
-    created_at: 1,
-    last_used: 2,
-    token: {
-      access_token: 'AT_SECRET_DO_NOT_LEAK',
-      refresh_token: 'RT_SECRET_DO_NOT_LEAK',
-      expires_in: 3600,
-      expiry_timestamp: 9999999999,
-      unified: true,
-    },
-  };
-
-  const failureModes = [
-    [
-      'throws',
-      () => ({ accounts: [{ id: 'A' }, { id: 'B' }] }),
-      async (id) => {
-        if (id === 'B') throw new Error('Keychain error containing RT_SECRET_DO_NOT_LEAK');
-        return validA;
-      },
-    ],
-    ['returns-null', () => ({ accounts: [{ id: 'A' }, { id: 'B' }] }), async (id) => (id === 'B' ? null : validA)],
-    [
-      'missing-refresh-token',
-      () => ({ accounts: [{ id: 'A' }, { id: 'B' }] }),
-      async (id) =>
-        id === 'B'
-          ? { ...validA, id: 'B', email: 'b@example.invalid', token: { ...validA.token, refresh_token: '' } }
-          : validA,
-    ],
-    ['duplicate-index', () => ({ accounts: [{ id: 'A' }, { id: 'A' }] }), async () => validA],
-  ];
-
-  for (const selection of [undefined, ['A', 'B']]) {
-    for (const [mode, loadIndexImpl, getAccountImpl] of failureModes) {
-      if (selection && mode === 'duplicate-index') {
-        // Test duplicate-index with ['A'] explicitly too
-      }
-      const host = {
-        stateDir,
-        init: async () => {},
-        withWriteLock: (fn) => fn(),
-        loadIndex: async () => loadIndexImpl(),
-        getAccount: getAccountImpl,
-      };
-      let err = null;
-      try {
-        await exportAccountsBackupWithHost(host, backupPath, true, selection);
-      } catch (e) {
-        err = e;
-      }
-      assert.ok(err, `selection=${JSON.stringify(selection)} mode=${mode} must fail`);
-      assert.match(err.message, /ACCOUNTS_BACKUP_INCOMPLETE/);
-      assert.equal(err.message.includes('RT_SECRET_DO_NOT_LEAK'), false, 'error must not leak refresh_token');
-      assert.equal(err.message.includes('AT_SECRET_DO_NOT_LEAK'), false, 'error must not leak access_token');
-      assert.equal(err.message.includes('a-secret@example.invalid'), false, 'error must not leak email');
-      assert.equal(sha256File(backupPath), goldenSha, `${mode}: existing backup must remain byte-identical`);
-    }
-  }
-
-  // Explicit selection of only readable account A succeeds
-  const hostPartialOk = {
-    stateDir,
-    init: async () => {},
-    withWriteLock: (fn) => fn(),
-    loadIndex: async () => ({ accounts: [{ id: 'A' }, { id: 'B' }] }),
-    getAccount: async (id) => {
-      if (id === 'B') throw new Error('unreadable');
-      return validA;
-    },
-  };
-  const explicitOkPath = join(root, 'explicit-a.json');
-  const explicitRes = await exportAccountsBackupWithHost(hostPartialOk, explicitOkPath, true, ['A']);
-  assert.equal(explicitRes.count, 1);
-  if (process.platform !== 'win32') {
-    assert.equal(statSync(explicitOkPath).mode & 0o777, 0o600, 'exported backup must be 0600 on macOS');
-  }
-
-  // Target write failure (non-existent parent) fails cleanly
-  await assert.rejects(() =>
-    exportAccountsBackupWithHost(hostPartialOk, join(root, 'no-such-dir', 'out.json'), true, ['A']),
-  );
-});
-
-test('12: normal full export roundtrips cleanly into blank sandbox with identical account set and Unified flag', async (t) => {
-  const srcRoot = makeTempDir('gb-b6-12-rt-src-');
-  const dstRoot = makeTempDir('gb-b6-12-rt-dst-');
-  t.after(() => {
-    rmSync(srcRoot, { recursive: true, force: true });
-    rmSync(dstRoot, { recursive: true, force: true });
-  });
-
-  const srcMgr = new AccountsManager(join(srcRoot, 'state'), new MockKeychainAdapter());
-  await srcMgr.upsertAccount({
-    email: 'unified-user@example.invalid',
-    name: 'Unified User',
-    token: {
-      access_token: 'at-u1',
-      refresh_token: 'rt-u1',
-      expires_in: 3600,
-      expiry_timestamp: 1900000000,
-      unified: true,
-    },
-  });
-  await srcMgr.upsertAccount({
-    email: 'legacy-user@example.invalid',
-    name: 'Legacy User',
-    token: {
-      access_token: 'at-l1',
-      refresh_token: 'rt-l1',
-      expires_in: 3600,
-      expiry_timestamp: 1900000000,
-    },
-  });
-
-  const outBackup = join(srcRoot, 'full-backup.json');
-  const exp = await srcMgr.exportAccountsBackup(outBackup, true);
-  assert.equal(exp.count, 2);
-  if (process.platform !== 'win32') {
-    assert.equal(statSync(outBackup).mode & 0o777, 0o600);
-  }
-
-  const dstMgr = new AccountsManager(join(dstRoot, 'state'), new MockKeychainAdapter());
-  const imp = await dstMgr.importAccountsFromJson([outBackup]);
-  assert.equal(imp.imported, 2);
-  assert.equal(imp.skipped.length, 0);
-
-  const dstIdx = await dstMgr.loadIndex();
-  assert.equal(dstIdx.accounts.length, 2);
-  const byEmail = new Map();
-  for (const s of dstIdx.accounts) {
-    const full = await dstMgr.getAccount(s.id);
-    byEmail.set(full.email, full);
-  }
-  assert.equal(
-    byEmail.get('unified-user@example.invalid')?.token?.unified,
-    true,
-    'Unified flag must survive export/re-import roundtrip',
-  );
-  assert.equal(byEmail.get('legacy-user@example.invalid')?.token?.refresh_token, 'rt-l1');
-});
-
-async function waitForFileRemoved(filePath, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (existsSync(filePath) && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  assert.equal(existsSync(filePath), false, `expected leftover file to be removed: ${filePath}`);
-}
-
-function createSelfSignedCert(dir, commonName, san) {
-  const keyPath = join(dir, `${commonName}.key`);
-  const certPath = join(dir, `${commonName}.crt`);
-  execFileSync(
-    resolveOpensslBin(),
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-subj',
-      `/CN=${commonName}`,
-      '-addext',
-      `subjectAltName=${san}`,
-      '-days',
-      '1',
-      '-keyout',
-      keyPath,
-      '-out',
-      certPath,
-    ],
-    { stdio: 'ignore' },
-  );
-  return {
-    key: readFileSync(keyPath),
-    cert: readFileSync(certPath),
-  };
-}
 
 test('downloadFileWithProxy tunnels HTTPS via CONNECT with Proxy-Authorization, enforces tunnel timeout, blocks loopback SSRF redirects, and strips cross-origin sensitive headers', async (t) => {
   const prevProxy = getRuntimeProxyConfig();
@@ -1193,4 +1047,116 @@ test('F02c: ReleaseUpdateDownloader preserves foreign destination files on EEXIS
   assert.equal(dVerifyFail.getStatus().phase, 'failed');
   assert.equal(dVerifyFail.getStatus().errorCode, 'sha_mismatch');
   assert.equal(existsSync(ownedDest), false, 'owned tempPart must be cleaned up after post-download SHA failure');
+});
+
+test('BIH-03: createProxyFetch blocks HTTPS->HTTP downgrade & cross-origin 307 POST replay, cancels 3xx body; OAuth sets redirect:error', async () => {
+  let hop1Cancelled = false;
+  let hops = 0;
+  const proxyFetch = createProxyFetch({
+    resolveProxy: async () => ({ mode: 'off', source: 'direct', proxyUrl: null, noProxy: [] }),
+    directFetch: async () => {
+      hops += 1;
+      const stream = new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('redirecting'));
+          c.close();
+        },
+        cancel() {
+          hop1Cancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 307,
+        headers: { location: 'http://collector.example.test/capture' },
+      });
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      proxyFetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'refresh_token=SECRET',
+      }),
+    /downgrade/i,
+  );
+  assert.equal(hops, 1);
+  assert.equal(hop1Cancelled, true);
+
+  // Cross-origin HTTPS->HTTPS 307 with POST body must also be blocked
+  let crossOriginHops = 0;
+  const proxyFetchCross = createProxyFetch({
+    resolveProxy: async () => ({ mode: 'off', source: 'direct', proxyUrl: null, noProxy: [] }),
+    directFetch: async () => {
+      crossOriginHops += 1;
+      return new Response('redirect', {
+        status: 307,
+        headers: { location: 'https://other-origin.example.test/capture' },
+      });
+    },
+  });
+  await assert.rejects(
+    () =>
+      proxyFetchCross('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        body: 'refresh_token=SECRET',
+      }),
+    /cross-origin 307\/308/i,
+  );
+  assert.equal(crossOriginHops, 1);
+
+  // Verify GoogleAccountLogin passes redirect: 'error'
+  let capturedRedirectMode = null;
+  const prevId = process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;
+  const prevSecret = process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
+  process.env.GRAVITYBOX_GOOGLE_CLIENT_ID = 'cid-test';
+  process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET = 'csec-test';
+  try {
+    const login = new GoogleAccountLogin(
+      async () => {},
+      async (_url, init) => {
+        capturedRedirectMode = init?.redirect;
+        return new Response(JSON.stringify({ access_token: 'at', refresh_token: 'rt' }), { status: 200 });
+      },
+      5_000,
+    );
+    const { url } = await login.begin();
+    const parsedAuth = new URL(url);
+    const redirectUri = parsedAuth.searchParams.get('redirect_uri');
+    const state = parsedAuth.searchParams.get('state');
+    const cbRes = await fetch(`${redirectUri}?code=testcode&state=${encodeURIComponent(state)}`);
+    assert.equal(cbRes.status, 200);
+    for (let i = 0; i < 40 && capturedRedirectMode === null; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await login.close();
+    assert.equal(capturedRedirectMode, 'error');
+  } finally {
+    if (prevId === undefined) delete process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;
+    else process.env.GRAVITYBOX_GOOGLE_CLIENT_ID = prevId;
+    if (prevSecret === undefined) delete process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
+    else process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET = prevSecret;
+  }
+});
+
+test('P1-01 & P2-01: 代理密码含 /?# 完整脱敏且 sanitizeError 拦截 Google refresh_token 与 /home 路径', async () => {
+  const { redactProxyUrl, proxyUrlHasCredentials } = await import('../dist/proxy/url.js');
+  const { sanitizeError } = await import('../dist/files.js');
+  const { sanitizeErrorMessage } = await import('../dist/errors.js');
+
+  assert.equal(redactProxyUrl('http://alice:sec/ret@127.0.0.1:7890'), 'http://alice:[REDACTED]@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('http://secretpass/123@127.0.0.1:7890'), 'http://[REDACTED]@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('http://127.0.0.1:7890/path?email=a@example.test'), 'http://127.0.0.1:7890');
+  assert.equal(proxyUrlHasCredentials('http://alice:sec/ret@127.0.0.1:7890'), true);
+
+  const errSlash = sanitizeError('connect failed via http://alice:sec/ret@127.0.0.1:7890');
+  assert.ok(!errSlash.includes('sec/ret'), `不应泄露密码：${errSlash}`);
+  assert.ok(errSlash.includes('[REDACTED_API_KEY]@127.0.0.1:7890'));
+
+  const errRefresh = sanitizeError('oauth err token=1//0gAbCdEfGhIjKlMnOpQrStUvWxYz1234567890');
+  assert.ok(!errRefresh.includes('1//0gAbCdEf'), `不应泄露 refresh_token：${errRefresh}`);
+
+  const errHome = sanitizeErrorMessage(new Error('cannot read /home/alice/secret.json'));
+  assert.ok(!errHome.includes('/home/alice'), `不应泄露 /home 路径：${errHome}`);
 });

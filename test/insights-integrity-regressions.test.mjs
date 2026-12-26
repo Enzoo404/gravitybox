@@ -950,3 +950,104 @@ test('D24: IPC insights_poster_svg resolves quota_value subMode=65 without clamp
   assert.equal(replies[2].ok, false);
   assert.equal(replies[3].ok, false);
 });
+
+test('P1-09: finalizeDeferredQuotaAttribution 不清零已归因的完整周期快照', async () => {
+  const { computeInsightsReport } = await import('../dist/usage-insights.js');
+  const baseTs = Math.floor(Date.parse('2026-12-10T00:00:00Z') / 1000);
+  const events = [
+    {
+      timestamp: baseTs + 600,
+      account_id: 'acc-a',
+      account_email_lower: 'a@example.com',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'claude-sonnet-4-6',
+      thinking_effort: '',
+      input_tokens: 1000,
+      output_tokens: 500,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 1500,
+      streaming_duration_seconds: null,
+      ttft_seconds: null,
+      source_id: 's1',
+      db_file: 'c1.sqlite',
+      trajectory_id: 't1',
+      generation_index: 0,
+      execution: 'e1',
+      account_type: 'consumer',
+      usd: 1.25,
+      priced: true,
+    },
+    {
+      timestamp: baseTs + 7200,
+      account_id: 'acc-b',
+      account_email_lower: 'b@example.com',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'claude-sonnet-4-6',
+      thinking_effort: '',
+      input_tokens: 2000,
+      output_tokens: 500,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 2500,
+      streaming_duration_seconds: null,
+      ttft_seconds: null,
+      source_id: 's2',
+      db_file: 'c2.sqlite',
+      trajectory_id: 't2',
+      generation_index: 0,
+      execution: 'e2',
+      account_type: 'consumer',
+      usd: 2.5,
+      priced: true,
+    },
+  ];
+  const snapshots = [
+    {
+      snapshot_key: 'snap-a',
+      account_id: 'acc-a',
+      account_email: 'a@example.com',
+      account_email_lower: 'a@example.com',
+      pool_key: 'claude',
+      window_kind: '5h',
+      cycle_start_sec: baseTs,
+      cycle_reset_sec: baseTs + 3600,
+      first_observed_at: baseTs + 100,
+      last_observed_at: baseTs + 1200,
+      peak_observed_at: baseTs + 1200,
+      min_remaining_pct: 50,
+      max_used_pct: 50,
+      latest_remaining_pct: 50,
+      observation_count: 2,
+    },
+    {
+      // 不完整身份快照（缺少 account_id）触发 hasIncompleteIdentitySnapshots = true
+      snapshot_key: 'snap-b',
+      account_id: '',
+      account_email: 'b@example.com',
+      account_email_lower: 'b@example.com',
+      pool_key: 'claude',
+      window_kind: '5h',
+      cycle_start_sec: baseTs + 5000,
+      cycle_reset_sec: baseTs + 9000,
+      first_observed_at: baseTs + 5100,
+      last_observed_at: baseTs + 8000,
+      peak_observed_at: baseTs + 8000,
+      min_remaining_pct: 50,
+      max_used_pct: 50,
+      latest_remaining_pct: 50,
+      observation_count: 2,
+    },
+  ];
+  const report = computeInsightsReport(events, snapshots, {
+    period: 'all',
+    asOfSeconds: baseTs + 10_000,
+    preferredQuotaAccountId: 'acc-a',
+  });
+  const quotaCard = report.cards.quota_value;
+  assert.equal(quotaCard.data.multi_account_isolated, true, 'acc-a 与 acc-b 两个账号的有效周期应全部保留');
+  assert.equal(quotaCard.data.observed_account_count, 2, '完整周期 acc-a 不应被 finalizeDeferredQuotaAttribution 清零');
+  assert.ok(quotaCard.data.valid_cycle_count >= 1, 'acc-a 至少应有 1 个非零周期点');
+});

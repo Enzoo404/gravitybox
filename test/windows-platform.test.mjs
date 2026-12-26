@@ -119,6 +119,9 @@ import {
   detectUnresolvedI18nKeys,
   resolveSmokeBrowserBin,
 } from '../windows/app/scripts/smoke-ui.mjs';
+import { createHash as zWinCreateHash } from 'node:crypto';
+import { resolve as zWinResolve } from 'node:path';
+import { stat as v131WinStat } from 'node:fs/promises';
 
 function buildMinimalAsar(filesObj, payloadBuffers) {
   const headerBuf = Buffer.from(JSON.stringify({ files: filesObj }), 'utf8');
@@ -2632,3 +2635,689 @@ test('U1: Windows Tauri Rust 生产源码零未本地化硬编码中文且接入
   }
   assert.deepEqual(leaks, [], `发现未本地化的 Rust 中文文案:\n${leaks.join('\n')}`);
 });
+
+{
+  const createHash = zWinCreateHash, resolve = zWinResolve;
+test('P0-03: smoke-test-win-package.mjs 的 validateIpcSessionRecord 可正常校验会话并无 ReferenceError', async () => {
+  const { validateIpcSessionRecord } = await import('../tools/smoke-test-win-package.mjs');
+  const stateDir = resolve(tmpdir(), 'gb-win-smoke-state');
+  const hash16 = createHash('sha256').update(stateDir.toLowerCase(), 'utf8').digest('hex').slice(0, 16);
+  const valid = validateIpcSessionRecord(
+    {
+      schema: 1,
+      pipeName: `\\\\.\\pipe\\gravitybox-${hash16}-0123456789abcdef`,
+      authToken: 'a'.repeat(64),
+      pid: 4242,
+    },
+    stateDir,
+  );
+  assert.ok(valid);
+  assert.equal(valid.pid, 4242);
+  assert.equal(
+    validateIpcSessionRecord(
+      {
+        schema: 1,
+        pipeName: `\\\\.\\pipe\\gravitybox-${hash16}-0123456789abcdef`,
+        authToken: 'not-a-hex-token',
+        pid: 4242,
+      },
+      stateDir,
+    ),
+    null,
+  );
+});
+}
+
+{
+  const stat = v131WinStat;
+async function loadWindowsContract(name, dependency) {
+  const ts = (await import('typescript')).default;
+  const src = await readFile(new URL('../windows/app/src/lib/' + name + '.ts', import.meta.url), 'utf8');
+  const js = ts.transpileModule(dependency ? src.replace("'./csv'", JSON.stringify(dependency)) : src, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+}
+
+test('P1-2 & P2-2: Windows 流式导出（100,001 条/短页/空页/总数变化/取消/写入失败）与缓存乱序防覆盖', async () => {
+  // 通过 TypeScript 转译验证真实 Windows 模块逻辑
+  const winExportModPath = join(process.cwd(), 'windows/app/src/lib/usage-log-export.ts');
+  const winCacheModPath = join(process.cwd(), 'windows/app/src/lib/usage-cache-state.ts');
+  const st1 = await stat(winExportModPath);
+  const st2 = await stat(winCacheModPath);
+  assert.ok(st1.isFile() && st2.isFile());
+
+  // 使用仓库内自带的 typescript (tsc transpileModule) 在内存中加载真实 TS 模块运行断言
+  const ts = (await import('typescript')).default;
+  const loadTsModule = async (absPath, replacements = {}) => {
+    let src = await readFile(absPath, 'utf8');
+    for (const [from, to] of Object.entries(replacements)) {
+      src = src.replaceAll(from, to);
+    }
+    const out = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+    return import(`data:text/javascript;base64,${Buffer.from(out, 'utf8').toString('base64')}`);
+  };
+
+  const csvSrc = await readFile(join(process.cwd(), 'windows/app/src/lib/csv.ts'), 'utf8');
+  const csvJs = ts.transpileModule(csvSrc, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const csvDataUrl = `data:text/javascript;base64,${Buffer.from(csvJs, 'utf8').toString('base64')}`;
+  const { exportUsageEventsStream } = await loadTsModule(winExportModPath, {
+    "'./csv'": `'${csvDataUrl}'`,
+  });
+  const { UsageCacheCoordinator } = await loadTsModule(winCacheModPath);
+
+  const makeMockStream = ({ failOnWriteAt = -1 } = {}) => {
+    const chunks = [];
+    let writeCalls = 0;
+    let committed = false;
+    let aborted = false;
+    return {
+      sink: {
+        open: async () => 'sid-1',
+        write: async (_sid, chunk) => {
+          writeCalls++;
+          if (failOnWriteAt > 0 && writeCalls === failOnWriteAt) {
+            throw new Error('disk full');
+          }
+          chunks.push(chunk);
+        },
+        commit: async () => { committed = true; },
+        abort: async () => { aborted = true; },
+      },
+      state: () => ({ committed, aborted, text: chunks.join('') }),
+    };
+  };
+
+  const messages = {
+    snapshotChanged: 'SNAPSHOT_CHANGED',
+    incomplete: (loaded, total) => `INCOMPLETE:${loaded}/${total}`,
+    cancelled: 'CANCELLED',
+  };
+
+  // 1) 100,001 条 CSV 与 JSON 均完整导出，不再在 100,000 静默截断
+  for (const format of ['csv', 'json']) {
+    const total = 100_001;
+    const mock = makeMockStream();
+    const res = await exportUsageEventsStream({
+      format,
+      targetPath: `/tmp/out.${format}`,
+      period: 'all',
+      environmentId: 'all',
+      accountId: 'all',
+      query: '',
+      initialSnapshotId: 'snap-100k',
+      defaultScope: 'All',
+      fetchPage: async (payload) => {
+        const offset = Number(payload.offset ?? 0);
+        const limit = Number(payload.limit ?? 500);
+        const count = Math.max(0, Math.min(limit, total - offset));
+        const rows = Array.from({ length: count }, (_, i) => ({
+          timestamp_seconds: 1750000000 - (offset + i),
+          model: 'gemini-4-neon',
+          input_tokens: 10,
+          output_tokens: 5,
+          cached_tokens: 0,
+          total_tokens: 15,
+          estimated_usd: 0.0001,
+          priced: true,
+        }));
+        const nextOffset = offset + count;
+        return {
+          snapshot_id: 'snap-100k',
+          generated_at: 1750000000,
+          period: 'all',
+          scope: 'All',
+          total,
+          rows,
+          next_cursor: nextOffset < total ? `cur-${nextOffset}` : null,
+          has_more: nextOffset < total,
+        };
+      },
+      stream: mock.sink,
+      messages,
+    });
+    const st = mock.state();
+    assert.equal(res.count, total, `${format} 必须完整导出 100,001 条`);
+    assert.equal(st.committed, true);
+    assert.equal(st.aborted, false);
+    if (format === 'csv') {
+      const lineCount = st.text.trimEnd().split('\r\n').length - 1;
+      assert.equal(lineCount, total);
+    } else {
+      const parsed = JSON.parse(st.text);
+      assert.equal(parsed.total, total);
+      assert.equal(parsed.rows.length, total);
+    }
+  }
+
+  // 2) 中途短页必须中止并 abort，绝不 commit 残缺文件
+  {
+    const mock = makeMockStream();
+    await assert.rejects(
+      () => exportUsageEventsStream({
+        format: 'csv',
+        targetPath: '/tmp/short.csv',
+        period: 'all',
+        environmentId: 'all',
+        accountId: 'all',
+        query: '',
+        initialSnapshotId: 'snap-s',
+        defaultScope: 'All',
+        fetchPage: async (payload) => ({
+          snapshot_id: 'snap-s',
+          generated_at: 1750000000,
+          total: 1200,
+          rows: Number(payload.offset) === 0
+            ? Array.from({ length: 500 }, () => ({ model: 'm', total_tokens: 1 }))
+            : Array.from({ length: 100 }, () => ({ model: 'm', total_tokens: 1 })), // 短页！
+        }),
+        stream: mock.sink,
+        messages,
+      }),
+      /INCOMPLETE:600\/1200/
+    );
+    assert.equal(mock.state().committed, false);
+    assert.equal(mock.state().aborted, true);
+  }
+
+  // 3) 提前空页、总数变化、取消、写入失败均必须中止并清理临时文件
+  {
+    const mockEmpty = makeMockStream();
+    await assert.rejects(
+      () => exportUsageEventsStream({
+        format: 'json',
+        targetPath: '/tmp/empty.json',
+        period: 'all',
+        environmentId: 'all',
+        accountId: 'all',
+        query: '',
+        initialSnapshotId: 'snap-e',
+        defaultScope: 'All',
+        fetchPage: async (payload) => ({
+          snapshot_id: 'snap-e',
+          generated_at: 1750000000,
+          total: 1000,
+          rows: Number(payload.offset) === 0 ? Array.from({ length: 500 }, () => ({ model: 'm', total_tokens: 1 })) : [],
+        }),
+        stream: mockEmpty.sink,
+        messages,
+      }),
+      /INCOMPLETE:500\/1000/
+    );
+    assert.equal(mockEmpty.state().aborted, true);
+
+    const mockDrift = makeMockStream();
+    await assert.rejects(
+      () => exportUsageEventsStream({
+        format: 'csv',
+        targetPath: '/tmp/drift.csv',
+        period: 'all',
+        environmentId: 'all',
+        accountId: 'all',
+        query: '',
+        initialSnapshotId: 'snap-d',
+        defaultScope: 'All',
+        fetchPage: async (payload) => ({
+          snapshot_id: 'snap-d',
+          generated_at: 1750000000,
+          total: Number(payload.offset) === 0 ? 1000 : 1005,
+          rows: Array.from({ length: 500 }, () => ({ model: 'm', total_tokens: 1 })),
+        }),
+        stream: mockDrift.sink,
+        messages,
+      }),
+      /SNAPSHOT_CHANGED/
+    );
+    assert.equal(mockDrift.state().aborted, true);
+
+    const ac = new AbortController();
+    const mockCancel = makeMockStream();
+    await assert.rejects(
+      () => exportUsageEventsStream({
+        format: 'csv',
+        targetPath: '/tmp/cancel.csv',
+        period: 'all',
+        environmentId: 'all',
+        accountId: 'all',
+        query: '',
+        initialSnapshotId: 'snap-c',
+        defaultScope: 'All',
+        signal: ac.signal,
+        fetchPage: async () => {
+          ac.abort();
+          return {
+            snapshot_id: 'snap-c',
+            generated_at: 1750000000,
+            total: 1000,
+            rows: Array.from({ length: 500 }, () => ({ model: 'm', total_tokens: 1 })),
+          };
+        },
+        stream: mockCancel.sink,
+        messages,
+      }),
+      /CANCELLED/
+    );
+    assert.equal(mockCancel.state().aborted, true);
+
+    const mockWriteFail = makeMockStream({ failOnWriteAt: 2 });
+    await assert.rejects(
+      () => exportUsageEventsStream({
+        format: 'csv',
+        targetPath: '/tmp/writefail.csv',
+        period: 'all',
+        environmentId: 'all',
+        accountId: 'all',
+        query: '',
+        initialSnapshotId: 'snap-w',
+        defaultScope: 'All',
+        fetchPage: async () => ({
+          snapshot_id: 'snap-w',
+          generated_at: 1750000000,
+          total: 500,
+          rows: Array.from({ length: 500 }, () => ({ model: 'm', total_tokens: 1 })),
+        }),
+        stream: mockWriteFail.sink,
+        messages,
+      }),
+      /disk full/
+    );
+    assert.equal(mockWriteFail.state().committed, false);
+    assert.equal(mockWriteFail.state().aborted, true);
+  }
+
+  // 4) UsageCacheCoordinator: 强刷先返回后，较早发起的普通请求绝不可覆盖缓存与 UI，且容量严格 <= 24
+  {
+    const coord = new UsageCacheCoordinator({ maxEntries: 24, ttlMs: 15_000 });
+    const oldToken = coord.beginRequest('today', 'today', false);
+    const forceToken = coord.beginRequest('today', 'today', true);
+
+    const freshSnap = { snapshotId: 'new', summary: { totalTokens: 9999, failedDatabasesCount: 0 } };
+    const staleSnap = { snapshotId: 'old', summary: { totalTokens: 1111, failedDatabasesCount: 0 } };
+
+    const rForce = coord.commitSuccess(forceToken, freshSnap, {
+      isAllEnv: true,
+      isAllAcc: true,
+      remoteSyncRevision: 2,
+      fetchedAt: 10_000,
+    });
+    assert.equal(rForce.accepted, true);
+
+    // 较早普通请求晚返回
+    const rOld = coord.commitSuccess(oldToken, staleSnap, {
+      isAllEnv: true,
+      isAllAcc: true,
+      remoteSyncRevision: 1,
+      fetchedAt: 10_500,
+    });
+    assert.equal(rOld.accepted, false, '乱序旧请求不得被接受');
+    assert.equal(coord.getFreshCache('today', 2, 11_000)?.snapshotId, 'new', '15s 缓存必须保留新快照');
+
+    // 在途计数管理：先结束一个请求后，另一个同 period 请求仍在途时 loading 保持 true
+    const p1 = Promise.resolve(null);
+    const p2 = Promise.resolve(null);
+    assert.equal(coord.finishRequest(oldToken, p1), true, '仍有同 period 请求在途时 loading 应保持 true');
+    assert.equal(coord.finishRequest(forceToken, p2), false, '全部结束时 loading 才置 false');
+
+    // 批量写入固定周期后容量严格封顶 24
+    for (let i = 0; i < 24; i++) {
+      const tk = coord.beginRequest(`custom:2026-01-${String(i + 1).padStart(2, '0')}..2026-01-${String(i + 1).padStart(2, '0')}`, 'custom', false);
+      coord.commitSuccess(tk, { snapshotId: `c-${i}`, summary: { failedDatabasesCount: 0 } }, {
+        isAllEnv: true,
+        isAllAcc: true,
+        remoteSyncRevision: 2,
+      });
+    }
+    const batchTk = coord.beginRequest('today', 'today', false);
+    coord.commitSuccess(
+      batchTk,
+      {
+        snapshotId: 'batch-all',
+        summary: { failedDatabasesCount: 0 },
+        periods: {
+          today: { snapshotId: 'p-today', summary: { failedDatabasesCount: 0 } },
+          '7d': { snapshotId: 'p-7d', summary: { failedDatabasesCount: 0 } },
+          '30d': { snapshotId: 'p-30d', summary: { failedDatabasesCount: 0 } },
+          all: { snapshotId: 'p-all', summary: { failedDatabasesCount: 0 } },
+        },
+      },
+      { isAllEnv: true, isAllAcc: true, remoteSyncRevision: 2 }
+    );
+    assert.ok(coord.cache.size <= 24, `批量写入后缓存容量必须 <= 24，实测 ${coord.cache.size}`);
+  }
+});
+
+test('R2-7: Windows UsageCacheCoordinator 跨周期乱序拒绝覆盖，且 latestSeqByKey 随淘汰保持有界', async () => {
+  const { UsageCacheCoordinator } = await import('../windows/app/src/lib/usage-cache-state.ts');
+  const coord = new UsageCacheCoordinator({ maxEntries: 24, ttlMs: 15_000 });
+
+  const tkToday = coord.beginRequest('today', 'today', false);
+  const tk7d = coord.beginRequest('7d', '7d', false);
+
+  // 7d 新强刷先到达并提交
+  const newer7d = { snapshotId: 'snap-7d-new', summary: { totalTokens: 7777, failedDatabasesCount: 0 } };
+  const r7d = coord.commitSuccess(tk7d, newer7d, { isAllEnv: true, isAllAcc: true, remoteSyncRevision: 2, fetchedAt: 20_000 });
+  assert.equal(r7d.accepted, true);
+
+  // 较早发出的 today 请求后返回，且其附带 periods['7d'] 旧数据
+  const olderTodayWithPeriods = {
+    snapshotId: 'snap-today-old',
+    summary: { totalTokens: 111, failedDatabasesCount: 0 },
+    periods: {
+      today: { snapshotId: 'snap-today-old', summary: { totalTokens: 111, failedDatabasesCount: 0 } },
+      '7d': { snapshotId: 'snap-7d-stale', summary: { totalTokens: 1, failedDatabasesCount: 0 } },
+    },
+  };
+  const rToday = coord.commitSuccess(tkToday, olderTodayWithPeriods, { isAllEnv: true, isAllAcc: true, remoteSyncRevision: 2, fetchedAt: 20_100 });
+  assert.equal(rToday.accepted, true);
+  assert.ok('today' in rToday.acceptedPeriods, '自身周期 today 应被接受');
+  assert.equal('7d' in rToday.acceptedPeriods, false, '较旧请求的附带 periods[7d] 绝不得覆盖较新 7d');
+  assert.equal(coord.getFreshCache('7d', 2, 21_000)?.snapshotId, 'snap-7d-new');
+
+  // 连续写入 1,000 条不同自定义查询后验证缓存与代次表均有上界
+  for (let i = 0; i < 1000; i++) {
+    const key = `custom:2024-01-01..2024-01-${String((i % 28) + 1).padStart(2, '0')}#${i}`;
+    const tk = coord.beginRequest(key, 'custom', false);
+    const pr = Promise.resolve(null);
+    coord.commitSuccess(tk, { snapshotId: `s-${i}`, summary: { failedDatabasesCount: 0 } }, { isAllEnv: true, isAllAcc: true, remoteSyncRevision: 2 });
+    coord.finishRequest(tk, pr);
+  }
+  assert.ok(coord.cache.size <= 24, `cache.size 应封顶 24，实测 ${coord.cache.size}`);
+  assert.ok(coord.latestSeqByKey.size <= 72, `latestSeqByKey 应随缓存淘汰保持 <= 72，实测 ${coord.latestSeqByKey.size}`);
+});
+
+test('Windows aborts a pending commit and rejects missing first/subsequent snapshot metadata', async () => {
+  const { exportUsageEventsStream } = await import(await loadWindowsContract('usage-log-export', await loadWindowsContract('csv')));
+  const email = 'private-fixture@example.invalid';
+  const response = { total: 1, snapshot_id: 'fixture', generated_at: 1750000000, rows: [{ account_email: email, nested: { ownerEmail: email }, total_tokens: 1 }] };
+  const options = {
+    targetPath: 'fixture.json', format: 'json', period: 'all', query: '', defaultScope: 'All',
+    environmentId: 'all', accountId: 'all', initialSnapshotId: 'fixture', pageSize: 1,
+    messages: { snapshotChanged: 'snapshot changed', incomplete: () => 'incomplete', cancelled: 'cancelled' },
+  };
+  let start, finish, cancelled;
+  const started = new Promise(resolve => { start = resolve; });
+  const finished = new Promise(resolve => { finish = resolve; });
+  const abortCalled = new Promise(resolve => { cancelled = resolve; });
+  const ac = new AbortController();
+  let aborts = 0;
+  const run = exportUsageEventsStream({
+    ...options, signal: ac.signal, fetchPage: async () => response,
+    stream: { open: async () => 'id', write: async () => {}, commit: async () => { start(); await finished; },
+      abort: async () => { aborts++; cancelled(); } },
+  });
+  await started;
+  ac.abort();
+  await abortCalled;
+  finish();
+  await assert.rejects(run, /cancelled/);
+  assert.equal(aborts, 1);
+
+  for (const key of ['snapshot_id', 'generated_at']) {
+    for (const missingPage of [0, 1]) {
+      let page = 0, abort = 0;
+      await assert.rejects(exportUsageEventsStream({
+        ...options,
+        fetchPage: async () => ({ ...response, total: 2, ...(page++ === missingPage ? { [key]: undefined } : {}) }),
+        stream: { open: async () => 'id', write: async () => {}, commit: async () => assert.fail('committed missing metadata'),
+          abort: async () => { abort++; } },
+      }), /snapshot changed/);
+      assert.equal(abort, 1);
+    }
+  }
+
+  for (const masked of [true, false]) {
+    let text = '';
+    const out = await exportUsageEventsStream({
+      ...options, fetchPage: async () => response,
+      maskAccountText: masked ? value => value.replaceAll(email, 'masked') : undefined,
+      stream: { open: async () => 'id', write: async (_, chunk) => { text += chunk; }, commit: async () => {},
+        abort: async () => assert.fail('aborted valid stream') },
+    });
+    assert.equal(out.count, 1);
+    const row = JSON.parse(text).rows[0];
+    assert.equal(row.account_email, masked ? '•••' : email);
+    assert.equal(row.nested.ownerEmail, masked ? '•••' : email);
+    assert.equal(row.total_tokens, 1);
+  }
+  assert.match(await readFile(new URL('../windows/app/src/sheets/UsageLogModal.tsx', import.meta.url), 'utf8'),
+    /listenEvent\('main-window-hidden',[\s\S]{0,140}exportAbortRef\.current\?\.abort/);
+});
+
+test('Windows rejects stale force and Dashboard period replies, including after fixed-period eviction', async () => {
+  const { UsageCacheCoordinator } = await import(await loadWindowsContract('usage-cache-state'));
+  const coord = new UsageCacheCoordinator({ maxEntries: 4 });
+  const scopes = { isAllEnv: true, isAllAcc: true };
+  const force = coord.beginRequest('today', 'today', true);
+  const dashboard = coord.beginDashboardRequest();
+  const week = coord.beginRequest('7d', '7d', false);
+  const weekRow = { summary: { requestCount: 7 } };
+  const oldRow = { summary: { requestCount: 1 } };
+  coord.commitSuccess(week, weekRow, { ...scopes, remoteSyncRevision: 2 });
+  const custom = coord.beginRequest('custom:fixture', 'custom', false);
+  coord.commitSuccess(custom, weekRow, { ...scopes, remoteSyncRevision: 2 });
+  const forced = coord.commitSuccess(force, { ...oldRow, periods: { '7d': oldRow } }, { ...scopes, remoteSyncRevision: 1 });
+  assert.equal(forced.acceptedPeriods['7d'], undefined);
+  assert.equal(coord.cache.get('7d').data, weekRow);
+  assert.equal(coord.cache.get('custom:fixture').data, weekRow);
+  for (let index = 0; index < 5; index++) {
+    const token = coord.beginRequest('custom:' + index, 'custom', false);
+    coord.commitSuccess(token, oldRow, { ...scopes, remoteSyncRevision: 2 });
+  }
+  assert.equal(coord.cache.has('7d'), false);
+  assert.deepEqual(coord.commitDashboardPeriods(dashboard, { '7d': oldRow }, 1), {});
+  const freshDashboard = coord.beginDashboardRequest();
+  assert.equal(coord.commitDashboardPeriods(freshDashboard, { '7d': weekRow }, 3)['7d'], weekRow);
+  assert.match(
+    (await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8')) +
+      '\n' +
+      (await readFile(new URL('../windows/app/src/context/useBackendQueries.ts', import.meta.url), 'utf8')),
+    /commitDashboardPeriods\(usageToken,/,
+  );
+});
+}
+
+test('[02] Windows 汇总和流式明细 JSON/CSV 最终文件隐去完整账号身份', async t => {
+  const { mkdtemp, writeFile, appendFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const ts = (await import('typescript')).default;
+  const directory = await mkdtemp(join(tmpdir(), 'gb-usage-export-privacy-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const csvUrl = moduleUrl(await readFile(new URL('../windows/app/src/lib/csv.ts', import.meta.url), 'utf8'));
+  const csv = await import(csvUrl);
+  const streamSource = await readFile(new URL('../windows/app/src/lib/usage-log-export.ts', import.meta.url), 'utf8');
+  const { exportUsageEventsStream } = await import(moduleUrl(streamSource.replace("'./csv'", `'${csvUrl}'`)));
+  const account = { email: 'private-fixture@example.invalid', name: 'Fixture Private Nickname', id: 'fixture-account-id' };
+  const maskAccountText = csv.createUsageExportMask([account], account.id);
+  const report = { availableAccounts: [account], selected_account_id: account.id, available_accounts: [account],
+    summary: { totalTokens: 12, scanScopeDescription: account.email + ' ' + account.name },
+    models: [{ model: account.name + ' ' + account.email, total_tokens: 12 }],
+    offlineSshHosts: [account.name + ' ' + account.email] };
+  const summaryJSON = join(directory, 'summary.json'), summaryCSV = join(directory, 'summary.csv');
+  await writeFile(summaryJSON, JSON.stringify(csv.redactUsageExport(report, maskAccountText)));
+  await writeFile(summaryCSV, csv.buildUsageSummaryCsv({ report, period: 'all', startDate: '', endDate: '',
+    environmentId: account.name, accountId: account.id, effortSplit: false, maskAccountText }));
+  const files = [summaryJSON, summaryCSV];
+  for (const format of ['json', 'csv']) {
+    const path = join(directory, `detail.${format}`);
+    await exportUsageEventsStream({
+      format, targetPath: path, period: 'all', environmentId: account.name, accountId: account.id, query: account.email + account.name,
+      initialSnapshotId: 'fixture', defaultScope: account.email, maskAccountText,
+      fetchPage: async () => ({ total: 1, generated_at: 1, snapshot_id: 'fixture', rows: [{
+        account_email: account.email, accountName: account.name, environment_label: account.name + account.email, model: account.name + account.email,
+      }] }),
+      stream: { open: async target => { await writeFile(target, ''); return target; }, write: appendFile,
+        commit: async () => {}, abort: async () => {} },
+      messages: { snapshotChanged: 'changed', incomplete: () => 'incomplete' },
+    });
+    files.push(path);
+  }
+  for (const file of files) {
+    const contents = await readFile(file, 'utf8');
+    for (const raw of Object.values(account)) assert.ok(!contents.includes(raw), file);
+  }
+  const shortAccount = { id: '1', email: 'pro-user@example.invalid', name: 'Pro', label: '张三' };
+  const shortMask = csv.createUsageExportMask([shortAccount], shortAccount.id);
+  const shortRedacted = JSON.stringify(csv.redactUsageExport({
+    availableAccounts: [shortAccount],
+    selected_account_id: shortAccount.id,
+    timestamp: '2026-12-01T12:00:00Z',
+    byModel: [{ model: 'gemini-3-pro', total_tokens: 5 }],
+    summary: { scanScopeDescription: 'User 张三 (Pro)' },
+  }, shortMask));
+  assert.ok(shortRedacted.includes('gemini-3-pro'));
+  assert.ok(shortRedacted.includes('2026-12-01T12:00:00Z'));
+  assert.ok(!shortRedacted.includes(shortAccount.email));
+  assert.ok(!shortRedacted.includes('张三'));
+  assert.ok(!shortRedacted.includes('"Pro"'));
+  assert.ok(!shortRedacted.includes('"1"'));
+  assert.equal(csv.redactUsageExport(report), report);
+});
+
+test('[08] 隐私导出兜底脱敏无 email 历史账号、保留全部账号哨兵，并拦截换行与特殊空白公式注入', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const ts = (await import('typescript')).default;
+  const dir = await mkdtemp(join(tmpdir(), 'gb-csv-closure-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const csv = await import(moduleUrl(await readFile(new URL('../windows/app/src/lib/csv.ts', import.meta.url), 'utf8')));
+
+  const allSentinel = { id: 'all', label: '全部账号', type: 'all' };
+  const legacyNoEmail = { id: '9', label: 'XY', type: 'account' };
+  const mask = csv.createUsageExportMask([allSentinel, legacyNoEmail], 'all');
+  const redacted = csv.redactUsageExport({
+    availableAccounts: [allSentinel, legacyNoEmail],
+    note: '全部账号概览',
+  }, mask);
+  assert.equal(redacted.note, '全部账号概览');
+  assert.equal(redacted.availableAccounts[0].label, '全部账号');
+  assert.equal(redacted.availableAccounts[1].id, '•••');
+  assert.equal(redacted.availableAccounts[1].label, '•••');
+
+  assert.equal(csv.escapeCsvCell('\n=1+1'), '"\'\n=1+1"');
+  assert.ok(csv.escapeCsvCell('\n=1+1').startsWith('"\''));
+  assert.ok(csv.escapeCsvCell('\u00A0=CMD()').startsWith('\''));
+  assert.equal(csv.escapeCsvCell(-42.5, true), '-42.5');
+});
+
+test('[09] Windows 用量缓存剥离嵌套 periods 并支持失效，Scoop 清单交叉校验 manifest，且 Rust 敏感结构体安全红线就绪', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const ts = (await import('typescript')).default;
+  const cacheSrc = await readFile(new URL('../windows/app/src/lib/usage-cache-state.ts', import.meta.url), 'utf8');
+  const cacheModUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(cacheSrc, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const { UsageCacheCoordinator } = await import(cacheModUrl);
+  const coord = new UsageCacheCoordinator({ maxEntries: 8, ttlMs: 15_000 });
+  const tok = coord.beginRequest('today', 'today', false);
+  const reply = { summary: { totalTokens: 10 }, periods: { today: { summary: { totalTokens: 10 } }, '7d': { summary: { totalTokens: 20 } } } };
+  const committed = coord.commitSuccess(tok, reply, { isAllEnv: true, isAllAcc: true, remoteSyncRevision: 1 });
+  assert.equal(committed.accepted, true);
+  assert.equal('periods' in committed.latestCached, false);
+  assert.equal('periods' in committed.acceptedPeriods['7d'], false);
+  coord.invalidate();
+  assert.equal(coord.getFreshCache('today', 1), null);
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-scoop-manifest-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { updateScoopManifest } = await import('../tools/update-scoop-manifest.mjs');
+  const pkgVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const hash = 'a'.repeat(64);
+  const manifestPath = join(dir, 'release-manifest-win.json');
+  const sidecarPath = join(dir, `GravityBox-${pkgVersion}-win-x64.zip.sha256`);
+  const outPath = join(dir, 'gravitybox.json');
+  await writeFile(manifestPath, JSON.stringify({
+    schema: 1, version: pkgVersion, commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
+    assets: { zip: { name: `GravityBox-${pkgVersion}-win-x64.zip`, sha256: hash } },
+  }));
+  await writeFile(sidecarPath, `${hash} *GravityBox-${pkgVersion}-win-x64.zip\n`);
+  const res = await updateScoopManifest({ version: pkgVersion, manifestPath, sidecarPath, outPath });
+  assert.equal(res.sha256, hash);
+  assert.ok(res.sources.includes('release-manifest-win.json'));
+  await writeFile(manifestPath, JSON.stringify({
+    schema: 1, version: pkgVersion, commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
+    assets: { zip: { name: `GravityBox-${pkgVersion}-win-x64.zip`, sha256: 'd'.repeat(64) } },
+  }));
+  await assert.rejects(updateScoopManifest({ version: pkgVersion, manifestPath, sidecarPath, outPath }), /交叉校验不一致/);
+
+  const ps1 = await readFile(new URL('../tools/install-win.ps1', import.meta.url), 'utf8');
+  assert.match(ps1, /\$release\.draft\s*-or\s*\$release\.prerelease/);
+
+  const netRs = await readFile(new URL('../windows/win-helper/src/network.rs', import.meta.url), 'utf8');
+  const procRs = await readFile(new URL('../windows/win-helper/src/process/env_scan.rs', import.meta.url), 'utf8');
+  assert.doesNotMatch(netRs, /#\[derive\([^\]]*Debug[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub struct (?:LanguageServerProcess|LsInspectResponse)/);
+  assert.doesNotMatch(procRs, /#\[derive\([^\]]*Debug[^\]]*\)\]\s*pub struct EnvCsrfScan/);
+  assert.match(procRs, /impl Drop for EnvCsrfScan/);
+});
+
+{
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+test('P0-01: NSIS 安装器必须拦截根目录/重解析点/非空陌生目录并禁止无哨兵递归删除 resources', async () => {
+  const nsi = await readFile(join(repoRoot, 'tools/gravitybox-win.nsi'), 'utf8');
+  assert.match(nsi, /!define MUI_PAGE_CUSTOMFUNCTION_LEAVE VerifyInstallDirOnLeave/);
+  assert.match(nsi, /Function IsSafeGravityBoxInstallDir/);
+  assert.match(nsi, /Function VerifyInstallDirOnLeave/);
+  assert.match(nsi, /!macro EnsureSafeInstallDir/);
+  assert.match(nsi, /Call IsSafeGravityBoxInstallDir/);
+  assert.match(nsi, /GetFileAttributesW/);
+  assert.match(nsi, /IntOp \$1 \$0 & 0x400/);
+  assert.match(nsi, /StrLen \$0 "\$INSTDIR"/);
+  // 禁止仅凭 .gb-install-manifest.txt 放行整个非空目录或删除未知 resources（排除 ; 注释行）
+  const fnStart = nsi.indexOf('Function IsSafeGravityBoxInstallDir');
+  const fnEnd = nsi.indexOf('FunctionEnd', fnStart);
+  const fnCodeLines = nsi
+    .slice(fnStart, fnEnd)
+    .split(/\r?\n/)
+    .filter(line => !line.trim().startsWith(';'))
+    .join('\n');
+  assert.equal(fnCodeLines.includes('.gb-install-manifest.txt'), false, 'IsSafeGravityBoxInstallDir 不得仅凭单一文本标记放行混合目录');
+  assert.equal(fnCodeLines.includes('recovery-required.txt'), false, 'IsSafeGravityBoxInstallDir 不得仅凭恢复提示文本放行混合目录');
+  // 确认 SecCore 开头即校验目录并释放互斥锁，静默 /S /D=... 同样受保护
+  const secCoreIdx = nsi.indexOf('Section "$(SEC_CoreTitle)" SecCore');
+  const guardIdx = nsi.indexOf('Call IsSafeGravityBoxInstallDir', secCoreIdx);
+  const stageIdx = nsi.indexOf('File /r "${STAGE_DIR}\\*"', secCoreIdx);
+  assert.ok(secCoreIdx > 0 && guardIdx > secCoreIdx && guardIdx < stageIdx, 'IsSafeGravityBoxInstallDir 必须在 SecCore 写暂存区前执行');
+});
+
+test('P1-05: win-helper app_processes / process_tree / ls_inspect 必须脱敏命令行并清零原缓冲', async () => {
+  const processRs = [
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/redact.rs'), 'utf8'),
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/peb.rs'), 'utf8'),
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/inspect.rs'), 'utf8'),
+  ].join('\n');
+  const networkRs = await readFile(join(repoRoot, 'windows/win-helper/src/network.rs'), 'utf8');
+  const fsOwnerRs = await readFile(join(repoRoot, 'windows/win-helper/src/fs_owner.rs'), 'utf8');
+  const winHelperTs = await readFile(join(repoRoot, 'src/platform/win32-helper.ts'), 'utf8');
+  assert.match(processRs, /pub fn redact_sensitive_cmd_line\(/);
+  assert.match(processRs, /rest_bytes\s*\.get\(\.\.proxy_flag\.len\(\)\)/);
+  assert.match(processRs, /pub struct ZeroizingString/);
+  assert.ok((processRs.match(/redact_sensitive_cmd_line\(raw_cmd_line\.as_str\(\)\)/g) ?? []).length >= 2, 'app_processes 与 process_tree 均需调用 redact_sensitive_cmd_line');
+  assert.match(networkRs, /redact_sensitive_cmd_line\(raw_cmd_line\.as_str\(\)\)/);
+  assert.match(fsOwnerRs, /pub fn read_safe_file\(/);
+  assert.match(fsOwnerRs, /verify_ancestors_no_reparse_point/);
+  assert.match(winHelperTs, /maxOutputBytes:\s*8 \* 1024 \* 1024 \+ 4_096/);
+});
+
+test('P0-01 (三审收口): NSIS 原子 ?e 捕获 GetLastError 且入口强制校验本地盘符绝对路径', async () => {
+  const nsi = await readFile(join(process.cwd(), 'tools', 'gravitybox-win.nsi'), 'utf8');
+  assert.match(nsi, /StrCpy \$0 "\$INSTDIR"\r?\n\s*System::Call 'kernel32::GetFileAttributesW\(w r0\) i \.r0 \?e'/, '应通过寄存器安全传参并使用 ?e 同次捕获 GetLastError');
+  assert.doesNotMatch(nsi, /GetFileAttributesW\(w "\$INSTDIR"\)/, '不得将 $INSTDIR 直接拼入 System::Call 字符串');
+  assert.match(nsi, /StrCpy \$0 "\$INSTDIR" 2 1/, '应校验本地盘符绝对路径前缀 X:\\');
+});
+}

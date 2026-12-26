@@ -176,3 +176,20 @@ test('P1-14: HUD 模型目录清洗 Extra High / XHigh / Max 思考后缀', () =
   assert.equal(argonMax.modelId, 'gemini-4-argon');
   assert.equal(argonMax.isFallback, false);
 });
+
+test('P2-Batch3: Protobuf 超长损毁 varint 安全保护与设备指纹校验',async()=>{
+ const {ProtobufReader}=await import('../dist/protobuf.js');
+ const {generateDeviceProfile}=await import('../dist/accounts.js');
+
+ // 1) 超过 10 字节的恶意未终止 varint 返回 null 而不越界或精度溢出
+ const malformedVarint=Buffer.alloc(14,0x81);
+ assert.equal(ProtobufReader.readVarint(malformedVarint,0),null);
+ // 标准 10 字节负一 (-1 int64: ff * 9 + 01) 安全解析为 -1
+ const minusOne=Buffer.from([0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x01]);
+ assert.deepEqual(ProtobufReader.readVarint(minusOne,0),[-1,10]);
+
+ // 2) 加密随机数生成的设备指纹格式严格为 64 位小写 hex
+ const devProfile=generateDeviceProfile();
+ assert.match(devProfile.machine_id,/^[0-9a-f]{64}$/);
+ assert.match(devProfile.mac_machine_id,/^[0-9a-f]{64}$/);
+});

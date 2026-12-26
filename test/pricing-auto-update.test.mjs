@@ -35,6 +35,11 @@ import { findActiveIntervalWithGapTolerance } from '../tools/pricing-watch/evide
 import { MODERN_RADAR_MODEL_RE, UNVERSIONED_GEMINI_CODENAME_RE } from '../tools/pricing-watch/constants.mjs';
 import { buildPricingFeed } from '../tools/sync-pricing-feed.mjs';
 import * as pricingMod from '../dist/pricing.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadPricingSyncState } from '../dist/usage/pricing-local.js';
+import { executeRemotePricingSync } from '../dist/usage/pricing-remote-sync.js';
 
 const {
   resolvePricingForTimestamp,
@@ -3776,3 +3781,203 @@ test('findActiveIntervalWithGapTolerance 仅桥接真实相邻区间缝隙，孤
   assert.equal(findActiveIntervalWithGapTolerance(adjacent, untilMs + 1000), adjacent[1], '后继区间起点应切换到后一段');
 });
 
+test('OPT-03: 价格自动巡检识别 >200k 长上下文阶梯价变动，且仅发现新模型雷达时输出 yellow_needs_review 触发告警 Issue', async (t) => {
+  const nowMs = Date.parse('2026-11-18T02:00:00Z');
+  const tieredLocal = {
+    model: 'gemini-4-carbon',
+    input: 2.0,
+    output: 12.0,
+    cached: 0.2,
+    contextTiers: [{ thresholdTokens: 200_000, maxInputTokens: 200_000, input: 4.0, output: 18.0, cached: 0.4 }],
+    provenance: { verification: 'confirmed', sourceUrl: 'https://ai.google.dev/pricing' },
+  };
+
+  // 基础价完全未变，但官网 >200k 阶梯价从 $4/$18 调整为 $3/$15 -> 必须标记为 yellow
+  const tierDrift = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: tieredLocal,
+    official: {
+      officialModelName: 'Gemini 4 Carbon',
+      inputPer1M: 2.0,
+      outputPer1M: 12.0,
+      cachedPer1M: 0.2,
+      hasContextTiers: true,
+      contextThresholdTokens: 200_000,
+      tierInputPer1M: 3.0,
+      tierOutputPer1M: 15.0,
+      tierCachedPer1M: 0.3,
+      confidence: 'high',
+      evidenceQuote: 'Gemini 4 Carbon >200k: $3.00 / $15.00',
+    },
+    litellm: { input: 2.0, output: 12.0, cached: 0.2, hasContextTiers: true },
+    nowMs,
+  });
+  assert.equal(tierDrift.status, 'yellow');
+  assert.equal(tierDrift.reasons.some((r) => r.includes('长上下文阶梯价变动')), true);
+
+  // 端到端验证：已入库模型无变动，但官网出现 claude-4-7-sonnet（版本在前命名）新模型 -> decision 为 yellow_needs_review
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-opt03-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const catalogPath = path.join(dir, 'catalog.json');
+  const feedPath = path.join(dir, 'feed.json');
+  const reportPath = path.join(dir, 'report.json');
+  fs.writeFileSync(
+    catalogPath,
+    JSON.stringify({
+      schema: 1,
+      names: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6' },
+      prices: {
+        'claude-sonnet-4-6': {
+          model: 'claude-sonnet-4-6',
+          input: 3.0,
+          output: 15.0,
+          cached: 0.3,
+          cacheWrite: 3.75,
+          provenance: {
+            sourceUrl: 'https://platform.claude.com/docs/en/about-claude/pricing',
+            verification: 'confirmed',
+          },
+        },
+      },
+      activeModels: ['claude-sonnet-4-6'],
+      feedModels: ['claude-sonnet-4-6'],
+      pricingVersion: '2026-11-17',
+    }),
+    'utf8'
+  );
+
+  const report = await runAutoUpdatePricing({
+    write: false,
+    nowMs,
+    catalogPath,
+    feedPath,
+    reportPath,
+    geminiApiKey: 'fake-key',
+    fetchImpl: async (url) => {
+      const host = new URL(String(url)).hostname;
+      if (host === 'platform.claude.com') {
+        return new Response(
+          '<html><body><h1>Claude API Pricing</h1><p>' +
+            'Standard API million tokens pricing table. '.repeat(10) +
+            '</p><table><tr><td>Claude Sonnet 4.6</td><td>$3 / MTok</td><td>$15 / MTok</td></tr>' +
+            '<tr><td>Claude 4.7 Sonnet</td><td>$3 / MTok</td><td>$15 / MTok</td></tr></table></body></html>',
+          { status: 200 }
+        );
+      }
+      if (host === 'generativelanguage.googleapis.com') {
+        return Response.json({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      pageParsedOk: true,
+                      models: [
+                        {
+                          catalogKey: 'claude-sonnet-4-6',
+                          officialModelName: 'Claude Sonnet 4.6',
+                          inputPer1M: 3.0,
+                          outputPer1M: 15.0,
+                          cachedPer1M: 0.3,
+                          cacheWritePer1M: 3.75,
+                          confidence: 'high',
+                          evidenceQuote: 'Claude Sonnet 4.6 $3 / $15',
+                        },
+                        {
+                          officialModelName: 'claude-4-7-sonnet',
+                          inputPer1M: 3.0,
+                          outputPer1M: 15.0,
+                          confidence: 'high',
+                          evidenceQuote: 'Claude 4.7 Sonnet $3 / $15',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      if (u.includes('litellm')) {
+        return Response.json({
+          'anthropic/claude-sonnet-4-6': {
+            input_cost_per_token: 3e-6,
+            output_cost_per_token: 15e-6,
+            cache_read_input_token_cost: 0.3e-6,
+            cache_creation_input_token_cost: 3.75e-6,
+          },
+        });
+      }
+      return Response.json({ data: [] });
+    },
+  });
+
+  assert.equal(report.newModelsRadar.length, 1);
+  assert.equal(report.newModelsRadar[0].model, 'claude-4-7-sonnet');
+  assert.equal(report.decision, 'yellow_needs_review');
+});
+
+{
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
+
+test('M1: 远程定价同步失败错误脱敏落盘与水合，不泄露带账密代理 URL', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-audit-m1-'));
+  t.after(() => rm(root, RM_OPTS));
+
+  const statePath = join(root, 'pricing-sync-state.json');
+  const cachePath = join(root, 'pricing-remote-cache.json');
+  const state = {
+    lastRemoteSyncAt: 0,
+    lastSyncSuccess: false,
+    lastCheckAt: 0,
+    lastCheckSuccess: false,
+    nextAutoSyncAt: 0,
+    lastSyncError: null,
+    lastSyncedSourceUrl: '',
+    lastSyncedVersion: '',
+  };
+  const leakedSecret = 'super-secret-proxy-pass';
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = 0;
+  globalThis.fetch = async () => {
+    fetchCalled += 1;
+    throw new Error(`connect failed via http://alice:${leakedSecret}@127.0.0.1:7890/proxy`);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const now = Date.now();
+  const result = await executeRemotePricingSync({
+    candidateUrls: ['https://raw.githubusercontent.com/Enzoo404/gravitybox/main/pricing.json'],
+    state,
+    remotePricingCachePath: cachePath,
+    pricingSyncStatePath: statePath,
+    now,
+  });
+  assert.equal(fetchCalled, 1, '应通过本地 stub fetch 执行而不发真实外网请求');
+  assert.equal(result.synced, false);
+  assert.ok(result.error && !result.error.includes(leakedSecret), 'IPC 返回错误不得包含代理密码');
+  assert.ok(result.error.includes('REDACTED') || result.error.includes('***'), `应命中脱敏逻辑: ${result.error}`);
+  const persisted = await readFile(statePath, 'utf8');
+  assert.ok(!persisted.includes(leakedSecret), '落盘 pricing-sync-state.json 不得包含代理密码');
+  assert.ok(persisted.includes('REDACTED') || persisted.includes('***'), `落盘错误应为脱敏文本: ${persisted}`);
+
+  // 水合历史残留未脱敏错误时同样脱敏
+  await writeFile(statePath, JSON.stringify({
+    version: 1,
+    lastCheckAt: Date.now(),
+    lastCheckSuccess: false,
+    lastSyncError: `proxy http://bob:${leakedSecret}@127.0.0.1:8080 failed`,
+  }));
+  const hydratedState = { ...state, lastSyncError: null };
+  await loadPricingSyncState(cachePath, statePath, hydratedState);
+  assert.ok(hydratedState.lastSyncError && !hydratedState.lastSyncError.includes(leakedSecret));
+});
+}
+
+test('F06: the public feed is generated from the shipped catalog and identical validity intervals',async()=>{
+ const catalog=JSON.parse(await readFile(new URL('../assets/model-catalog.json',import.meta.url)));const feed=JSON.parse(await readFile(new URL('../assets/pricing-feed.json',import.meta.url)));assert.deepEqual(buildPricingFeed(catalog),feed);
+});

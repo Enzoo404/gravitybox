@@ -1,10 +1,11 @@
 import test from "node:test";
 import { describe as describeContractGroup } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { APP_VERSION } from "../dist/version.js";
 import { sourceDigest, windowsSourceDigest, vendorEvidence, includeSourceDigestPath, collectReleaseArtifacts, assertReleaseArtifacts } from "../tools/release-integrity.mjs";
 import {
   assertKnownVersions,
@@ -688,4 +689,61 @@ describeContractGroup("发行范围与文档对齐 · release-scope & docs", { c
     assert.match(readmeZh, /maintenance-trash/);
     assert.doesNotMatch(readmeEn, /汉化|词典|dictionary|hot-sync|native_upstream/i);
   });
+});
+
+test('开发运行时版本与项目元数据一致', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(APP_VERSION, pkg.version);
+});
+
+test('打包后的 core/dist 从相邻 core/package.json 读取真实版本，缺失版本时拒绝伪报', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'gravitybox-packaged-version-'));
+  try {
+    for (const version of ['1.0.1', '1.1.0', null]) {
+      const core = join(temp, version ?? 'missing', 'core');
+      await mkdir(join(core, 'dist'), { recursive: true });
+      await writeFile(join(core, 'package.json'), JSON.stringify({ type: 'module', ...(version ? { version } : {}) }));
+      await copyFile(new URL('../dist/version.js', import.meta.url), join(core, 'dist/version.js'));
+      const result = import(pathToFileURL(join(core, 'dist/version.js')).href);
+      if (version) assert.equal((await result).APP_VERSION, version);
+      else await assert.rejects(result, /缺少有效的构建版本/);
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('bilingual release README carries dynamic release badge, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const version = pkg.version;
+  assert.ok(typeof version === 'string' && version.length > 0);
+  const expectations = [
+    ['README.md', /request-log exports/],
+    ['README_ZH.md', /请求明细导出/],
+  ];
+  for (const [name, exportPattern] of expectations) {
+    const content = await readFile(new URL(`../${name}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(content, /^(<<<<<<<|=======|>>>>>>>)/m);
+    assert.equal(content.includes('**GravityBox v1.3.0**'), false, `${name} still mentions **GravityBox v1.3.0**`);
+    for (const match of content.matchAll(/\*\*GravityBox\s+v?(\d+\.\d+\.\d+)\*\*/gi)) {
+      assert.equal(match[1], version, `${name} contains stale inline version **GravityBox v${match[1]}**`);
+    }
+    assert.ok(
+      content.includes('img.shields.io/github/v/release/Enzoo404/gravitybox'),
+      `${name} missing dynamic release badge`,
+    );
+    assert.ok(content.includes('node tools/setup-test-browser.mjs'), `${name} missing setup-test-browser prerequisite`);
+    assert.match(content, exportPattern);
+  }
+});
+
+test('release docs specify single-week timing and manual Scoop dispatch; packaging pins and verifies checkout', async () => {
+  for (const [file, patterns] of [
+    ['CHANGELOG.md', [/10 万条账本索引就绪后的单周热筛选基准为 5–15 ms/]],
+    ['tools/scoop/README.md', [/GITHUB_TOKEN/, /workflow_dispatch/, /PAT/]],
+    ['.github/workflows/package-windows.yml', [/inputs\.ref \|\| github\.ref/, /git rev-parse --verify HEAD/, /Checked-out commit/, /GITHUB_STEP_SUMMARY/]],
+  ]) {
+    const content = await readFile(new URL('../' + file, import.meta.url), 'utf8');
+    for (const pattern of patterns) assert.match(content, pattern);
+  }
 });

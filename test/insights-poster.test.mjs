@@ -15,6 +15,8 @@ import {
 import { INSIGHT_CARD_ORDER, computeInsightsReport } from '../dist/usage-insights.js';
 import { ANNUAL_SLIDE_ORDER, computeAnnualReport } from '../dist/annual-report.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
+import { performance } from 'node:perf_hooks';
+import { containsUnsafePublicPii } from '../dist/insights/helpers-sanitize.js';
 
 function decodeQrBytePayload(qr) {
   const { size, mask, modules, version } = qr;
@@ -968,4 +970,185 @@ test('Gravity Replay Orbit: 9 archetype themes, zero-QR, light mode, adaptive he
   const hiddenDotsSvg = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark', hideProgressDots: true }).svg;
   assert.ok(shownDotsSvg.includes('cy="1388"'), 'default single slide renders Orbit progress dots');
   assert.equal(hiddenDotsSvg.includes('cy="1388"'), false, 'hideProgressDots: true must omit Orbit progress dots');
+});
+
+test('BIH-02 & BIH-07: containsUnsafePublicPii is linear on 24KB adversarial input, nickname capped at 128, and @@alice eliminated', async () => {
+  const payload = `${'1:'.repeat(12_000)}z`;
+  const t0 = performance.now();
+  assert.equal(containsUnsafePublicPii(payload), false);
+  const dtPii = performance.now() - t0;
+  assert.ok(dtPii < 50, `containsUnsafePublicPii should run in linear time (<50ms), got ${dtPii.toFixed(2)}ms`);
+
+  const t1 = performance.now();
+  assert.equal(sanitizePosterNickname(payload), '');
+  const dtNick = performance.now() - t1;
+  assert.ok(dtNick < 50, `sanitizePosterNickname should run in <50ms, got ${dtNick.toFixed(2)}ms`);
+
+  // Positive PII detection intact
+  assert.equal(containsUnsafePublicPii('fe80::1'), true);
+  assert.equal(containsUnsafePublicPii('2001:0db8:85a3:0000:0000:8a2e:0370:7334'), true);
+  assert.equal(containsUnsafePublicPii('host:fe80::1'), true);
+  assert.equal(containsUnsafePublicPii('user@corp'), true);
+  assert.equal(containsUnsafePublicPii('a/b'), true);
+
+  // Leading @ stripping
+  assert.equal(sanitizePosterNickname('@alice'), 'alice');
+  assert.equal(sanitizePosterNickname('@@alice'), 'alice');
+  assert.equal(sanitizePosterNickname('a'.repeat(129)), '');
+
+  // IPC handler rejects nickname > 128 chars
+  let ipcReply = null;
+  await handleInsightsReadCommand(
+    'insights_poster_svg',
+    { kind: 'card', cardId: 'dev_profile', nickname: 'a'.repeat(129) },
+    (v) => {
+      ipcReply = v;
+    },
+    {},
+  );
+  assert.equal(ipcReply?.ok, false);
+  assert.match(String(ipcReply?.error), /INVALID_NICKNAME/);
+});
+
+test('BIH-06 & BIH-07: poster rendering survives undefined/NaN avg_tps & weekday NaN without throwing or emitting @@alice / NaN attrs', () => {
+  const minimalReport = {
+    schema_version: 2,
+    meta: {
+      locale: 'en',
+      range: '30d',
+      range_label: 'Last 30 Days',
+      generated_at: Date.now(),
+      account_id: 'all',
+      environment_id: 'all',
+    },
+    generated_at: Date.now(),
+    range: '30d',
+    range_label: 'Last 30 Days',
+    locale: 'en',
+    filters: { account_id: 'all', environment_id: 'all' },
+    totals: {
+      requests: 10,
+      input_tokens: 1000,
+      output_tokens: 500,
+      cached_read_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 1500,
+      equivalent_usd: 1.5,
+      cache_saved_usd: 0,
+      active_days: 3,
+      conversations: 2,
+    },
+    cards: {
+      dev_profile: {
+        id: 'dev_profile',
+        title: 'Profile',
+        subtitle: 'Sub',
+        headline_value: 'Architect',
+        headline_unit: '',
+        metrics: [],
+        data: {
+          archetype_id: 'architect',
+          archetype_name: 'Architect',
+          tagline: 'Tag',
+          axes: [
+            { id: 'a', label: 'A', score: 80 },
+            { id: 'b', label: 'B', score: 70 },
+            { id: 'c', label: 'C', score: 60 },
+            { id: 'd', label: 'D', score: 50 },
+            { id: 'e', label: 'E', score: 90 },
+          ],
+          highlights: [],
+        },
+      },
+      token_velocity: {
+        id: 'token_velocity',
+        title: 'Token Velocity',
+        subtitle: 'Sub',
+        headline_value: '42 tok/s',
+        headline_unit: 'avg',
+        metrics: [],
+        data: {
+          avg_tps: Number.NaN,
+          median_ttft_sec: undefined,
+          buckets: [{ label: 'W1', avg_tps: Number.NaN, median_ttft_sec: undefined }],
+          by_model: [
+            {
+              model: 'gemini-2.5-pro',
+              display_name: 'Gemini 2.5 Pro',
+              short_name: 'Gemini 2.5 Pro',
+              avg_tps: undefined,
+              median_ttft_sec: null,
+              sample_count: 5,
+            },
+            {
+              model: 'claude-sonnet-4-6',
+              display_name: 'Claude Sonnet 4.6',
+              short_name: 'Sonnet 4.6',
+              avg_tps: Number.NaN,
+              median_ttft_sec: Number.NaN,
+              sample_count: 3,
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const cardWithAt = renderInsightCardPosterSvg(minimalReport, 'dev_profile', { nickname: '@alice' });
+  assert.ok(cardWithAt.svg.includes('@alice'));
+  assert.equal(cardWithAt.svg.includes('@@alice'), false);
+
+  const vel0 = renderInsightCardPosterSvg(minimalReport, 'token_velocity', { subMode: 0 });
+  const vel1 = renderInsightCardPosterSvg(minimalReport, 'token_velocity', { subMode: 1 });
+  const vel2 = renderInsightCardPosterSvg(minimalReport, 'token_velocity', { subMode: 2 });
+  assert.ok(vel0.svg.includes('<svg'));
+  assert.ok(vel1.svg.includes('<svg'));
+  assert.ok(vel2.svg.includes('<svg'));
+
+  const minimalAnnual = {
+    schema_version: 2,
+    generated_at: Date.now(),
+    year: 2026,
+    locale: 'en',
+    filters: { account_id: 'all', environment_id: 'all' },
+    totals: {
+      requests: 100,
+      input_tokens: 10000,
+      output_tokens: 5000,
+      cached_read_tokens: 1000,
+      cache_write_tokens: 0,
+      total_tokens: 15000,
+      equivalent_usd: 12.3,
+      cache_saved_usd: 2.1,
+      active_days: 30,
+      conversations: 10,
+      longest_streak_days: 5,
+    },
+    weekly_rhythm: {
+      by_weekday_requests: [Number.NaN, 10, 20, 30, 40, 50, 5],
+      weekday_requests: 90,
+      weekend_requests: 10,
+      weekday_share_pct: 90,
+      busiest_weekday: 5,
+    },
+    slides: [
+      {
+        id: 'rhythm',
+        title: 'Rhythm',
+        subtitle: 'Sub',
+        narrative: 'Story',
+        facts: [],
+        data: {
+          hourly_requests: new Array(24).fill(1),
+          peak_hour: 14,
+          peak_hour_window: '14:00-15:00',
+        },
+      },
+    ],
+  };
+
+  const slideSvg = renderAnnualSlidePosterSvg(minimalAnnual, 'rhythm', { nickname: '@alice' });
+  assert.ok(slideSvg.svg.includes('@alice'));
+  assert.equal(slideSvg.svg.includes('@@alice'), false);
+  assert.equal(/="[^"]*NaN[^"]*"/.test(slideSvg.svg), false, 'SVG must not contain NaN attributes');
 });

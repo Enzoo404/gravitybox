@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import { MAX_RELEASE_CHANGELOG_CHARS, truncateReleaseChangelog } from '../dist/release-update-checker.js';
 
 async function loadFormatReleaseNoteLines() {
   const src = await readFile(new URL('../windows/app/src/lib/starPrompt.ts', import.meta.url), 'utf8');
@@ -149,4 +150,17 @@ test('Windows 更新弹窗契约：手动检查直达弹窗、静默检查不弹
   const mainWinSrc = await readFile(new URL('../windows/app/src/windows/MainWindow.tsx', import.meta.url), 'utf8');
   assert.equal(mainWinSrc.includes('update.sheet.star_cta'), false, 'Windows 更新弹窗内不应保留 Star CTA');
   assert.equal(mainWinSrc.includes('showModalStar'), false, 'Windows 更新弹窗内不应保留 showModalStar 状态');
+});
+
+test('BD-06: truncateReleaseChangelog preserves trailing-space tags and picks final bilingual blocks', () => {
+  const filler = 'A'.repeat(MAX_RELEASE_CHANGELOG_CHARS + 500);
+  const trailingSpaceBody = `${filler}\n<!-- app-update-en \t\n- Real EN note\n-->\n<!-- app-update-zh  \n- 真实中文更新说明\n-->`;
+  const truncatedSpace = truncateReleaseChangelog(trailingSpaceBody);
+  assert.ok(truncatedSpace.includes('Real EN note'));
+  assert.ok(truncatedSpace.includes('真实中文更新说明'));
+
+  const duplicatedBody = `Example: <!-- app-update-en\n- Example only\n-->\n${filler}\n<!-- app-update-en\n- Real EN release note\n-->\n<!-- app-update-zh\n- 真实中文要点\n-->`;
+  const truncatedDup = truncateReleaseChangelog(duplicatedBody);
+  assert.ok(truncatedDup.includes('Real EN release note'));
+  assert.ok(truncatedDup.includes('真实中文要点'));
 });

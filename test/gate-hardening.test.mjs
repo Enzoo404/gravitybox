@@ -622,3 +622,153 @@ test('hardening [GATE-01/02/05/12/13/14/XPLAT-01]: 发版与包管理器工作�
     'publish-release.yml 必须传递 --source-ref',
   );
 });
+
+{
+  const ROOT = REPO_ROOT;
+test('P0-02 & P1-25: invariants 拦截 Windows Rust 宿主调用未注册 IPC 命令与注释隔断的凭据 Debug', async () => {
+  const { evaluateSecurityInvariants } = await import('../tools/gate/invariants.mjs');
+  const tmp = await mkdtemp(join(tmpdir(), 'gb-audit-inv-'));
+  try {
+    await mkdir(join(tmp, 'src/ipc'), { recursive: true });
+    await mkdir(join(tmp, 'windows/app/src-tauri/src'), { recursive: true });
+    await mkdir(join(tmp, 'windows/win-helper/src'), { recursive: true });
+    await writeFile(
+      join(tmp, 'src/ipc/router.ts'),
+      "export const READ_COMMANDS = new Set(['ping', 'status']);\n",
+      'utf8',
+    );
+    await writeFile(
+      join(tmp, 'windows/app/src-tauri/src/lib.rs'),
+      'fn boot() { let _ = backend.request(serde_json::json!({ "command": "live_status" })); }\n',
+      'utf8',
+    );
+    await writeFile(
+      join(tmp, 'windows/win-helper/src/account_misc.rs'),
+      '#[derive(Debug)]\n/// doc comment between derive and struct\n#[allow(dead_code)]\npub struct Leak { pub access_token: String }\n',
+      'utf8',
+    );
+    const res = evaluateSecurityInvariants(tmp);
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('live_status')),
+      '应拦截 Rust 宿主未注册 IPC 命令 live_status',
+    );
+    assert.ok(
+      res.findings.some((f) => f.ruleId === 'invariants/rust-credential-no-debug' && f.message.includes('Leak')),
+      '应拦截非 cred 文件名且被注释/属性隔断的 Rust 凭据 Debug 派生',
+    );
+  } finally {
+    await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('P0-04 & P0-05: Gate 缓存键完备性与 release --skip-build 拦截', async () => {
+  const { buildGateRegistry } = await import('../tools/gate/registry.mjs');
+  const { runGateCli } = await import('../tools/gate.mjs');
+  const gates = new Map(buildGateRegistry().map((g) => [g.id, g]));
+
+  const privacyInputs = await gates.get('privacy').inputs({ profile: 'pr', options: {} });
+  assert.ok(privacyInputs.dirs.includes('windows'));
+  assert.ok(privacyInputs.dirs.includes('site'));
+
+  const invInputs = await gates.get('invariants').inputs({ profile: 'pr', options: {} });
+  assert.ok(invInputs.dirs.includes('src'));
+
+  const archInputs = await gates.get('arch').inputs({ profile: 'pr', options: {} });
+  assert.ok(archInputs.dirs.includes('tools'));
+
+  const depInputs = await gates.get('dep-audit').inputs({ profile: 'pr', options: { strict: true } });
+  assert.ok(depInputs.files.includes('windows/win-helper/Cargo.lock'));
+  assert.equal(depInputs.extra.strict, true);
+  assert.match(depInputs.extra.utcDay, /^\d{4}-\d{2}-\d{2}$/);
+
+  await assert.rejects(() => runGateCli(['release', '--skip-build'], ROOT), /release 档禁止使用 --skip-build/);
+});
+
+test('P1-23: scope.mjs 识别动态 URL 导入，改动 src/poster/orbit.ts 命中 test/poster-layout.test.mjs', async () => {
+  const { resolveImpactedTestFiles } = await import('../tools/gate/scope.mjs');
+  const impacted = resolveImpactedTestFiles(ROOT, ['src/poster/orbit.ts']);
+  assert.ok(
+    impacted.fallbackToAll || impacted.tests.includes('test/poster-layout.test.mjs'),
+    `应命中 test/poster-layout.test.mjs，实际：${impacted.tests.join(', ')}`,
+  );
+});
+
+test('R2-Regression: macOS 进程属主严控 appPath/Contents、工作流显式参数化且隐私门禁拦截 JWT 与 Refresh Token', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { isOfficialMacPageServiceBinary } = await import('../dist/discovery.js');
+  const { scanContentForPrivacy } = await import('../tools/check-privacy.mjs');
+
+  const officialApp = '/Applications/Antigravity.app';
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm',
+      officialApp,
+    ),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary('/Applications/Antigravity.app/Contents/Resources/bin/language_server', officialApp),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary('/Applications/Antigravity.app/Contents/MacOS/Antigravity', officialApp),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)',
+      officialApp,
+    ),
+    false,
+  );
+  assert.equal(isOfficialMacPageServiceBinary('/tmp/language_server_macos_arm', officialApp), false);
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity - Insiders.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm',
+      officialApp,
+    ),
+    false,
+  );
+
+  // 合成高熵 JWT 与 Google OAuth Refresh Token 必须被 check-privacy 捕获（避免字面量污染本文件，使用拼接构造）
+  const fakeRefresh = ['1//0', 'gX9kLm2Pq7Rs4Tv8Wz1Yb5Cd6Ef3Gh0Jk9Mn2Pq4'].join('');
+  const fakeJwt = [
+    'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+    'eyJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzE2MjM5MDIyfQ',
+    'K7mN9pQ2rS5tU8vW1xY4zA7bC0dE3fG6hI9jK2lM5nO',
+  ].join('.');
+  const refreshIssues = scanContentForPrivacy(`const r = "${fakeRefresh}";\n`, 'src/fake.ts');
+  assert.ok(refreshIssues.some((i) => i.detail.includes('Google OAuth Refresh Token')));
+  const jwtIssues = scanContentForPrivacy(`const j = "${fakeJwt}";\n`, 'src/fake.ts');
+  assert.ok(jwtIssues.some((i) => i.detail.includes('JWT Token')));
+
+  const pkgWinYml = readFileSync(join(ROOT, '.github/workflows/package-windows.yml'), 'utf8');
+  assert.doesNotMatch(pkgWinYml, /github\.event_name\s*!=\s*['"]workflow_call['"]/);
+  assert.match(pkgWinYml, /inputs\.enable_cache\s*==\s*true/);
+
+  const syncTapYml = readFileSync(join(ROOT, '.github/workflows/sync-homebrew-tap.yml'), 'utf8');
+  const syncScoopYml = readFileSync(join(ROOT, '.github/workflows/sync-scoop-bucket.yml'), 'utf8');
+  for (const [label, yml] of [
+    ['sync-homebrew-tap.yml', syncTapYml],
+    ['sync-scoop-bucket.yml', syncScoopYml],
+  ]) {
+    assert.match(yml, /allow_skip_missing_token/, `${label} 必须显式参数化 allow_skip_missing_token`);
+    assert.doesNotMatch(
+      yml,
+      /github\.event_name.*workflow_dispatch|workflow_dispatch.*github\.event_name/,
+      `${label} 不得依赖 github.event_name 判断是否为手动派发（workflow_call 会继承调用方事件名）`,
+    );
+    assert.match(
+      yml,
+      /on:\s*\n\s*release:\s*\n\s*types:\s*\[published\]/,
+      `${label} 必须监听 release.published 以便 GitHub Releases 页面直接点 Publish release 时自动同步`,
+    );
+    assert.match(
+      yml,
+      /github\.event\.release\.draft\s*==\s*false\s*&&\s*github\.event\.release\.prerelease\s*==\s*false/,
+      `${label} 在 release 事件下必须拦截 draft 与 prerelease`,
+    );
+  }
+});
+}

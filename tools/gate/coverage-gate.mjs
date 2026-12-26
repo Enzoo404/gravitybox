@@ -20,8 +20,8 @@ export const CORE_COVERAGE_SUITES = [
       'test/release-contracts.test.mjs',
       'test/release-gate-regressions.test.mjs',
       'test/release-acceptance.test.mjs',
-      'test/audit-batch4-release-consistency.test.mjs',
-      'test/audit-batch7-coverage-ci-and-release.test.mjs',
+      'test/release-consistency.test.mjs',
+      'test/release-publish-checks.test.mjs',
     ],
   },
   {
@@ -36,7 +36,7 @@ export const CORE_COVERAGE_SUITES = [
     tests: [
       'test/gate-meta.test.mjs',
       'test/gate-hardening.test.mjs',
-      'test/audit-batch3-supply-chain.test.mjs',
+      'test/gate-supply-chain.test.mjs',
       'test/arch-gate.test.mjs',
     ],
   },
@@ -44,7 +44,7 @@ export const CORE_COVERAGE_SUITES = [
     id: 'usage-ledger',
     label: 'SQLite 统一账本协议与调度',
     include: ['dist/usage-ledger.js', 'dist/usage-ledger-protocol.js'],
-    tests: ['test/persistence-migration.test.mjs', 'test/fix-usage-ledger.test.mjs'],
+    tests: ['test/persistence-migration.test.mjs', 'test/usage-ledger-core-regressions.test.mjs'],
   },
   {
     id: 'usage-persistence-caches',
@@ -73,9 +73,9 @@ export const CORE_COVERAGE_SUITES = [
       'dist/usage/worker-legacy-migration.js',
     ],
     tests: [
-      'test/audit-batch1-ledger-compact.test.mjs',
+      'test/usage-ledger-compaction-recovery.test.mjs',
       'test/usage-ledger-compaction.test.mjs',
-      'test/fix-usage-ledger.test.mjs',
+      'test/usage-ledger-core-regressions.test.mjs',
       'test/persistence-migration.test.mjs',
     ],
   },
@@ -84,7 +84,7 @@ export const CORE_COVERAGE_SUITES = [
     label: '代理配置决策、URL 校验与流式更新下载',
     include: ['dist/proxy/stream-download.js', 'dist/proxy/config.js', 'dist/proxy/url.js'],
     tests: [
-      'test/audit-batch6-proxy-and-backup.test.mjs',
+      'test/proxy-stream-download.test.mjs',
       'test/release-update-downloader.test.mjs',
       'test/proxy.test.mjs',
       'test/proxy-url-branches.test.mjs',
@@ -139,7 +139,7 @@ export const CORE_COVERAGE_SUITES = [
     tests: [
       'test/usage-conversations.test.mjs',
       'test/usage-conversations-branches.test.mjs',
-      'test/v146-ledger-perf-and-drilldown.test.mjs',
+      'test/usage-ledger-perf-and-drilldown.test.mjs',
     ],
   },
   {
@@ -176,7 +176,7 @@ export const CORE_COVERAGE_SUITES = [
     tests: [
       'test/win32-helper-bridge.test.mjs',
       'test/bootstrap-cli-config.test.mjs',
-      'test/fix-core-platform.test.mjs',
+      'test/platform-core-regressions.test.mjs',
     ],
   },
   {
@@ -234,7 +234,7 @@ export const CORE_COVERAGE_SUITES = [
     tests: [
       'test/maintenance-contracts.test.mjs',
       'test/maintenance-journal.test.mjs',
-      'test/maintenance-v2.test.mjs',
+      'test/maintenance-storage-governance.test.mjs',
       'test/maintenance-integrity-branches.test.mjs',
     ],
   },
@@ -242,7 +242,12 @@ export const CORE_COVERAGE_SUITES = [
     id: 'account-backup',
     label: '账号导出备份脱敏、导入校验与去重',
     include: ['dist/account-backup.js'],
-    tests: ['test/cockpit-import.test.mjs', 'test/accounts-contracts.test.mjs', 'test/accounts-regressions.test.mjs'],
+    tests: [
+      'test/cockpit-import.test.mjs',
+      'test/accounts-contracts.test.mjs',
+      'test/accounts-regressions.test.mjs',
+      'test/accounts-backup.test.mjs',
+    ],
   },
   {
     id: 'pricing',

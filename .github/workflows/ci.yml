@@ -283,7 +283,7 @@ jobs:
       - name: Darwin Platform-Specific Unit Tests
         run: |
           npm run build
-          node tools/run-tests.mjs test/release-arch.test.mjs test/i18n-foundation.test.mjs test/fix-accounts-infra.test.mjs test/account-lifecycle.test.mjs
+          node tools/run-tests.mjs test/release-arch.test.mjs test/i18n-foundation.test.mjs test/accounts-infra-regressions.test.mjs test/account-lifecycle.test.mjs
 
   ci-gate:
     name: CI Gate
