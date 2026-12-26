@@ -96,6 +96,10 @@ export class AntigravityHudManager {
     this.checkRoute();
 
     const attachDomObservers = () => {
+      if (this.domReadyAbort) {
+        this.domReadyAbort.abort();
+        this.domReadyAbort = null;
+      }
       hudManagerAttachDomObservers(this, {
         onNonAriaAttrMutation: (attr) => {
           if (attr === 'data-theme') {
@@ -574,6 +578,10 @@ export class AntigravityHudManager {
       globalThis.__GRAVITYBOX_HUD_V1__.reconcileMounts?.();
       return;
     }
+    try {
+      globalThis.__GRAVITYBOX_HUD_V1__.dispose?.();
+    } catch {}
+  } else if (globalThis.__GRAVITYBOX_HUD_V1__) {
     try {
       globalThis.__GRAVITYBOX_HUD_V1__.dispose?.();
     } catch {}

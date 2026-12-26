@@ -13,8 +13,10 @@ import {
  * HUD Shadow DOM 骨架模板、多模型上下文阶段列表与降级态渲染模块。
  */
 
-export function buildHudShellHtml({ locale, t }) {
-  const zeroDur = durationText(0, locale);
+export function buildHudShellHtml({ locale, t: rawT }) {
+  /** @type {(key: string, params?: Record<string, unknown>) => string} */
+  const t = (key, params) => escapeHudHtml(rawT(key, params));
+  const zeroDur = escapeHudHtml(durationText(0, locale));
   return `
       <div class="hud-container" id="hud-toolbar" role="toolbar" aria-label="${t('toolbarLabel')}">
         <div class="hud-dock-surface">

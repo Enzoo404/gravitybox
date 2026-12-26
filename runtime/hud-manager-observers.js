@@ -239,6 +239,10 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
 
 export function hudManagerStartRouteTimer(manager, attachDomObservers) {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (manager.routeTimer !== null && manager.routeTimer !== undefined) {
+    clearInterval(manager.routeTimer);
+    manager.routeTimer = null;
+  }
   manager.lastRoutePathname = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
   manager.lastSafetyReconcileAtMs = Date.now();
   manager.routeTimer = setInterval(() => {

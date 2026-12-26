@@ -121,7 +121,6 @@ export class HudInstance {
     this.targetComposer = null;
     this.hostMountedInDom = false;
     this.lastThemeSig = '';
-    this.geometryDirty = true;
     this.lastReconcileWidth = -1;
     this.lastContainerWidthTier = '';
     this.lastCenteringSig = '';
