@@ -1421,6 +1421,7 @@ test('Stage 2 Windows 后端修复回归: 凭据容量裁剪、IPC 缺助手阻�
 
   for (const host of [
     'github.com',
+    'gravitybox.zanenx.com',
     'raw.githubusercontent.com',
     'cdn.jsdelivr.net',
     'accounts.google.com',

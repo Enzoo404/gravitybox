@@ -96,7 +96,7 @@ extension FixtureContext {
             ]
             assistant.cachedAccounts = [dynamicAccount]
             let dynamicPolicy = AccountPolicySheet(app:assistant,config:["strategy":"priority","monitored_model":"xenon","reserve_percentage":10,"candidate_min_percentage":30],saved:{})
-            check((dynamicPolicy.modelPopup.menu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title) == ["全部主力模型","Gemini 全系模型","Gemini（基础池）","Claude/GPT","Gemini 4 Argon","Gemini 4 Xenon"], "Model popup must auto-detect active standalone models while omitting disabled ones")
+            check((dynamicPolicy.modelPopup.menu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title) == ["全部主力模型","Gemini 全系模型","Gemini（基础池）","Claude","Gemini 4 Argon","Gemini 4 Xenon"], "Model popup must auto-detect active standalone models while omitting disabled ones")
             check(dynamicPolicy.modelPopup.selectedItem?.title == "Gemini 4 Xenon", "Model popup must select configured dynamic model")
             check(dynamicPolicy.monitoredSubLabel.stringValue == "仅监测当前账号独立的 Gemini 4 Xenon 配额池", "Dynamic standalone scope shows targeted subtitle")
             assistant.cachedAccounts = accounts
@@ -1010,7 +1010,7 @@ extension FixtureContext {
         assistant.switchAccountByIdFromMenu("c"); pump(); check(switches == 1,"Cancelled confirmation must not execute")
         var exhaustedAcc = accounts[0]
         exhaustedAcc["familyWindows"] = ["gemini": ["fiveHour": bucket(91), "weekly": bucket(64)], "claude": ["fiveHour": bucket(0), "weekly": bucket(54)]]
-        let summary = QuotaPresentation.menuAccountSummary(exhaustedAcc); check(summary.contains("Claude/GPT") && summary.contains("已耗尽"),"Menu must disclose exhausted family")
+        let summary = QuotaPresentation.menuAccountSummary(exhaustedAcc); check(summary.contains("Claude") && !summary.contains("Claude/GPT") && summary.contains("已耗尽"),"Menu must disclose exhausted family")
 
         // 校验菜单栏图标纯净性：无论配额是否耗尽（当前账号 a 的 Claude 为 0%），图标始终保持纯净 Template 图标，绝不附带警告圆点
         let statusButton = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
@@ -1340,10 +1340,12 @@ extension FixtureContext {
         check(!aboutPage.versionSpecLabel.stringValue.isEmpty, "About page versionSpecLabel must not be empty")
         check(aboutPage.versionSpecLabel.stringValue.contains("Antigravity") && !aboutPage.versionSpecLabel.stringValue.contains("Build "), "About page versionSpecLabel must display Antigravity version without Build number")
         let aboutTexts = allTextValues(aboutPage.view)
-        check(aboutTexts.contains("自动检查更新") && aboutTexts.contains("运行信息") && aboutTexts.contains("开源与支持") && aboutTexts.contains("目标应用") && aboutTexts.contains("GravityBox 数据目录"), "Simplified About page must render 自动检查更新, 运行信息, 开源与支持, 目标应用 and GravityBox 数据目录")
+        check(aboutTexts.contains("自动检查更新") && aboutTexts.contains("运行信息") && aboutTexts.contains("开源与支持") && aboutTexts.contains("目标应用") && aboutTexts.contains("GravityBox 数据目录") && aboutTexts.contains("官方网站") && aboutTexts.contains("GitHub"), "Simplified About page must render 自动检查更新, 运行信息, 开源与支持, 目标应用, GravityBox 数据目录, 官方网站 and GitHub")
         let aboutArchPill = "macOS · \(AppUpdateManager.releaseArchSuffix)"
         check(!aboutTexts.contains("系统环境") && !aboutTexts.contains("构建与环境") && !aboutTexts.contains("本地数据与隐私原则") && !aboutTexts.contains(aboutArchPill) && !aboutTexts.contains { $0.contains("查看历史发行版本") }, "Simplified About page must omit redundant OS, build, privacy, arch pill and Releases subtitle rows")
         check(aboutPage.revealDataBtn.title == "在访达中显示", "About page revealDataBtn title must be 在访达中显示")
+        check(aboutPage.websiteBtn.title == "首页", "About page websiteBtn title must be 首页")
+        check(aboutPage.sponsorBtn.title == "赞赏" && !aboutPage.sponsorBtn.isHidden && aboutPage.sponsorBtn.image != nil, "Chinese About page must show heart sponsorBtn titled 赞赏")
         check(aboutPage.githubIssuesBtn.title == "Issues", "About page githubIssuesBtn title must be Issues")
         check(aboutPage.githubStarBtn.title == "Star", "About page githubStarBtn title must be Star")
 
@@ -1439,7 +1441,7 @@ extension FixtureContext {
         let collapsedFirstCardHeight = accPage.cardsStack.arrangedSubviews.first?.bounds.height ?? 0
         check(collapsedFirstCardHeight > 40 && collapsedFirstCardHeight < expandedFirstCardHeight - 100, "Collapsed account card height must shrink by >100pt (got \(collapsedFirstCardHeight) vs \(expandedFirstCardHeight))")
         let collapsedTexts = allTextValues(accPage.cardsStack)
-        check(collapsedTexts.contains { $0.contains("Gemini 周 64%") && $0.contains("Claude/GPT 周 54%") }, "Collapsed account card must display tightest inline quota summary with explicit period (got \(collapsedTexts))")
+        check(collapsedTexts.contains { $0.contains("Gemini 周 64%") && $0.contains("Claude 周 54%") && !$0.contains("Claude/GPT") }, "Collapsed account card must display tightest inline quota summary with explicit period (got \(collapsedTexts))")
         verifyAccountsCardsGeometry(accPage, context: "accounts-all-collapsed")
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
@@ -1592,6 +1594,8 @@ extension FixtureContext {
             let leaks = allTextValues(view).filter { !allowedNativeNames.contains($0) && $0.range(of: hanPattern, options: .regularExpression) != nil }
             check(leaks.isEmpty, "English \(label) page must not contain untranslated Chinese labels: \(leaks)")
         }
+        let enAbout = assistant.aboutPage!
+        check(enAbout.websiteBtn.title == "Home" && enAbout.sponsorBtn.isHidden, "English About page must show Home button and hide zh-only sponsorBtn")
 
         // Capture Light/Dark English MenuPanel snapshots (Usage / Quota / Accounts)
         let enMenuPanel = assistant.ensureMenuPanelController()

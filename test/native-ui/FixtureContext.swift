@@ -51,11 +51,20 @@ final class FixtureContext {
         self.status = initialStatus
         assistant.statusValue = LiveStatus(initialStatus)
 
+        let claudeOnlyModels: [[String: Any]] = [
+            ["model_id": "gemini-4-neon", "display_name": "Gemini Neon", "family": "gemini"],
+            ["model_id": "gemini-helium", "display_name": "Gemini Helium", "family": "gemini"],
+            ["model_id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "family": "claude"],
+            ["model_id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5", "family": "claude"],
+        ]
         var initialAccounts = [
             NativeUIFixture.account("a", "Alex", "alex@example.invalid", true),
             NativeUIFixture.account("b", "Bob", "bob@example.invalid", false),
             NativeUIFixture.account("c", "Charlie", "charlie@example.invalid", false),
         ]
+        for idx in initialAccounts.indices {
+            initialAccounts[idx]["models"] = claudeOnlyModels
+        }
         initialAccounts[2]["subscription_tier"] = "FREE"
         initialAccounts[2]["familyWindows"] = ["gemini": ["weekly": NativeUIFixture.bucket(100, reset: "6天23小时后重置")], "claude": ["weekly": NativeUIFixture.bucket(100, reset: "6天23小时后重置")]]
         initialAccounts[2]["familyModelQuota"] = ["gemini": NativeUIFixture.bucket(100, reset: "4小时59分后重置"), "claude": NativeUIFixture.bucket(100, reset: "6天23小时后重置")]

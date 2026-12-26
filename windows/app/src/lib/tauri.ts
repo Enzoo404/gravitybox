@@ -118,6 +118,7 @@ export async function getAntigravityRunning(): Promise<boolean> {
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'github.com',
+  'gravitybox.zanenx.com',
   'raw.githubusercontent.com',
   'cdn.jsdelivr.net',
   'accounts.google.com',

@@ -413,6 +413,7 @@ pub async fn get_antigravity_running(backend: State<'_, Arc<BackendManager>>) ->
 
 const ALLOWED_EXTERNAL_HOSTS: &[&str] = &[
     "github.com",
+    "gravitybox.zanenx.com",
     "raw.githubusercontent.com",
     "cdn.jsdelivr.net",
     "accounts.google.com",

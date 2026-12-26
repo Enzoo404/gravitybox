@@ -193,9 +193,9 @@ export function buildTauriMockInitScript({ version = '1.4.5', initialLanguage = 
       },
       {
         key: 'claude',
-        displayName: 'Claude/GPT',
-        summaryLabel: 'Claude/GPT',
-        brands: ['claude', 'openai'],
+        displayName: 'Claude',
+        summaryLabel: 'Claude',
+        brands: ['claude'],
         availability: 'available',
         quotaState: 'ok',
         windows: [

@@ -6,6 +6,7 @@ fn external_url_whitelist_enforces_https_and_rejects_spoofing() {
     // Allowed HTTPS whitelist domains
     assert!(validate_external_url("https://github.com/Enzoo404/gravitybox/releases").is_ok());
     assert!(validate_external_url("https://GITHUB.COM/Enzoo404/gravitybox").is_ok());
+    assert!(validate_external_url("https://gravitybox.zanenx.com/?lang=zh-CN#support").is_ok());
     assert!(
         validate_external_url("https://raw.githubusercontent.com/Enzoo404/gravitybox/main/pricing.json")
             .is_ok()

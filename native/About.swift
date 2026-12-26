@@ -17,6 +17,8 @@ final class AboutPage: NSObject {
     let versionSpecLabel = text("", size: 12.5, weight: .medium, color: .labelColor)
     private var dataPathLabel: NSTextField?
     let revealDataBtn = button(L10n.t("about.reveal_data", fallback: "在访达中显示"), target: nil, action: #selector(revealDataFolder))
+    let websiteBtn = button(L10n.t("about.website.open", fallback: "首页"), target: nil, action: #selector(openWebsitePage))
+    let sponsorBtn = DesignButton(title: L10n.t("about.website.sponsor", fallback: "赞赏"), target: nil, action: #selector(openSponsorPage))
     let githubIssuesBtn = button("Issues", target: nil, action: #selector(openIssuesPage))
     let githubStarBtn = DesignButton(title: "Star", target: nil, action: #selector(openRepositoryPage))
     private let heroActions = horizontal([], spacing: 8)
@@ -40,6 +42,16 @@ final class AboutPage: NSObject {
         releaseNotesBtn.target = self
         revealDataBtn.target = self
         revealDataBtn.controlSize = .small
+        websiteBtn.target = self
+        websiteBtn.controlSize = .small
+        websiteBtn.setAccessibilityLabel(L10n.t("about.website.open_a11y", fallback: "打开 GravityBox 官方网站"))
+        sponsorBtn.target = self
+        sponsorBtn.bezelStyle = .rounded
+        sponsorBtn.isBordered = false
+        sponsorBtn.font = .systemFont(ofSize: 12, weight: .medium)
+        sponsorBtn.controlSize = .small
+        sponsorBtn.imagePosition = .imageLeading
+        refreshSponsorButtonAppearance()
         githubIssuesBtn.target = self
         githubIssuesBtn.controlSize = .small
         githubStarBtn.target = self
@@ -182,7 +194,21 @@ final class AboutPage: NSObject {
         let specsCard = group([specsInner], inset: 14)
         specsCard.cornerRadius = Design.Radius.card
 
-        // 3. Open Source Repository Card
+        // 3. Open Source & Support Card (Official Website + GitHub)
+        let websiteButtons = horizontal([websiteBtn, sponsorBtn], spacing: 6)
+        websiteButtons.alignment = .centerY
+        websiteButtons.detachesHiddenViews = true
+        websiteButtons.setContentHuggingPriority(.required, for: .horizontal)
+        websiteButtons.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let websiteRow = settingRow(
+            icon: "globe",
+            tint: Design.GlassIconTone.blue.color,
+            title: L10n.t("about.website.title", fallback: "官方网站"),
+            subtitle: L10n.t("about.website.subtitle", fallback: "产品介绍、常见问题与下载 · gravitybox.zanenx.com"),
+            control: websiteButtons
+        )
+
         let projectButtons = horizontal([githubIssuesBtn, githubStarBtn], spacing: 6)
         projectButtons.alignment = .centerY
         projectButtons.setContentHuggingPriority(.required, for: .horizontal)
@@ -191,11 +217,13 @@ final class AboutPage: NSObject {
         let projectRow = settingRow(
             icon: "star.fill",
             tint: Design.GlassIconTone.amber.color,
-            title: L10n.t("about.project.title", fallback: "GitHub 开源项目"),
+            title: L10n.t("about.project.title", fallback: "GitHub"),
             subtitle: L10n.t("about.project.subtitle", fallback: "MIT 开源免费 · 若对你有帮助，欢迎点亮 Star 或提交反馈"),
             control: projectButtons
         )
-        let projectCard = group([projectRow], inset: 14)
+        let supportInner = vertical([websiteRow, divider(), projectRow], spacing: 11)
+        for child in supportInner.arrangedSubviews { fillWidth(child, in: supportInner) }
+        let projectCard = group([supportInner], inset: 14)
         projectCard.cornerRadius = Design.Radius.card
 
         func sectionGroup(_ title: String, card: NSView) -> NSStackView {
@@ -475,6 +503,26 @@ final class AboutPage: NSObject {
         }
     }
 
+    private static let sponsorHeartColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 1.0)
+            : NSColor(srgbRed: 0.882, green: 0.114, blue: 0.282, alpha: 1.0)
+    }
+
+    func refreshSponsorButtonAppearance() {
+        let showSponsor = !L10n.shared.isEnglish
+        sponsorBtn.isHidden = !showSponsor
+        sponsorBtn.softAccentTint = nil
+        sponsorBtn.softAccentForeground = nil
+        let heartConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [Self.sponsorHeartColor]))
+        sponsorBtn.image = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(heartConfig)
+        sponsorBtn.setAccessibilityLabel(L10n.t("about.website.sponsor_a11y", fallback: "前往官网赞赏支持 GravityBox"))
+        sponsorBtn.invalidateIntrinsicContentSize()
+        sponsorBtn.needsDisplay = true
+    }
+
     func refreshStarButtonAppearance() {
         let dismissed = app.configuration.value.starPromptDismissed
         githubStarBtn.softAccentTint = nil
@@ -505,6 +553,7 @@ final class AboutPage: NSObject {
         refreshSpecs()
         refreshDataPathCopyValue()
         refreshUpdateState()
+        refreshSponsorButtonAppearance()
         refreshStarButtonAppearance()
     }
 
@@ -543,8 +592,19 @@ final class AboutPage: NSObject {
         NSWorkspace.shared.activateFileViewerSelecting([app.state])
     }
 
+    static let websiteZhURL = URL(string: "https://gravitybox.zanenx.com/?lang=zh-CN")!
+    static let websiteEnURL = URL(string: "https://gravitybox.zanenx.com/?lang=en")!
+    static let sponsorPageURL = URL(string: "https://gravitybox.zanenx.com/?lang=zh-CN#support")!
     static let repositoryPageURL = URL(string: "https://github.com/Enzoo404/gravitybox")!
     static let issuesPageURL = URL(string: "https://github.com/Enzoo404/gravitybox/issues")!
+
+    @objc func openWebsitePage() {
+        NSWorkspace.shared.open(L10n.shared.isEnglish ? Self.websiteEnURL : Self.websiteZhURL)
+    }
+
+    @objc func openSponsorPage() {
+        NSWorkspace.shared.open(Self.sponsorPageURL)
+    }
 
     @objc func openReleasesPage() {
         if let release = app.updateManager.availableRelease {

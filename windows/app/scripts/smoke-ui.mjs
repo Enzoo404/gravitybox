@@ -1177,6 +1177,17 @@ async function runSmoke({ screenshotDir = null } = {}) {
     await runCheck('主窗口-关于页与受控更新检查', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
       await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.43.1')`), 8000, 'about loaded');
+      const aboutLinks = await main.evaluate(`(() => {
+        const text = document.body.innerText;
+        const btns = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim());
+        return {
+          hasWebsiteTitle: text.includes('官方网站'),
+          hasGitHubTitle: text.includes('GitHub') && !text.includes('GitHub 开源项目'),
+          hasHomeBtn: btns.includes('首页'),
+          hasSponsorBtn: btns.includes('赞赏'),
+        };
+      })()`);
+      assert.deepEqual(aboutLinks, { hasWebsiteTitle: true, hasGitHubTitle: true, hasHomeBtn: true, hasSponsorBtn: true }, '中文关于页应渲染官方网站（首页 + 赞赏）与精简 GitHub 行');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
         btn?.click();
@@ -1574,7 +1585,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(switchedQuotaTab, true, '托盘窗口未找到配额标签按钮');
-      await waitUntil(async () => tray.evaluate(`document.body.innerText.includes('82%') && document.body.innerText.includes('Gemini') && document.body.innerText.includes('Claude/GPT')`), 5000, 'tray quota tab');
+      await waitUntil(async () => tray.evaluate(`document.body.innerText.includes('82%') && document.body.innerText.includes('Gemini') && document.body.innerText.includes('Claude') && !document.body.innerText.includes('Claude/GPT')`), 5000, 'tray quota tab');
       await assertViewHealthy(tray, '托盘窗口-配额', trayErrors);
       const trayLightPro = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}

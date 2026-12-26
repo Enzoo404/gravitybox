@@ -30,7 +30,7 @@ Run `npm run screenshots` for all 108 PNGs, or per surface:
 | **Main · Settings** | `macos/en-settings.png` / `macos/en-dark-settings.png` | `macos/settings.png` / `macos/dark-settings.png` | `2200×1520` |
 | **Main · About** (`about.png`, `v1.4.5`) | `macos/en-about.png` / `macos/en-dark-about.png` | `macos/about.png` / `macos/dark-about.png` | `2200×1520` |
 | **Menu Bar · Usage** | `macos/en-menubar.png` / `macos/en-dark-menubar.png` | `macos/menubar.png` / `macos/dark-menubar.png` | `848×1284` |
-| **Menu Bar · Quota** | `macos/en-menubar-quota.png` / `macos/en-dark-menubar-quota.png` | `macos/menubar-quota.png` / `macos/dark-menubar-quota.png` | `848×1000` |
+| **Menu Bar · Quota** | `macos/en-menubar-quota.png` / `macos/en-dark-menubar-quota.png` | `macos/menubar-quota.png` / `macos/dark-menubar-quota.png` | `848×876` |
 | **Menu Bar · Accounts** | `macos/en-menubar-accounts.png` / `macos/en-dark-menubar-accounts.png` | `macos/menubar-accounts.png` / `macos/dark-menubar-accounts.png` | `848×700` |
 | **Storage & Maintenance** | `macos/en-maintenance.png` / `macos/en-dark-maintenance.png` | `macos/maintenance.png` / `macos/dark-maintenance.png` | `1240×928` |
 
