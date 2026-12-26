@@ -54,6 +54,11 @@
           "minBranchPct": 80,
           "minFuncPct": 80
         },
+        "dist/accounts/switch-cli-credentials.js": {
+          "minLinePct": 85,
+          "minBranchPct": 75,
+          "minFuncPct": 80
+        },
         "dist/accounts/switch-journal.js": {
           "minLinePct": 92,
           "minBranchPct": 70,
@@ -275,6 +280,11 @@
           "minLinePct": 98,
           "minBranchPct": 66,
           "minFuncPct": 98
+        },
+        "dist/usage/ledger-migrate-v3-digest.js": {
+          "minLinePct": 85,
+          "minBranchPct": 55,
+          "minFuncPct": 85
         },
         "dist/usage/ledger-migrate-v3-verify.js": {
           "minLinePct": 98,

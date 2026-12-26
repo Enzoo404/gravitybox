@@ -80,11 +80,16 @@ export function MaintenanceModal({
       if (relaunchTimerRef.current !== null) {
         window.clearTimeout(relaunchTimerRef.current);
         relaunchTimerRef.current = null;
+        void launchAntigravity().catch(() => {});
       }
     };
   }, []);
 
   const scheduleAntigravityRelaunch = useCallback(() => {
+    if (!mountedRef.current) {
+      void launchAntigravity().catch(() => {});
+      return;
+    }
     if (relaunchTimerRef.current !== null) {
       window.clearTimeout(relaunchTimerRef.current);
     }

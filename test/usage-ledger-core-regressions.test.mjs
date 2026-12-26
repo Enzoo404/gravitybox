@@ -2067,11 +2067,40 @@ test('v2 冻结账本 aggregate 走只读兼容回退不触发后台 event_index
 test('UsageLedger.recycleWorker drains pending work behind a queue barrier and remains usable afterwards', async () => withTmpDir(async (dir) => {
   const ledger = new UsageLedger(dir);
   try {
-    const before = await ledger.ledgerState();
-    assert.equal(before.exists, false);
-    await ledger.recycleWorker(500);
-    const after = await ledger.ledgerState();
-    assert.equal(after.exists, false);
+    const baseTs = Math.floor(Date.now() / 1000) - 60;
+    await ledger.save([
+      {
+        event_key: 'recycle-barrier-ev-1',
+        timestamp_seconds: baseTs,
+        model: 'claude-sonnet-4-6',
+        input_tokens: 100,
+        output_tokens: 50,
+        cached_tokens: 0,
+        total_tokens: 150,
+        db_file: 'conv-1.pb',
+      },
+    ]);
+    assert.equal(ledger.hasActiveWorkerForTest(), true, '写入事件后应已真实派生账本 Worker');
+
+    const inflightSave = ledger.save([
+      {
+        event_key: 'recycle-barrier-ev-2',
+        timestamp_seconds: baseTs + 1,
+        model: 'claude-sonnet-4-6',
+        input_tokens: 200,
+        output_tokens: 80,
+        cached_tokens: 0,
+        total_tokens: 280,
+        db_file: 'conv-1.pb',
+      },
+    ]);
+    const recyclePromise = ledger.recycleWorker(500);
+    const afterRecycleLoad = ledger.load();
+
+    await Promise.all([inflightSave, recyclePromise]);
+    const loaded = await afterRecycleLoad;
+    assert.equal(ledger.hasActiveWorkerForTest(), true, '回收后的新请求应重建可用 Worker');
+    assert.equal(loaded.length, 2, '队列屏障前的在途写入必须完整落盘不得被强杀丢弃');
   } finally {
     await ledger.close(1000);
   }

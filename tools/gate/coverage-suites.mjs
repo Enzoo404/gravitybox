@@ -49,6 +49,7 @@ export const CORE_COVERAGE_SUITES = [
     include: [
       'dist/usage/ledger-migrate-v3.js',
       'dist/usage/ledger-migrate-v3-copy.js',
+      'dist/usage/ledger-migrate-v3-digest.js',
       'dist/usage/ledger-migrate-v3-verify.js',
       'dist/usage/ledger-schema-v3.js',
     ],
@@ -193,6 +194,7 @@ export const CORE_COVERAGE_SUITES = [
     include: [
       'dist/accounts/switch-slots.js',
       'dist/accounts/switch-journal.js',
+      'dist/accounts/switch-cli-credentials.js',
       'dist/accounts/switch-cli-and-reconcile.js',
     ],
     tests: ['test/account-switch-recovery-units.test.mjs'],

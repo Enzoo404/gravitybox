@@ -1051,3 +1051,61 @@ test('P1-09: finalizeDeferredQuotaAttribution 不清零已归因的完整周期�
   assert.equal(quotaCard.data.observed_account_count, 2, '完整周期 acc-a 不应被 finalizeDeferredQuotaAttribution 清零');
   assert.ok(quotaCard.data.valid_cycle_count >= 1, 'acc-a 至少应有 1 个非零周期点');
 });
+
+test('accumulator-ingest: 含 NaN/Infinity/负值事件不得污染总览或任何下游分桶', () => {
+  const nowMs = localTs(2026, 6, 20, 12, 0) * 1000;
+  const good = makeSample({
+    timestamp: localTs(2026, 6, 15, 10, 0),
+    model: 'claude-sonnet-4-6',
+    env_kind: 'ssh',
+    env_id: 'ssh:host-a',
+    input_tokens: 1000,
+    output_tokens: 500,
+    cached_tokens: 2000,
+    cache_write_tokens: 100,
+    total_tokens: 3600,
+    usd: 1.5,
+    priced: true,
+    trajectory_id: 'traj-clean',
+    turn_index: 1,
+  });
+  const corrupted = makeSample({
+    timestamp: localTs(2026, 6, 15, 11, 0),
+    model: 'claude-sonnet-4-6',
+    env_kind: 'ssh',
+    env_id: 'ssh:host-a',
+    input_tokens: Number.NaN,
+    output_tokens: -50,
+    cached_tokens: Number.POSITIVE_INFINITY,
+    cache_write_tokens: Number.NaN,
+    total_tokens: Number.NaN,
+    usd: Number.NaN,
+    cache_saved_usd: Number.NaN,
+    cache_read_saved_usd: Number.POSITIVE_INFINITY,
+    cache_write_premium_usd: -3,
+    priced: true,
+    trajectory_id: 'traj-clean',
+    turn_index: 1,
+  });
+  const report = computeInsightsReport([good, corrupted], [], { range: '30d', nowMs, locale: 'en' });
+  const assertAllNumbersFinite = (val, path = 'report') => {
+    if (typeof val === 'number') {
+      assert.equal(Number.isFinite(val), true, `non-finite number at ${path}: ${val}`);
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach((item, idx) => assertAllNumbersFinite(item, `${path}[${idx}]`));
+      return;
+    }
+    if (val && typeof val === 'object') {
+      for (const [k, v] of Object.entries(val)) {
+        assertAllNumbersFinite(v, `${path}.${k}`);
+      }
+    }
+  };
+  assertAllNumbersFinite(report);
+  assert.equal(report.meta.total_tokens, 3600);
+  assert.equal(report.meta.total_usd, 1.5);
+  assert.equal(report.environment_breakdown?.ssh_tokens, 3600);
+  assert.equal(report.cards.compute_value.data.total_usd, 1.5);
+});

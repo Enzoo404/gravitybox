@@ -83,7 +83,7 @@ async function withDirLock(lockPath, fn) {
   } finally {
     await handle.close().catch(() => {});
     const current = await readLockOwner(lockPath);
-    if (!current || (current.pid === process.pid && current.nonce === nonce)) {
+    if (current && current.pid === process.pid && current.nonce === nonce) {
       await unlink(lockPath).catch(() => {});
     }
   }
