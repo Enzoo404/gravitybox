@@ -35,7 +35,7 @@ function _makeAccount(id, email, label = null) {
   };
 }
 
-test('S2 并发事务: upsertAccount 在并发刷新间隙不覆盖更新后的云端配额 (H2 防退回)', async () => {
+test('S2 并发事务: upsertAccount 在并发刷新间隙不覆盖更新后的配额快照 (H2 防退回)', async () => {
   const sandbox = await mkdtemp(join(tmpdir(), 'gb-race-upsert-'));
   try {
     const mgr = new AccountsManager(sandbox);

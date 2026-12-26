@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
@@ -599,7 +599,6 @@ test('HTTP CONNECT tunneling routes HTTPS requests through local proxy server wi
 
 test('main.ts IPC loads proxy config from config.json and handles proxy_get / proxy_set', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-proxy-ipc-'));
-  await mkdir(join(directory, '词典'), { recursive: true });
   await writeFile(
     join(directory, 'config.json'),
     JSON.stringify({

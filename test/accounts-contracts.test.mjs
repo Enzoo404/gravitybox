@@ -71,9 +71,7 @@ describeContractGroup("账号与事务 · audit-p2-accounts", { concurrency: fal
 process.env.GRAVITYBOX_PROBE_LS = 'false';
 
 async function sandbox(prefix = 'gb-p2-accounts-') {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  await mkdir(join(dir, '词典'), { recursive: true });
-  return dir;
+  return mkdtemp(join(tmpdir(), prefix));
 }
 
 async function accountFile(dir, id) {

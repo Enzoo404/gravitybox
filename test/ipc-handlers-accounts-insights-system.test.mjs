@@ -281,9 +281,6 @@ function createFullMockCtx(overrides = {}) {
     },
     resolveInstalledChannels: () => ({ bothInstalled: false, channels: ['stable'] }),
     refreshRemoteSessionsSnapshot: async () => [],
-    ensureDictionaryReady: async () => {
-      calls.push(['ensureDictionaryReady']);
-    },
     syncActiveOfficialModelsToUsageManager: async () => {},
     syncActiveAccountToUsageManager: async () => {
       calls.push(['syncActiveAccountToUsageManager']);

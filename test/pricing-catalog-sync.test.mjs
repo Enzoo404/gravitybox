@@ -413,7 +413,6 @@ test('live-ide-models.json 脱敏持久化、appVersion 失效判定与 main.js 
 
   const appDir = join(dir, 'MockAntigravity.app');
   await mkdir(join(appDir, 'Contents'), { recursive: true });
-  await mkdir(join(dir, '词典'), { recursive: true });
   await mkdir(join(dir, 'profile'), { recursive: true });
   await mkdir(join(dir, 'home'), { recursive: true });
   await mkdir(join(dir, 'appsupport'), { recursive: true });
@@ -1075,7 +1074,6 @@ test('main.js 后端启动预热 remote_pricing.json、默认关闭静默外联�
 
   const appDir = join(dir, 'MockAntigravity.app');
   await mkdir(join(appDir, 'Contents'), { recursive: true });
-  await mkdir(join(dir, '词典'), { recursive: true });
   await mkdir(join(dir, 'profile'), { recursive: true });
   await mkdir(join(dir, 'home'), { recursive: true });
   await mkdir(join(dir, 'appsupport'), { recursive: true });

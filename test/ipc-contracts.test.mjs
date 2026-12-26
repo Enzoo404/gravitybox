@@ -49,7 +49,6 @@ function seededQuota(nowMs, { percentage = 80, gemini = true, claude = false } =
 
 async function makeManager() {
   const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p1-'));
-  await mkdir(join(dir, '词典'), { recursive: true });
   return { dir, mgr: new AccountsManager(dir) };
 }
 
@@ -334,8 +333,6 @@ function rpc(directory, payload) {
 // -------------------------------------------------------------
 test('Main IPC 集成测试: 0.9.0 账号管理、额度策略、Token 用量与四端检测接口', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-ipc-090-'));
-  await mkdir(join(directory, '词典'));
-  await writeFile(join(directory, '词典/个人覆盖.json'), '{ "Base": "基础" }\n');
 
   const mockGeminiDir = join(directory, 'gemini');
   const mockHomeDir = join(directory, 'home');
@@ -577,7 +574,7 @@ test('Main IPC 集成测试: 0.9.0 账号管理、额度策略、Token 用量与
   }
 });
 
-test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中文重载词典、统一投影与守护契约', async t => {
+test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、语言切换与退役命令拒绝、统一投影与守护契约', async t => {
   const { getCacheMetadata } = await import('../dist/maintenance-catalog.js');
   const { setActiveLocale, getActiveLocale } = await import('../dist/i18n.js');
   const { projectAccountForIpcNormalized } = await import('../dist/ipc-projections.js');
@@ -596,7 +593,6 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-p002-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  await mkdir(join(dir, '词典'), { recursive: true });
   await mkdir(join(dir, 'profile'), { recursive: true });
   await mkdir(join(dir, 'home'), { recursive: true });
   await mkdir(join(dir, 'appsupport'), { recursive: true });
@@ -773,7 +769,6 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
 
 test('B-02: stop 命令先排空账本与读池并先回包后释放 backend.lock，立即同目录重启无锁竞争', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-stop-drain-'));
-  await mkdir(join(dir, '词典'), { recursive: true });
   await mkdir(join(dir, 'profile'), { recursive: true });
   await mkdir(join(dir, 'home'), { recursive: true });
   await mkdir(join(dir, 'appsupport'), { recursive: true });
@@ -1040,7 +1035,7 @@ describeContractGroup("IPC 契约 · status-and-cli-utf8", { concurrency: false 
       ok: true,
       report: {
         generatedAt: new Date().toISOString(),
-        rows: [{ key: '导出词典', value: '设置 · 模型用量', context: '按钮 · 设置页' }],
+        rows: [{ key: '导出用量', value: '设置 · 模型用量', context: '按钮 · 设置页' }],
         message: '界面覆盖清单：模型与设置已完成；未发送任何对话内容。',
       },
     };
@@ -1351,4 +1346,75 @@ describeContractGroup("IPC 契约 · dashboard-errors-and-tier", { concurrency: 
     }
     assert.doesNotMatch(errors, /\[GravityBox\]/, '后台进程不得输出异常日志');
   });
+});
+
+test('真实后台正常响应 dashboard_summary 并拒绝已退役的词典与汉化入口且不触碰历史用户目录', async () => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (fn) => {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      const value = await fn();
+      if (value) return value;
+      await sleep(30);
+    }
+    throw new Error('测试等待超时');
+  };
+  const rpc = (directory, payload) => sendBackendRpc(directory, payload, { timeoutMs: 8000 });
+
+  const directory = await mkdtemp(join(tmpdir(), 'gb-ipc-current-'));
+  await mkdir(join(directory, '词典'));
+  await writeFile(join(directory, '词典/个人覆盖.json'), JSON.stringify({ 'Synthetic preserved control': '个人覆盖' }));
+  const child = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL('../dist/main.js', import.meta.url)),
+      '--state-dir', directory,
+      '--app', '/nonexistent',
+      '--profile', join(directory, 'no-profile'),
+      '--home-dir', directory,
+      '--app-support-dir', directory,
+      '--gemini-dir', join(directory, 'gemini'),
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' } },
+  );
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  let errors = '';
+  child.stderr.on('data', (bytes) => { errors += bytes; });
+  try {
+    await until(async () => {
+      try {
+        return (await rpc(directory, { command: 'status' })).ok;
+      } catch {
+        return false;
+      }
+    });
+    const summary = await rpc(directory, { command: 'dashboard_summary' });
+    assert.equal(summary.ok, true);
+    assert.equal(summary.dictionary, undefined);
+    for (const command of [
+      'dictionary_set',
+      'dictionary_sync_status',
+      'dictionary_sync_set',
+      'translation_set',
+      'pause',
+      'resume',
+      'task_start',
+      'preview_translation',
+      'dictionary_list',
+      'shortcut_set',
+    ]) {
+      assert.equal((await rpc(directory, { command })).ok, false, `${command} must stay unavailable`);
+    }
+    assert.equal(
+      JSON.parse(await readFile(join(directory, '词典/个人覆盖.json'), 'utf8'))['Synthetic preserved control'],
+      '个人覆盖',
+    );
+    assert.equal(errors, '');
+    await rpc(directory, { command: 'stop' });
+    await until(() => child.exitCode === 0);
+  } finally {
+    await stopBackendChild(child);
+    await closed;
+    await rmRetry(directory);
+  }
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,7 +124,6 @@ async function exchangeUntilClose(endpointOrDir, chunks, { timeout = 5000, rawEn
 
 async function startBackend() {
   const directory = await mkdtemp(join(tmpdir(), 'gb-ipc-hard-'));
-  await mkdir(join(directory, '词典'));
   const child = spawn(process.execPath, [
     fileURLToPath(new URL('../dist/main.js', import.meta.url)),
     '--state-dir', directory, '--app', '/nonexistent', '--profile', join(directory, 'nonexistent-profile'),

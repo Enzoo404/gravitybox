@@ -113,7 +113,7 @@ try {
   let exitCheck = null;
   for (const res of orderedResults) {
     for (const item of res.checks) {
-      if (res.suiteName === 'core' && item.name === '退出助手撤销翻译且不退出浏览器') {
+      if (res.suiteName === 'core' && item.name === '退出助手清理挂载且不退出浏览器') {
         exitCheck = item;
       } else {
         allChecks.push(item);
@@ -142,7 +142,7 @@ try {
         rendererHeap: {
           initial: initialHeap,
           final: finalHeap,
-          note: '整个测试页面的 JS 堆，包含测试操作，不能归因全部为翻译引擎；不是整个渲染进程 RSS',
+          note: '整个测试页面的 JS 堆，包含测试操作，不能归因全部为 HUD 运行时；不是整个渲染进程 RSS',
         },
         warnings,
       },

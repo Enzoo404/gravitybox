@@ -89,24 +89,6 @@ function createMockCtx(overrides = {}) {
     ...(overrides.usageManager ?? {}),
   };
 
-  const dictionaryFeed = {
-    getStatus: () => ({ enabled: true, version: 'dict-1' }),
-    resetFailureCooldown: () => true,
-    isAutoSyncEnabled: () => true,
-    setAutoSyncEnabled: async (enabled) => {
-      calls.push(['setAutoSyncEnabled', enabled]);
-    },
-    syncNow: async (opts) => {
-      calls.push(['dictSyncNow', opts]);
-      return { updated: true };
-    },
-    clearRemoteCache: async () => {
-      calls.push(['clearRemoteCache']);
-      return { enabled: false, version: 'bundled' };
-    },
-    ...(overrides.dictionaryFeed ?? {}),
-  };
-
   const cacheMaintenance = {
     smartClear: async (opts) => ({ ok: true, cleared: opts }),
     clear: async (token, selectedNames) => ({ ok: true, token, selectedNames }),
@@ -121,7 +103,6 @@ function createMockCtx(overrides = {}) {
     signal: overrides.signal,
     controller,
     usageManager,
-    dictionaryFeed,
     tasks: {
       list: () => overrides.runningTasks ?? [],
     },
@@ -133,9 +114,6 @@ function createMockCtx(overrides = {}) {
     getAccountSyncedAt: () => overrides.accountSyncedAt ?? 1,
     syncActiveOfficialModelsToUsageManager: async () => {
       calls.push(['syncActiveOfficialModelsToUsageManager']);
-    },
-    ensureDictionaryFeedHydrated: async () => {
-      calls.push(['ensureDictionaryFeedHydrated']);
     },
     syncActiveAccountToUsageManager: async () => {
       calls.push(['syncActiveAccountToUsageManager']);
@@ -154,9 +132,6 @@ function createMockCtx(overrides = {}) {
     maybeScheduleAutoPricingSync: (reason) => {
       calls.push(['maybeScheduleAutoPricingSync', reason]);
     },
-    maybeScheduleAutoDictionarySync: (reason) => {
-      calls.push(['maybeScheduleAutoDictionarySync', reason]);
-    },
     saveRuntimePreferences: async (prefs) => {
       calls.push(['saveRuntimePreferences', prefs]);
     },
@@ -169,15 +144,6 @@ function createMockCtx(overrides = {}) {
     getCacheMaintenance: async () => cacheMaintenance,
     applyLocalePreference: async (requested, resolved) => {
       calls.push(['applyLocalePreference', requested, resolved]);
-    },
-    setExplicitTranslationPreference: (enabled) => {
-      calls.push(['setExplicitTranslationPreference', enabled]);
-    },
-    cancelRunningDeepScan: () => {
-      calls.push(['cancelRunningDeepScan']);
-    },
-    ensureDictionaryReady: async () => {
-      calls.push(['ensureDictionaryReady']);
     },
     runShutdownCleanup: async (opts) => {
       calls.push(['runShutdownCleanup', opts]);

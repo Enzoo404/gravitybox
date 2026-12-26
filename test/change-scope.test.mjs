@@ -31,7 +31,7 @@ test('change-scope: 文档与 Windows 变更在 macOS CI 与本地均严格隔�
   assert.equal(winOnly.ci.native_swift, false);
 });
 
-test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路由各 CI 作业', () => {
+test('change-scope: 原生 Swift、HUD runtime 与核心 TS 变更精确路由各 CI 作业', () => {
   const swiftOnly = classifyChangedFiles(['native/About.swift', 'test/native-ui/Harness.swift']);
   assert.equal(swiftOnly.native, true);
   assert.equal(swiftOnly.ci.unit_tests, true);

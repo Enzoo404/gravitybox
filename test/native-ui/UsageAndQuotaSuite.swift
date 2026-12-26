@@ -4,7 +4,7 @@ import Cocoa
 #endif
 
 extension FixtureContext {
-    func runUsageV13AndQuotaSuite() throws {
+    func runUsageAndQuotaSuite() throws {
         // v1.3.0 原生 UI 回归：输出速率 tok/s、思考强度分档切换、自定义日期与明细弹窗继承
         do {
             L10n.shared.setLanguage("zh-Hans", notify: false)
