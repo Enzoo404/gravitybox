@@ -771,6 +771,9 @@ extension FixtureContext {
         ]
         menuPanel.selectTab(0, persist: false); pump()
         assistant.openMainWindowFromMenuPanel(tab: 0, usagePeriod: 2); pump()
+        waitUntil(step: 0.01, description: "UsagePage to finish loading after menu deep-link") {
+            assistant.usagePage?.loading == false
+        }
         check(assistant.currentPage == 2 && assistant.usageSelectedPeriod == 2, "Footer deep-link from Usage tab must navigate to UsagePage and carry selected period")
         check(assistant.usagePage!.donutChart.totalUsd == 23.78, "Donut chart must receive total equivalent USD")
         check(!assistant.usagePage!.donutChart.isHidden, "Donut chart must be visible when priced models exist")
