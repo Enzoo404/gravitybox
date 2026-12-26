@@ -218,8 +218,6 @@ export function buildGovernanceGates() {
             'assets/master-1024.png',
             'README.md',
             'README_ZH.md',
-            'README.zh-CN.md',
-            'README_EN.md',
             'CHANGELOG.md',
             'PROJECT.md',
             'SECURITY.md',

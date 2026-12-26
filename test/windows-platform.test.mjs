@@ -2126,7 +2126,6 @@ test('Windows 便捷安装脚本与 Scoop manifest 契约及 macOS sourceDigest 
     'tools/install-win.ps1',
     'tools/scoop/gravitybox.json.tmpl',
     'tools/scoop/README.md',
-    'tools/scoop/sync-scoop-bucket.yml.example',
     'tools/update-scoop-manifest.mjs',
     '.github/workflows/sync-scoop-bucket.yml',
   ]) {
@@ -2141,13 +2140,13 @@ test('Windows 便捷安装脚本与 Scoop manifest 契约及 macOS sourceDigest 
   assert.match(ps1, /Remove-Item\s+-Path\s+\$exePath\s+-Force/);
   assert.match(ps1, /SmartScreen/);
 
-  // 2b. Scoop 自动同步工作流模板与 Windows CSV 模块契约校验
-  const scoopSyncExample = await readFile(
-    new URL('../tools/scoop/sync-scoop-bucket.yml.example', import.meta.url),
+  // 2b. Scoop 自动同步正式工作流与 Windows CSV 模块契约校验
+  const scoopSyncWorkflow = await readFile(
+    new URL('../.github/workflows/sync-scoop-bucket.yml', import.meta.url),
     'utf8',
   );
-  assert.match(scoopSyncExample, /SCOOP_BUCKET_TOKEN/);
-  assert.match(scoopSyncExample, /update-scoop-manifest\.mjs/);
+  assert.match(scoopSyncWorkflow, /SCOOP_BUCKET_TOKEN/);
+  assert.match(scoopSyncWorkflow, /update-scoop-manifest\.mjs/);
   const winCsvSrc = await readFile(new URL('../windows/app/src/lib/csv.ts', import.meta.url), 'utf8');
   assert.match(winCsvSrc, /UTF8_BOM = '\\uFEFF'/);
   assert.match(winCsvSrc, /FORMULA_PREFIX_RE/);

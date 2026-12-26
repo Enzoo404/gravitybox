@@ -717,6 +717,61 @@ test('[14] 双端 CI 校验全矩阵：仅认最新有效运行及最新尝试�
   assert.equal(okRes.selectedRuns[0].runId, 300);
   assert.equal(okRes.selectedRuns[0].attempt, 2);
   assert.equal(okRes.selectedRuns[1].runId, 301);
+
+  // 9) 新旧单测作业名兼容性：新名 'Unit Tests & Coverage Gates' 为主，历史旧名 'Unit Tests & Dictionary Gates' 回溯校验同样放行，旧名失败仍拦截
+  assert.ok(
+    REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci.yml'].includes('Unit Tests & Coverage Gates'),
+    'REQUIRED_RELEASE_CI_JOBS 应使用新作业名 Unit Tests & Coverage Gates',
+  );
+  const legacyJobs = allSuccessJobs('.github/workflows/ci.yml').map((j) =>
+    j.name === 'Unit Tests & Coverage Gates' ? { ...j, name: 'Unit Tests & Dictionary Gates' } : j,
+  );
+  const legacyOk = await verifyDualPlatformCiSuccess(
+    mkApi({
+      pages: [[{ ...baseMacOldGreen, id: 310, run_attempt: 1 }, baseWinRun]],
+      jobsByRunAttempt: {
+        '310:1': legacyJobs,
+        '102:1': allSuccessJobs('.github/workflows/ci-windows.yml'),
+      },
+    }),
+    COMMIT,
+    { repository: REPO, strictMetadata: true },
+  );
+  assert.equal(legacyOk.selectedRuns[0].runId, 310);
+
+  await assert.rejects(
+    () =>
+      verifyDualPlatformCiSuccess(
+        mkApi({
+          pages: [[{ ...baseMacOldGreen, id: 311, run_attempt: 1 }, baseWinRun]],
+          jobsByRunAttempt: {
+            '311:1': legacyJobs.map((j) =>
+              j.name === 'Unit Tests & Dictionary Gates' ? { ...j, conclusion: 'skipped' } : j,
+            ),
+            '102:1': allSuccessJobs('.github/workflows/ci-windows.yml'),
+          },
+        }),
+        COMMIT,
+        { repository: REPO, strictMetadata: true },
+      ),
+    /Unit Tests & Coverage Gates:skipped/,
+  );
+
+  await assert.rejects(
+    () =>
+      verifyDualPlatformCiSuccess(
+        mkApi({
+          pages: [[{ ...baseMacOldGreen, id: 312, run_attempt: 1 }, baseWinRun]],
+          jobsByRunAttempt: {
+            '312:1': legacyJobs.filter((j) => j.name !== 'Unit Tests & Dictionary Gates'),
+            '102:1': allSuccessJobs('.github/workflows/ci-windows.yml'),
+          },
+        }),
+        COMMIT,
+        { repository: REPO, strictMetadata: true },
+      ),
+    /Unit Tests & Coverage Gates:missing/,
+  );
 });
 
 test('[15] 发布前校验全矩阵：初建草稿可编辑，12 类独立异常全阻断且 PATCH=0，完整正例仅 1 次 PATCH', async (t) => {

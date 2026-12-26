@@ -7,12 +7,17 @@ export const REQUIRED_RELEASE_CI_WORKFLOWS = ['.github/workflows/ci.yml', '.gith
 export const REQUIRED_RELEASE_CI_JOBS = {
   '.github/workflows/ci.yml': [
     'Docs & Markdown Links',
-    'Unit Tests & Dictionary Gates',
+    'Unit Tests & Coverage Gates',
     'Browser CDP E2E',
     'Native Swift Compile & Tests',
     'CI Gate',
   ],
   '.github/workflows/ci-windows.yml': ['Build & Tauri Checks (Windows x64)', 'Win-Helper & Unit Tests (Windows x64)'],
+};
+
+/** 历史作业名兼容表：允许回溯校验更早标签时匹配重命名前的必跑作业名。 */
+export const REQUIRED_RELEASE_CI_JOB_ALIASES = {
+  'Unit Tests & Coverage Gates': ['Unit Tests & Dictionary Gates'],
 };
 
 export const TRUSTED_RELEASE_CI_EVENTS = new Set(['push', 'workflow_dispatch']);
@@ -134,12 +139,16 @@ export async function verifyDualPlatformCiSuccess(
     const jobs = await fetchWorkflowRunAttemptJobs(api, latest.id, attempt);
     const jobByName = new Map(jobs.map((job) => [job?.name, job]));
     const unmet = [];
-    for (const jobName of requiredJobs) {
-      const job = jobByName.get(jobName);
+    for (const jobSpec of requiredJobs) {
+      const candidates = Array.isArray(jobSpec)
+        ? jobSpec
+        : [jobSpec, ...(REQUIRED_RELEASE_CI_JOB_ALIASES[jobSpec] ?? [])];
+      const canonicalName = candidates[0];
+      const job = candidates.map((name) => jobByName.get(name)).find(Boolean);
       if (!job) {
-        unmet.push(`${jobName}:missing`);
+        unmet.push(`${canonicalName}:missing`);
       } else if (job.status !== 'completed' || job.conclusion !== 'success') {
-        unmet.push(`${jobName}:${job.conclusion ?? job.status}`);
+        unmet.push(`${canonicalName}:${job.conclusion ?? job.status}`);
       }
     }
     if (unmet.length > 0) {

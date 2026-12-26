@@ -67,7 +67,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'assets/screenshots', 'licenses', '.github/workflows']) {
       await mkdir(join(d, dirName), { recursive: true });
     }
-    for (const fileName of ['package-lock.json', 'tsconfig.json', 'LICENSE', 'README.md', 'README_ZH.md', 'README.zh-CN.md', 'THIRD_PARTY_NOTICES.md', 'README_EN.md', 'CHANGELOG.md', 'PROJECT.md', 'SECURITY.md']) {
+    for (const fileName of ['package-lock.json', 'tsconfig.json', 'LICENSE', 'README.md', 'README_ZH.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'PROJECT.md', 'SECURITY.md']) {
       await writeFile(join(d, fileName), 'fixture');
     }
     await writeFile(join(d, 'package.json'), '{"version":"1.1.1"}');
@@ -77,7 +77,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     await writeFile(join(d, 'src/.DS_Store'), 'junk');
     await writeFile(join(d, 'assets/.DS_Store'), 'junk');
     await writeFile(join(d, 'assets/screenshots/about.png'), 'png-bytes');
-    for (const doc of ['CHANGELOG.md', 'README.md', 'README_ZH.md', 'README.zh-CN.md', 'README_EN.md', 'PROJECT.md', 'SECURITY.md']) {
+    for (const doc of ['CHANGELOG.md', 'README.md', 'README_ZH.md', 'PROJECT.md', 'SECURITY.md']) {
       await writeFile(join(d, doc), `updated ${doc}`);
     }
     assert.equal(await sourceDigest(d), baseDigest);
@@ -118,8 +118,6 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     await writeFile(join(d, 'package.json'), '{"version":"1.1.1"}');
     await writeFile(join(d, 'README.md'), '<h1>GravityBox</h1>\n(`GravityBox v1.1.1`)\n');
     await writeFile(join(d, 'README_ZH.md'), '<h1>GravityBox</h1>\n(`GravityBox v1.1.0`)\n');
-    await writeFile(join(d, 'README.zh-CN.md'), '<h1>GravityBox</h1>\n(`GravityBox v1.1.0`)\n');
-    await writeFile(join(d, 'README_EN.md'), '<h1>GravityBox</h1>\n(`GravityBox v1.1.0`)\n');
     await writeFile(join(d, 'CHANGELOG.md'), '## [Unreleased]\n\n## [1.1.0] - 2026-11-01\n\n[Unreleased]: https://github.com/example/repo/compare/v1.1.0...HEAD\n[1.1.0]: https://github.com/example/repo/compare/v1.0.0...v1.1.0\n');
     await writeFile(join(d, 'PROJECT.md'), '# PROJECT.md — GravityBox (`1.1.0`)\n');
     await writeFile(join(d, 'assets/screenshots/README.md'), '- `about.png`: About window (`v1.1.0`).\n');
@@ -133,8 +131,6 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.equal(sourceCheck.ok, false);
     assert.ok(sourceCheck.checked >= 6);
     assert.ok(sourceCheck.issues.some(i => i.code === 'DOC_VERSION_MISMATCH' && i.file === 'README_ZH.md'));
-    assert.ok(sourceCheck.issues.some(i => i.code === 'DOC_VERSION_MISMATCH' && i.file === 'README.zh-CN.md'));
-    assert.ok(sourceCheck.issues.some(i => i.code === 'DOC_VERSION_MISMATCH' && i.file === 'README_EN.md'));
     assert.ok(sourceCheck.issues.some(i => i.code === 'DOC_VERSION_MISMATCH' && i.file === 'PROJECT.md'));
     assert.ok(sourceCheck.issues.some(i => i.code === 'DOC_VERSION_MISMATCH' && i.file === 'assets/screenshots/README.md'));
     assert.ok(sourceCheck.issues.some(i => i.code === 'CHANGELOG_VERSION_MISSING' && i.file === 'CHANGELOG.md'));
@@ -272,7 +268,9 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(ciYml, /node tools\/gate\/scope\.mjs --ci/);
     assert.match(changeScopeSrc, /windows\\\//);
     assert.match(changeScopeSrc, /smoke-test-win-package\\\.mjs/);
-    assert.match(ciYml, /unit_dict:/);
+    assert.match(ciYml, /unit_tests:/);
+    assert.match(ciYml, /^\s*unit-tests:\s*\r?\n\s+name:\s*Unit Tests & Coverage Gates$/m);
+    assert.doesNotMatch(ciYml, /\bunit_dict\b|\bunit-and-dict\b/);
     assert.match(ciYml, /browser_e2e:/);
     assert.match(ciYml, /native_swift:/);
     assert.match(ciYml, /security-clis:/);
@@ -282,6 +280,10 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(ciYml, /node tools\/gate\.mjs pr --only "\$ONLY" --no-cache --strict --require-external --sarif/);
     assert.match(ciYml, /name:\s*security-cli-sarif/);
     assert.match(ciYml, /check_required "security-clis"/);
+    assert.match(ciYml, /check_required "unit-tests"/);
+    const docsCheckBlock = /^  docs-check:\r?\n([\s\S]*?)(?=^  [a-z0-9_-]+:\r?\n)/m.exec(ciYml)?.[1] ?? '';
+    assert.ok(docsCheckBlock, 'ci.yml 必须包含 docs-check 作业');
+    assert.doesNotMatch(docsCheckBlock, /\bworkflow-sec\b|\bdep-audit\b|install-security-clis\.mjs/, 'docs-check 不得重复安装安全 CLI 或重复执行 workflow-sec/dep-audit');
     const platformRegistrySrc = await readFile(
       new URL('../tools/gate/registry-platform.mjs', import.meta.url),
       'utf8',
@@ -487,29 +489,29 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
       /交叉校验不一致/
     );
 
-    // 同步 workflow 草案同样遵守 40 位 commit SHA 锁定
-    const tapDraft = await readFile(join(repoRoot, 'tools', 'homebrew', 'sync-homebrew-tap.yml.example'), 'utf8');
+    // 正式同步 workflow 同样遵守 40 位 commit SHA 锁定
+    const tapWorkflow = await readFile(join(repoRoot, '.github', 'workflows', 'sync-homebrew-tap.yml'), 'utf8');
     const shaUsesRe = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
     let usesCount = 0;
-    for (const rawLine of tapDraft.split(/\r?\n/)) {
+    for (const rawLine of tapWorkflow.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || line.startsWith('#')) continue;
       const m = /^(?:-\s*)?uses:\s*([^\s#]+)/.exec(line);
       if (m) {
         usesCount += 1;
-        assert.match(m[1], shaUsesRe, `sync-homebrew-tap.yml.example 必须使用 40 位 SHA 锁定：${m[1]}`);
+        assert.match(m[1], shaUsesRe, `sync-homebrew-tap.yml 必须使用 40 位 SHA 锁定：${m[1]}`);
       }
     }
     assert.ok(usesCount >= 3);
     assert.match(
-      tapDraft,
+      tapWorkflow,
       /rel\.draft !== false \|\| rel\.prerelease !== false/,
-      'sync-homebrew-tap.yml.example 必须同步拒绝 draft/prerelease 校验',
+      'sync-homebrew-tap.yml 必须拒绝 draft/prerelease 校验',
     );
     assert.match(
-      tapDraft,
+      tapWorkflow,
       /dmgAsset\.digest/,
-      'sync-homebrew-tap.yml.example 必须同步包含 DMG 摘要与 sidecar 交叉校验逻辑',
+      'sync-homebrew-tap.yml 必须包含 DMG 摘要与 sidecar 交叉校验逻辑',
     );
   });
 });

@@ -21,7 +21,7 @@ test('change-scope: 文档与 Windows 变更在 macOS CI 与本地均严格隔�
   const docOnly = classifyChangedFiles(['README.md', 'docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md', 'assets/screenshots/macos/hero.png']);
   assert.equal(docOnly.docs, true);
   assert.equal(docOnly.ci.code, false);
-  assert.equal(docOnly.ci.unit_dict, false);
+  assert.equal(docOnly.ci.unit_tests, false);
   assert.equal(docOnly.ci.browser_e2e, false);
   assert.equal(docOnly.ci.native_swift, false);
 
@@ -34,26 +34,26 @@ test('change-scope: 文档与 Windows 变更在 macOS CI 与本地均严格隔�
 test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路由各 CI 作业', () => {
   const swiftOnly = classifyChangedFiles(['native/About.swift', 'test/native-ui/Harness.swift']);
   assert.equal(swiftOnly.native, true);
-  assert.equal(swiftOnly.ci.unit_dict, true);
+  assert.equal(swiftOnly.ci.unit_tests, true);
   assert.equal(swiftOnly.ci.native_swift, true);
   assert.equal(swiftOnly.ci.native_release_opt, true);
   assert.equal(swiftOnly.ci.browser_e2e, false);
 
   const runtimeOnly = classifyChangedFiles(['runtime/hud-layout.js', 'test/browser/hud-layout.mjs']);
   assert.equal(runtimeOnly.runtime, true);
-  assert.equal(runtimeOnly.ci.unit_dict, true);
+  assert.equal(runtimeOnly.ci.unit_tests, true);
   assert.equal(runtimeOnly.ci.browser_e2e, true);
   assert.equal(runtimeOnly.ci.native_swift, false);
   assert.equal(runtimeOnly.ci.native_release_opt, false);
 
   const crossPlatformOnly = classifyChangedFiles(['src/poster/orbit.ts', 'tools/release-bump.mjs']);
-  assert.equal(crossPlatformOnly.ci.unit_dict, true);
+  assert.equal(crossPlatformOnly.ci.unit_tests, true);
   assert.equal(crossPlatformOnly.ci.native_swift, false);
   assert.equal(crossPlatformOnly.ci.native_release_opt, false);
 
   const coreTs = classifyChangedFiles(['src/proxy.ts']);
   assert.equal(coreTs.coreTs, true);
-  assert.equal(coreTs.ci.unit_dict, true);
+  assert.equal(coreTs.ci.unit_tests, true);
   assert.equal(coreTs.ci.browser_e2e, true);
   assert.equal(coreTs.ci.native_swift, true);
   assert.equal(coreTs.ci.native_release_opt, false);
@@ -184,7 +184,7 @@ test('change-scope: detectLocalChangedFiles 在 CI 下优先按 BASE_SHA 计算�
 
 test('tools/privacy/ 规则或扫描器变更路由到 broad foundation 且跳过 native-swift', () => {
   const scope = classifyChangedFiles(['tools/privacy/rules.mjs']);
-  assert.equal(scope.ci.unit_dict, true);
+  assert.equal(scope.ci.unit_tests, true);
   assert.equal(scope.ci.native_swift, false);
   const impacted = resolveImpactedTestFiles(root, ['tools/privacy/rules.mjs']);
   assert.equal(impacted.fallbackToAll, true);

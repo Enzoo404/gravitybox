@@ -20,7 +20,6 @@ export const WINDOWS_ONLY_PATHS = new Set([
   'tools/install-win.ps1',
   'tools/scoop/gravitybox.json.tmpl',
   'tools/scoop/README.md',
-  'tools/scoop/sync-scoop-bucket.yml.example',
   'tools/update-scoop-manifest.mjs',
   'test/windows-platform.test.mjs',
   '.github/workflows/ci-windows.yml',

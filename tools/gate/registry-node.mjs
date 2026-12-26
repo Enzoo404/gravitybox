@@ -81,7 +81,6 @@ export function buildNodeGates({ isMac, isWin }) {
         const env = {
           ...process.env,
           GRAVITYBOX_SKIP_REPO_PRIVACY_TEST: '1',
-          ...(ctx.shouldVerifyLatestVendor ? { GRAVITYBOX_SKIP_VENDOR_PROVENANCE_TEST: '1' } : {}),
         };
         const args = [join(ctx.root, 'tools/run-tests.mjs')];
         if (ctx.options.failedFirst) args.push('--failed-first');
@@ -98,7 +97,7 @@ export function buildNodeGates({ isMac, isWin }) {
             return { note: '无受影响单测' };
           }
         } else {
-          args.push(isMac ? '--fast' : '--fast');
+          args.push('--fast');
           note = isMac ? '全量非原生单测 (LPT)' : '全量跨平台单测 (LPT)';
         }
         await runProcessStep(ctx.root, ctx.reportDir, '单元与集成', process.execPath, args, { env });
@@ -179,7 +178,7 @@ export function buildNodeGates({ isMac, isWin }) {
         await runProcessStep(ctx.root, ctx.reportDir, '浏览器回归', process.execPath, [
           join(ctx.root, 'test/browser.mjs'),
         ]);
-        return { note: '4 路并行 CDP 通过' };
+        return { note: '3 路并行 CDP 通过' };
       },
     },
     {

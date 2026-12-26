@@ -166,7 +166,6 @@ try {
     phase,
     scope: 'current_visible_pages_only',
     appVersion: endpoint.appVersion,
-    legacyPatch: endpoint.legacyPatch,
     verifiedLoopback: true,
     comparison,
     snapshots,

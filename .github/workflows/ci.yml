@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      unit_dict: ${{ steps.filter.outputs.unit_dict }}
+      unit_tests: ${{ steps.filter.outputs.unit_tests }}
       browser_e2e: ${{ steps.filter.outputs.browser_e2e }}
       poster_audit: ${{ steps.filter.outputs.poster_audit }}
       native_swift: ${{ steps.filter.outputs.native_swift }}
@@ -65,33 +65,11 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Cache Pinned External Security CLIs
-        id: static-sec-cli-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] (v6.1.0) read-only CI (contents: read), publishes no release artifacts
-        with:
-          path: ${{ runner.temp }}/sec-bin
-          key: ${{ runner.os }}-${{ runner.arch }}-sec-clis-${{ hashFiles('tools/gate/tool-versions.json') }}
-
-      - name: Install & Verify Pinned External Security CLIs
-        if: steps.static-sec-cli-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN_DIR="$RUNNER_TEMP/sec-bin"
-          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
-
-      - name: Add Security CLIs to PATH
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN_DIR="$RUNNER_TEMP/sec-bin"
-          echo "$BIN_DIR" >> "$GITHUB_PATH"
-
-      - name: Static Docs, Privacy, Architecture, Invariants & Security Gates
+      - name: Static Docs, Privacy, Architecture, Invariants & Release Contracts Gates
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --strict --sarif
+        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,release-contracts --no-cache --strict --sarif
 
       - name: Verify Release Scope Resolution (No --only Regression Guard)
         run: |
@@ -168,11 +146,10 @@ jobs:
           path: .cache/gate/reports/*/gate.sarif
           if-no-files-found: ignore
 
-  # 保留 job key `unit-and-dict` 与显示名以兼容 GitHub 分支保护（protect-main）及 tools/release-publish-checks.mjs REQUIRED_RELEASE_CI_JOBS
-  unit-and-dict:
-    name: Unit Tests & Dictionary Gates
+  unit-tests:
+    name: Unit Tests & Coverage Gates
     needs: changes
-    if: needs.changes.outputs.unit_dict == 'true'
+    if: needs.changes.outputs.unit_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -206,7 +183,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unit-dict-logs
+          name: unit-tests-logs
           path: .cache/gate/reports/
           if-no-files-found: ignore
 
@@ -312,7 +289,7 @@ jobs:
     name: CI Gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [changes, docs-check, security-clis, unit-and-dict, browser-e2e, native-swift]
+    needs: [changes, docs-check, security-clis, unit-tests, browser-e2e, native-swift]
     steps:
       - name: Evaluate Required Gate Status
         shell: bash
@@ -333,7 +310,7 @@ jobs:
             sec_enabled="true"
           fi
           check_required "security-clis" "$sec_enabled" "${{ needs.security-clis.result }}"
-          check_required "unit-and-dict" "${{ needs.changes.outputs.unit_dict }}" "${{ needs.unit-and-dict.result }}"
+          check_required "unit-tests" "${{ needs.changes.outputs.unit_tests }}" "${{ needs.unit-tests.result }}"
           check_required "browser-e2e" "${{ needs.changes.outputs.browser_e2e }}" "${{ needs.browser-e2e.result }}"
           check_required "native-swift" "${{ needs.changes.outputs.native_swift }}" "${{ needs.native-swift.result }}"
-          echo "All CI gates passed (security_clis=$sec_enabled, unit_dict=${{ needs.changes.outputs.unit_dict }}, browser_e2e=${{ needs.changes.outputs.browser_e2e }}, native_swift=${{ needs.changes.outputs.native_swift }})."
+          echo "All CI gates passed (security_clis=$sec_enabled, unit_tests=${{ needs.changes.outputs.unit_tests }}, browser_e2e=${{ needs.changes.outputs.browser_e2e }}, native_swift=${{ needs.changes.outputs.native_swift }})."

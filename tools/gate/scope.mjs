@@ -73,7 +73,7 @@ export function classifyChangedFiles(files) {
     unknown: false,
     ci: {
       code: false,
-      unit_dict: false,
+      unit_tests: false,
       browser_e2e: false,
       poster_audit: false,
       native_swift: false,
@@ -139,7 +139,7 @@ export function classifyChangedFiles(files) {
     }
 
     scope.ci.code = true;
-    scope.ci.unit_dict = true;
+    scope.ci.unit_tests = true;
     if (!SKIP_BROWSER_E2E_RE.test(file)) {
       scope.ci.browser_e2e = true;
     }
@@ -659,7 +659,7 @@ function runCiCli() {
 
   const allTrue = {
     code: true,
-    unit_dict: true,
+    unit_tests: true,
     browser_e2e: true,
     poster_audit: true,
     native_swift: true,
@@ -672,7 +672,7 @@ function runCiCli() {
   const emit = (ci) => {
     const lines = [
       `code=${ci.code}`,
-      `unit_dict=${ci.unit_dict}`,
+      `unit_tests=${ci.unit_tests}`,
       `browser_e2e=${ci.browser_e2e}`,
       `poster_audit=${ci.poster_audit}`,
       `native_swift=${ci.native_swift}`,

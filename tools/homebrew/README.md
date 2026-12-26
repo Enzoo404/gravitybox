@@ -22,7 +22,7 @@
 ## 2. 自动同步工作流
 
 1. 创建最小权限 Fine-grained PAT（仅 `Enzoo404/homebrew-tap` 的 `Contents: Read and write`），存入主仓 Actions Secret `HOMEBREW_TAP_TOKEN`。
-2. 启用主仓 `.github/workflows/sync-homebrew-tap.yml`。
+2. 启用主仓 [`.github/workflows/sync-homebrew-tap.yml`](../../.github/workflows/sync-homebrew-tap.yml)。
 3. 在 GitHub Releases 页面直接点 **Publish release**（`release: published`）或通过 `publish-release.yml` 公开正式版（`workflow_call`）时，均会自动触发 **Sync Homebrew Tap**（缺 Token 时告警跳过不阻断发布），交叉校验 `release-manifest.json` 与 `.sha256` 后更新 Cask；补跑可手动 `workflow_dispatch` 传入正式版 `tag`。
 
 ## 3. 卸载与数据保留
