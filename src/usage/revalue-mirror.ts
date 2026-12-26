@@ -192,20 +192,34 @@ export function syncRateLocksJsonMirrorBounded(db: DatabaseSync, ratesPath: stri
     return true;
 }
 
+function isRegularNonSymlinkFile(filePath: string): boolean {
+    try {
+        const st = lstatSync(filePath);
+        return st.isFile() && !st.isSymbolicLink();
+    } catch {
+        return false;
+    }
+}
+
 export function verifyDbLocksMatchSnapshot(
     db: DatabaseSync,
     snapshotPath: string,
     companionDeletePath?: string,
 ): boolean {
-    if (!existsSync(snapshotPath)) return false;
+    if (!isRegularNonSymlinkFile(snapshotPath)) return false;
     const hasCompanion = Boolean(companionDeletePath && existsSync(companionDeletePath));
+    if (hasCompanion && !isRegularNonSymlinkFile(companionDeletePath!)) return false;
     const alias = 'chk_snap';
     const bkAlias = 'chk_bk';
-    db.exec(`ATTACH DATABASE '${snapshotPath.replace(/'/g, "''")}' AS ${alias}`);
-    if (hasCompanion) {
-        db.exec(`ATTACH DATABASE '${companionDeletePath!.replace(/'/g, "''")}' AS ${bkAlias}`);
-    }
+    let attachedSnap = false;
+    let attachedBk = false;
     try {
+        db.exec(`ATTACH DATABASE '${snapshotPath.replace(/'/g, "''")}' AS ${alias}`);
+        attachedSnap = true;
+        if (hasCompanion) {
+            db.exec(`ATTACH DATABASE '${companionDeletePath!.replace(/'/g, "''")}' AS ${bkAlias}`);
+            attachedBk = true;
+        }
         const hasMainProfiles = hasRateProfilesTable(db);
         const mainJoin = hasMainProfiles ? 'LEFT JOIN main.rate_profiles mrp ON mrp.ref = m.unit_price' : '';
         const mainPrice = hasMainProfiles ? 'COALESCE(mrp.unit_price, m.unit_price)' : 'm.unit_price';
@@ -229,9 +243,11 @@ export function verifyDbLocksMatchSnapshot(
         }
         return true;
     } finally {
-        if (hasCompanion) {
+        if (attachedBk) {
             try { db.exec(`DETACH DATABASE ${bkAlias}`); } catch {}
         }
-        try { db.exec(`DETACH DATABASE ${alias}`); } catch {}
+        if (attachedSnap) {
+            try { db.exec(`DETACH DATABASE ${alias}`); } catch {}
+        }
     }
 }

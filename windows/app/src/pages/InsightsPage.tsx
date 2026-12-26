@@ -206,11 +206,13 @@ export function InsightsPage({
 
   useEffect(() => {
     if (!reachable) {
+      fetchSeqRef.current += 1;
       setLoading(false);
       return;
     }
     const cached = cachedSessionRef.current;
     if (cached && cached.key === queryKey && Date.now() - cached.fetchedAt < SESSION_FRESH_TTL_MS) {
+      fetchSeqRef.current += 1;
       setCommittedReport({
         report: cached.report,
         scope: { range, accountId, environmentId, locale },
@@ -219,6 +221,9 @@ export function InsightsPage({
       return;
     }
     void fetchInsights(false);
+    return () => {
+      fetchSeqRef.current += 1;
+    };
   }, [reachable, range, accountId, environmentId, locale, queryKey, fetchInsights]);
 
   // Align account options with UsagePage (exclude 'unattributed', keep consistent label formatting)

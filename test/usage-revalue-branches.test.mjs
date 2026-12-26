@@ -299,6 +299,14 @@ test('revalue-mirror: 非 ENOENT、64MiB 预算超限、replaceFile 失败清理
   assert.equal(verifyDbLocksMatchSnapshot(db, snapPath), true);
   // 带 companion 且主库残留已删键 k-2 时必须返回 false
   assert.equal(verifyDbLocksMatchSnapshot(db, snapPath, compPath), false);
+  // companion 为非 SQLite 目录或损坏导致第二次 ATTACH 失败时，必须安全 DETACH chk_snap 供后续重试
+  const badCompDir = join(dir, 'comp-is-dir');
+  await mkdir(badCompDir);
+  assert.equal(verifyDbLocksMatchSnapshot(db, snapPath, badCompDir), false);
+  const corruptCompFile = join(dir, 'comp-corrupt.sqlite');
+  await writeFile(corruptCompFile, 'not-a-valid-sqlite-database');
+  assert.throws(() => verifyDbLocksMatchSnapshot(db, snapPath, corruptCompFile));
+  assert.equal(verifyDbLocksMatchSnapshot(db, snapPath), true, '第二次 ATTACH 失败后 chk_snap 不得泄漏滞留');
 
   // 无 rate_profiles 表的极简主库同样支持 verifyDbLocksMatchSnapshot
   const plainDb = new DatabaseSync(':memory:');

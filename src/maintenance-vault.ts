@@ -104,14 +104,21 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
     try {
       const st = await lstat(dir);
       if (st.isSymbolicLink() || !st.isDirectory() || !isOwnedByCurrentUser(st)) continue;
+      const manifestFilePath = join(dir, '恢复清单.json');
+      const mlst = await lstat(manifestFilePath);
+      if (mlst.isSymbolicLink() || !mlst.isFile() || !isOwnedByCurrentUser(mlst) || mlst.size > 2 * 1024 * 1024) continue;
       let manifestRaw: string;
-      const mfh = await open(join(dir, '恢复清单.json'), safeOpenFlagsNoFollow());
+      const mfh = await open(manifestFilePath, safeOpenFlagsNoFollow());
       try {
         const mst = await mfh.stat();
-        if (!mst.isFile() || !isOwnedByCurrentUser(mst) || mst.size > 2 * 1024 * 1024) continue;
+        const manifestIdentityChanged =
+          process.platform !== 'win32' && (mst.dev !== mlst.dev || mst.ino !== mlst.ino);
+        if (!mst.isFile() || !isOwnedByCurrentUser(mst) || mst.size > 2 * 1024 * 1024 || manifestIdentityChanged) continue;
         manifestRaw = (await mfh.readFile()).toString('utf8');
       } finally {
-        await mfh.close().catch(() => {});
+        try {
+          await mfh.close();
+        } catch {}
       }
       const manifest = JSON.parse(manifestRaw) as MaintenanceManifest;
       const pendingRecovery = manifest.transaction ? ['prepared', 'recovery-required'].includes(manifest.transaction.phase) : false;

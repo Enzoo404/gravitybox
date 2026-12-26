@@ -373,6 +373,10 @@ export async function executeMoves(
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
 export async function readMaintenanceManifest(path: string): Promise<MaintenanceManifest> {
+    const lst = await lstat(path);
+    if (!lst.isFile() || lst.isSymbolicLink() || !isOwnedByCurrentUser(lst) || lst.size > MAX_MANIFEST_BYTES) {
+        throw Error(bt('maintenance.journal.err.manifest_identity'));
+    }
     let raw: string;
     let fh;
     try {
@@ -385,7 +389,9 @@ export async function readMaintenanceManifest(path: string): Promise<Maintenance
     }
     try {
         const st = await fh.stat();
-        if (!st.isFile() || !isOwnedByCurrentUser(st) || st.size > MAX_MANIFEST_BYTES) {
+        const identityChanged =
+            process.platform !== 'win32' && (st.dev !== lst.dev || st.ino !== lst.ino);
+        if (!st.isFile() || !isOwnedByCurrentUser(st) || st.size > MAX_MANIFEST_BYTES || identityChanged) {
             throw Error(bt('maintenance.journal.err.manifest_identity'));
         }
         raw = (await fh.readFile()).toString('utf8');

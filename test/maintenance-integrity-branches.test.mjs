@@ -1216,7 +1216,15 @@ test('R2-P1-MAINT: Schema v1 恢复清单严禁伪造 SQLite sidecar sc.from 植
   await writeFile(hugeManifest, ' '.repeat(2 * 1024 * 1024 + 16), 'utf8');
   await assert.rejects(() => readMaintenanceManifest(hugeManifest));
   const linkManifest = join(sandbox.dir, 'link-manifest.json');
-  await symlink(join(snapDir, '恢复清单.json'), linkManifest);
-  await assert.rejects(() => readMaintenanceManifest(linkManifest));
+  let symlinkCreated = false;
+  try {
+    await symlink(join(snapDir, '恢复清单.json'), linkManifest);
+    symlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || err?.code !== 'EPERM') throw err;
+  }
+  if (symlinkCreated) {
+    await assert.rejects(() => readMaintenanceManifest(linkManifest));
+  }
 });
 }

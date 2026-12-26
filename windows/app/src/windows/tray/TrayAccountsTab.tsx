@@ -148,8 +148,23 @@ export function TrayAccountsTab({
                       gap: 8,
                     }}
                   >
-                    <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+                    <button
+                      type="button"
+                      className="gb-focusable"
+                      aria-expanded={expanded}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        cursor: 'pointer',
+                        width: '100%',
+                        padding: 0,
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'inherit',
+                        font: 'inherit',
+                        textAlign: 'left',
+                      }}
                       onClick={() =>
                         setExpandedAccountIds((prev) => {
                           const next = new Set(prev);
@@ -164,8 +179,8 @@ export function TrayAccountsTab({
                       ) : (
                         <Circle size={16} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
                       )}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      <span style={{ display: 'block', flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 13.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {identity.name}
                           </span>
@@ -180,17 +195,17 @@ export function TrayAccountsTab({
                               !
                             </span>
                           )}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        </span>
+                        <span style={{ display: 'block', fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {identity.email}
-                        </div>
-                      </div>
+                        </span>
+                      </span>
                       {expanded ? (
                         <ChevronUp size={14} style={{ color: 'var(--text-secondary)' }} />
                       ) : (
                         <ChevronDown size={14} style={{ color: 'var(--text-secondary)' }} />
                       )}
-                    </div>
+                    </button>
 
                     {expanded && (
                       <>
