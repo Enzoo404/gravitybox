@@ -48,7 +48,7 @@ Run `npm run screenshots` for all 108 PNGs, or per surface:
 | **System Tray · Usage** | `windows/en-tray.png` / `windows/en-dark-tray.png` | `windows/tray.png` / `windows/dark-tray.png` | `848×1080` |
 | **System Tray · Quota** | `windows/en-tray-quota.png` / `windows/en-dark-tray-quota.png` | `windows/tray-quota.png` / `windows/dark-tray-quota.png` | `848×1080` |
 | **System Tray · Accounts** | `windows/en-tray-accounts.png` / `windows/en-dark-tray-accounts.png` | `windows/tray-accounts.png` / `windows/dark-tray-accounts.png` | `848×1080` |
-| **Storage & Maintenance** | `windows/en-maintenance.png` / `windows/en-dark-maintenance.png` | `windows/maintenance.png` / `windows/dark-maintenance.png` | `1260×1161` / `1260×1104` |
+| **Storage & Maintenance** | `windows/en-maintenance.png` / `windows/en-dark-maintenance.png` | `windows/maintenance.png` / `windows/dark-maintenance.png` | `1260×1120` / `1260×1096` |
 
 ### 3. In-IDE Telemetry HUD (`hud/`, 20 PNGs)
 

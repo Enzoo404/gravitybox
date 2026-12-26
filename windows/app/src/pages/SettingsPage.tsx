@@ -322,7 +322,7 @@ export function SettingsPage() {
         <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
           {t('settings.section.general')}
         </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
+        <div className="gb-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 11 }}>
           {/* Display Language */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">

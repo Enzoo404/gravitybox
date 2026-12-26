@@ -90,7 +90,7 @@ export function SettingsEnhancementsAndSync({
         <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
           {t('settings.section.enhance')}
         </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
+        <div className="gb-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 11 }}>
           {/* Session HUD */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
@@ -205,7 +205,7 @@ export function SettingsEnhancementsAndSync({
         <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
           {t('settings.section.refresh_sync')}
         </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
+        <div className="gb-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 11 }}>
           {/* Quota Refresh Interval */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
@@ -269,10 +269,13 @@ export function SettingsEnhancementsAndSync({
               />
             </div>
           </div>
+        </div>
 
-          <div className="gb-divider" />
-
-          {/* SSH Remote Environments & Sync - v1.2.0 */}
+        {/* SSH Remote Environments & Sync - v1.2.0 */}
+        <div
+          className="gb-card"
+          style={{ padding: '14px 16px', marginTop: 10, display: 'flex', flexDirection: 'column', gap: 9 }}
+        >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <div
