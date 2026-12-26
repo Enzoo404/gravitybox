@@ -254,3 +254,81 @@ test('NSIS 静默升级静态契约：/WAITPID 文件锁轮询、/LAUNCH 固定�
   assert.ok(nsi.includes('!insertmacro WriteSilentUpdateResult "rolled_back"'), '回滚分支必须写回执');
   assert.ok(nsi.includes('!insertmacro WriteSilentUpdateResult "locked"'), '文件锁超时分支必须写回执');
 });
+
+test('R2-P2-UPDATER: sidecar 拒绝非白名单 response.url 与非法 Location，超限缓存前置短路重下', async (t) => {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'gb-upd-r2-'));
+  t.after(() => rm(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  const version = '1.9.9';
+  const { setup } = buildWindowsInstallerAssetNames(version);
+  const fakeExe = buildFakePeBuffer(2048);
+
+  // 0. REST API 3xx 重定向至非 443 端口必须被拒绝，网页降级 sha256 探测遇到越界 response.url 返回 undefined
+  const non443Check = await checkLatestGitHubRelease({
+    currentVersion: '1.4.0',
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href === GITHUB_LATEST_RELEASE_URL) {
+        return new Response(null, { status: 302, headers: { location: 'https://api.github.com:8443/repos/Enzoo404/gravitybox/releases/latest' } });
+      }
+      if (href === GITHUB_LATEST_RELEASE_WEB_URL) {
+        return new Response(null, { status: 302, headers: { location: 'https://github.com/Enzoo404/gravitybox/releases/tag/v1.9.9' } });
+      }
+      const probeResp = new Response('ok', { status: 200 });
+      Object.defineProperty(probeResp, 'url', { value: 'https://evil.example.invalid/bad.sha256' });
+      return probeResp;
+    },
+  });
+  assert.equal(non443Check.ok, true);
+  assert.equal(non443Check.hasUpdate, true);
+  assert.equal(non443Check.windowsInstallerAvailable, undefined);
+
+  // 1. response.url 越界至非白名单域名 -> sha_untrusted_host
+  const badRespUrlDl = new ReleaseUpdateDownloader({
+    currentVersion: '1.4.0',
+    cacheDir,
+    minInstallerBytes: 512,
+    fetchImpl: async () => {
+      const resp = new Response(`${sha256Hex(fakeExe)}  ${setup}\n`, { status: 200 });
+      Object.defineProperty(resp, 'url', { value: 'https://evil.example.invalid/fake.sha256' });
+      return resp;
+    },
+  });
+  badRespUrlDl.startDownload({ version });
+  await badRespUrlDl.waitForIdle();
+  assert.equal(badRespUrlDl.getStatus().phase, 'failed');
+  assert.equal(badRespUrlDl.getStatus().errorCode, 'sha_untrusted_host');
+
+  // 2. 非法 Location 触发 sha_redirect_failed 而非未捕获 TypeError
+  const badLocDl = new ReleaseUpdateDownloader({
+    currentVersion: '1.4.0',
+    cacheDir,
+    minInstallerBytes: 512,
+    fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'http://[::1' } }),
+  });
+  badLocDl.startDownload({ version });
+  await badLocDl.waitForIdle();
+  assert.equal(badLocDl.getStatus().phase, 'failed');
+  assert.equal(badLocDl.getStatus().errorCode, 'sha_redirect_failed');
+
+  // 3. 已有缓存文件超出 maxInstallerBytes 时前置短路并触发正常重新下载
+  const oversizedCache = join(cacheDir, setup);
+  await writeFile(oversizedCache, Buffer.alloc(4096, 0x41));
+  let streamCalled = 0;
+  const freshDl = new ReleaseUpdateDownloader({
+    currentVersion: '1.4.0',
+    cacheDir,
+    minInstallerBytes: 512,
+    maxInstallerBytes: 3000,
+    fetchImpl: async () => new Response(`${sha256Hex(fakeExe)}  ${setup}\n`, { status: 200 }),
+    streamDownloadImpl: async (opts) => {
+      streamCalled += 1;
+      await writeFile(opts.destinationPath, fakeExe);
+      return { bytesWritten: fakeExe.length, sha256: sha256Hex(fakeExe), finalUrl: opts.url, statusCode: 200 };
+    },
+  });
+  freshDl.startDownload({ version });
+  await freshDl.waitForIdle();
+  assert.equal(streamCalled, 1, '超限缓存应短路失效并重新走安全流式下载');
+  assert.equal(freshDl.getStatus().phase, 'ready');
+});

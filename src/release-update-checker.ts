@@ -195,6 +195,7 @@ function isAllowedHttpsGitHubReleaseEndpoint(url: URL): boolean {
     url.protocol === 'https:' &&
     !url.username &&
     !url.password &&
+    (!url.port || url.port === '443') &&
     GITHUB_RELEASE_ALLOWED_HOSTS.has(url.hostname.toLowerCase())
   );
 }
@@ -364,6 +365,22 @@ async function probeWindowsInstallerSha256Availability(
         signal,
       });
       void response.body?.cancel?.().catch(() => {});
+      if (response.url) {
+        try {
+          const finalUrl = new URL(response.url);
+          if (
+            finalUrl.protocol !== 'https:' ||
+            finalUrl.username ||
+            finalUrl.password ||
+            (finalUrl.port && finalUrl.port !== '443') ||
+            !GITHUB_RELEASE_DOWNLOAD_HOSTS.has(finalUrl.hostname.toLowerCase())
+          ) {
+            return undefined;
+          }
+        } catch {
+          return undefined;
+        }
+      }
       if (isRedirectStatusCode(response.status)) {
         const location = response.headers.get('location')?.trim() ?? '';
         if (!location || hop >= MAX_RELEASE_CHECK_REDIRECTS) return undefined;

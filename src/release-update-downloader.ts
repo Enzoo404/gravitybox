@@ -119,9 +119,17 @@ export function parseSha256SidecarText(rawText: string, expectedFileName: string
   return hash;
 }
 
-async function computeFileSha256(filePath: string): Promise<{ sha256: string; size: number }> {
+async function computeFileSha256(
+  filePath: string,
+  maxBytes?: number,
+): Promise<{ sha256: string; size: number }> {
   const st = await lstat(filePath);
-  if (!st.isFile() || st.isSymbolicLink()) {
+  if (
+    !st.isFile() ||
+    st.isSymbolicLink() ||
+    !isOwnedByCurrentUser(st) ||
+    (maxBytes !== undefined && st.size > maxBytes)
+  ) {
     throw Object.assign(new Error(appText('update.error.save_failed')), { code: 'invalid_cache_file' });
   }
   return await new Promise((resolve, reject) => {
@@ -195,13 +203,36 @@ async function fetchSidecarText(
       headers: { 'User-Agent': 'GravityBox' },
       signal: hopSignal,
     });
+    if (response.url) {
+      let finalUrl: URL;
+      try {
+        finalUrl = new URL(response.url);
+      } catch {
+        void response.body?.cancel?.().catch(() => {});
+        throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_untrusted_host' });
+      }
+      if (
+        finalUrl.protocol !== 'https:' ||
+        finalUrl.username ||
+        finalUrl.password ||
+        (!allowCustomPort && finalUrl.port && finalUrl.port !== '443') ||
+        !allowedHosts.has(finalUrl.hostname.toLowerCase())
+      ) {
+        void response.body?.cancel?.().catch(() => {});
+        throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_untrusted_host' });
+      }
+    }
     if (isRedirectStatus(response.status)) {
       const location = response.headers.get('location')?.trim() ?? '';
       void response.body?.cancel?.().catch(() => {});
       if (!location || hop >= MAX_SIDECAR_REDIRECTS) {
         throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_redirect_failed' });
       }
-      currentUrl = new URL(location, currentUrl);
+      try {
+        currentUrl = new URL(location, currentUrl);
+      } catch {
+        throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_redirect_failed' });
+      }
       continue;
     }
     if (!response.ok) {
@@ -478,7 +509,7 @@ export class ReleaseUpdateDownloader {
 
       // 缓存命中快路径：已存在的本地安装包复核 SHA-256 与 PE 头通过即直接就绪。
       try {
-        const cached = await computeFileSha256(targetExe);
+        const cached = await computeFileSha256(targetExe, this.maxInstallerBytes);
         if (
           cached.sha256 === expectedSha &&
           cached.size >= this.minInstallerBytes &&
