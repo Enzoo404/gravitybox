@@ -9,8 +9,8 @@ import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import {
   aggregateLedger,
-  ensureEventIndexSynced,
   invalidateAggregateIndexCache,
+  isEventIndexCurrent,
   ledgerEventPage,
 } from '../dist/usage-aggregate.js';
 import { parseLocalDateRange } from '../dist/usage-speed.js';
@@ -100,7 +100,7 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
   sandbox.defer(() => db.close());
 
   const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
-  assert.equal(ensureEventIndexSynced(db, rev), true, 'v3 单表结构应直接就绪');
+  assert.equal(isEventIndexCurrent(db, rev), true, 'v3 单表结构应直接就绪');
   const idxCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events WHERE is_superseded = 0').get().n);
   assert.equal(idxCount, events.length, 'events 活跃行数必须与写入事件完全一致');
 
@@ -630,7 +630,6 @@ test('Phase 2 用量与计费降耗契约：loadRawPricingTable 零缓存雪崩�
   assert.ok(fullState.localSourceReceipts['src-cw-1'], '默认 ledgerState 保持返回 localSourceReceipts');
 
   // 3. 验证 Claude cache_write_tokens > 0 锁定后自定义区间聚合精确一致（恢复 SQL 下推）
-  await ledger.backfillEventIndexStep({ batchSize: 1000, timeBudgetMs: 100 });
   const dayStr = fmtLocalDay(nowSec);
   const customRange = parseLocalDateRange(dayStr, dayStr);
   const agg = await ledger.aggregate({
@@ -706,11 +705,6 @@ test('Phase 3 洞察与年度报告性能契约：大账本跳过 ledger.aggrega
     ],
     { billingPrices: DEFAULT_API_PRICES },
   );
-  // 完成 event_index 全部回填阶段（fill -> verify_missing -> verify_extra -> ready）
-  for (let i = 0; i < 10; i++) {
-    const step = await mgr.ledger.backfillEventIndexStep({ batchSize: 1000, timeBudgetMs: 100 });
-    if (step.ready) break;
-  }
 
   // 模拟大账本模式，并监控 ledger.aggregate 与 queryInsights/queryAnnualReport 调用次数
   await mgr.loadUsageLedger();

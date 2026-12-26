@@ -33,7 +33,6 @@ import {
   V3_INDEXES_AND_TRIGGERS_SQL,
   V3_SECONDARY_TABLES_SQL,
 } from '../dist/usage/ledger-schema-v3.js';
-import { ensureEventIndexSchema } from '../dist/usage/aggregate-index-query.js';
 
 function localMs(year, month0, day, hour = 0, minute = 0, second = 0) {
   return new Date(year, month0, day, hour, minute, second, 0).getTime();
@@ -835,12 +834,7 @@ test('SQLite data foundation: event_index v2 columns keeping user_version=2, laz
       },
     });
 
-    // Backfill event_index v2 to completion and verify PRAGMA user_version remains strictly 2 AND new columns are populated
-    let bf = { done: false, ready: false };
-    for (let step = 0; step < 10 && !bf.done; step++) {
-      bf = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 });
-    }
-    assert.equal(bf.ready, true);
+    // Verify v3 single-table schema writes columnar fields directly with PRAGMA user_version = 3
     const db = new DatabaseSync(ledger.path, { readOnly: true });
     try {
       assert.equal(Number(db.prepare('PRAGMA user_version').get()?.user_version), 3);
@@ -1205,7 +1199,6 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
     assert.doesNotMatch(JSON.stringify(repBeforeIndex.cards), /alice@example\.invalid|a@example\.invalid/i);
     assert.doesNotMatch(JSON.stringify(repBeforeIndex.filters), /a@example\.invalid/i);
 
-    while ((await ledger.backfillEventIndexStep(100)).remaining > 0) {}
     const repAfterIndex = await ledger.queryInsights({ range: '30d', accountId: 'a@example.invalid', nowMs, locale: 'en' });
     assert.equal(repAfterIndex.meta.total_tokens, 1_200);
     assert.doesNotMatch(JSON.stringify(repAfterIndex.cards), /alice@example\.invalid|a@example\.invalid/i);
@@ -1298,7 +1291,6 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
         source: 'live',
       },
     ]);
-    while ((await ledger.backfillEventIndexStep(100)).remaining > 0) {}
 
     const byEmail = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', nowMs, locale: 'en' });
     const byBoth = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', accountEmail: 'q13@example.invalid', nowMs, locale: 'en' });
@@ -1876,15 +1868,7 @@ test('E01: queryInsights isolates available_years by account+env and has_ssh_dat
       assert.equal(repALocal.filters.has_ssh_data, true, `${phase}: selecting local must keep account-level has_ssh_data=true`);
     };
 
-    // Before event_index backfill (non-index streaming path)
-    await verifyScope('pre-index');
-
-    // After event_index backfill (indexed preload path)
-    for (let i = 0; i < 10; i++) {
-      const bf = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 });
-      if (bf.ready) break;
-    }
-    await verifyScope('post-index');
+    await verifyScope('v3-indexed');
   } finally {
     await ledger.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
@@ -2433,7 +2417,41 @@ test('readQuotaCycleSnapshotsForInsights parity: dual-identity, legacy empty-acc
   // 2) v2 event_index ledger compatibility (no v3 events table)
   const v2Db = new DatabaseSync(':memory:');
   try {
-    ensureEventIndexSchema(v2Db);
+    v2Db.exec(`
+      CREATE TABLE event_index(
+        event_key TEXT PRIMARY KEY,
+        timestamp INTEGER NOT NULL,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        account_id TEXT NOT NULL DEFAULT '',
+        account_email TEXT NOT NULL DEFAULT '',
+        account_email_lower TEXT NOT NULL DEFAULT '',
+        account_confidence TEXT NOT NULL DEFAULT 'unknown',
+        env_kind TEXT NOT NULL DEFAULT 'local',
+        env_id TEXT NOT NULL DEFAULT 'local',
+        env_label TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL,
+        thinking_effort TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        streaming_duration_seconds REAL,
+        ttft_seconds REAL,
+        source_id TEXT NOT NULL DEFAULT '',
+        db_file TEXT NOT NULL DEFAULT '',
+        legacy_event_key TEXT NOT NULL DEFAULT '',
+        is_synthetic INTEGER NOT NULL DEFAULT 0,
+        trajectory_id TEXT NOT NULL DEFAULT '',
+        generation_index INTEGER,
+        execution TEXT NOT NULL DEFAULT '',
+        account_type TEXT NOT NULL DEFAULT 'unknown',
+        timestamp_kind TEXT NOT NULL DEFAULT '',
+        turn_index INTEGER,
+        turn_active_seconds REAL,
+        turn_tool_calls INTEGER
+      );
+    `);
     v2Db.exec(
       "CREATE TABLE IF NOT EXISTS quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');",
     );

@@ -103,7 +103,6 @@ test('P0-01: purgeForkedClones preserves independent canonical event sharing the
     },
   ], { billingPrices: prices });
 
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   // Purge only forked.db generation 3
   const purge1 = await ledger.purgeForkedClones([{ dbFile: 'forked.db', excludedGenIndices: [3] }]);
@@ -198,7 +197,6 @@ test('P0-02: conflicting independent events sharing legacy_event_key never cross
     },
   ], { billingPrices: newPrices });
 
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -348,7 +346,6 @@ test('P0-03: account filtering matches across aggregate, event page, insights, a
   await checkAllViews('fallback_no_index');
 
   // 2) After index backfill completes (columnar index scan)
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await checkAllViews('columnar_index_ready');
 });
 
@@ -573,7 +570,6 @@ test('P1-03: account+email filter keeps event_index_synth_acc_time composite ind
       environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -677,7 +673,6 @@ test('P0-05: streaming grouped insights & annual queries handle 50k distinct ses
     environment_kind: 'local',
     environment_id: 'local',
   }]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await ledger.close(1000);
 
   const db = new DatabaseSync(ledger.path);
@@ -807,7 +802,6 @@ test('R2-P0-B: pinned snapshot event page & cursor stay stable after appending a
       account_confidence: 'legacy', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const aggBefore = await ledger.aggregate({
     prices: {},
@@ -888,7 +882,6 @@ test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbin
       account_confidence: 'observed', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await ledger.close(1000);
 
   // Simulate historical bug from previous version: event_aliases pointed legacy_indep_key -> canon_fork_key (trigger marks is_superseded=1)
@@ -946,7 +939,6 @@ test('R2-P0-D: SQL streaming session grouping matches canonical case-folded traj
   ]);
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_d', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_d', nowMs, locale: 'en' });
 
   assert.equal(insFallback.cards.session_depth.data.total_sessions, 2);
@@ -1030,7 +1022,6 @@ test('R2-P1-03: account+email query with existing email-only legacy rows uses UN
       account_confidence: 'legacy', environment_kind: 'local', environment_id: 'local',
     },
   ]);
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
@@ -1318,7 +1309,6 @@ test('R3-P0-2: all-account snapshot drill-down preserves quota-based email confl
       }],
     },
   }));
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
 
   // Create an ALL-ACCOUNT snapshot, then drill down to account A.
   const aggAll = await ledger.aggregate({
@@ -1399,7 +1389,6 @@ test('R3-P0-3: legacy label-only SSH row and newer id-bearing SSH row stay unifi
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_ssh', nowMs, locale: 'en' });
   const annFallback = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_ssh', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_ssh', nowMs, locale: 'en' });
   const annIndexed = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_ssh', nowMs, locale: 'en' });
 
@@ -1437,7 +1426,6 @@ test('R3-Edge-1: pre-window warm-session detection matches across trajectory cas
   ]);
 
   const insFallback = await ledger.queryInsights({ range: '30d', accountId: 'acc_cold', nowMs, locale: 'en' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '30d', accountId: 'acc_cold', nowMs, locale: 'en' });
 
   assert.equal(insFallback.cards.cache_hit.data.cold_start_request_pct, 0);

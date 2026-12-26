@@ -219,8 +219,6 @@ test('D02: conflicting non-empty account_id sharing email isolates years, YoY, f
     })),
   ];
   await ledger.save(events);
-  // Ensure index is built
-  await ledger.backfillEventIndexStep({ batchSize: 100 });
 
   const annualA = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_A', accountEmail: sharedEmail, nowMs, locale: 'en' });
   assert.deepEqual(annualA.available_years, [2026]);
@@ -453,7 +451,6 @@ test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid 
     observed_at: T + 100,
     source: 'live',
   }]);
-  await ledger.backfillEventIndexStep({ batchSize: 100 });
   const repAtT = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs: T * 1000, locale: 'en' });
   // P1-02: Historical as-of query reconstructs the valid T-100 observation (20% used) without leaking the future T+100 peak (80% used)
   const ptsAtT = repAtT.cards.quota_value.data.series.flatMap(s => s.points);
@@ -527,7 +524,6 @@ test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid 
   db7.close();
   const ledger7b = new UsageLedger(dir7);
   registerCloser(t, () => ledger7b.close(1000));
-  await ledger7b.backfillEventIndexStep({ batchSize: 100 });
   const repAll7 = await ledger7b.queryInsights({ range: '30d', accountId: 'all', nowMs: T * 1000, locale: 'en' });
   assert.equal(repAll7.cards.quota_value.data.total_valid_cycle_count, 1);
 

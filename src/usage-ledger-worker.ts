@@ -1,4 +1,3 @@
-import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -35,7 +34,6 @@ import {
 } from './usage/worker-insights-query.js';
 import {
     handleAggregateOp,
-    handleBackfillIndexStepOp,
     handleCountOp,
     handleLedgerStateOp,
     handleLoadOp,
@@ -73,7 +71,6 @@ import {
 import {
     LEDGER_SCHEMA_VERSION_V2,
     LEDGER_SCHEMA_VERSION_V3,
-    hasV3EventsTable,
 } from './usage/ledger-schema-v3.js';
 
 export { validLedgerEvent, validSyncReceipt, validLocalSourceReceipt };
@@ -99,12 +96,11 @@ function clearDbCachesForTransition(path: string, prevDbId: string, nextDbId: st
 
 export function runLedgerWorkerRequestForTest(
     payload: UsageLedgerWorkerRequestPayload,
-    outMeta?: { schemaVersion?: number },
 ): unknown {
-    return runRequest(payload, outMeta);
+    return runRequest(payload);
 }
 
-function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schemaVersion?: number }): unknown {
+function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     if (typeof payload.locale === 'string' && payload.locale) setActiveLocale(payload.locale);
     const { path, legacyPath, operation, events, options } = payload;
     syncWorkerRemoteMetadata(path);
@@ -117,7 +113,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
     const isReadOnlyWithoutLegacy = [
         'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots',
         'query-insights', 'query-annual-report', 'ledger-state', 'version',
-        'backfill-index-step', 'record-quota-snapshots', 'renew', 'events', 'conversations',
+        'record-quota-snapshots', 'renew', 'events', 'conversations',
         'save-locks', 'purge-forked-clones', 'prune', 'compact',
     ].includes(operation);
     if (!isReadOnlyWithoutLegacy && operation !== 'load' && operation !== 'review' && !existsSync(path)) {
@@ -160,35 +156,25 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                 keptBackup: false,
             };
         }
-        if (operation === 'backfill-index-step') return { done: true, processed: 0, ready: false };
     }
-    const backfillOnly = operation === 'backfill-index-step';
     const isReadOnlyOp = ['load', 'count', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation);
     const canPoolReadOnly = isReadOnlyOp && process.platform !== 'win32' && !workerData;
     let db: DatabaseSync;
     let reusedPooledRead = false;
     let pooledIdentity: string | null = null;
     if (!isReadOnlyOp) closePooledReadConn();
-    try {
-        if (existsSync(path)) regular(path);
-        if (!isReadOnlyOp && !backfillOnly) {
-            mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-            if (!existsSync(path)) writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
-        }
-        if (canPoolReadOnly) {
-            const acquired = acquirePooledReadConn(path);
-            db = acquired.db;
-            reusedPooledRead = acquired.reused;
-            pooledIdentity = acquired.identity;
-        } else {
-            const openPath = backfillOnly ? `${pathToFileURL(path).href}?mode=rw` : path;
-            db = new DatabaseSync(openPath, { readOnly: isReadOnlyOp });
-        }
-    } catch (error) {
-        if (backfillOnly && ((error as NodeJS.ErrnoException).code === 'ENOENT' || ((error as { errcode?: number }).errcode ?? 0) % 256 === 14)) {
-            return { done: true, processed: 0, ready: false };
-        }
-        throw error;
+    if (existsSync(path)) regular(path);
+    if (!isReadOnlyOp) {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        if (!existsSync(path)) writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+    }
+    if (canPoolReadOnly) {
+        const acquired = acquirePooledReadConn(path);
+        db = acquired.db;
+        reusedPooledRead = acquired.reused;
+        pooledIdentity = acquired.identity;
+    } else {
+        db = new DatabaseSync(path, { readOnly: isReadOnlyOp });
     }
     let failedDuringOp = false;
     try {
@@ -203,9 +189,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
         }
         if (operation === 'load') return handleLoadOp(db, getLegacyEvents);
         let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-        if (outMeta && (version === LEDGER_SCHEMA_VERSION_V2 || version === LEDGER_SCHEMA_VERSION_V3)) {
-            outMeta.schemaVersion = version;
-        }
         if (operation === 'receipts') return handleReceiptsOp(db, version, options);
         if (operation === 'local-source-receipts') return handleLocalSourceReceiptsOp(db, version);
         if (operation === 'load-quota-snapshots') return handleLoadQuotaSnapshotsOp(db, version, options);
@@ -223,7 +206,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
         if (operation === 'count') return handleCountOp(db, version, getLegacyEvents);
         // V2-compatible query/pin operations stay on v2 without triggering irreversible v2 -> v3 migration,
         // keeping rollback to v1.4.2 safe when the user only inspects summaries/events or updates are pending.
-        const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'conversations', 'renew', 'backfill-index-step']);
+        const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'conversations', 'renew']);
         if (version === LEDGER_SCHEMA_VERSION_V2 && v2CompatibleNonMigratingOps.has(operation)) {
             db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
             if (operation === 'events') {
@@ -238,7 +221,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
                     dbCacheKey: getDbIdentity(path) || path,
                 });
             }
-            if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
             if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
             return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
         }
@@ -258,11 +240,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
         }
         ensureLedgerSchemaInitialized(db, path, version);
-        if (outMeta) {
-            outMeta.schemaVersion = hasV3EventsTable(db)
-                ? LEDGER_SCHEMA_VERSION_V3
-                : LEDGER_SCHEMA_VERSION_V2;
-        }
         if (operation === 'events') {
             return ledgerEventPage(db, {
                 ...(options as Parameters<typeof ledgerEventPage>[1]),
@@ -276,7 +253,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
             });
         }
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
-        if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
         if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
         if (operation === 'compact') {
             const prevDbId = getDbIdentity(path);
@@ -364,20 +340,18 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload, outMeta?: { schema
 }
 
 if (workerData && typeof workerData === 'object' && typeof workerData.operation === 'string') {
-    const meta: { schemaVersion?: number } = {};
     try {
-        const value = runRequest(workerData, meta);
-        parentPort?.postMessage({ ok: true, value, ...(meta.schemaVersion ? { schemaVersion: meta.schemaVersion } : {}) });
+        const value = runRequest(workerData);
+        parentPort?.postMessage({ ok: true, value });
     } catch (error) {
         parentPort?.postMessage({ ok: false, error: (error as Error).message });
     }
 } else {
     parentPort?.on('message', (req: UsageLedgerWorkerMessage) => {
         const id = req?.id;
-        const meta: { schemaVersion?: number } = {};
         try {
-            const value = runRequest(req, meta);
-            parentPort?.postMessage({ id, ok: true, value, ...(meta.schemaVersion ? { schemaVersion: meta.schemaVersion } : {}) });
+            const value = runRequest(req);
+            parentPort?.postMessage({ id, ok: true, value });
         } catch (error) {
             parentPort?.postMessage({ id, ok: false, error: (error as Error).message });
         }

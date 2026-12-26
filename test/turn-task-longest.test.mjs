@@ -182,12 +182,10 @@ test('scanDatabaseEvents + UsageLedger persist turn_index/turn_active_seconds/tu
   await ledger.save(scanRes.events);
   const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
 
-  // Fallback path (before backfill) vs indexed path (after backfill) must match bit-for-bit
-  const insFallback = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
-  while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   const insIndexed = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
+  const insRepeat = await ledger.queryInsights({ range: '90d', nowMs, locale: 'zh-Hans' });
 
-  for (const rep of [insFallback, insIndexed]) {
+  for (const rep of [insIndexed, insRepeat]) {
     assert.equal(rep.cards.session_depth.data.longest_task?.duration_sec, 1104);
     assert.equal(rep.cards.session_depth.data.longest_task?.tool_calls, 1);
     assert.equal(rep.cards.session_depth.data.longest_task?.llm_steps, 1);

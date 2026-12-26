@@ -719,7 +719,6 @@ test('D08 & D26: SQLite index vs fallback normalized prev_top_model parity and a
     await ledger.save(events);
 
     const beforeIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
-    while (!(await ledger.backfillEventIndexStep({ batchSize: 2000, timeBudgetMs: 5000 })).ready) {}
     const afterIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
 
     assert.deepEqual(afterIndex.yoy_comparison, beforeIndex.yoy_comparison);

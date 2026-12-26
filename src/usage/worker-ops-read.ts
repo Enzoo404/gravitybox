@@ -6,10 +6,7 @@ import {
     aggregateLedger,
     collectQuotaIdentityPairs,
     computePinnedIdentityDigest,
-    isEventIndexCurrent,
-    markEventIndexSynced,
     safeRollback,
-    stepEventIndexBackfill,
     type AggregateOptions,
 } from '../usage-aggregate.js';
 import type { LocalSourceReceipt, SyncReceipt } from '../usage-types.js';
@@ -295,17 +292,6 @@ export function handleLocksOp(db: DatabaseSync, version: number) {
     }));
 }
 
-export function handleBackfillIndexStepOp(db: DatabaseSync, options: { batchSize?: number; timeBudgetMs?: number } | undefined) {
-    if (hasV3EventsTable(db)) {
-        return { done: true, processed: 0, ready: true, progressed: true, schemaVersion: 3 };
-    }
-    const currentRev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    return stepEventIndexBackfill(db, currentRev, {
-        batchSize: typeof options?.batchSize === 'number' ? options.batchSize : undefined,
-        timeBudgetMs: typeof options?.timeBudgetMs === 'number' ? options.timeBudgetMs : undefined,
-    });
-}
-
 export function handleRenewOp(
     db: DatabaseSync,
     options: { revision?: number; snapshotId?: string; pinnedQuotaIdentityPairs?: Array<[string, string]> }
@@ -328,7 +314,6 @@ export function handleRenewOp(
 export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
     db.prepare('DELETE FROM snapshot_pins WHERE expires<?').run(Date.now());
     const currentRevBeforePrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    const indexWasCurrentBeforePrune = isEventIndexCurrent(db, currentRevBeforePrune);
     const pinBounds = getActivePinBounds(db);
     const cutoff = pinBounds.hasActivePins && pinBounds.minPinRevision !== null
         ? pinBounds.minPinRevision
@@ -341,7 +326,7 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
         const hasSeqCols = hasEventSeqColumns(db);
         if (hasSeqCols && currentRevBeforePrune > 0) {
             // Backfill missing created_seq/updated_seq from event_revisions before pruning unchanged revisions
-            // so pinned MVCC queries and event_index backfill always reconstruct exact event versions.
+            // so pinned MVCC queries always reconstruct exact event versions.
             if (db.prepare('SELECT 1 AS hit FROM events WHERE created_seq = 0 OR updated_seq = 0 LIMIT 1').get()?.hit) {
                 db.exec(`
                     UPDATE events
@@ -422,14 +407,6 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
         // Any alias sequence <= cutoff is already visible to all active and future pins (identical to COALESCE(created_seq, 0) <= pin).
         if (hasTable(db, 'event_alias_sequences')) {
             db.prepare('DELETE FROM event_alias_sequences WHERE created_seq <= ?').run(cutoff);
-        }
-        if (!hasV3EventsTable(db)) {
-            // Drop superseded overlapping secondary indexes if still present on upgraded ledgers.
-            db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
-            if (indexWasCurrentBeforePrune) {
-                const currentRevAfterPrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-                markEventIndexSynced(db, currentRevAfterPrune, { skipCounts: true });
-            }
         }
         db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('revisions',?)").run(Date.now());
         db.exec('COMMIT');
