@@ -179,7 +179,8 @@ export class IdempotencyStore {
       }
       const tmpPath = `${persistPath}.${randomUUID()}.tmp`;
       tmp = tmpPath;
-      writeFileSync(tmpPath, JSON.stringify({ version: 1, entries }), { mode: 0o600, flag: 'wx' });
+      writeFileSync(tmpPath, JSON.stringify({ version: 1, entries }), { mode: 0o600, flag: 'wx', flush: true });
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
           renameSync(tmpPath, persistPath);
@@ -188,6 +189,7 @@ export class IdempotencyStore {
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
           if (attempt < 4 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+            try { Atomics.wait(sleepBuf, 0, 0, 15 * (attempt + 1)); } catch {}
             continue;
           }
           throw err;

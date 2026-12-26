@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, open, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicJson, atomicText, sanitizeError } from './files.js';
 import { bt } from './i18n.js';
+import { isOwnedByCurrentUser } from './platform/index.js';
 export type Task = { id: string; kind: string; state: 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted'; title: string; createdAt: string; updatedAt: string; done?: number; total?: number; message?: string; cancellable?: boolean; result?: unknown; preset?: string };
 export class Tasks {
   private rows: Task[] = [];
@@ -29,15 +31,33 @@ export class Tasks {
           if(this.retired.length) {
             const rows=this.retired.slice();
             const historyPath=join(this.stateDir,'activity-history.jsonl');
-            const archive=await open(historyPath,'a',0o600);
-            try{await archive.writeFile(rows.map(row=>JSON.stringify({archivedAt:new Date().toISOString(),task:row})).join('\n')+'\n');await archive.sync();}finally{await archive.close();}
-            this.retired.splice(0,rows.length);
-            const info=await stat(historyPath).catch(()=>null);
-            if(info&&info.size>2*1024*1024){
-              const raw=await readFile(historyPath,'utf8').catch(()=>'');
-              const lines=raw.trim().split('\n');
-              await atomicText(historyPath,lines.slice(-Math.max(200,Math.floor(lines.length/2))).join('\n')+'\n').catch(()=>{});
+            let safeToAppend=true;
+            try {
+              const st=await lstat(historyPath);
+              if(st.isSymbolicLink()||!st.isFile()||!isOwnedByCurrentUser(st)) safeToAppend=false;
+            } catch (err) {
+              if((err as NodeJS.ErrnoException)?.code!=='ENOENT') safeToAppend=false;
             }
+            if(safeToAppend) {
+              const flags = process.platform === 'win32'
+                ? 'a'
+                : (fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0));
+              const archive=await open(historyPath,flags,0o600);
+              try{
+                const fst=await archive.stat();
+                if(fst.isFile()&&isOwnedByCurrentUser(fst)) {
+                  await archive.writeFile(rows.map(row=>JSON.stringify({archivedAt:new Date().toISOString(),task:row})).join('\n')+'\n');
+                  await archive.sync();
+                }
+              }finally{await archive.close();}
+              const info=await stat(historyPath).catch(()=>null);
+              if(info&&info.size>2*1024*1024){
+                const raw=await readFile(historyPath,'utf8').catch(()=>'');
+                const lines=raw.trim().split('\n');
+                await atomicText(historyPath,lines.slice(-Math.max(200,Math.floor(lines.length/2))).join('\n')+'\n').catch(()=>{});
+              }
+            }
+            this.retired.splice(0,rows.length);
           }
           await atomicJson(join(this.stateDir,'activity.json'),snapshot); } } finally {this.writing=false;} }).catch(()=>{});
     }

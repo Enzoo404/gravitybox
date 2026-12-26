@@ -170,7 +170,12 @@ export async function downloadFileWithProxy(
       let openInFlight = false;
       let pendingOpenCleanup: Promise<Error | null> | null = null;
 
+      let wallTimer: NodeJS.Timeout | undefined;
       const cleanupListeners = () => {
+        if (wallTimer) {
+          clearTimeout(wallTimer);
+          wallTimer = undefined;
+        }
         if (signal) signal.removeEventListener('abort', onAbort);
         req?.setTimeout(0);
         tlsSocket?.setTimeout(0);
@@ -415,6 +420,10 @@ export async function downloadFileWithProxy(
         );
       }
 
+      wallTimer = setTimeout(() => {
+        finishReject(new Error(`Download request timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      wallTimer.unref?.();
       req.setTimeout(timeoutMs, () => {
         finishReject(new Error(`Download request timed out after ${timeoutMs}ms`));
       });

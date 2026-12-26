@@ -149,9 +149,17 @@ export function serializeRateLocks(db: DatabaseSync): Buffer {
 }
 
 export function replaceFile(path: string, bytes: string | Buffer, beforeReplace?: () => void): void {
+    try {
+        const destStat = lstatSync(path);
+        if (destStat.isSymbolicLink()) {
+            throw new Error(`Refusing to replace symlink: ${path}`);
+        }
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
     const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx', flush: true });
         renameFileSyncWithRetry(tmp, path, beforeReplace);
     } finally {
         try { unlinkSync(tmp); } catch {}

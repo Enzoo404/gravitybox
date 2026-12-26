@@ -157,15 +157,16 @@ export async function handleAccountsWriteCommand(
     if (!deleteId) {
       throw new Error(bt('accounts.err.invalid_id'));
     }
-    const existingAccount = await ctx.accountsManager.getAccount(deleteId).catch(() => null);
-    const indexSummary = !existingAccount
-      ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
-      : undefined;
-    const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
     const switchService = await ctx.getSwitchService();
+    let deletedEmail: string | null = null;
     const runExclusiveDelete = async () => {
-      // H-34 & BD-08: Guard pending rollback, persist recovery-purge intent, and delete account
+      // H-34 & BD-08: Guard pending rollback, resolve email, persist recovery-purge intent, and delete account
       // inside one shared exclusive lock scope to close cross-process TOCTOU windows.
+      const existingAccount = await ctx.accountsManager.getAccount(deleteId).catch(() => null);
+      const indexSummary = !existingAccount
+        ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
+        : undefined;
+      deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
       await switchService.guardAccountDeletion(deleteId);
       await switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
       await ctx.accountsManager.deleteAccount(deleteId);

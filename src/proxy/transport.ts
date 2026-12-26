@@ -100,7 +100,12 @@ async function sendSingleProxiedHttpRequest(params: {
     const onTlsSocketError = (err: Error) => {
       finishReject(err);
     };
+    let wallTimer: NodeJS.Timeout | undefined;
     const cleanupTimeout = () => {
+      if (wallTimer) {
+        clearTimeout(wallTimer);
+        wallTimer = undefined;
+      }
       req?.setTimeout(0);
       req?.off('timeout', onTimeout);
       if (tlsSocket) {
@@ -195,6 +200,8 @@ async function sendSingleProxiedHttpRequest(params: {
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    wallTimer = setTimeout(onTimeout, timeoutMs);
+    wallTimer.unref?.();
     req.setTimeout(timeoutMs, onTimeout);
     tlsSocket?.setTimeout(timeoutMs, onTimeout);
     req.on('error', err => finishReject(err));

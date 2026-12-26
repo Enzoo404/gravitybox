@@ -1,6 +1,60 @@
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, copyFileSync, existsSync, renameSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import { getActivePinBounds, hasEventSeqColumns, hasTable } from './ledger-storage.js';
+
+const RETRY_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  if (ms <= 0) return;
+  try {
+    Atomics.wait(RETRY_SLEEP_BUF, 0, 0, ms);
+  } catch {
+    // fallback no-op if Atomics.wait unavailable on main thread
+  }
+}
+
+function assertNotSymlinkIfPresent(filePath: string): void {
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing non-regular file or symlink: ${filePath}`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+function fsyncFileBestEffort(filePath: string): void {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, 'r+');
+    fsyncSync(fd);
+  } catch {
+    // best-effort durability sync (some virtual FS do not allow fsync on r+)
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function renameSyncWithRetry(src: string, dst: string): void {
+  const maxAttempts = process.platform === 'win32' ? 8 : 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      renameSync(src, dst);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const retryable = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+      if (!retryable || attempt >= maxAttempts - 1) throw err;
+      sleepSyncMs(Math.min(200, 20 * (attempt + 1)));
+    }
+  }
+}
 
 export interface LedgerVerificationSnapshot {
   activeEventCount: number;
@@ -235,6 +289,7 @@ export function createVerifiedConsistentBackup(options: {
     });
   }
 
+  assertNotSymlinkIfPresent(backupPath);
   const stagingPath = `${backupPath}.staging.${process.pid}.${Date.now()}`;
   removeFileQuietly(stagingPath);
   removeFileQuietly(`${stagingPath}-wal`);
@@ -491,20 +546,20 @@ export function coordinateCompactionRecovery(options: {
   // 5. Perform safe atomic switch using a staged copy of backup so backup remains intact until post-verify passes.
   const restoreStaging = `${dbPath}.restore-staging.${process.pid}.${Date.now()}`;
   try {
+    assertNotSymlinkIfPresent(backupPath);
+    assertNotSymlinkIfPresent(dbPath);
+    assertNotSymlinkIfPresent(restoreStaging);
     copyFileSync(backupPath, restoreStaging);
     if (process.platform !== 'win32') {
       try {
         chmodSync(restoreStaging, 0o600);
       } catch {}
     }
+    fsyncFileBestEffort(restoreStaging);
+    renameSyncWithRetry(restoreStaging, dbPath);
+    // Only remove stale WAL/SHM after atomic rename succeeds so a failed swap never corrupts the live DB.
     removeFileQuietly(`${dbPath}-wal`);
     removeFileQuietly(`${dbPath}-shm`);
-    try {
-      renameSync(restoreStaging, dbPath);
-    } catch {
-      copyFileSync(restoreStaging, dbPath);
-      removeFileQuietly(restoreStaging);
-    }
     if (process.platform !== 'win32') {
       try {
         chmodSync(dbPath, 0o600);

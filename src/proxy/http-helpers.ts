@@ -181,7 +181,12 @@ export async function openConnectTunnel(
     const onTimeout = () => {
       finishReject(new Error(`Proxy CONNECT tunnel timed out after ${timeoutMs}ms`));
     };
+    let wallTimer: NodeJS.Timeout | undefined;
     const cleanupTimeout = () => {
+      if (wallTimer) {
+        clearTimeout(wallTimer);
+        wallTimer = undefined;
+      }
       connectReq?.setTimeout(0);
       connectReq?.off('timeout', onTimeout);
       tunnelSocket?.setTimeout(0);
@@ -237,6 +242,8 @@ export async function openConnectTunnel(
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    wallTimer = setTimeout(onTimeout, timeoutMs);
+    wallTimer.unref?.();
     connectReq.setTimeout(timeoutMs, onTimeout);
     connectReq.on('error', err => finishReject(err));
     connectReq.once('close', () => {

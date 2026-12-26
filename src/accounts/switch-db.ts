@@ -27,7 +27,10 @@ export const SWITCH_USER_KEY = ANTIGRAVITY_VSCDB_KEYS.USER_STATUS;
 export const SWITCH_INIT_KEY = ANTIGRAVITY_VSCDB_KEYS.AGENT_MANAGER_INIT_STATE;
 export const SWITCH_PROJECT_KEY = ANTIGRAVITY_VSCDB_KEYS.ENTERPRISE_PREFERENCES;
 const KEYS = [...ANTIGRAVITY_SWITCH_VSCDB_KEYS];
-const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
+const quote = (s: string) =>
+  s.includes('\0')
+    ? `CAST(X'${Buffer.from(s, 'utf8').toString('hex')}' AS TEXT)`
+    : `'${s.replaceAll("'", "''")}'`;
 
 export type Rows = Record<string, string>;
 
@@ -193,7 +196,16 @@ class PosixSqliteCliTransaction implements DatabaseTransactionBackend {
   }
   async rows(): Promise<Rows> {
     const raw = await this.sql(`SELECT key,value FROM ItemTable WHERE key IN (${KEYS.map(quote).join(',')});`);
-    return Object.fromEntries((JSON.parse(raw || '[]') as { key: string; value: string }[]).map(r => [r.key, r.value]));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw || '[]');
+    } catch {
+      throw new Error(bt('switch.err.db_tx_failed'));
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(bt('switch.err.db_tx_failed'));
+    }
+    return Object.fromEntries((parsed as { key: string; value: string }[]).map(r => [r.key, r.value]));
   }
   async replace(rows: Rows) {
     await this.sql(`DELETE FROM ItemTable WHERE key IN (${KEYS.map(quote).join(',')});\n${Object.entries(rows).map(([k, v]) => `INSERT INTO ItemTable(key,value) VALUES(${quote(k)},${quote(v)});`).join('\n')}`);
@@ -208,6 +220,7 @@ class PosixSqliteCliTransaction implements DatabaseTransactionBackend {
   async close() {
     this.child.stdin.end();
     const timer = setTimeout(() => this.child.kill(), 1500);
+    timer.unref?.();
     try {
       await this.exited;
     } finally {
