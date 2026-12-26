@@ -188,11 +188,12 @@ extension DashboardPage {
         }
         app.bridge.send(payload) { [weak self] response in
             guard let self else { return }
-            let isCurrentReq = (gen == self.requestGeneration && self.currentOverviewEnvironmentId() == requestedEnvId)
-            if isCurrentReq {
+            let isLatestGen = (gen == self.requestGeneration)
+            if isLatestGen {
                 self.metricsLoading = false
                 self.activeRequestEnvId = nil
             }
+            let isCurrentReq = (isLatestGen && self.currentOverviewEnvironmentId() == requestedEnvId)
             switch response {
             case .failure(let error):
                 guard isCurrentReq else { return }

@@ -446,62 +446,18 @@ extension CachePage {
         return
         #else
         if appRunning {
-            guard let app else { return }
-            setBusy(true)
-            app.bridge.send(["command": "maintenance_preflight"]) { [weak self] preflightRes in
-                guard let self else { return }
-                self.setBusy(false)
-                switch preflightRes {
-                case .failure(let error):
-                    self.showPreflightBlockedAlert(error.localizedDescription)
-                case .success(let preflightPayload):
-                    let confirm = NSAlert()
-                    confirm.alertStyle = .informational
-                    confirm.messageText = L10n.t("maintenance.simple.confirm_running_title", ["size": self.formatBytes(targetBytes)])
-                    let sshCount = preflightPayload["activeSshWindowsCount"] as? Int ?? 0
-                    let sshNote = sshCount > 0
-                        ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
-                        : ""
-                    confirm.informativeText = self.buildRunningClearConfirmationBody() + sshNote
-                    let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_clean"))
-                    confirmBtn.hasDestructiveAction = true
-                    confirmBtn.keyEquivalent = ""
-                    let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
-                    cancelBtn.keyEquivalent = "\u{1b}"
-
-                    self.presentConfirmationAlert(confirm) { [weak self] response in
-                        guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
-                        self.syncLiveRunningState()
-                        if self.appRunning {
-                            self.quitAntigravityAndSmartClear(scopes: scopesToClear)
-                        } else {
-                            self.setBusy(true)
-                            Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
-                                guard let self else { return }
-                                self.setBusy(false)
-                                if inspection.hasUiProcesses {
-                                    self.quitAntigravityAndSmartClear(scopes: scopesToClear)
-                                } else if !inspection.detachedDaemons.isEmpty {
-                                    self.cleanupDetachedDaemonsThenRun(
-                                        statusText: L10n.t("maintenance.simple.status_cleaning"),
-                                        uiStillRunningKey: "maintenance.error.quit_first_clear"
-                                    ) { [weak self] in
-                                        self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
-                                    }
-                                } else {
-                                    self.performSmartClear(scopes: scopesToClear, restartAfter: false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            confirmAndClearWhileRunning(scopes: scopesToClear, targetBytes: targetBytes)
         } else {
             setBusy(true)
             Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
                 guard let self else { return }
                 self.setBusy(false)
-                if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
+                if inspection.hasUiProcesses {
+                    self.appRunning = true
+                    self.confirmAndClearWhileRunning(scopes: scopesToClear, targetBytes: targetBytes)
+                    return
+                }
+                if !inspection.detachedDaemons.isEmpty {
                     let confirm = NSAlert()
                     confirm.alertStyle = .informational
                     confirm.messageText = L10n.t("maintenance.detached.confirm_clear_title", ["size": self.formatBytes(targetBytes)])
@@ -529,6 +485,59 @@ extension CachePage {
             }
         }
         #endif
+    }
+
+    private func confirmAndClearWhileRunning(scopes scopesToClear: [String], targetBytes: Int64) {
+        guard let app else { return }
+        setBusy(true)
+        app.bridge.send(["command": "maintenance_preflight"]) { [weak self] preflightRes in
+            guard let self else { return }
+            self.setBusy(false)
+            switch preflightRes {
+            case .failure(let error):
+                self.showPreflightBlockedAlert(error.localizedDescription)
+            case .success(let preflightPayload):
+                let confirm = NSAlert()
+                confirm.alertStyle = .informational
+                confirm.messageText = L10n.t("maintenance.simple.confirm_running_title", ["size": self.formatBytes(targetBytes)])
+                let sshCount = preflightPayload["activeSshWindowsCount"] as? Int ?? 0
+                let sshNote = sshCount > 0
+                    ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
+                    : ""
+                confirm.informativeText = self.buildRunningClearConfirmationBody() + sshNote
+                let confirmBtn = confirm.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_clean"))
+                confirmBtn.hasDestructiveAction = true
+                confirmBtn.keyEquivalent = ""
+                let cancelBtn = confirm.addButton(withTitle: L10n.t("common.cancel"))
+                cancelBtn.keyEquivalent = "\u{1b}"
+
+                self.presentConfirmationAlert(confirm) { [weak self] response in
+                    guard let self, !self.busy, response == .alertFirstButtonReturn else { return }
+                    self.syncLiveRunningState()
+                    if self.appRunning {
+                        self.quitAntigravityAndSmartClear(scopes: scopesToClear)
+                    } else {
+                        self.setBusy(true)
+                        Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+                            guard let self else { return }
+                            self.setBusy(false)
+                            if inspection.hasUiProcesses {
+                                self.quitAntigravityAndSmartClear(scopes: scopesToClear)
+                            } else if !inspection.detachedDaemons.isEmpty {
+                                self.cleanupDetachedDaemonsThenRun(
+                                    statusText: L10n.t("maintenance.simple.status_cleaning"),
+                                    uiStillRunningKey: "maintenance.error.quit_first_clear"
+                                ) { [weak self] in
+                                    self?.performSmartClear(scopes: scopesToClear, restartAfter: false)
+                                }
+                            } else {
+                                self.performSmartClear(scopes: scopesToClear, restartAfter: false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func quitAntigravityAndSmartClear(scopes: [String]) {
@@ -627,62 +636,19 @@ extension CachePage {
         executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
         #else
         if appRunning {
-            guard let app else { return }
-            setBusy(true)
-            app.bridge.send(["command": "maintenance_preflight"]) { [weak self] preflightRes in
-                guard let self else { return }
-                self.setBusy(false)
-                switch preflightRes {
-                case .failure(let error):
-                    self.showPreflightBlockedAlert(error.localizedDescription)
-                case .success(let preflightPayload):
-                    let alert = NSAlert()
-                    alert.alertStyle = .informational
-                    alert.messageText = L10n.t("maintenance.simple.undo_running_title")
-                    let sshCount = preflightPayload["activeSshWindowsCount"] as? Int ?? 0
-                    let sshNote = sshCount > 0
-                        ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
-                        : ""
-                    alert.informativeText = L10n.t("maintenance.simple.undo_running_body") + sshNote
-                    let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_undo"))
-                    confirmBtn.hasDestructiveAction = true
-                    confirmBtn.keyEquivalent = ""
-                    let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
-                    cancelBtn.keyEquivalent = "\u{1b}"
-                    self.presentConfirmationAlert(alert) { [weak self] resp in
-                        guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
-                        self.syncLiveRunningState()
-                        if self.appRunning {
-                            self.quitAntigravityAndRestore(snapshotId: snapshotId)
-                        } else {
-                            self.setBusy(true)
-                            Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
-                                guard let self else { return }
-                                self.setBusy(false)
-                                if inspection.hasUiProcesses {
-                                    self.quitAntigravityAndRestore(snapshotId: snapshotId)
-                                } else if !inspection.detachedDaemons.isEmpty {
-                                    self.cleanupDetachedDaemonsThenRun(
-                                        statusText: L10n.t("maintenance.simple.status_undoing"),
-                                        uiStillRunningKey: "maintenance.restore.quit_body"
-                                    ) { [weak self] in
-                                        self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
-                                    }
-                                } else {
-                                    self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            confirmAndRestoreWhileRunning(snapshotId: snapshotId)
             return
         }
         setBusy(true)
         Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
             guard let self else { return }
             self.setBusy(false)
-            if !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty {
+            if inspection.hasUiProcesses {
+                self.appRunning = true
+                self.confirmAndRestoreWhileRunning(snapshotId: snapshotId)
+                return
+            }
+            if !inspection.detachedDaemons.isEmpty {
                 let alert = NSAlert()
                 alert.alertStyle = .informational
                 alert.messageText = L10n.t("maintenance.detached.confirm_restore_title")
@@ -709,5 +675,57 @@ extension CachePage {
             self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
         }
         #endif
+    }
+
+    private func confirmAndRestoreWhileRunning(snapshotId: String) {
+        guard let app else { return }
+        setBusy(true)
+        app.bridge.send(["command": "maintenance_preflight"]) { [weak self] preflightRes in
+            guard let self else { return }
+            self.setBusy(false)
+            switch preflightRes {
+            case .failure(let error):
+                self.showPreflightBlockedAlert(error.localizedDescription)
+            case .success(let preflightPayload):
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("maintenance.simple.undo_running_title")
+                let sshCount = preflightPayload["activeSshWindowsCount"] as? Int ?? 0
+                let sshNote = sshCount > 0
+                    ? "\n\n" + L10n.t("ssh.maintenance.active_windows_note", ["count": sshCount])
+                    : ""
+                alert.informativeText = L10n.t("maintenance.simple.undo_running_body") + sshNote
+                let confirmBtn = alert.addButton(withTitle: L10n.t("maintenance.simple.confirm_restart_and_undo"))
+                confirmBtn.hasDestructiveAction = true
+                confirmBtn.keyEquivalent = ""
+                let cancelBtn = alert.addButton(withTitle: L10n.t("common.cancel"))
+                cancelBtn.keyEquivalent = "\u{1b}"
+                self.presentConfirmationAlert(alert) { [weak self] resp in
+                    guard let self, !self.busy, resp == .alertFirstButtonReturn else { return }
+                    self.syncLiveRunningState()
+                    if self.appRunning {
+                        self.quitAntigravityAndRestore(snapshotId: snapshotId)
+                    } else {
+                        self.setBusy(true)
+                        Assistant.inspectLiveAntigravityProcessesAsync { [weak self] inspection in
+                            guard let self else { return }
+                            self.setBusy(false)
+                            if inspection.hasUiProcesses {
+                                self.quitAntigravityAndRestore(snapshotId: snapshotId)
+                            } else if !inspection.detachedDaemons.isEmpty {
+                                self.cleanupDetachedDaemonsThenRun(
+                                    statusText: L10n.t("maintenance.simple.status_undoing"),
+                                    uiStillRunningKey: "maintenance.restore.quit_body"
+                                ) { [weak self] in
+                                    self?.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+                                }
+                            } else {
+                                self.executeRestoreRequest(snapshotId: snapshotId, restartAfter: false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
