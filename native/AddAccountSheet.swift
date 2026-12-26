@@ -407,9 +407,10 @@ final class AddAccountSheet: NSObject {
             self.postDismissAction = nil
             deferred?()
         }
+        window.makeFirstResponder(currentButton)
         // F06: Sheet 成为 key 后再锁定一次初始焦点，避免 AppKit 按视图顺序落到次级按钮。
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.window.sheetParent != nil else { return }
+            guard let self, !self.isClosed, self.window.sheetParent != nil else { return }
             self.window.makeFirstResponder(self.currentButton)
         }
     }
