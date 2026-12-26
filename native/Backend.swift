@@ -68,13 +68,17 @@ final class BackendBridge {
         #if NATIVE_UI_TEST
         completion?(.success(()))
         #else
-        let launchGen = generation
-        isLaunching = true
+        let launchGen: Int = stateLock.withLock {
+            _isLaunching = true
+            return _generation
+        }
         queue.async { [self] in
             let result = Result { try startChildProcess(expectedGeneration: launchGen) }
             DispatchQueue.main.async {
-                if self.generation == launchGen {
-                    self.isLaunching = false
+                self.stateLock.withLock {
+                    if self._generation == launchGen {
+                        self._isLaunching = false
+                    }
                 }
                 completion?(result)
             }
@@ -109,9 +113,13 @@ final class BackendBridge {
     }
 
     func stop() {
-        generation += 1
+        let targetChild: Process? = stateLock.withLock {
+            _generation += 1
+            _isLaunching = false
+            return _child
+        }
         closeStdinLifeline()
-        if let child, child.isRunning {
+        if let child = targetChild, child.isRunning {
             child.terminate()
             let deadline = Date().addingTimeInterval(1.5)
             while child.isRunning && Date() < deadline {
@@ -356,6 +364,9 @@ final class BackendBridge {
             throw error
         }
         if let expectedGeneration, generation != expectedGeneration {
+            stateLock.withLock {
+                if _child === process { _child = nil }
+            }
             closeStdinLifeline(matching: lifelinePipe)
             if process.isRunning {
                 process.terminate()
@@ -590,9 +601,11 @@ final class BackendBridge {
     /// so an in-flight long command cannot block shutdown, and guarantees `child` termination
     /// and `completion` callback on the main thread within `timeout` seconds.
     func forceStop(timeout: TimeInterval = 2.0, completion: @escaping () -> Void) {
-        generation += 1
-        isLaunching = false
-        isRestarting = true
+        stateLock.withLock {
+            _generation += 1
+            _isLaunching = false
+            _isRestarting = true
+        }
         #if NATIVE_UI_TEST
         DispatchQueue.main.async {
             self.isRestarting = false

@@ -332,6 +332,9 @@ extension Assistant {
                 if raw["environments"] == nil, let topEnvs = value["environments"] { raw["environments"] = topEnvs }
                 if raw["environmentsRevision"] == nil, let topEnvRev = value["environmentsRevision"] { raw["environmentsRevision"] = topEnvRev }
                 if raw["focusedEnvironmentId"] == nil, let topFocused = value["focusedEnvironmentId"] { raw["focusedEnvironmentId"] = topFocused }
+                if let pid = (raw["pid"] as? NSNumber)?.int32Value ?? self.bridge.ownedPID {
+                    self.lastObservedBackendPid = pid
+                }
                 self.statusValue=self.mergeStatusSnapshot(raw, previous:self.statusValue)
                 let incomingEnvRev = (raw["environmentsRevision"] as? NSNumber)?.intValue ?? (raw["environmentsRevision"] as? Int)
                 if raw["environments"] != nil {

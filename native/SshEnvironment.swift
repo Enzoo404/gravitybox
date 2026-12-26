@@ -15,6 +15,10 @@ enum SshEnvironmentResolver {
         var probing: Bool
     }
 
+    private static func normalizeEpochSeconds(_ rawTs: Double) -> Double {
+        rawTs > 10_000_000_000 ? rawTs / 1000.0 : rawTs
+    }
+
     /// Priority SSOT parser for backend-unified `environments: EnvironmentNode[]` payloads.
     static func parseEnvironments(from rawNodes: [[String: Any]]) -> [CanonicalHostEnvironment] {
         var parsed: [(index: Int, node: CanonicalHostEnvironment)] = []
@@ -67,9 +71,6 @@ enum SshEnvironmentResolver {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let lastError = (raw["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-            let normalizeEpochSeconds: (Double) -> Double = { rawTs in
-                rawTs > 10_000_000_000 ? rawTs / 1000.0 : rawTs
-            }
             let quotaLastUpdated = normalizeEpochSeconds(
                 QuotaPresentation.number(raw["lastQuotaObservedAt"])
                     ?? QuotaPresentation.number(raw["quotaLastUpdated"])
@@ -176,9 +177,6 @@ enum SshEnvironmentResolver {
             let resolvedEnvId = envId.isEmpty ? fallbackId : envId
             let rawState = (row["lifecycleState"] as? String) ?? (row["state"] as? String)
             let state = SshHostState(rawSessionState: rawState)
-            let normalizeEpochSeconds: (Double) -> Double = { rawTs in
-                rawTs > 10_000_000_000 ? rawTs / 1000.0 : rawTs
-            }
             let lastFocusedAt = normalizeEpochSeconds(QuotaPresentation.number(row["lastFocusedAt"]) ?? 0)
             let observedAt = normalizeEpochSeconds(QuotaPresentation.number(row["observedAt"]) ?? 0)
             let rawRemoteKey = ((row["primaryRemoteKey"] as? String) ?? (row["remoteKey"] as? String) ?? "")
@@ -267,11 +265,13 @@ enum SshEnvironmentResolver {
             let rawMatchedId = (row["matchedLocalAccountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let matchedId = (rawMatchedId?.isEmpty == false) ? rawMatchedId : nil
             let lastError = (row["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let quotaLastUpdated = QuotaPresentation.number(row["lastQuotaObservedAt"])
-                ?? QuotaPresentation.number(row["quotaLastUpdated"])
-                ?? 0
+            let quotaLastUpdated = normalizeEpochSeconds(
+                QuotaPresentation.number(row["lastQuotaObservedAt"])
+                    ?? QuotaPresentation.number(row["quotaLastUpdated"])
+                    ?? 0
+            )
             let freshness = QuotaFreshness(rawValueOrNil: row["quotaFreshness"] as? String)
-            let lastUsageSyncedAt = QuotaPresentation.number(row["lastUsageSyncedAt"]) ?? 0
+            let lastUsageSyncedAt = normalizeEpochSeconds(QuotaPresentation.number(row["lastUsageSyncedAt"]) ?? 0)
             let machineId = (row["machineId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             return CanonicalHostEnvironment(
