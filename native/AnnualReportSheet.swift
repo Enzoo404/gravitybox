@@ -495,10 +495,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             didInvokeDismiss = true
             let win = sheet
             if Thread.isMainThread {
+                win.delegate = nil
                 win.orderOut(nil)
                 win.close()
             } else {
                 DispatchQueue.main.async {
+                    win.delegate = nil
                     win.orderOut(nil)
                     win.close()
                 }
@@ -574,7 +576,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 NSAnimationContext.runAnimationGroup({ ctx in
                     ctx.duration = 0.22
                     self.toastView.animator().alphaValue = 0
-                }, completionHandler: {
+                }, completionHandler: { [weak self] in
+                    guard let self else { return }
                     if self.toastView.alphaValue <= 0.01 {
                         self.toastView.isHidden = true
                     }

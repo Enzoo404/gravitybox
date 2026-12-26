@@ -508,6 +508,11 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         webView.stopLoading()
     }
 
+    deinit {
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+    }
+
     func captureSnapshot(completion: @escaping (NSImage?) -> Void) {
         let cfg = WKSnapshotConfiguration()
         cfg.rect = webView.bounds

@@ -67,14 +67,21 @@ enum SshEnvironmentResolver {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let lastError = (raw["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-            let quotaLastUpdated = QuotaPresentation.number(raw["lastQuotaObservedAt"])
-                ?? QuotaPresentation.number(raw["quotaLastUpdated"])
-                ?? QuotaPresentation.number((raw["quota"] as? [String: Any])?["last_updated"])
-                ?? 0
-            let observedAt = QuotaPresentation.number(raw["observedAt"])
-                ?? (quotaLastUpdated > 0 ? quotaLastUpdated : 0)
-            let lastFocusedAt = QuotaPresentation.number(raw["lastFocusedAt"]) ?? 0
-            let lastUsageSyncedAt = QuotaPresentation.number(raw["lastUsageSyncedAt"]) ?? 0
+            let normalizeEpochSeconds: (Double) -> Double = { rawTs in
+                rawTs > 10_000_000_000 ? rawTs / 1000.0 : rawTs
+            }
+            let quotaLastUpdated = normalizeEpochSeconds(
+                QuotaPresentation.number(raw["lastQuotaObservedAt"])
+                    ?? QuotaPresentation.number(raw["quotaLastUpdated"])
+                    ?? QuotaPresentation.number((raw["quota"] as? [String: Any])?["last_updated"])
+                    ?? 0
+            )
+            let observedAt = normalizeEpochSeconds(
+                QuotaPresentation.number(raw["observedAt"])
+                    ?? (quotaLastUpdated > 0 ? quotaLastUpdated : 0)
+            )
+            let lastFocusedAt = normalizeEpochSeconds(QuotaPresentation.number(raw["lastFocusedAt"]) ?? 0)
+            let lastUsageSyncedAt = normalizeEpochSeconds(QuotaPresentation.number(raw["lastUsageSyncedAt"]) ?? 0)
 
             let focused = (raw["focused"] as? Bool) ?? false
             let probing = (raw["probing"] as? Bool) ?? false
@@ -169,8 +176,11 @@ enum SshEnvironmentResolver {
             let resolvedEnvId = envId.isEmpty ? fallbackId : envId
             let rawState = (row["lifecycleState"] as? String) ?? (row["state"] as? String)
             let state = SshHostState(rawSessionState: rawState)
-            let lastFocusedAt = QuotaPresentation.number(row["lastFocusedAt"]) ?? 0
-            let observedAt = QuotaPresentation.number(row["observedAt"]) ?? 0
+            let normalizeEpochSeconds: (Double) -> Double = { rawTs in
+                rawTs > 10_000_000_000 ? rawTs / 1000.0 : rawTs
+            }
+            let lastFocusedAt = normalizeEpochSeconds(QuotaPresentation.number(row["lastFocusedAt"]) ?? 0)
+            let observedAt = normalizeEpochSeconds(QuotaPresentation.number(row["observedAt"]) ?? 0)
             let rawRemoteKey = ((row["primaryRemoteKey"] as? String) ?? (row["remoteKey"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let explicitWindowCount = (row["windowCount"] as? Int)

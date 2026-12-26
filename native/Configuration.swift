@@ -239,8 +239,10 @@ final class ConfigurationStore {
         }
         if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if raw["schema"] != nil && (raw["schema"] as? Int) != 2 { throw BackendFailure(message: L10n.t("config.error.unsupported_version")) }
-            if let channel = raw["applicationChannel"], !(channel is String && ["stable", "insiders"].contains(channel as! String)) {
-                throw BackendFailure(message: L10n.t("config.error.invalid_channel"))
+            if let channel = raw["applicationChannel"] {
+                guard let ch = channel as? String, ["stable", "insiders"].contains(ch) else {
+                    throw BackendFailure(message: L10n.t("config.error.invalid_channel"))
+                }
             }
             retainedDocument = raw
             if let current = try? JSONDecoder().decode(AppConfiguration.self, from: data) {

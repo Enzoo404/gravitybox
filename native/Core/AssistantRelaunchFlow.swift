@@ -14,9 +14,18 @@ extension Assistant {
     func setGlobalLanguage(_ configured: String) {
         let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetLanguage = trimmed.isEmpty ? "system" : trimmed
-        let previousConfigured = effectiveConfiguredLanguage()
-        let previousStatus = statusValue
-        let previousLocale = bridge?.preferredLocale
+        if pendingLanguageTarget == nil {
+            rollbackLanguageTarget = effectiveConfiguredLanguage()
+            rollbackLanguageLocale = bridge?.preferredLocale
+            rollbackLanguageStatusConfigured = statusValue.configuredLanguage
+            rollbackLanguageStatusLocale = statusValue.locale
+            rollbackLanguageStatusMode = statusValue.mode
+        }
+        let previousConfigured = rollbackLanguageTarget ?? effectiveConfiguredLanguage()
+        let previousLocale = rollbackLanguageLocale
+        let previousStatusConfigured = rollbackLanguageStatusConfigured ?? statusValue.configuredLanguage
+        let previousStatusLocale = rollbackLanguageStatusLocale ?? statusValue.locale
+        let previousStatusMode = rollbackLanguageStatusMode ?? statusValue.mode
 
         languageCommandGeneration += 1
         let commandGen = languageCommandGeneration
@@ -40,6 +49,11 @@ extension Assistant {
                 DispatchQueue.main.async {
                     guard let self, commandGen == self.languageCommandGeneration else { return }
                     self.pendingLanguageTarget = nil
+                    self.rollbackLanguageTarget = nil
+                    self.rollbackLanguageLocale = nil
+                    self.rollbackLanguageStatusConfigured = nil
+                    self.rollbackLanguageStatusLocale = nil
+                    self.rollbackLanguageStatusMode = nil
                     switch result {
                     case .success(let value):
                         if let raw = value["status"] as? [String: Any] {
@@ -54,9 +68,9 @@ extension Assistant {
                         try? self.configuration.save()
                         self.bridge?.preferredLocale = previousLocale
                         _ = L10n.shared.setLanguage(previousConfigured, notify: true)
-                        self.statusValue.configuredLanguage = previousStatus.configuredLanguage
-                        self.statusValue.locale = previousStatus.locale
-                        self.statusValue.mode = previousStatus.mode
+                        self.statusValue.configuredLanguage = previousStatusConfigured
+                        self.statusValue.locale = previousStatusLocale
+                        self.statusValue.mode = previousStatusMode
                         self.applyLocalizedChrome()
                         self.showMessage(error.localizedDescription, error: true)
                         self.refresh()
@@ -84,8 +98,12 @@ extension Assistant {
         return configuration?.value.hudEnabled ?? true
     }
     func setHudEnabled(_ enable: Bool) {
-        let previousStatus = statusValue
-        let previousConfig = configuration.value.hudEnabled
+        if pendingHudTarget == nil {
+            rollbackHudStatusValue = statusValue.hudEnabled
+            rollbackHudConfigValue = configuration.value.hudEnabled
+        }
+        let previousHudStatus = rollbackHudStatusValue
+        let previousConfig = rollbackHudConfigValue ?? configuration.value.hudEnabled
         hudCommandGeneration += 1
         let commandGen = hudCommandGeneration
         pendingHudTarget = enable
@@ -97,6 +115,8 @@ extension Assistant {
             DispatchQueue.main.async {
                 guard let self, commandGen == self.hudCommandGeneration else { return }
                 self.pendingHudTarget = nil
+                self.rollbackHudStatusValue = nil
+                self.rollbackHudConfigValue = nil
                 switch result {
                 case .success(let value):
                     if let raw = value["status"] as? [String: Any] {
@@ -106,7 +126,7 @@ extension Assistant {
                     }
                     self.updateViews()
                 case .failure(let error):
-                    self.statusValue.hudEnabled = previousStatus.hudEnabled
+                    self.statusValue.hudEnabled = previousHudStatus
                     self.configuration.value.hudEnabled = previousConfig
                     try? self.configuration.save()
                     self.updateViews()

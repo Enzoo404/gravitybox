@@ -294,12 +294,20 @@ extension Assistant {
     }
     @objc func refreshAccountQuotas() {
         guard !quotaRefreshing, pendingAccountTaskId == nil, reachable else { return }
+        quotaRefreshGeneration += 1
+        let refreshGen = quotaRefreshGeneration
         quotaRefreshing = true; quotaRefreshStartedAt = Date(); quotaRefreshError = nil; updateQuotaRefreshControls()
         let poll = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in self?.refresh(taskPollOnly: true) }
         quotaRefreshPollTimer?.invalidate(); quotaRefreshPollTimer = poll
         RunLoop.main.add(poll, forMode: .common); RunLoop.main.add(poll, forMode: .eventTracking)
         bridge.send(["command": "quota_refresh_start"]) { [weak self] response in
             guard let self else { return }
+            guard self.quotaRefreshing, refreshGen == self.quotaRefreshGeneration else {
+                if case .success(let value) = response, let staleTaskId = value["taskId"] as? String, !staleTaskId.isEmpty {
+                    self.bridge.send(["command": "task_cancel", "id": staleTaskId]) { _ in }
+                }
+                return
+            }
             switch response {
             case .failure(let error): self.finishQuotaRefresh(error: error.localizedDescription)
             case .success(let value):
@@ -309,6 +317,7 @@ extension Assistant {
         }
     }
     func finishQuotaRefresh(error: String?) {
+        quotaRefreshGeneration += 1
         quotaRefreshing = false; quotaRefreshStartedAt = nil; pendingAccountTaskId = nil; quotaRefreshError = error; quotaRefreshPollTimer?.invalidate(); quotaRefreshPollTimer = nil
         let now = Date()
         lastAutoQuotaRefreshTriggerAt = now

@@ -597,9 +597,14 @@ extension Assistant {
                 guard let data = try? Data(contentsOf: statusURL),
                       let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.bridge.ownedPID == nil || (raw["pid"] as? NSNumber)?.int32Value == self.bridge.ownedPID else { return }
+                    let rawPid = (raw["pid"] as? NSNumber)?.int32Value
+                    guard let self, self.bridge.ownedPID == nil || rawPid == self.bridge.ownedPID else { return }
                     let rawTaskRev = raw["taskRevision"] as? Int ?? 0
-                    if self.reachable && rawTaskRev < self.statusValue.taskRevision { return }
+                    let pidChanged = rawPid != nil && self.lastObservedBackendPid != nil && rawPid != self.lastObservedBackendPid
+                    if self.reachable && !pidChanged && rawTaskRev < self.statusValue.taskRevision { return }
+                    if let rawPid {
+                        self.lastObservedBackendPid = rawPid
+                    }
                     let wasReachable = self.reachable
                     let taskChanged = self.statusValue.taskRevision != rawTaskRev
                     let prevRemoteSyncRevision = self.statusValue.remoteSyncRevision

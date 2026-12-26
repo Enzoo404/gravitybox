@@ -438,7 +438,7 @@ final class AppUpdateManager {
                 let publishedRaw = (json["published_at"] as? String) ?? ""
                 let publishedDate = publishedRaw.count >= 10 ? String(publishedRaw.prefix(10)) : L10n.t("update.latest_build", fallback: "最新构建")
                 let parsedHtmlURL = Self.httpsURL(from: json["html_url"] as? String)
-                let htmlURL = parsedHtmlURL?.host?.lowercased() == "github.com" ? parsedHtmlURL! : Self.releasesPageURL
+                let htmlURL = (parsedHtmlURL?.host?.lowercased() == "github.com" ? parsedHtmlURL : nil) ?? Self.releasesPageURL
 
                 let effectiveTag = tagName.isEmpty ? "v\(remoteVersion)" : tagName
                 let assetList = (json["assets"] as? [[String: Any]]) ?? []

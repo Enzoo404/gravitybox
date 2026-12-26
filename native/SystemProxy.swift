@@ -577,9 +577,9 @@ enum SystemProxyResolver {
             }
         case .system:
             let snap = snapshot ?? readSystemProxySnapshot()
-            if snap.httpUrl != nil || snap.httpsUrl != nil {
-                let httpUrl = snap.httpUrl ?? snap.httpsUrl!
-                let httpsUrl = snap.httpsUrl ?? snap.httpUrl!
+            if let fallbackUrl = snap.httpUrl ?? snap.httpsUrl {
+                let httpUrl = snap.httpUrl ?? fallbackUrl
+                let httpsUrl = snap.httpsUrl ?? fallbackUrl
                 let noProxy = buildNoProxy(exceptions: snap.exceptions)
                 return .active(
                     httpUrl: httpUrl,

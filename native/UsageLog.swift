@@ -534,6 +534,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         self.onDismiss = onDismiss
         guard let app else { return }
         app.presentRetainedSheet(controller: self, sheet: sheet, in: window) { [weak self] _ in
+            self?.cleanupAfterDismiss()
             self?.onDismiss?()
         }
         fetch()
@@ -543,7 +544,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         if let snapshotID { app?.bridge.send(["command":"usage_snapshot_release","snapshotId":snapshotID]) { _ in } }
         snapshotID = nil; offset = 0; fetch(force: true)
     }
-    @objc func closeSheet() {
+    func cleanupAfterDismiss() {
         if let languageObserver {
             NotificationCenter.default.removeObserver(languageObserver)
             self.languageObserver = nil
@@ -552,7 +553,10 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             NotificationCenter.default.removeObserver(privacyMaskObserver)
             self.privacyMaskObserver = nil
         }
-        if let snapshotID { app?.bridge.send(["command":"usage_snapshot_release","snapshotId":snapshotID]) { _ in } }
+        if let snapshotID {
+            self.snapshotID = nil
+            app?.bridge.send(["command":"usage_snapshot_release","snapshotId":snapshotID]) { _ in }
+        }
         if let writer = activeExportWriter {
             activeExportWriter = nil
             writer.requestCancel()
@@ -560,7 +564,17 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                 writer.abort()
             }
         }
-        snapshotID = nil; closed = true; requestRevision += 1; searchDebounce?.cancel(); sheet.sheetParent?.endSheet(sheet) }
+        if !closed {
+            closed = true
+            requestRevision += 1
+        }
+        searchDebounce?.cancel()
+        searchDebounce = nil
+    }
+    @objc func closeSheet() {
+        cleanupAfterDismiss()
+        sheet.sheetParent?.endSheet(sheet)
+    }
     @objc func periodChanged() {
         let selectedIdx = period.selectedSegment
         let nextUsingCustom = hasInheritedCustomRange && selectedIdx == 4

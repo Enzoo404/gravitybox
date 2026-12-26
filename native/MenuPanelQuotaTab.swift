@@ -205,7 +205,11 @@ extension MenuPanelController {
             } else {
                 quotaWarningLabel.isHidden = true
             }
-            quotaFooterLabel.stringValue = app.reachable ? L10n.t("menu_panel.quota.empty_footer", fallback: "保存账号后即可在菜单栏实时查看各模型周期配额") : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+            quotaFooterLabel.stringValue = app.reachable
+                ? L10n.t("menu_panel.quota.empty_footer", fallback: "保存账号后即可在菜单栏实时查看各模型周期配额")
+                : (app.bridge.isOwnedProcessRunning
+                    ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                    : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线"))
             quotaFooterLabel.textColor = .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(nil)

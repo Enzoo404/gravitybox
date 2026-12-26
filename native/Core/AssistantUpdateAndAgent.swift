@@ -253,6 +253,8 @@ extension Assistant {
         quotaRefreshTimer?.invalidate(); quotaRefreshTimer = nil
         quotaRefreshPollTimer?.invalidate(); quotaRefreshPollTimer = nil
         autoUpdateTimer?.invalidate(); autoUpdateTimer = nil
+        uiBootstrapSaveWorkItem?.cancel(); uiBootstrapSaveWorkItem = nil
+        updateManager.downloadTask?.cancel()
         removeQuotaScheduleObservers()
         if configSaveWorkItem != nil {
             configSaveWorkItem?.cancel()
@@ -302,9 +304,7 @@ extension Assistant {
     }
 
     private func isUpdateInstallLocked() -> Bool {
-        if updateManager.installationInFlight { return true }
-        if case .installing = updateManager.state { return true }
-        return false
+        updateManager.isInstallLocked
     }
 
     func performQuit() {
@@ -327,6 +327,8 @@ extension Assistant {
         quotaRefreshTimer?.invalidate(); quotaRefreshTimer = nil
         quotaRefreshPollTimer?.invalidate(); quotaRefreshPollTimer = nil
         autoUpdateTimer?.invalidate(); autoUpdateTimer = nil
+        uiBootstrapSaveWorkItem?.cancel(); uiBootstrapSaveWorkItem = nil
+        updateManager.downloadTask?.cancel()
         removeQuotaScheduleObservers()
         if configSaveWorkItem != nil {
             configSaveWorkItem?.cancel()
