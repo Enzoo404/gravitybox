@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Controller } from '../controller.js';
-import { atomicJson, readOptionalJson, sanitizeError } from '../files.js';
+import { atomicJson, readJsonStrictOrMissing, readOptionalJson, sanitizeError } from '../files.js';
 import { resolveInitialRuntimeLanguage, resolveLocale, setActiveLocale } from '../i18n.js';
 import { withProcessLease } from '../process-lock.js';
 import type { UsageStatsManager } from '../usage.js';
@@ -74,9 +74,8 @@ export async function createRuntimePreferences(
 
   const saveRuntimePreferences = async (patch: RuntimePreferencesPatch) => {
     const currentPrefs =
-      (await readOptionalJson<Record<string, unknown>>(
+      (await readJsonStrictOrMissing<Record<string, unknown>>(
         join(stateDir, 'runtime-preferences.json'),
-        'runtime-preferences.json',
       )) ?? {};
     const nextPrefs: Record<string, unknown> = { ...currentPrefs };
     delete nextPrefs.translationEnabled;
@@ -89,7 +88,7 @@ export async function createRuntimePreferences(
       await withProcessLease(
         join(stateDir, 'config.json.lock'),
         async () => {
-          const currentConfig = (await readOptionalJson<Record<string, unknown>>(configPath, 'config.json')) ?? {};
+          const currentConfig = (await readJsonStrictOrMissing<Record<string, unknown>>(configPath)) ?? {};
           if (currentConfig.schema === undefined || currentConfig.schema === 2) {
             const nextConfig: Record<string, unknown> = { ...currentConfig };
             delete nextConfig.translationEnabled;

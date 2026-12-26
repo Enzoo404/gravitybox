@@ -292,3 +292,23 @@ test('SqliteReadSnapshot: handles pre-aborted signals, concurrent query guard, v
   assert.equal(stats.queuedScanTasks, 0);
   assert.ok(stats.idleWorkers <= 1);
 });
+
+test('sqlite-read pool: closeSqliteReadPool terminates active/queued scans without resurrecting idle workers and allows fresh epoch scans', async (t) => {
+  const dir = await setupPoolFixture(t, 'gb-sqlite-close-');
+  const dbPath = join(dir, 'close.db');
+  createUsageFixtureDb(dbPath, 80);
+
+  const inFlight = Array.from({ length: 6 }, () => runUsageDbScanInWorker({ dbPath }));
+  await closeSqliteReadPool();
+  const settled = await Promise.all(inFlight);
+  assert.equal(settled.length, 6);
+
+  const afterClose = getSqliteScanPoolStatsForTest();
+  assert.equal(afterClose.activeScanWorkers, 0);
+  assert.equal(afterClose.queuedScanTasks, 0);
+  assert.equal(afterClose.idleWorkers, 0);
+
+  const fresh = await runUsageDbScanInWorker({ dbPath });
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.genRows.length, 80);
+});

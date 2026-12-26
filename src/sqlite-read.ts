@@ -13,12 +13,16 @@ const idleWorkers: Array<{ worker: Worker; timer: NodeJS.Timeout; cleanup: () =>
 const noopWorkerErrorHandler = () => {};
 
 interface QueuedScanTask {
+  epoch: number;
   runWithWorker: (worker: Worker) => void;
   signal?: AbortSignal;
   onAbortCancel?: () => void;
+  onPoolClose: () => void;
 }
 
+let poolEpoch = 0;
 let activeScanWorkers = 0;
+const activeScanWorkerSet = new Set<Worker>();
 const pendingScanTasks: QueuedScanTask[] = [];
 let totalWorkersCreatedForTest = 0;
 
@@ -59,13 +63,28 @@ function terminateWorkerSafely(worker: Worker): Promise<number | undefined> {
   return worker.terminate().catch(() => undefined);
 }
 
-/** Terminate all idle pooled SQLite read workers and clear their keepalive timers. */
+/** Terminate all idle and active pooled SQLite read workers, cancel queued scans, and advance pool epoch. */
 export async function closeSqliteReadPool(): Promise<void> {
+  poolEpoch += 1;
+  const queued = pendingScanTasks.splice(0, pendingScanTasks.length);
+  for (const task of queued) {
+    if (task.signal && task.onAbortCancel) {
+      task.signal.removeEventListener('abort', task.onAbortCancel);
+    }
+    task.onPoolClose();
+  }
   const entries = idleWorkers.splice(0, idleWorkers.length);
   for (const entry of entries) {
     entry.cleanup();
   }
-  await Promise.allSettled(entries.map((entry) => terminateWorkerSafely(entry.worker)));
+  const active = [...activeScanWorkerSet];
+  activeScanWorkerSet.clear();
+  activeScanWorkers = 0;
+  const workersToTerminate = new Set<Worker>([
+    ...entries.map((entry) => entry.worker),
+    ...active,
+  ]);
+  await Promise.allSettled([...workersToTerminate].map((worker) => terminateWorkerSafely(worker)));
 }
 
 function acquirePooledWorker(path: string): Worker {
@@ -93,18 +112,29 @@ function drainPendingScanTasks(): void {
     if (next.signal && next.onAbortCancel) {
       next.signal.removeEventListener('abort', next.onAbortCancel);
     }
+    if (next.epoch !== poolEpoch) {
+      next.onPoolClose();
+      continue;
+    }
     if (next.signal?.aborted) {
       next.onAbortCancel?.();
       continue;
     }
     activeScanWorkers += 1;
     const worker = acquirePooledWorker('');
+    activeScanWorkerSet.add(worker);
     next.runWithWorker(worker);
   }
 }
 
-function releaseOrReuseScanWorker(worker: Worker, healthy: boolean): void {
+function releaseOrReuseScanWorker(worker: Worker, healthy: boolean, taskEpoch: number): void {
+  if (taskEpoch !== poolEpoch) {
+    activeScanWorkerSet.delete(worker);
+    void terminateWorkerSafely(worker);
+    return;
+  }
   if (!healthy || worker.threadId < 0) {
+    activeScanWorkerSet.delete(worker);
     void terminateWorkerSafely(worker);
     activeScanWorkers = Math.max(0, activeScanWorkers - 1);
     drainPendingScanTasks();
@@ -115,6 +145,10 @@ function releaseOrReuseScanWorker(worker: Worker, healthy: boolean): void {
     if (next.signal && next.onAbortCancel) {
       next.signal.removeEventListener('abort', next.onAbortCancel);
     }
+    if (next.epoch !== poolEpoch) {
+      next.onPoolClose();
+      continue;
+    }
     if (next.signal?.aborted) {
       next.onAbortCancel?.();
       continue;
@@ -122,12 +156,13 @@ function releaseOrReuseScanWorker(worker: Worker, healthy: boolean): void {
     next.runWithWorker(worker);
     return;
   }
+  activeScanWorkerSet.delete(worker);
   activeScanWorkers = Math.max(0, activeScanWorkers - 1);
-  releasePooledWorker(worker);
+  releasePooledWorker(worker, taskEpoch);
 }
 
-function releasePooledWorker(worker: Worker) {
-  if (idleWorkers.length >= MAX_IDLE_WORKERS || worker.threadId < 0) {
+function releasePooledWorker(worker: Worker, expectedEpoch = poolEpoch) {
+  if (expectedEpoch !== poolEpoch || idleWorkers.length >= MAX_IDLE_WORKERS || worker.threadId < 0) {
     void terminateWorkerSafely(worker);
     return;
   }
@@ -251,6 +286,7 @@ export class SqliteReadSnapshot {
     const id=randomUUID();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{this.tainted=true;this.fail(bt('sqlite.err.batch_budget'));void terminateWorkerSafely(worker);},8000);
+      timer.unref?.();
       this.pending={id,resolve,timer};worker.postMessage({id,locale:getActiveLocale(),...payload});
     });
   }
@@ -264,19 +300,21 @@ export class SqliteReadSnapshot {
     }
     const worker = this.worker;
     if (!worker) return;
+    const closeEpoch = poolEpoch;
     if (!this.tainted) {
       const closeId = `close-${randomUUID()}`;
       let timer: NodeJS.Timeout | undefined;
       const closedPromise = new Promise<boolean>(resolve => {
         this.closeWaiter = { id: closeId, resolve: () => resolve(true) };
         timer = setTimeout(() => { this.closeWaiter = undefined; resolve(false); }, 1000);
+        timer.unref?.();
       });
       worker.postMessage({ id: closeId, close: true, reusable: true });
       const reusableOk = await closedPromise;
       clearTimeout(timer);
       this.detachListeners();
       if (reusableOk && !this.tainted) {
-        releasePooledWorker(worker);
+        releasePooledWorker(worker, closeEpoch);
         return;
       }
     }
@@ -311,6 +349,7 @@ function runPooledSqliteTask<T>(params: {
   onAbort?: (resolve: (value: T) => void, reject: (err: Error) => void) => void;
 }): Promise<T> {
   const { payload, timeoutMs, signal, onMessage, onError, onExit, onTimeout, onAbort } = params;
+  const taskEpoch = poolEpoch;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     if (signal?.aborted && onAbort) {
@@ -319,13 +358,17 @@ function runPooledSqliteTask<T>(params: {
       return;
     }
     const executeOnWorker = (worker: Worker) => {
-      if (settled) {
-        releaseOrReuseScanWorker(worker, true);
+      if (settled || taskEpoch !== poolEpoch) {
+        releaseOrReuseScanWorker(worker, taskEpoch === poolEpoch, taskEpoch);
+        if (!settled) {
+          settled = true;
+          onExit(resolve, reject);
+        }
         return;
       }
       if (signal?.aborted && onAbort) {
         settled = true;
-        releaseOrReuseScanWorker(worker, true);
+        releaseOrReuseScanWorker(worker, true, taskEpoch);
         onAbort(resolve, reject);
         return;
       }
@@ -342,7 +385,7 @@ function runPooledSqliteTask<T>(params: {
             if (settled) return;
             settled = true;
             cleanup();
-            releaseOrReuseScanWorker(worker, false);
+            releaseOrReuseScanWorker(worker, false, taskEpoch);
             onAbort(resolve, reject);
           }
         : undefined;
@@ -350,30 +393,31 @@ function runPooledSqliteTask<T>(params: {
         if (!msg || msg.id !== id || settled) return;
         settled = true;
         cleanup();
-        releaseOrReuseScanWorker(worker, true);
+        releaseOrReuseScanWorker(worker, true, taskEpoch);
         onMessage(msg, resolve, reject);
       };
       const handleError = (err: Error) => {
         if (settled) return;
         settled = true;
         cleanup();
-        releaseOrReuseScanWorker(worker, false);
+        releaseOrReuseScanWorker(worker, false, taskEpoch);
         onError(err, resolve, reject);
       };
       const handleExit = () => {
         if (settled) return;
         settled = true;
         cleanup();
-        releaseOrReuseScanWorker(worker, false);
+        releaseOrReuseScanWorker(worker, false, taskEpoch);
         onExit(resolve, reject);
       };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         cleanup();
-        releaseOrReuseScanWorker(worker, false);
+        releaseOrReuseScanWorker(worker, false, taskEpoch);
         onTimeout(resolve, reject);
       }, timeoutMs);
+      timer.unref?.();
 
       if (signal && handleAbort) {
         signal.addEventListener('abort', handleAbort, { once: true });
@@ -386,13 +430,21 @@ function runPooledSqliteTask<T>(params: {
 
     if (activeScanWorkers < MAX_ACTIVE_SCAN_WORKERS) {
       activeScanWorkers += 1;
-      executeOnWorker(acquirePooledWorker(''));
+      const worker = acquirePooledWorker('');
+      activeScanWorkerSet.add(worker);
+      executeOnWorker(worker);
       return;
     }
 
     const queuedTask: QueuedScanTask = {
+      epoch: taskEpoch,
       runWithWorker: executeOnWorker,
       signal,
+      onPoolClose: () => {
+        if (settled) return;
+        settled = true;
+        onExit(resolve, reject);
+      },
     };
     if (signal && onAbort) {
       const cancelQueued = () => {

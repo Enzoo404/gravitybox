@@ -211,7 +211,16 @@ export class UsageLedger {
                     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
                     return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
                 }
-                return await runWithTerminateBarrier(false);
+                try {
+                    return await runWithTerminateBarrier(false);
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    if (msg.includes('[GB_MIGRATION_IN_PROGRESS]') || hasPendingV3MigrationArtifacts(this.path)) {
+                        await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+                        return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
+                    }
+                    throw err;
+                }
             } finally {
                 this.activeRequestCount = Math.max(0, this.activeRequestCount - 1);
                 if (this.activeRequestCount === 0 && !this.inflight && this.worker && !this.closed) {
@@ -300,6 +309,7 @@ export class UsageLedger {
                     this.destroyWorker(new Error(bt('ledger.err.timeout')));
                 }
             }, timeoutMs);
+            timer.unref?.();
             this.inflight = {
                 id,
                 resolve: (value: unknown) => resolve(value as T),
@@ -316,7 +326,15 @@ export class UsageLedger {
                 options,
                 hasProcessLease,
             };
-            worker.postMessage(message);
+            try {
+                worker.postMessage(message);
+            } catch (postErr) {
+                clearTimeout(timer);
+                if (this.inflight?.id === id) {
+                    this.inflight = null;
+                }
+                reject(postErr);
+            }
         });
     }
     load(control?: LedgerRequestControl): Promise<LedgerEvent[]> {
@@ -535,7 +553,49 @@ export class UsageLedger {
     /** Recycle the active worker after an external restore while keeping the UsageLedger instance usable. */
     async recycleWorker(timeoutMs = 1000): Promise<void> {
         if (this.closed) return;
-        await this.drainAndTerminateWorker(timeoutMs, false);
+        const waitMs = Math.max(0, Math.floor(timeoutMs));
+        let releaseBarrier!: () => void;
+        const barrierReady = new Promise<void>((resolve) => {
+            releaseBarrier = resolve;
+        });
+        let barrierEntered = false;
+        const prevQueue = this.workerQueue.catch(() => {});
+        const barrierTask = prevQueue.then(async () => {
+            barrierEntered = true;
+            await barrierReady;
+        });
+        this.workerQueue = barrierTask.catch(() => {});
+        let queueTimer: NodeJS.Timeout | undefined;
+        try {
+            await Promise.race([
+                prevQueue,
+                new Promise<void>((resolve) => {
+                    queueTimer = setTimeout(resolve, waitMs);
+                    queueTimer.unref?.();
+                }),
+            ]);
+            this.destroyWorker();
+            if (this.pendingTerminate) {
+                let termTimer: NodeJS.Timeout | undefined;
+                try {
+                    await Promise.race([
+                        this.pendingTerminate.catch(() => {}),
+                        new Promise<void>((resolve) => {
+                            termTimer = setTimeout(resolve, Math.min(1000, waitMs));
+                            termTimer.unref?.();
+                        }),
+                    ]);
+                } finally {
+                    if (termTimer) clearTimeout(termTimer);
+                }
+            }
+        } finally {
+            if (queueTimer) clearTimeout(queueTimer);
+            releaseBarrier();
+            if (!barrierEntered) {
+                void barrierTask.catch(() => {});
+            }
+        }
     }
 
     /** Drain queued ledger mutations up to `timeoutMs` and terminate the worker cleanly. */

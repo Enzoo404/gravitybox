@@ -65,6 +65,7 @@ import { invalidateAggregateIndexCache } from './usage-aggregate.js';
 import { getDbIdentity, initializedDbIdentities } from './usage/worker-validation.js';
 import {
     hasPendingAppUpdateTransaction,
+    hasPendingV3MigrationArtifacts,
     migrateLedgerV2ToV3,
     recoverInterruptedV3MigrationIfNeeded,
 } from './usage/ledger-migrate-v3.js';
@@ -132,6 +133,9 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         recoverInterruptedV3MigrationIfNeeded(path);
     }
     if (!existsSync(path)) {
+        if (hasPendingV3MigrationArtifacts(path)) {
+            throw new Error('[GB_MIGRATION_IN_PROGRESS] Ledger v2->v3 swap in progress; retry with ledger lease');
+        }
         if (operation === 'count') return getLegacyEvents().length;
         if (operation === 'locks' || operation === 'receipts' || operation === 'local-source-receipts') return {};
         if (operation === 'load-quota-snapshots') return [];

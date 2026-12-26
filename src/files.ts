@@ -63,6 +63,28 @@ export async function readOptionalJson<T = Record<string, unknown>>(path: string
   }
 }
 
+/**
+ * Read a JSON object file for read-modify-write paths: returns null ONLY on ENOENT,
+ * and rethrows any I/O lock, parse corruption, or non-object payload so callers never
+ * silently overwrite existing user config with `{}`.
+ */
+export async function readJsonStrictOrMissing<T extends Record<string, unknown> = Record<string, unknown>>(
+  path: string,
+): Promise<T | null> {
+  let raw: string;
+  try {
+    raw = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Expected JSON object in ${basenameForLog(path)}`);
+  }
+  return parsed as T;
+}
+
 function basenameForLog(filePath: string): string {
   const idx = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
   return idx >= 0 ? filePath.slice(idx + 1) : filePath;

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { loadBootstrapCliConfig, migrateLegacyInsidersConfig } from '../dist/bootstrap/cli-config.js';
+import { createRuntimePreferences } from '../dist/bootstrap/runtime-preferences.js';
+import { readJsonStrictOrMissing } from '../dist/files.js';
 import { bt } from '../dist/i18n.js';
 import {
   cleanupIpcEndpoint,
@@ -383,4 +385,30 @@ test('migrateLegacyInsidersConfig: 非 insiders 早退、正常迁移与 EEXIST 
   await rm(backupPath, { force: true });
   await migrateLegacyInsidersConfig(root, 'insiders');
   await assert.rejects(() => readFile(backupPath, 'utf8'), { code: 'ENOENT' });
+});
+
+test('saveRuntimePreferences: 损坏 config.json 时拒绝覆写清空用户配置，且 readJsonStrictOrMissing 仅放行 ENOENT', async (t) => {
+  const root = await makeTempDir(t, 'gb-bootstrap-prefs-');
+  const missing = await readJsonStrictOrMissing(join(root, 'nonexistent.json'));
+  assert.equal(missing, null);
+
+  const corruptConfigPath = join(root, 'config.json');
+  const corruptRaw = '{"schema":2,"antigravityProxyMode":"manual",';
+  await writeFile(corruptConfigPath, corruptRaw, 'utf8');
+  await assert.rejects(() => readJsonStrictOrMissing(corruptConfigPath));
+
+  const prefs = await createRuntimePreferences({
+    stateDir: root,
+    channelStateDir: root,
+    explicitLocaleArg: undefined,
+    effectiveInitialSystemLocales: 'zh-Hans',
+    configuredAppLanguage: 'zh-Hans',
+    configuredHudEnabled: true,
+  });
+
+  // config.json 损坏时，saveRuntimePreferences 不得将其静默覆写为空对象或仅含 hudEnabled 的配置
+  await prefs.saveRuntimePreferences({ hudEnabled: false });
+  assert.equal(await readFile(corruptConfigPath, 'utf8'), corruptRaw);
+  const savedRuntimePrefs = JSON.parse(await readFile(join(root, 'runtime-preferences.json'), 'utf8'));
+  assert.equal(savedRuntimePrefs.hudEnabled, false);
 });
