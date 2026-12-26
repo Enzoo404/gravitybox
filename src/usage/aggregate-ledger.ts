@@ -19,15 +19,7 @@ import {
     startOfLocalDayOffset,
     WeightedSpeedTracker,
 } from '../usage-speed.js';
-import {
-    calculateEstimatedUsd,
-    computeActivePricingWindowSignature,
-    lookupPricingEntry,
-    resolveContextTierPricing,
-    resolvePricingForTimestamp,
-    type ApiPricing,
-    type ApiPricingEntry,
-} from '../pricing.js';
+import { computeActivePricingWindowSignature } from '../pricing.js';
 import { bt } from '../i18n.js';
 import {
     buildAvailableEnvironments,
@@ -35,13 +27,11 @@ import {
     createCachedUnitPriceParser,
     createEmptyPeriod,
     formatLocalDate,
-    isUnpricedZeroSentinel,
     safeRollback,
     type AggHourlyBucketEntry,
     type AggModelBucket,
     type AggregateOptions,
     type EnvAggregateCounters,
-    type IndexedLedgerRow,
     type LedgerSnapshot,
 } from './aggregate-env-pricing.js';
 import {
@@ -59,14 +49,9 @@ import {
     normalizePinnedKnownAccounts,
 } from './aggregate-identity.js';
 import {
-    buildColumnarLedgerRangeWhere,
     createLegacyRateLockVerifier,
     isEventIndexCurrent,
 } from './aggregate-index-query.js';
-import {
-    hydrateIndexRowFromColumnar,
-    hydrateIndexRowFromPayload,
-} from './aggregate-index-backfill.js';
 import {
     addToAggModelMap,
     applyPeriodSpeedSummary,
@@ -77,15 +62,13 @@ import {
 } from './aggregate-ledger-fastpath.js';
 import { tryRunStandardSqlPushdown } from './aggregate-ledger-sql-pushdown.js';
 import {
-    createRateProfileEncoder,
-    hasEventSeqColumns,
+    createIndexedCostResolver,
+    streamLedgerRowsWithParams,
+} from './aggregate-ledger-stream.js';
+import {
     hasRateProfilesTable,
-    rateProfilesLeftJoinSql,
-    resolvedRatePriceExpr,
-    selectFirstEventSeq,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
-import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 /** Streams indexed ledger rows on the worker. No full-history array reaches the UI process. */
 export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): TokenUsageSummary & {
@@ -145,10 +128,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
     let unknownCount = 0, unknownTokens = 0, unattributedRequests = 0, unattributedTokens = 0;
     const extraPriceKeys = Object.keys(options.prices);
-    const priceEntries = new Map<string, ApiPricingEntry | undefined>();
     const hasRateProfiles = !dryRunLocks && hasRateProfilesTable(db);
-    const rateEncoder = dryRunLocks ? null : createRateProfileEncoder(db);
-    const saveLock = dryRunLocks ? null : db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET usd=excluded.usd,unit_price=excluded.unit_price');
     const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
     const knownById = new Map(options.accounts.map(acc => [acc.id, acc]));
     const knownEmailCounts = new Map<string, number>();
@@ -173,112 +153,6 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const envStats = new Map<string, EnvAggregateCounters>();
     const allSshEnvsSeen = new Map<string, string>();
     let minPositiveTs = Infinity;
-    let changedRateMinSeq = Number.POSITIVE_INFINITY;
-    let healedUnpricedCount = 0;
-    const firstSequence = dryRunLocks ? null : db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
-    const firstSequenceFromEvents = !dryRunLocks && hasEventSeqColumns(db)
-        ? db.prepare('SELECT created_seq AS seq FROM events WHERE event_key=?')
-        : null;
-    const compactPriceCache = new WeakMap<ApiPricing, { compact: ApiPricing; json: string }>();
-    const getCompactPrice = (price: ApiPricing): { compact: ApiPricing; json: string } => {
-        let hit = compactPriceCache.get(price);
-        if (!hit) {
-            const { intervals: _intervals, ...compact } = price as ApiPricing & { intervals?: unknown };
-            const compactPrice = compact as ApiPricing;
-            hit = { compact: compactPrice, json: JSON.stringify(compactPrice) };
-            compactPriceCache.set(price, hit);
-        }
-        return hit;
-    };
-    let writeTxOpened = false;
-    const ensureWriteTx = () => {
-        if (!dryRunLocks && !writeTxOpened) {
-            db.exec('BEGIN IMMEDIATE');
-            writeTxOpened = true;
-        }
-    };
-    const resolveIndexedCost = (
-        rowItem: IndexedLedgerRow,
-        allowWriteLock: boolean
-    ): number | null => {
-        const event = rowItem.event;
-        if (event.timestamp_seconds <= 0 || !event.event_key) return null;
-        let locked: ApiPricing | null = rowItem.lockedPrice;
-        let existingUsd: number | null = rowItem.lockedUsd;
-        let hasRawLock = rowItem.hasRawLock;
-        let hasLegacyDryLock = false;
-        if (dryRunLocks) {
-            const dry = dryRunLocks.get(event.event_key);
-            if (dry) {
-                locked = parseUnitPrice(dry.unit_price);
-                existingUsd = dry.usd;
-                hasRawLock = true;
-            } else if (!options.ignoreLegacyRates && event.legacy_event_key && legacyLockVerifier.canInheritLegacyLock(event.event_key, event.legacy_event_key, event)) {
-                const legacyDry = dryRunLocks.get(event.legacy_event_key);
-                if (legacyDry) {
-                    locked = parseUnitPrice(legacyDry.unit_price);
-                    if (existingUsd === null && legacyDry.usd !== undefined) existingUsd = Number(legacyDry.usd);
-                    hasLegacyDryLock = true;
-                }
-            }
-        }
-        const key = event.model;
-        let priceEntry = priceEntries.get(key);
-        if (priceEntry === undefined && !priceEntries.has(key)) {
-            priceEntry = lookupPricingEntry(options.prices, key)?.entry;
-            priceEntries.set(key, priceEntry);
-        }
-        const zeroSentinel = isUnpricedZeroSentinel(locked);
-        const cw = event.cache_write_tokens ?? 0;
-        const promptTokens = event.input_tokens + event.cached_tokens + cw;
-        const lockedEffective = locked && !zeroSentinel ? resolveContextTierPricing(locked, promptTokens) : null;
-        const lockedMissingCw = Boolean(
-            lockedEffective &&
-            cw > 0 &&
-            (!Number.isFinite(lockedEffective.cacheWrite) || lockedEffective.cacheWrite! < 0)
-        );
-        const canReuseLocked = Boolean(locked && !zeroSentinel && !lockedMissingCw);
-        const price = canReuseLocked ? locked : resolvePricingForTimestamp(priceEntry, event.timestamp_seconds, key);
-        const effectivePrice = canReuseLocked
-            ? lockedEffective
-            : (price ? resolveContextTierPricing(price, promptTokens) : null);
-        if (
-            !price ||
-            (!canReuseLocked && isUnpricedZeroSentinel(price)) ||
-            !effectivePrice ||
-            (cw > 0 && (!Number.isFinite(effectivePrice.cacheWrite) || effectivePrice.cacheWrite! < 0))
-        ) {
-            return null;
-        }
-        const cost = canReuseLocked && !event.source_id && existingUsd !== null && existingUsd !== undefined
-            ? Number(existingUsd)
-            : calculateEstimatedUsd(event.input_tokens, event.output_tokens, event.cached_tokens, price, cw);
-        if (allowWriteLock && !(dryRunLocks && hasLegacyDryLock && canReuseLocked) && (!hasRawLock || zeroSentinel || lockedMissingCw || existingUsd === null || Number(existingUsd) !== cost)) {
-            const { compact, json: compactJson } = getCompactPrice(price);
-            if (dryRunLocks) {
-                dryRunLocks.set(event.event_key, { unit_price: compactJson, usd: cost });
-            } else {
-                ensureWriteTx();
-                saveLock!.run(event.event_key, rateEncoder!.encode(compactJson), cost);
-                rowItem.hasRawLock = true;
-                rowItem.lockedPrice = compact;
-                rowItem.lockedUsd = cost;
-                if (changedRateMinSeq > 1) {
-                    const firstSeq =
-                        rowItem.createdSeq !== undefined && rowItem.createdSeq > 0
-                            ? rowItem.createdSeq
-                            : selectFirstEventSeq(db, event.event_key, {
-                                  fromEvents: firstSequenceFromEvents,
-                                  fromRevisions: firstSequence!,
-                              });
-                    changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSeq ?? 0));
-                }
-            }
-            if (!canReuseLocked) healedUnpricedCount++;
-        }
-        return cost;
-    };
-
     const tzOffset = today.getTimezoneOffset();
     const todayDateStr = formatLocalDate(today);
     const resolvedCacheKey = dryRunLocks ? null : resolveAggregateIndexCacheKey(db, options.cacheKey);
@@ -287,103 +161,32 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         : null;
     const parseUnitPrice = createCachedUnitPriceParser(2048);
     const selectLock = dryRunLocks ? null : selectRateLockByKeyStmt(db, hasRateProfiles);
-    const rateProfileJoin = rateProfilesLeftJoinSql('l', 'rp', hasRateProfiles);
-    const ratePriceExpr = resolvedRatePriceExpr('l', 'rp', hasRateProfiles);
     const resolveLocalDateParts = createLocalDatePartsResolver();
     const ignoreLegacyRates = Boolean(options.ignoreLegacyRates);
-
-    function* streamLedgerRows(range?: { startSec: number; endExclusiveSec: number }): Generator<IndexedLedgerRow> {
-        const src = resolveActiveEventsSource(db);
-        if (range) {
-            if (useColumnar && !dryRunLocks) {
-                const { whereSql, params } = buildColumnarLedgerRangeWhere({
-                    db,
-                    nonSyntheticActiveCond: src.nonSyntheticActiveCond('ei'),
-                    startSec: range.startSec,
-                    endExclusiveSec: range.endExclusiveSec,
-                    selectedEnvId,
-                    selectedAccountId,
-                    selectedIsEmailForm,
-                    targetEmail,
-                });
-                const createdSeqCol = src.isV3 ? ',ei.created_seq' : '';
-                const stmt = db.prepare(
-                    `SELECT ei.event_key,ei.timestamp,ei.account_id,ei.account_email,ei.account_email_lower,ei.account_confidence,
-                            ei.env_kind,ei.env_id,ei.env_label,ei.model,ei.thinking_effort,
-                            ei.input_tokens,ei.output_tokens,ei.cached_tokens,ei.cache_write_tokens,ei.total_tokens,
-                            ei.streaming_duration_seconds,ei.ttft_seconds,ei.source_id,ei.db_file,ei.legacy_event_key,ei.is_synthetic,
-                            ei.trajectory_id,ei.execution${createdSeqCol},
-                            ${ratePriceExpr} AS unit_price,l.usd
-                     FROM ${src.table} ei
-                     LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                     ${rateProfileJoin}
-                     WHERE ${whereSql}`
-                );
-                for (const row of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
-                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts);
-                }
-                return;
-            }
-            if (src.isV3) {
-                const stmt = dryRunLocks
-                    ? db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
-                                         e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
-                                         e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
-                                         e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                         e.trajectory_id,e.execution,e.created_seq
-                                  FROM events e WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`)
-                    : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
-                                         e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
-                                         e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
-                                         e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                         e.trajectory_id,e.execution,e.created_seq,
-                                         ${ratePriceExpr} AS unit_price,l.usd
-                                  FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
-                                  WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
-                for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<Record<string, unknown>>) {
-                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts, dryRunLocks);
-                }
-                return;
-            }
-            const stmt = dryRunLocks
-                ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?')
-                : db.prepare(`SELECT e.payload,${ratePriceExpr} AS unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin} LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?`);
-            for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<Record<string, unknown>>) {
-                yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
-            }
-            return;
-        }
-        if (src.isV3) {
-            // Unfiltered full-history v3 scan: bypass non-covering partial indexes (events_active_env_time)
-            // so SQLite performs a sequential table scan instead of random primary-key lookups.
-            const stmt = dryRunLocks
-                ? db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
-                                     e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
-                                     e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
-                                     e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                     e.trajectory_id,e.execution,e.created_seq
-                              FROM events e NOT INDEXED WHERE e.is_superseded=0`)
-                : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
-                                     e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
-                                     e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
-                                     e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
-                                     e.trajectory_id,e.execution,e.created_seq,
-                                     ${ratePriceExpr} AS unit_price,l.usd
-                              FROM events e NOT INDEXED LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
-                              WHERE e.is_superseded=0`);
-            for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-                yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts, dryRunLocks);
-            }
-            return;
-        }
-        // Full-ledger single-pass stream (frozen v2 fallback)
-        const stmt = dryRunLocks
-            ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
-            : db.prepare(`SELECT e.payload,${ratePriceExpr} AS unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin} LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL`);
-        for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-            yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
-        }
-    }
+    const { resolveIndexedCost, getWriteTxState } = createIndexedCostResolver({
+        db,
+        options,
+        dryRunLocks,
+        legacyLockVerifier,
+        parseUnitPrice,
+    });
+    const streamParams = {
+        db,
+        useColumnar,
+        dryRunLocks,
+        hasRateProfiles,
+        ignoreLegacyRates,
+        selectedEnvId,
+        selectedAccountId,
+        selectedIsEmailForm,
+        targetEmail,
+        selectLock,
+        legacyLockVerifier,
+        parseUnitPrice,
+        resolveLocalDateParts,
+    };
+    const streamLedgerRows = (range?: { startSec: number; endExclusiveSec: number }) =>
+        streamLedgerRowsWithParams(streamParams, range);
 
     const getUnmatchedReceipts = (): { count: number; usd: number } => {
         if (indexedCache && !dryRunLocks && indexedCache.unmatchedReceipts) {
@@ -456,7 +259,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             resolveLocalDateParts,
             streamLedgerRows,
             resolveIndexedCost,
-            getWriteTxState: () => ({ writeTxOpened, changedRateMinSeq, healedUnpricedCount }),
+            getWriteTxState,
             getUnmatchedReceipts,
         });
     }
@@ -633,9 +436,10 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
             }
         }
-        if (writeTxOpened) {
-            if (Number.isFinite(changedRateMinSeq)) {
-                db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(changedRateMinSeq);
+        const txState = getWriteTxState();
+        if (txState.writeTxOpened) {
+            if (Number.isFinite(txState.changedRateMinSeq)) {
+                db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(txState.changedRateMinSeq);
             }
             db.exec('COMMIT');
             rateRevision = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS version FROM rate_changes').get()?.version);
@@ -653,7 +457,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
         }
     } catch (error) {
-        if (writeTxOpened) {
+        if (getWriteTxState().writeTxOpened) {
             safeRollback(db);
             if (resolvedCacheKey) deleteAggregateIndexCacheKey(resolvedCacheKey);
         }
@@ -775,6 +579,6 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         snapshot_id: hash,
         availability: unknownCount ? 'partial' : 'complete',
         ledger_snapshot: snapshot,
-        healed_unpriced_count: healedUnpricedCount,
+        healed_unpriced_count: getWriteTxState().healedUnpricedCount,
     };
 }
