@@ -1208,5 +1208,15 @@ test('R2-P1-MAINT: Schema v1 恢复清单严禁伪造 SQLite sidecar sc.from 植
   await assert.rejects(() => maint.restore(snapId), /SNAPSHOT_SIDECAR_PATH_MISMATCH|invalid/);
   const { existsSync } = await import('node:fs');
   assert.equal(existsSync(forgedTargetWal), false, '不得在受保护库旁写入伪造 -wal');
+
+  // 3. readMaintenanceManifest 拒绝 symlink 与超过 2 MiB 的超大恢复清单
+  const { readMaintenanceManifest } = await import('../dist/maintenance-journal.js');
+  const { symlink } = await import('node:fs/promises');
+  const hugeManifest = join(sandbox.dir, 'huge-manifest.json');
+  await writeFile(hugeManifest, ' '.repeat(2 * 1024 * 1024 + 16), 'utf8');
+  await assert.rejects(() => readMaintenanceManifest(hugeManifest));
+  const linkManifest = join(sandbox.dir, 'link-manifest.json');
+  await symlink(join(snapDir, '恢复清单.json'), linkManifest);
+  await assert.rejects(() => readMaintenanceManifest(linkManifest));
 });
 }

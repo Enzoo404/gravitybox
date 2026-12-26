@@ -60,7 +60,9 @@ async function hashFileContent(filePath: string, size: number, expectedIdentity?
             throw Error(bt('maintenance.journal.err.path_changed_during'));
         }
     } finally {
-        await fh.close().catch(() => {});
+        try {
+            await fh.close();
+        } catch {}
     }
     return hash.digest('hex');
 }
@@ -388,7 +390,9 @@ export async function readMaintenanceManifest(path: string): Promise<Maintenance
         }
         raw = (await fh.readFile()).toString('utf8');
     } finally {
-        await fh.close().catch(() => {});
+        try {
+            await fh.close();
+        } catch {}
     }
     const manifest = JSON.parse(raw) as MaintenanceManifest;
     const validateMoves = (rawMoves: unknown): boolean =>
