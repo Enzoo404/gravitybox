@@ -212,6 +212,15 @@ export class Controller {
         const frame = tree.frameTree.frame;
         if (!allowedTarget({ type: 'page', url: frame.url }, this.options.fixture?.origin)) return;
         const isRemote = session.sourceKind === 'remote';
+        if (isRemote) {
+          let liveOrigin = '';
+          try {
+            liveOrigin = new URL(frame.url).origin;
+          } catch {}
+          if (!session.verifiedOrigin || !liveOrigin || liveOrigin === 'null' || liveOrigin !== session.verifiedOrigin) {
+            throw new Error(this.t('controller.err.page_unverified'));
+          }
+        }
         if (this.observeOnly) {
           if (!this.options.fixture && this.sessions.endpoint && !isRemote) {
             const activeApp = this.sessions.activeAppPath();

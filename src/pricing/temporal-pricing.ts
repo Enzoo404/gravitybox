@@ -118,9 +118,9 @@ export function computeActivePricingWindowSignature(
       if (matched) {
         const provUntil = matched.provenance?.validUntil;
         if (provUntil) {
-          expired = Date.parse(provUntil) < eventMs;
+          expired = Date.parse(provUntil) <= eventMs;
         } else if (matched.validUntil) {
-          expired = getIntervalBoundsMs(matched).untilMs < eventMs;
+          expired = getIntervalBoundsMs(matched).untilMs <= eventMs;
         }
       }
       parts.push(`${key}:${matchedIdx}:${expired ? 'e' : 'a'}`);
@@ -128,7 +128,7 @@ export function computeActivePricingWindowSignature(
       const untilRaw = entry.provenance?.validUntil ?? null;
       const fromRaw = entry.provenance?.validFrom ?? null;
       const beforeFrom = Boolean(fromRaw && eventMs < Date.parse(fromRaw));
-      const expired = Boolean(untilRaw && Date.parse(untilRaw) < eventMs);
+      const expired = Boolean(untilRaw && Date.parse(untilRaw) <= eventMs);
       parts.push(`${key}:${beforeFrom ? 'p' : expired ? 'e' : 'a'}`);
     }
   }
@@ -235,7 +235,7 @@ export function priceStatus(price: ApiPricing | ApiPricingInterval[], now = Date
   const hasIntervals = Array.isArray(price) || (Array.isArray(price?.intervals) && price.intervals.length > 0);
   const p = hasIntervals ? resolvePricingForTimestamp(price, Math.floor(now / 1000)) : (price as ApiPricing);
   if (!p) return 'historical';
-  if (p.provenance?.validUntil && Date.parse(p.provenance.validUntil) < now) return 'expired';
+  if (p.provenance?.validUntil && Date.parse(p.provenance.validUntil) <= now) return 'expired';
   return p.provenance?.verification === 'confirmed' ? 'confirmed' : p.provenance?.verification === 'user' ? 'user' : 'historical';
 }
 

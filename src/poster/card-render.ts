@@ -9,6 +9,7 @@ import {
 import {
   escapeXml,
   estimateTextWidthPx,
+  normalizeSvgRgbaAttributes,
   sanitizePosterNickname,
   truncateVisual,
 } from './text-layout.js';
@@ -350,7 +351,7 @@ export function renderInsightCardPosterSvg(
     kind: 'card',
     width,
     height,
-    svg,
+    svg: normalizeSvgRgbaAttributes(svg),
     suggestedFilename: `gravitybox-insight-${cardId}-${report.meta.range}.png`,
   };
 }

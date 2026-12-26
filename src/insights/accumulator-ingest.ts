@@ -149,20 +149,31 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
   const effort = resolveCachedThinkingEffort(state, ev.thinking_effort, ev.model);
   const isDeepEffort = effort !== null && DEEP_THINKING_EFFORTS.has(effort);
 
+  const finiteNonNeg = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const evTotalTokens = finiteNonNeg(ev.total_tokens);
+  const evInputTokens = finiteNonNeg(ev.input_tokens);
+  const evOutputTokens = finiteNonNeg(ev.output_tokens);
+  const evCachedTokens = finiteNonNeg(ev.cached_tokens);
+  const evCacheWriteTokens = finiteNonNeg(ev.cache_write_tokens);
+  const evUsd = finiteNonNeg(ev.usd);
+
   state.totalRequests += 1;
-  state.totalTokens += ev.total_tokens;
-  state.totalInputTokens += ev.input_tokens;
-  state.totalOutputTokens += ev.output_tokens;
-  state.totalCachedTokens += ev.cached_tokens;
-  state.totalCacheWriteTokens += ev.cache_write_tokens;
+  state.totalTokens += evTotalTokens;
+  state.totalInputTokens += evInputTokens;
+  state.totalOutputTokens += evOutputTokens;
+  state.totalCachedTokens += evCachedTokens;
+  state.totalCacheWriteTokens += evCacheWriteTokens;
   if (ev.priced) {
     state.pricedRequests += 1;
-    state.pricedTokens += ev.total_tokens;
-    state.totalUsd += ev.usd;
-    state.totalCacheReadSavedUsd += evReadSaved;
-    state.totalCacheReadPremiumUsd += evReadPremium;
-    state.totalCacheWriteSavedUsd += evWriteSaved;
-    state.totalCacheWritePremiumUsd += evWritePremium;
+    state.pricedTokens += evTotalTokens;
+    state.totalUsd += evUsd;
+    state.totalCacheReadSavedUsd += finiteNonNeg(evReadSaved);
+    state.totalCacheReadPremiumUsd += finiteNonNeg(evReadPremium);
+    state.totalCacheWriteSavedUsd += finiteNonNeg(evWriteSaved);
+    state.totalCacheWritePremiumUsd += finiteNonNeg(evWritePremium);
     if (
       ev.input_usd !== undefined ||
       ev.output_usd !== undefined ||
@@ -170,29 +181,29 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
       ev.cache_write_usd !== undefined
     ) {
       state.hasAnyCostBreakdown = true;
-      state.totalInputUsd += ev.input_usd ?? 0;
-      state.totalOutputUsd += ev.output_usd ?? 0;
-      state.totalCacheReadUsd += ev.cache_read_usd ?? 0;
-      state.totalCacheWriteUsd += ev.cache_write_usd ?? 0;
+      state.totalInputUsd += finiteNonNeg(ev.input_usd);
+      state.totalOutputUsd += finiteNonNeg(ev.output_usd);
+      state.totalCacheReadUsd += finiteNonNeg(ev.cache_read_usd);
+      state.totalCacheWriteUsd += finiteNonNeg(ev.cache_write_usd);
     }
   } else {
     state.unpricedRequests += 1;
-    state.unpricedTokens += ev.total_tokens;
+    state.unpricedTokens += evTotalTokens;
     state.unpricedModels.add(baseModel);
   }
 
   if (ev.account_type === 'consumer') {
-    state.consumerTokens += ev.total_tokens;
-    if (ev.priced) state.consumerUsd += ev.usd;
+    state.consumerTokens += evTotalTokens;
+    if (ev.priced) state.consumerUsd += evUsd;
   } else if (ev.account_type === 'enterprise_vertex') {
-    state.enterpriseVertexTokens += ev.total_tokens;
-    if (ev.priced) state.enterpriseVertexUsd += ev.usd;
+    state.enterpriseVertexTokens += evTotalTokens;
+    if (ev.priced) state.enterpriseVertexUsd += evUsd;
   }
 
   if (ev.timestamp < state.minTs) state.minTs = ev.timestamp;
   if (ev.timestamp > state.maxTs) state.maxTs = ev.timestamp;
 
-  const promptTokens = ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
+  const promptTokens = evInputTokens + evCachedTokens + evCacheWriteTokens;
   if (promptTokens > 0) {
     state.promptRequests += 1;
     if ((ev.cached_tokens / promptTokens) * 100 >= CACHE_HIT_TARGET_PCT) {

@@ -174,6 +174,15 @@ export class HudCoordinator {
   public async bootstrapHudOnlySession(session: PageSession, frame: { id: string; url: string }): Promise<void> {
     const isRemote = session.sourceKind === 'remote';
     const endpoint = this.deps.getEndpoint();
+    if (isRemote) {
+      let liveOrigin = '';
+      try {
+        liveOrigin = new URL(frame.url).origin;
+      } catch {}
+      if (!session.verifiedOrigin || !liveOrigin || liveOrigin === 'null' || liveOrigin !== session.verifiedOrigin) {
+        throw new Error(this.deps.t('controller.err.page_unverified'));
+      }
+    }
     if (!this.deps.getFixture() && endpoint && !isRemote) {
       const activeApp = this.deps.activeAppPath();
       if (!await this.deps.checkPageService(frame.url, activeApp)) {

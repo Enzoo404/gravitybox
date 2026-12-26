@@ -37,7 +37,12 @@ export interface CdpSessionManagerDeps {
     browserContextId?: string;
     localBrowserContextIds: ReadonlySet<string>;
   }) => Promise<RemoteWindowVerification>;
-  verifyRemoteBundle?: (cdp: Pick<CDP, 'evaluate'>, contextId: number, appVersion: string) => Promise<boolean>;
+  verifyRemoteBundle?: (
+    cdp: Pick<CDP, 'evaluate'>,
+    contextId: number,
+    appVersion: string,
+    expectedOrigin?: string,
+  ) => Promise<boolean>;
   getStatus: () => AssistantStatus;
   isObserveOnly: () => boolean;
   isDormant: () => boolean;
@@ -287,8 +292,15 @@ export class CdpSessionManager {
       this.unverifiedLocalRetries.clear();
       await this.sync();
     } catch (error) {
+      const hadBrowser = Boolean(this.browser);
       this.browser?.close();
       this.browser = undefined;
+      if (hadBrowser) {
+        void this.disconnectPages();
+        this.pendingRemoteTargets.clear();
+        this.unverifiedLocalRetries.clear();
+        this.localBrowserContextIds.clear();
+      }
       this.deps.publish('error', (error as Error).message);
       this.retry();
     }
@@ -559,7 +571,7 @@ export class CdpSessionManager {
       if (!isValidExecutionContextId(ctxId)) throw new Error(this.deps.t('cdp.connection_closed'));
       await this.invokeIsolatedEvaluate(
         session.cdp,
-        '(globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())',
+        '(() => { globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.(); globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__?.(); })()',
         ctxId
       );
     } catch {

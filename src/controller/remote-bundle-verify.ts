@@ -70,7 +70,7 @@ export async function fetchLocalBundleSha256(origin: string, timeoutMs = 8_000):
 export async function fetchRemoteBundleHashViaCdp(
   cdp: Pick<CDP, 'evaluate'>,
   contextId: number,
-): Promise<{ hash: string; bytes: number }> {
+): Promise<{ hash: string; bytes: number; origin?: string }> {
   if (!isValidExecutionContextId(contextId)) {
     throw new Error(bt('cdp.eval_failed'));
   }
@@ -79,26 +79,28 @@ export async function fetchRemoteBundleHashViaCdp(
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ac ? setTimeout(() => ac.abort(), 16000) : null;
       try {
+        const currentOrigin = typeof location !== 'undefined' && typeof location.origin === 'string' ? location.origin : '';
         const resp = await fetch('/main.js', { cache: 'force-cache', ...(ac ? { signal: ac.signal } : {}) });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const buf = await resp.arrayBuffer();
         if (buf.byteLength > ${MAX_BUNDLE_BYTES}) throw new Error('bundle_size_exceeded');
         const digest = await crypto.subtle.digest('SHA-256', buf);
         const hash = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-        return { hash, bytes: buf.byteLength };
+        return { hash, bytes: buf.byteLength, origin: currentOrigin };
       } finally {
         if (timer !== null) clearTimeout(timer);
       }
     })()`,
     contextId,
     { timeoutMs: 18_000 },
-  )) as { hash?: unknown; bytes?: unknown } | null | undefined;
+  )) as { hash?: unknown; bytes?: unknown; origin?: unknown } | null | undefined;
   if (!res || typeof res.hash !== 'string' || !SHA256_HEX_RE.test(res.hash)) {
     throw new Error(bt('cdp.eval_failed'));
   }
   return {
     hash: res.hash.toLowerCase(),
     bytes: Number(res.bytes) || 0,
+    ...(typeof res.origin === 'string' && res.origin ? { origin: res.origin } : {}),
   };
 }
 
@@ -106,10 +108,10 @@ export interface RemoteBundleVerifierDeps {
   getLocalOrigins: () => string[];
   getLocalCdpSessions?: () => Array<{ origin: string; cdp: Pick<CDP, 'evaluate'>; contextId: number }>;
   getCachedLocalBundleSha?: () => string | undefined;
-  setCachedLocalBundleSha?: (sha: string) => void;
+  setCachedLocalBundleSha?: (sha: string | undefined) => void;
   knownBundleHashes?: ReadonlySet<string>;
   fetchLocalSha?: (origin: string) => Promise<string>;
-  fetchRemoteHash?: (cdp: Pick<CDP, 'evaluate'>, contextId: number) => Promise<{ hash: string; bytes: number }>;
+  fetchRemoteHash?: (cdp: Pick<CDP, 'evaluate'>, contextId: number) => Promise<{ hash: string; bytes: number; origin?: string }>;
 }
 
 /**
@@ -165,10 +167,17 @@ export class RemoteBundleVerifier {
     return undefined;
   }
 
-  public async verifyRemoteBundleHash(cdp: Pick<CDP, 'evaluate'>, contextId: number): Promise<boolean> {
+  public async verifyRemoteBundleHash(
+    cdp: Pick<CDP, 'evaluate'>,
+    contextId: number,
+    expectedOrigin?: string,
+  ): Promise<boolean> {
     try {
       const remoteFetcher = this.deps.fetchRemoteHash ?? fetchRemoteBundleHashViaCdp;
       const remoteBundle = await remoteFetcher(cdp, contextId);
+      if (expectedOrigin && remoteBundle.origin && remoteBundle.origin !== expectedOrigin) {
+        return false;
+      }
       const remoteHash = remoteBundle.hash.toLowerCase();
       if (this.deps.knownBundleHashes?.has(remoteHash)) {
         return true;
@@ -183,5 +192,6 @@ export class RemoteBundleVerifier {
   public clear(): void {
     this.localShaByOrigin.clear();
     this.inflightLocalSha.clear();
+    this.deps.setCachedLocalBundleSha?.(undefined);
   }
 }

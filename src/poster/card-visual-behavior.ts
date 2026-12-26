@@ -362,7 +362,9 @@ export function buildTokenVelocityVisual(
       heroPillBg: pillBg(orange),
       modeTag: isEn ? 'By Model' : '模型测速',
       legendItems: [{ label: isEn ? 'Output Throughput (tok/s)' : '输出速率排行（tok/s）', color: orange }],
-      chartSvg: renderHorizontalRows(layout, items),
+      chartSvg: items.length > 0
+        ? renderHorizontalRows(layout, items)
+        : `<text x="${layout.x + layout.w / 2}" y="${layout.y + layout.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="16" fill="${p.textMuted}">—</text>`,
     };
   }
   const isPositiveMetric = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;

@@ -111,7 +111,8 @@ export function wireControllerCoordinators(host: ControllerWireHost): {
     verifyPage: options.verifyPage,
     inspectPage: options.inspectPage,
     verifyRemoteWindow: options.verifyRemoteWindow,
-    verifyRemoteBundle: (cdp, contextId) => remoteBundleVerifier.verifyRemoteBundleHash(cdp, contextId),
+    verifyRemoteBundle: (cdp, contextId, _appVersion, expectedOrigin) =>
+      remoteBundleVerifier.verifyRemoteBundleHash(cdp, contextId, expectedOrigin),
     getStatus: () => host.getStatus(),
     isObserveOnly: () => host.isObserveOnly(),
     isDormant: () => host.isDormant(),

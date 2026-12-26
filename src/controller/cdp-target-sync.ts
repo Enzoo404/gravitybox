@@ -179,11 +179,17 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
               cdp: tempCdp,
               browserContextId,
             });
+            let targetOrigin: string | undefined;
+            try {
+              const parsed = new URL(target.url).origin;
+              if (parsed && parsed !== 'null') targetOrigin = parsed;
+            } catch {}
             const effectiveVerification = await enforceRemoteBundleCorroboration(
               host,
               verification,
               tempCdp,
-              host.endpoint.appVersion
+              host.endpoint.appVersion,
+              targetOrigin
             );
             if (effectiveVerification.status === 'verified') {
               sourceKind = 'remote';

@@ -28,7 +28,12 @@ export interface CdpRemoteVerifyHost {
     browserContextId?: string;
     localBrowserContextIds: ReadonlySet<string>;
   }) => Promise<RemoteWindowVerification>;
-  readonly verifyRemoteBundle?: (cdp: Pick<CDP, 'evaluate'>, contextId: number, appVersion: string) => Promise<boolean>;
+  readonly verifyRemoteBundle?: (
+    cdp: Pick<CDP, 'evaluate'>,
+    contextId: number,
+    appVersion: string,
+    expectedOrigin?: string,
+  ) => Promise<boolean>;
   isObserveOnly(): boolean;
   activeAppPath(): string;
   inspectPageState(url: string, appPath: string): Promise<PageServiceKind>;
@@ -67,7 +72,8 @@ export async function enforceRemoteBundleCorroboration(
   host: CdpRemoteVerifyHost,
   verification: RemoteWindowVerification,
   cdp: CDP,
-  appVersion: string
+  appVersion: string,
+  expectedOrigin?: string,
 ): Promise<RemoteWindowVerification> {
   // BIH-01: Always enforce isolated-world /main.js SHA-256 corroboration for all verified
   // remote windows (never short-circuit on `process+log`), because main.log entries can
@@ -80,9 +86,26 @@ export async function enforceRemoteBundleCorroboration(
   }
   let verifiedOfficialBundle = false;
   try {
-    const frameTree = await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree');
+    const frameTree = await cdp.send<{ frameTree?: { frame?: { id?: string; url?: string } } }>('Page.getFrameTree');
     const frameId = frameTree?.frameTree?.frame?.id;
-    if (typeof frameId === 'string' && frameId) {
+    const frameUrl = frameTree?.frameTree?.frame?.url;
+    let originMatches = true;
+    let effectiveOrigin = expectedOrigin;
+    if (typeof frameUrl === 'string' && frameUrl) {
+      try {
+        const liveOrigin = new URL(frameUrl).origin;
+        if (!liveOrigin || liveOrigin === 'null') {
+          originMatches = false;
+        } else if (expectedOrigin && liveOrigin !== expectedOrigin) {
+          originMatches = false;
+        } else if (!effectiveOrigin) {
+          effectiveOrigin = liveOrigin;
+        }
+      } catch {
+        originMatches = false;
+      }
+    }
+    if (originMatches && typeof frameId === 'string' && frameId) {
       const world = await cdp.send<{ executionContextId?: number }>('Page.createIsolatedWorld', {
         frameId,
         worldName: WORLD,
@@ -90,7 +113,7 @@ export async function enforceRemoteBundleCorroboration(
       });
       const ctxId = world?.executionContextId;
       if (isValidExecutionContextId(ctxId) && host.verifyRemoteBundle) {
-        verifiedOfficialBundle = await host.verifyRemoteBundle(cdp, ctxId, appVersion);
+        verifiedOfficialBundle = await host.verifyRemoteBundle(cdp, ctxId, appVersion, effectiveOrigin);
       }
     }
   } catch {

@@ -344,12 +344,7 @@ export class CdpHudBridge implements ICdpHudBridge {
 
   public async resolvePricingForRemote(): Promise<Record<string, ApiPricingEntry> | undefined> {
     try {
-      const getter = (this.engine as unknown as {
-        getEffectivePricingTable?: () => Promise<Record<string, ApiPricingEntry>>;
-      }).getEffectivePricingTable;
-      if (typeof getter === 'function') {
-        return await getter.call(this.engine);
-      }
+      return await this.engine.getEffectivePricingTable();
     } catch {}
     return undefined;
   }
@@ -636,7 +631,7 @@ export class CdpHudBridge implements ICdpHudBridge {
    */
   public async refreshAllForLocaleChange(): Promise<void> {
     if (this.disposed) return;
-    (this.engine as { invalidateBuiltMetricsCache?: () => void }).invalidateBuiltMetricsCache?.();
+    this.engine.invalidateBuiltMetricsCache();
     if (this.activePanes.size === 0) return;
     for (const session of this.activePanes.values()) {
       session.lastMetricsKey = '';

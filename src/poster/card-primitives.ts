@@ -225,10 +225,13 @@ export function renderLineChartSvg(options: {
   minValOverride?: number;
 }): string {
   const { x, y, w, h, p, points, stroke, areaGradId, valueFormatter, referenceLine, targetZoneMin, forcePercent, minValOverride } = options;
-  if (points.length === 0) {
+  const validPoints = points.filter(pt => Number.isFinite(pt.value));
+  if (validPoints.length === 0) {
     return `<text x="${x + w / 2}" y="${y + h / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="16" fill="${p.textMuted}">—</text>`;
   }
 
+  const validRefLine = referenceLine && Number.isFinite(referenceLine.value) ? referenceLine : undefined;
+  const validTargetZoneMin = targetZoneMin !== undefined && Number.isFinite(targetZoneMin) ? targetZoneMin : undefined;
   const padL = 66;
   const padR = 20;
   const padT = 18;
@@ -237,24 +240,24 @@ export function renderLineChartSvg(options: {
   const plotH = h - padT - padB;
   const rawMax = Math.max(
     0.01,
-    ...points.map(pt => pt.value),
-    referenceLine ? referenceLine.value : 0,
+    ...validPoints.map(pt => pt.value),
+    validRefLine ? validRefLine.value : 0,
   );
-  const minVal = minValOverride ?? 0;
+  const minVal = minValOverride !== undefined && Number.isFinite(minValOverride) ? minValOverride : 0;
   const maxVal = forcePercent ? 100 : computeNiceAxisMax(rawMax, 2);
   const span = Math.max(0.01, maxVal - minVal);
 
-  const zoneSvg = targetZoneMin !== undefined && targetZoneMin < maxVal
+  const zoneSvg = validTargetZoneMin !== undefined && validTargetZoneMin < maxVal
     ? (() => {
-        const clampedMin = Math.max(minVal, targetZoneMin);
+        const clampedMin = Math.max(minVal, validTargetZoneMin);
         const zy = y + padT + plotH * (1 - (clampedMin - minVal) / span);
         const zh = Math.max(0, zy - (y + padT));
         return `<rect x="${x + padL}" y="${y + padT}" width="${plotW}" height="${zh.toFixed(1)}" fill="${p.emerald}" fill-opacity="0.075" />`;
       })()
     : '';
 
-  const coords = points.map((pt, idx) => {
-    const px = points.length === 1 ? x + padL + plotW / 2 : x + padL + (idx / (points.length - 1)) * plotW;
+  const coords = validPoints.map((pt, idx) => {
+    const px = validPoints.length === 1 ? x + padL + plotW / 2 : x + padL + (idx / (validPoints.length - 1)) * plotW;
     const py = y + padT + plotH - (Math.max(0, Math.min(span, pt.value - minVal)) / span) * plotH;
     return { ...pt, px, py };
   });
@@ -265,7 +268,7 @@ export function renderLineChartSvg(options: {
     const gv = maxVal - (span * i) / 2;
     const isBase = i === 2;
     // Avoid overlapping a grey dashed gridline directly on top of the green reference line (e.g. 75% when min=50)
-    const collidesRef = !isBase && referenceLine && Math.abs(gv - referenceLine.value) <= span * 0.04;
+    const collidesRef = !isBase && validRefLine && Math.abs(gv - validRefLine.value) <= span * 0.04;
     if (!collidesRef) {
       gridLines.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.2 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
     }
@@ -277,13 +280,13 @@ export function renderLineChartSvg(options: {
     ? `${lineD} L${coords[coords.length - 1]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} L${coords[0]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} Z`
     : '';
 
-  const refSvg = referenceLine
+  const refSvg = validRefLine
     ? (() => {
-        const clamped = Math.max(minVal, Math.min(maxVal, referenceLine.value));
+        const clamped = Math.max(minVal, Math.min(maxVal, validRefLine.value));
         const ry = y + padT + plotH - ((clamped - minVal) / span) * plotH;
         return [
           `<line x1="${x + padL}" y1="${ry.toFixed(1)}" x2="${x + padL + plotW}" y2="${ry.toFixed(1)}" stroke="${p.emerald}" stroke-width="1.5" stroke-dasharray="6 5" opacity="0.86" />`,
-          `<text x="${x + padL + plotW}" y="${(ry - 7).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" font-weight="600" fill="${p.emerald}">${escapeXml(referenceLine.label)}</text>`,
+          `<text x="${x + padL + plotW}" y="${(ry - 7).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" font-weight="600" fill="${p.emerald}">${escapeXml(validRefLine.label)}</text>`,
         ].join('');
       })()
     : '';
@@ -317,7 +320,7 @@ export function renderLineChartSvg(options: {
 
   const dots = coords.length <= 24
     ? coords.map(pt => {
-        const isDip = targetZoneMin !== undefined && pt.value < targetZoneMin;
+        const isDip = validTargetZoneMin !== undefined && pt.value < validTargetZoneMin;
         return pt.rough || isDip
           ? `<circle cx="${pt.px.toFixed(1)}" cy="${pt.py.toFixed(1)}" r="5" fill="${p.surface}" stroke="${p.amber}" stroke-width="2.2" />`
           : `<circle cx="${pt.px.toFixed(1)}" cy="${pt.py.toFixed(1)}" r="4.5" fill="${stroke}" stroke="${p.surface}" stroke-width="1.8" />`;

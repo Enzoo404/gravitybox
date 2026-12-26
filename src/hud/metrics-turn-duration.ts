@@ -20,9 +20,11 @@ import {
   isStepCompleted,
 } from './step-parser.js';
 
+import { NON_TOOL_STEP_TYPES } from '../turn-task.js';
+
 const TURN_STEP_HANDOFF_GRACE_SEC = 600;
 
-export const NON_TOOL_STEP_TYPES = new Set([0, 1, 2, 14, 15, 23, 81, 98, 99, 101, 102, 104]);
+export { NON_TOOL_STEP_TYPES };
 
 export function isStepActiveNow(
   step: ComputeHudMetricsInput['steps'][number],
