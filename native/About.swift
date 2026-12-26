@@ -194,21 +194,7 @@ final class AboutPage: NSObject {
         let specsCard = group([specsInner], inset: 14)
         specsCard.cornerRadius = Design.Radius.card
 
-        // 3. Open Source & Support Card (Official Website + GitHub)
-        let websiteButtons = horizontal([websiteBtn, sponsorBtn], spacing: 6)
-        websiteButtons.alignment = .centerY
-        websiteButtons.detachesHiddenViews = true
-        websiteButtons.setContentHuggingPriority(.required, for: .horizontal)
-        websiteButtons.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let websiteRow = settingRow(
-            icon: "globe",
-            tint: Design.GlassIconTone.blue.color,
-            title: L10n.t("about.website.title", fallback: "官方网站"),
-            subtitle: L10n.t("about.website.subtitle", fallback: "产品介绍、常见问题与下载 · gravitybox.zanenx.com"),
-            control: websiteButtons
-        )
-
+        // 3. Open Source & Support Card (GitHub + Official Website, aligned 2x2 action columns)
         let projectButtons = horizontal([githubIssuesBtn, githubStarBtn], spacing: 6)
         projectButtons.alignment = .centerY
         projectButtons.setContentHuggingPriority(.required, for: .horizontal)
@@ -218,11 +204,36 @@ final class AboutPage: NSObject {
             icon: "star.fill",
             tint: Design.GlassIconTone.amber.color,
             title: L10n.t("about.project.title", fallback: "GitHub"),
-            subtitle: L10n.t("about.project.subtitle", fallback: "MIT 开源免费 · 若对你有帮助，欢迎点亮 Star 或提交反馈"),
+            subtitle: L10n.t("about.project.subtitle", fallback: "MIT 开源免费 · 欢迎反馈问题，觉得好用可点亮 Star"),
             control: projectButtons
         )
-        let supportInner = vertical([websiteRow, divider(), projectRow], spacing: 11)
+
+        let websiteButtons = horizontal([websiteBtn, sponsorBtn], spacing: 6)
+        websiteButtons.alignment = .centerY
+        websiteButtons.detachesHiddenViews = true
+        websiteButtons.setContentHuggingPriority(.required, for: .horizontal)
+        websiteButtons.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let websiteRow = settingRow(
+            icon: "safari",
+            tint: Design.GlassIconTone.blue.color,
+            title: L10n.t("about.website.title", fallback: "官方网站"),
+            subtitle: L10n.t("about.website.subtitle", fallback: "产品介绍与常见问题 · 若喜欢，也可自愿赞赏支持维护"),
+            control: websiteButtons
+        )
+
+        let supportInner = vertical([projectRow, divider(), websiteRow], spacing: 11)
         for child in supportInner.arrangedSubviews { fillWidth(child, in: supportInner) }
+        if L10n.shared.isEnglish {
+            NSLayoutConstraint.activate([
+                websiteBtn.widthAnchor.constraint(equalTo: githubStarBtn.widthAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                websiteBtn.widthAnchor.constraint(equalTo: githubIssuesBtn.widthAnchor),
+                sponsorBtn.widthAnchor.constraint(equalTo: githubStarBtn.widthAnchor)
+            ])
+        }
         let projectCard = group([supportInner], inset: 14)
         projectCard.cornerRadius = Design.Radius.card
 
@@ -524,18 +535,13 @@ final class AboutPage: NSObject {
     }
 
     func refreshStarButtonAppearance() {
-        let dismissed = app.configuration.value.starPromptDismissed
         githubStarBtn.softAccentTint = nil
         githubStarBtn.softAccentForeground = nil
-        if dismissed {
-            githubStarBtn.image = nil
-        } else {
-            let starConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [UpdateSheetController.starWarmForeground]))
-            let starImg = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(starConfig)
-            githubStarBtn.image = starImg
-        }
+        let starConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [UpdateSheetController.starWarmForeground]))
+        let starImg = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(starConfig)
+        githubStarBtn.image = starImg
         githubStarBtn.setAccessibilityLabel(L10n.t("about.project.star_a11y"))
         githubStarBtn.invalidateIntrinsicContentSize()
         githubStarBtn.needsDisplay = true

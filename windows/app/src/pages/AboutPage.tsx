@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { CheckCircle2, Copy, Cpu, Folder, Globe, Heart, RotateCw, ShieldCheck, Star } from 'lucide-react';
+import { CheckCircle2, Compass, Copy, Cpu, Folder, Heart, RotateCw, ShieldCheck, Star } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
@@ -19,7 +19,6 @@ export const AboutPage = memo(function AboutPage() {
     config,
     appInfo,
     updateCheck,
-    starPromptDismissed,
     maskText,
   } = useAppShell();
   const { reachable, status } = useLiveStatus();
@@ -366,47 +365,6 @@ export const AboutPage = memo(function AboutPage() {
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: '1 1 240px' }}>
-              <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
-                <Globe size={14} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('about.website.title')}</div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  {t('about.website.subtitle')}
-                </div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <button
-                type="button"
-                className="gb-btn gb-btn-sm"
-                aria-label={t('about.website.open_a11y')}
-                onClick={() =>
-                  void openExternalUrl(locale === 'en' ? WEBSITE_EN_URL : WEBSITE_ZH_URL).catch((e) =>
-                    showToast(String(e), true),
-                  )
-                }
-              >
-                <span>{t('about.website.open')}</span>
-              </button>
-              {locale !== 'en' && (
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  aria-label={t('about.website.sponsor_a11y')}
-                  onClick={() => void openExternalUrl(SPONSOR_URL).catch((e) => showToast(String(e), true))}
-                >
-                  <Heart size={11.5} fill="currentColor" style={{ color: '#e11d48' }} />
-                  <span>{t('about.website.sponsor')}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="gb-divider" />
-
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: '1 1 240px' }}>
               <div className="gb-icon-badge gb-icon-well gb-icon-well--amber">
                 <Star size={14} />
               </div>
@@ -421,6 +379,7 @@ export const AboutPage = memo(function AboutPage() {
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
+                style={{ minWidth: 68, justifyContent: 'center' }}
                 onClick={() => void openExternalUrl(ISSUES_URL).catch((e) => showToast(String(e), true))}
               >
                 <span>Issues</span>
@@ -428,11 +387,56 @@ export const AboutPage = memo(function AboutPage() {
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
+                style={{ minWidth: 74, justifyContent: 'center' }}
+                aria-label={t('about.project.star_a11y')}
                 onClick={handleOpenStarRepo}
               >
-                {!starPromptDismissed && <Star size={11.5} fill="currentColor" style={{ color: 'var(--warning)' }} />}
+                <Star size={11.5} fill="currentColor" style={{ color: 'var(--warning)' }} />
                 <span>Star</span>
               </button>
+            </div>
+          </div>
+
+          <div className="gb-divider" />
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: '1 1 240px' }}>
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
+                <Compass size={14} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('about.website.title')}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {t('about.website.subtitle')}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                style={{ minWidth: locale === 'en' ? 74 : 68, justifyContent: 'center' }}
+                aria-label={t('about.website.open_a11y')}
+                onClick={() =>
+                  void openExternalUrl(locale === 'en' ? WEBSITE_EN_URL : WEBSITE_ZH_URL).catch((e) =>
+                    showToast(String(e), true),
+                  )
+                }
+              >
+                <span>{t('about.website.open')}</span>
+              </button>
+              {locale !== 'en' && (
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm"
+                  style={{ minWidth: 74, justifyContent: 'center' }}
+                  aria-label={t('about.website.sponsor_a11y')}
+                  onClick={() => void openExternalUrl(SPONSOR_URL).catch((e) => showToast(String(e), true))}
+                >
+                  <Heart size={11.5} fill="currentColor" style={{ color: '#e11d48' }} />
+                  <span>{t('about.website.sponsor')}</span>
+                </button>
+              )}
             </div>
           </div>
 

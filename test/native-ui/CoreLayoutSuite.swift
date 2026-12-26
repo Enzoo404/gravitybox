@@ -1307,7 +1307,7 @@ extension FixtureContext {
 
             // Clicking Star on About page softens About Star glyph
             assistant.recordStarPromptClicked(); pump()
-            check(assistant.configuration.value.starPromptDismissed == true && aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image == nil, "Clicking Star on About page must persist starPromptDismissed and remove About Star glyph")
+            check(assistant.configuration.value.starPromptDismissed == true && aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image != nil, "Clicking Star on About page must persist starPromptDismissed while keeping persistent Star glyph for visual symmetry with Sponsor")
             updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after HIG verification")
         }
 
@@ -1347,7 +1347,9 @@ extension FixtureContext {
         check(aboutPage.websiteBtn.title == "首页", "About page websiteBtn title must be 首页")
         check(aboutPage.sponsorBtn.title == "赞赏" && !aboutPage.sponsorBtn.isHidden && aboutPage.sponsorBtn.image != nil, "Chinese About page must show heart sponsorBtn titled 赞赏")
         check(aboutPage.githubIssuesBtn.title == "Issues", "About page githubIssuesBtn title must be Issues")
-        check(aboutPage.githubStarBtn.title == "Star", "About page githubStarBtn title must be Star")
+        check(aboutPage.githubStarBtn.title == "Star" && aboutPage.githubStarBtn.image != nil, "About page githubStarBtn must keep persistent Star glyph")
+        check(abs(aboutPage.websiteBtn.frame.width - aboutPage.githubIssuesBtn.frame.width) <= 0.5 && abs(aboutPage.sponsorBtn.frame.width - aboutPage.githubStarBtn.frame.width) <= 0.5, "Chinese About action buttons must align in equal-width 2x2 columns")
+        check(aboutPage.websiteBtn.toolTip == nil && aboutPage.sponsorBtn.toolTip == nil && aboutPage.githubIssuesBtn.toolTip == nil && aboutPage.githubStarBtn.toolTip == nil, "About action buttons must not attach hover tooltips")
 
         assistant.updateManager.simulateRelease(nil)
         aboutPage.refreshUpdateState()
@@ -1595,7 +1597,7 @@ extension FixtureContext {
             check(leaks.isEmpty, "English \(label) page must not contain untranslated Chinese labels: \(leaks)")
         }
         let enAbout = assistant.aboutPage!
-        check(enAbout.websiteBtn.title == "Home" && enAbout.sponsorBtn.isHidden, "English About page must show Home button and hide zh-only sponsorBtn")
+        check(enAbout.websiteBtn.title == "Home" && enAbout.sponsorBtn.isHidden && abs(enAbout.websiteBtn.frame.width - enAbout.githubStarBtn.frame.width) <= 0.5, "English About page must show Home button width-matched to Star and hide zh-only sponsorBtn")
 
         // Capture Light/Dark English MenuPanel snapshots (Usage / Quota / Accounts)
         let enMenuPanel = assistant.ensureMenuPanelController()
