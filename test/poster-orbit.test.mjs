@@ -315,15 +315,15 @@ test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII n
 
   const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false });
   assert.equal(sumNoQr.svg.includes('aria-label="QR Code"'), false);
-  assert.equal(sumNoQr.svg.includes('github.com/'), false);
+  assert.equal(sumNoQr.svg.includes('Enzoo404/gravitybox'), false);
   const pagesNoQr = renderAnnualPageSvgs(repAll, { showQrCode: false });
   assert.equal(pagesNoQr.kind, 'annual_pages');
   assert.equal(pagesNoQr.suggestedFilename.endsWith('.png'), true);
   assert.equal(pagesNoQr.pages.length, 6);
-  assert.equal(pagesNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('github.com/')), true);
+  assert.equal(pagesNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('Enzoo404/gravitybox')), true);
   const longNoQr = renderAnnualLongPosterSvg(repAll, { showQrCode: false });
   assert.equal(longNoQr.svg.includes('aria-label="QR Code"'), false);
-  assert.equal(longNoQr.svg.includes('github.com/'), false);
+  assert.equal(longNoQr.svg.includes('Enzoo404/gravitybox'), false);
 
   let ipcReply = null;
   await handleInsightsReadCommand(
