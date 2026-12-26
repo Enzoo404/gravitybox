@@ -257,8 +257,11 @@ export async function inspectMultiTargetItem(
       if (!rootOwner) throw Error(bt('maintenance.err.out_of_bounds_skipped'));
       await ctx.ensureSafeAncestors(rootOwner, spec.path);
       try {
+        const targetStat = await lstat(spec.path);
         const tree = await inspectPathTree(spec.path, deadline, counter);
-        const sidecars = await inspectSqliteSidecars(spec.path);
+        const sidecars = targetStat.isFile()
+          ? await inspectSqliteSidecars(spec.path)
+          : { bytes: 0, fileCount: 0, lastModifiedAt: 0, marks: [] };
         totalBytes += tree.bytes + sidecars.bytes;
         totalFiles += tree.fileCount + sidecars.fileCount;
         if (sidecars.lastModifiedAt > lastModifiedAt) lastModifiedAt = sidecars.lastModifiedAt;

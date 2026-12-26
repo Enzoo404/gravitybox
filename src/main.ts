@@ -286,16 +286,21 @@ async function run() {
 
     const SHUTDOWN_COMMAND_CHAIN_TIMEOUT_MS = 5_000;
     let stopInFlight: Promise<void> | null = null;
+    let signalStopRequested = false;
     const stop = async (code = 0, options?: { fromSignal?: boolean }) => {
       if (stopping) {
         if (options?.fromSignal) {
-          backendLease.releaseSync();
-          process.exit(code || 1);
+          if (signalStopRequested) {
+            backendLease.releaseSync();
+            process.exit(code || 1);
+          }
+          signalStopRequested = true;
         }
         await (shutdownPromise ?? stopInFlight)?.catch(() => {});
         return;
       }
       stopping = true;
+      if (options?.fromSignal) signalStopRequested = true;
       runtime.tasks.cancel();
       schedulersHandle?.disposeAll();
       stopInFlight = (async () => {

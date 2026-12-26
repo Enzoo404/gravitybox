@@ -426,7 +426,8 @@ export async function processSingleRemoteTrajectory(
     !stepsComplete && firstUnresolvedTsGenIdx !== undefined
       ? Math.min(confirmedGenEnd, firstUnresolvedTsGenIdx)
       : confirmedGenEnd;
-  const backfillStoppedBeforeHead = isBoundedHistoricalBackfill && !genComplete && confirmedGenEnd < prevCursor;
+  const backfillStoppedBeforeHead =
+    isBoundedHistoricalBackfill && !genComplete && stepsComplete && confirmedGenEnd < prevCursor;
   const effectiveIncomplete = !isComplete && !backfillStoppedBeforeHead;
   const nextUnresolvedTsOffset = (() => {
     if (firstUnresolvedTsGenIdx !== undefined) {
@@ -463,12 +464,12 @@ export async function processSingleRemoteTrajectory(
     step_offset: nextStepOffset,
     last_modified_sec: resetWatermarkOnShortened
       ? (lastModifiedSec > 0 ? lastModifiedSec : (prevReceipt?.last_modified_sec ?? 0))
-      : !effectiveIncomplete
+      : isComplete
         ? Math.max(prevReceipt?.last_modified_sec ?? 0, lastModifiedSec)
         : (prevReceipt?.last_modified_sec ?? 0),
     step_count: resetWatermarkOnShortened
       ? stepCount
-      : !effectiveIncomplete
+      : isComplete
         ? Math.max(prevReceipt?.step_count ?? 0, stepCount)
         : (prevReceipt?.step_count ?? 0),
     committed_at: resetWatermarkOnShortened

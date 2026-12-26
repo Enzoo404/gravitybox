@@ -1717,4 +1717,110 @@ test('R3-P1-06: 持续活跃会话不断刷新 committed_at 时，跨过 300s �
   assert.equal(receipts[srcId].unresolved_ts_offset, undefined, '持续活跃会话跨过 300s 后必须通过独立时钟完成回补');
   assert.equal(receipts[srcId].cursor_offset, totalRecords);
 });
+
+test('R2-P1-REMOTE: force 历史回补分页截断于 prevCursor 之前时，不得提前推进 last_modified_sec/step_count 导致漏采尾部增量', async () => {
+  const baseSec = 1_760_000_000;
+  const cascadeId = 'traj-force-backfill-tail';
+  let totalRecords = 100;
+  let lastMod = baseSec + 1000;
+  let stepCount = 50;
+  let forceTruncateBeforeHead = false;
+
+  const rpcClient = {
+    async getAllCascadeTrajectories() {
+      return {
+        ok: true,
+        latencyMs: 1,
+        data: [{
+          cascadeId,
+          stepCount,
+          lastModifiedTime: new Date(lastMod * 1000).toISOString(),
+        }],
+      };
+    },
+    async getGeneratorMetadata(_cid, startIndex = 0) {
+      if (forceTruncateBeforeHead) {
+        const data = [];
+        for (let idx = startIndex; idx < Math.min(60, totalRecords); idx += 1) {
+          data.push({
+            idx,
+            model: 'MODEL_PLACEHOLDER_M26',
+            responseModel: 'claude-sonnet-4-6',
+            usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0 },
+            stepIndices: [idx],
+            timestampSeconds: baseSec + idx,
+          });
+        }
+        return { ok: true, latencyMs: 1, data, nextOffset: 60, complete: false, partialReason: 'page_limit' };
+      }
+      const data = [];
+      for (let idx = startIndex; idx < totalRecords; idx += 1) {
+        data.push({
+          idx,
+          model: 'MODEL_PLACEHOLDER_M26',
+          responseModel: 'claude-sonnet-4-6',
+          usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0 },
+          stepIndices: [idx],
+          timestampSeconds: baseSec + idx,
+        });
+      }
+      return { ok: true, latencyMs: 1, data, nextOffset: totalRecords, complete: true };
+    },
+    async getTrajectorySteps() {
+      return { ok: true, latencyMs: 1, data: [], nextOffset: 0, complete: true };
+    },
+  };
+
+  const target = {
+    remoteKey: 'ssh:dev-tail',
+    hostLabel: 'dev-tail',
+    environmentId: 'ssh:dev-tail',
+    rpcClient,
+    email: 'ssh@example.invalid',
+    state: 'connected',
+    lastIdentityVerifiedAt: baseSec * 1000,
+  };
+
+  // 第 0 轮：建立基线回执 (cursor=100, last_modified_sec=baseSec+1000, step_count=50)
+  const res0 = await syncRemoteSessionUsage({
+    target,
+    receipts: {},
+    nowMs: (baseSec + 1000) * 1000,
+  });
+  const receipts0 = Object.fromEntries(res0.receipts.map(r => [r.source_id, r]));
+  const srcId = Object.keys(receipts0)[0];
+  assert.ok(srcId);
+  assert.equal(receipts0[srcId].cursor_offset, 100);
+
+  // 第 1 轮：新增尾部记录 100..119，force 回补在 offset=60 < prevCursor(100) 截断
+  totalRecords = 120;
+  lastMod = baseSec + 2000;
+  stepCount = 80;
+  forceTruncateBeforeHead = true;
+  const res1 = await syncRemoteSessionUsage({
+    target,
+    receipts: receipts0,
+    force: true,
+    nowMs: (baseSec + 2500) * 1000,
+  });
+  const receipt1 = res1.receipts.find(r => r.source_id === srcId);
+  assert.ok(receipt1);
+  assert.equal(receipt1.cursor_offset, 100, '截断在 prevCursor 之前时游标保持 100');
+  assert.equal(receipt1.last_modified_sec, baseSec + 1000, '不得提前推进 last_modified_sec 掩盖未同步的尾部增量');
+  assert.equal(receipt1.step_count, 50, '不得提前推进 step_count 掩盖未同步的尾部增量');
+
+  // 第 2 轮：常规增量同步必须识别出 last_modified_sec/step_count 仍有新尾部更新，立即追平至 120
+  forceTruncateBeforeHead = false;
+  const res2 = await syncRemoteSessionUsage({
+    target,
+    receipts: Object.fromEntries(res1.receipts.map(r => [r.source_id, r])),
+    force: false,
+    nowMs: (baseSec + 2510) * 1000,
+  });
+  const receipt2 = res2.receipts.find(r => r.source_id === srcId);
+  assert.ok(receipt2);
+  assert.equal(receipt2.cursor_offset, 120, '常规增量同步必须立即追平 100..120 新增尾部记录');
+  assert.equal(receipt2.last_modified_sec, lastMod);
+  assert.equal(receipt2.step_count, stepCount);
+});
 }

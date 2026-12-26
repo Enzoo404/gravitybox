@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, open } from 'node:fs/promises';
+import { lstat, mkdir, readdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { atomicJson } from './files.js';
 import { bt } from './i18n.js';
@@ -368,11 +368,29 @@ export async function executeMoves(
         throw error;
     }
 }
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
 export async function readMaintenanceManifest(path: string): Promise<MaintenanceManifest> {
-    const stat = await lstat(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || !isOwnedByCurrentUser(stat))
-        throw Error(bt('maintenance.journal.err.manifest_identity'));
-    const manifest = JSON.parse(await readFile(path, 'utf8')) as MaintenanceManifest;
+    let raw: string;
+    let fh;
+    try {
+        fh = await open(path, safeOpenFlagsNoFollow());
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ELOOP') {
+            throw Error(bt('maintenance.journal.err.manifest_identity'));
+        }
+        throw error;
+    }
+    try {
+        const st = await fh.stat();
+        if (!st.isFile() || !isOwnedByCurrentUser(st) || st.size > MAX_MANIFEST_BYTES) {
+            throw Error(bt('maintenance.journal.err.manifest_identity'));
+        }
+        raw = (await fh.readFile()).toString('utf8');
+    } finally {
+        await fh.close().catch(() => {});
+    }
+    const manifest = JSON.parse(raw) as MaintenanceManifest;
     const validateMoves = (rawMoves: unknown): boolean =>
         Array.isArray(rawMoves) &&
         !rawMoves.some(move =>

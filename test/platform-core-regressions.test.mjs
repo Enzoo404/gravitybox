@@ -1159,7 +1159,8 @@ test('BIH-05: src/main.ts cancels tasks/schedulers, bounds awaitCommandChain, an
   assert.match(mainSrc, /SHUTDOWN_COMMAND_CHAIN_TIMEOUT_MS\s*=\s*5_000/);
   assert.match(mainSrc, /runtime\.tasks\.cancel\(\)/);
   assert.match(mainSrc, /schedulersHandle\?\.disposeAll\(\)/);
-  assert.match(mainSrc, /if\s*\(options\?\.fromSignal\)\s*\{\s*backendLease\.releaseSync\(\);\s*process\.exit\(/);
+  assert.match(mainSrc, /let signalStopRequested = false;/);
+  assert.match(mainSrc, /if\s*\(options\?\.fromSignal\)\s*\{\s*if\s*\(signalStopRequested\)\s*\{\s*backendLease\.releaseSync\(\);\s*process\.exit\(/);
 });
 
 {

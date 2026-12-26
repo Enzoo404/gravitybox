@@ -131,18 +131,45 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
           : (toPath ? basename(toPath) : '');
         if (logicalName) logicalSet.add(logicalName);
         if (toPath && !manifest.restoredAt) {
-          const expectedSidecars = extractExpectedSidecars(manifest, m);
-          const sidecarOutOfBounds = expectedSidecars.some(sc => !isStrictSubpath(dir, sc.to));
+          const isSchemaV2 = manifest.schema === 2;
+          const expectedV1From = !isSchemaV2 && logicalName ? join(host.profile, logicalName) : '';
+          const expectedSidecars = extractExpectedSidecars(manifest, m, {
+            expectedFrom: isSchemaV2 ? fromPath || undefined : expectedV1From || undefined,
+          });
+          const sidecarOutOfBounds = expectedSidecars.some(sc => {
+            if (!isStrictSubpath(dir, sc.to)) return true;
+            const targetBaseFrom = isSchemaV2 ? fromPath : expectedV1From;
+            if (!targetBaseFrom) return true;
+            return (
+              !pathsEqual(sc.from, `${targetBaseFrom}${sc.suffix}`) ||
+              !pathsEqual(dirname(sc.from), dirname(targetBaseFrom))
+            );
+          });
+          const rawSidecarsSuspicious =
+            Array.isArray(m.sidecars) && m.sidecars.length > expectedSidecars.length;
           const agentDir = host.officialAgentDir?.() ?? (host.options.geminiDir ? join(host.options.geminiDir, 'antigravity') : undefined);
           const ownerRoot = fromPath ? host.resolveAllowedOwnerRoot(fromPath) : undefined;
           const schemaV2PathInvalid =
-            manifest.schema === 2 &&
+            isSchemaV2 &&
             (!ownerRoot ||
               !isAllowedMaintenanceEntryPath(logicalName, ownerRoot, fromPath, {
                 profile: host.profile,
                 agentDir,
               }));
-          if (!isStrictSubpath(dir, toPath) || sidecarOutOfBounds || schemaV2PathInvalid) {
+          const schemaV1PathInvalid =
+            !isSchemaV2 &&
+            Boolean(
+              !expectedV1From ||
+                !pathsEqual(toPath, join(dir, logicalName)) ||
+                (fromPath && !pathsEqual(fromPath, expectedV1From)),
+            );
+          if (
+            !isStrictSubpath(dir, toPath) ||
+            sidecarOutOfBounds ||
+            rawSidecarsSuspicious ||
+            schemaV2PathInvalid ||
+            schemaV1PathInvalid
+          ) {
             hasOutOfBoundsTarget = true;
             continue;
           }
@@ -520,7 +547,6 @@ export async function restoreSnapshotFromVaultForHost(
   for (const item of moved) {
     const toPath = typeof item?.to === 'string' ? item.to : '';
     const fromPath = typeof item?.from === 'string' ? item.from : '';
-    const requiredSidecars = extractExpectedSidecars(manifest, item, { strict: true });
     const explicitSqliteFlag = typeof item?.isSqliteTarget === 'boolean' ? item.isSqliteTarget : undefined;
 
     if (!isSchemaV2) {
@@ -531,6 +557,8 @@ export async function restoreSnapshotFromVaultForHost(
       const expectedTo = join(dir, name);
       const expectedFrom = join(host.profile, name);
       if (!pathsEqual(toPath, expectedTo)) throw Error(bt('maintenance.err.snapshot_path_invalid'));
+      if (fromPath && !pathsEqual(fromPath, expectedFrom)) throw Error(bt('maintenance.err.snapshot_path_invalid'));
+      const requiredSidecars = extractExpectedSidecars(manifest, item, { strict: true, expectedFrom });
       plans.push({
         label: name,
         entryName: name,
@@ -570,6 +598,7 @@ export async function restoreSnapshotFromVaultForHost(
       }
       seenFromPaths.add(normFrom);
       seenToPaths.add(normTo);
+      const requiredSidecars = extractExpectedSidecars(manifest, item, { strict: true, expectedFrom: normFrom });
       plans.push({
         label: basename(normFrom),
         entryName,
@@ -584,6 +613,16 @@ export async function restoreSnapshotFromVaultForHost(
   }
 
   for (const plan of plans) {
+    for (const sc of plan.requiredSidecars) {
+      if (
+        !pathsEqual(sc.from, `${plan.expectedFrom}${sc.suffix}`) ||
+        !pathsEqual(dirname(sc.from), dirname(plan.expectedFrom)) ||
+        !pathsEqual(sc.to, `${plan.expectedTo}${sc.suffix}`) ||
+        !pathsEqual(dirname(sc.to), dirname(plan.expectedTo))
+      ) {
+        throw Error(`SNAPSHOT_SIDECAR_PATH_MISMATCH: invalid sidecar target for ${plan.label}`);
+      }
+    }
     const toStat = await lstat(plan.expectedTo).catch(() => null);
     if (!toStat || toStat.isSymbolicLink() || (!toStat.isFile() && !toStat.isDirectory())) {
       throw Error(bt('maintenance.err.snapshot_entry_missing', { label: plan.label }));

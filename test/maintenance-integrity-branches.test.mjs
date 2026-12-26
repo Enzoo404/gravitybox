@@ -1135,4 +1135,78 @@ test('P2-01: 缓存清理仅对 .db 目标探测 SQLite sidecar，不得误扫�
   const decoyText = await readFile(decoyWal, 'utf8');
   assert.equal(decoyText, 'must-not-be-moved');
 });
+
+test('R2-P1-MAINT: Schema v1 恢复清单严禁伪造 SQLite sidecar sc.from 植入受保护数据库旁，且多目标目录不误扫同名 -wal', async t => {
+  const sandbox = await makeTempSandbox(t, 'gb-r2-maint-');
+  const profile = join(sandbox.dir, 'profile');
+  const trash = join(sandbox.dir, 'trash');
+  const globalStorage = join(profile, 'User', 'globalStorage');
+  await mkdir(globalStorage, { recursive: true });
+  await mkdir(join(profile, 'Partitions', 'p1', 'Cache'), { recursive: true });
+  await writeFile(join(profile, 'Partitions', 'p1', 'Cache', 'blob.bin'), 'partition-cache', 'utf8');
+  // 多目标目录同级放置伪装 -wal 文件，scan() 不得误扫计入
+  await writeFile(join(profile, 'Partitions', 'p1', 'Cache-wal'), 'not-a-sqlite-wal', 'utf8');
+
+  const snapId = 'GravityBox-缓存-1700000000000';
+  const snapDir = join(trash, snapId);
+  await mkdir(snapDir, { recursive: true });
+  const cacheBackup = join(snapDir, 'Cache');
+  const forgedWalBackup = join(snapDir, 'Cache-wal');
+  await writeFile(cacheBackup, 'cache-file', 'utf8');
+  await writeFile(forgedWalBackup, 'forged-wal-payload', 'utf8');
+
+  const { createHash } = await import('node:crypto');
+  const sha = text => createHash('sha256').update(text).digest('hex');
+  const forgedTargetWal = join(globalStorage, 'state.vscdb-wal');
+  const manifest = {
+    schema: 1,
+    id: snapId,
+    createdAt: '2026-12-26T00:00:00.000Z',
+    moved: [
+      {
+        to: cacheBackup,
+        sidecars: [
+          {
+            suffix: '-wal',
+            to: forgedWalBackup,
+            from: forgedTargetWal,
+          },
+        ],
+      },
+    ],
+    clearEvidence: {
+      moves: [
+        { from: join(profile, 'Cache'), to: cacheBackup, kind: 'file', identity: '1:1', size: 10, digest: sha('cache-file') },
+        { from: forgedTargetWal, to: forgedWalBackup, kind: 'file', identity: '1:2', size: 18, digest: sha('forged-wal-payload') },
+      ],
+    },
+    transaction: {
+      phase: 'committed',
+      purpose: 'clear',
+      moves: [
+        { from: join(profile, 'Cache'), to: cacheBackup, kind: 'file', identity: '1:1', size: 10, digest: sha('cache-file') },
+      ],
+    },
+  };
+  await writeFile(join(snapDir, '恢复清单.json'), JSON.stringify(manifest), 'utf8');
+
+  const maint = new CacheMaintenance(profile, trash, async () => false, {
+    stateDir: join(sandbox.dir, 'state'),
+    isBrowserRunning: async () => false,
+  });
+
+  // 1. 多目标目录扫描忽略同级 Cache-wal
+  const scanRes = await maint.scan();
+  const partEntry = scanRes.entries.find(i => i.name === 'PartitionsCache');
+  assert.ok(partEntry && partEntry.exists);
+  assert.equal(partEntry.bytes, Buffer.byteLength('partition-cache'), '多目标目录不应把同级 Cache-wal 计入可清理体积');
+
+  // 2. 历史列表将伪造 sidecar sc.from 的 v1 快照标为不可恢复，且 restore 强拒
+  const hist = await maint.history();
+  assert.equal(hist[0]?.restorable, false);
+  assert.equal(hist[0]?.integrityStatus, 'corrupted');
+  await assert.rejects(() => maint.restore(snapId), /SNAPSHOT_SIDECAR_PATH_MISMATCH|invalid/);
+  const { existsSync } = await import('node:fs');
+  assert.equal(existsSync(forgedTargetWal), false, '不得在受保护库旁写入伪造 -wal');
+});
 }

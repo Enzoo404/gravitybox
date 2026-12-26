@@ -259,20 +259,23 @@ export async function ensureSafeAncestors(rootDir: string, targetPath: string): 
 export function extractExpectedSidecars(
   manifest: MaintenanceManifest,
   movedItem: ManifestMovedRecord,
-  options?: { strict?: boolean },
+  options?: { strict?: boolean; expectedFrom?: string },
 ): ManifestSidecarRef[] {
   const strict = options?.strict === true;
   const toPath = typeof movedItem?.to === 'string' ? movedItem.to : '';
   const fromPath = typeof movedItem?.from === 'string' ? movedItem.from : '';
+  const baseFromPath = options?.expectedFrom || fromPath;
   if (!toPath) return [];
 
   const isSidecarAligned = (suffix: string, scFrom: string, scTo: string): boolean => {
     if (!(SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(suffix)) return false;
     if (!pathsEqual(scTo, `${toPath}${suffix}`)) return false;
     if (!pathsEqual(dirname(scTo), dirname(toPath))) return false;
-    if (fromPath) {
-      if (!pathsEqual(scFrom, `${fromPath}${suffix}`)) return false;
-      if (!pathsEqual(dirname(scFrom), dirname(fromPath))) return false;
+    if (baseFromPath) {
+      if (!pathsEqual(scFrom, `${baseFromPath}${suffix}`)) return false;
+      if (!pathsEqual(dirname(scFrom), dirname(baseFromPath))) return false;
+    } else if (strict) {
+      return false;
     }
     return true;
   };
