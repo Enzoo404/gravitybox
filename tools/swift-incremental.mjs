@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { writeJsonAtomic } from './lib/common.mjs';
 import { collectNativeSwiftSources, NATIVE_FRAMEWORKS } from './native-build.mjs';
 import { nativeTargetTriple } from './native-target.mjs';
 
@@ -14,22 +15,61 @@ const run = promisify(execFile);
 
 const CORE_MODULE_NAME = 'GravityBoxCore';
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function readLockOwner(lockPath) {
+  try {
+    const raw = (await readFile(lockPath, 'utf8')).trim();
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw);
+      return {
+        pid: Number(parsed?.pid),
+        nonce: typeof parsed?.nonce === 'string' ? parsed.nonce : '',
+      };
+    }
+    const legacyPid = Number(raw);
+    return Number.isInteger(legacyPid) ? { pid: legacyPid, nonce: '' } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function withDirLock(lockPath, fn) {
   await mkdir(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + 240_000;
+  const nonce = randomBytes(8).toString('hex');
+  const payload = JSON.stringify({ pid: process.pid, nonce, at: Date.now() });
   let handle = null;
   while (Date.now() < deadline) {
     try {
       handle = await open(lockPath, 'wx');
-      await handle.writeFile(String(process.pid));
+      await handle.writeFile(payload, 'utf8');
       break;
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err;
       try {
-        const st = await stat(lockPath);
-        if (Date.now() - st.mtimeMs > 180_000) {
-          await unlink(lockPath).catch(() => {});
-          continue;
+        const [st, owner] = await Promise.all([stat(lockPath), readLockOwner(lockPath)]);
+        const ageMs = Date.now() - st.mtimeMs;
+        const ownerDead = owner && Number.isInteger(owner.pid) && owner.pid > 0 && !isPidAlive(owner.pid);
+        const staleUnknown = !owner && ageMs > 180_000;
+        if ((ownerDead && ageMs > 1_000) || staleUnknown) {
+          const latestOwner = await readLockOwner(lockPath);
+          const sameStale =
+            (!owner && !latestOwner) ||
+            (owner && latestOwner && owner.pid === latestOwner.pid && owner.nonce === latestOwner.nonce);
+          if (sameStale) {
+            await unlink(lockPath).catch(() => {});
+            continue;
+          }
         }
       } catch {}
       await new Promise((r) => setTimeout(r, 150));
@@ -42,7 +82,10 @@ async function withDirLock(lockPath, fn) {
     return await fn();
   } finally {
     await handle.close().catch(() => {});
-    await unlink(lockPath).catch(() => {});
+    const current = await readLockOwner(lockPath);
+    if (!current || (current.pid === process.pid && current.nonce === nonce)) {
+      await unlink(lockPath).catch(() => {});
+    }
   }
 }
 
@@ -133,7 +176,7 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
     }
 
     const mapPath = join(buildDir, 'output-file-map.json');
-    await writeFile(mapPath, JSON.stringify(outputFileMap, null, 2) + '\n', 'utf8');
+    await writeJsonAtomic(mapPath, outputFileMap);
 
     const threads = String(Math.max(2, Math.min(16, cpus().length || 4)));
     const args = [
@@ -165,15 +208,12 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
     await run('/usr/bin/ar', ['rcs', archivePath, ...objectFiles], { cwd: root, maxBuffer: 8e6 });
     const compileMs = performance.now() - started;
 
-    await writeFile(
-      metaPath,
-      JSON.stringify(
-        { digest, target: nativeTargetTriple(), fileCount: coreSources.length, at: new Date().toISOString() },
-        null,
-        2,
-      ) + '\n',
-      'utf8',
-    );
+    await writeJsonAtomic(metaPath, {
+      digest,
+      target: nativeTargetTriple(),
+      fileCount: coreSources.length,
+      at: new Date().toISOString(),
+    });
 
     return {
       cacheHit: false,

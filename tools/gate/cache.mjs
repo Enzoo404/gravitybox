@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { writeJsonAtomic } from '../lib/common.mjs';
 import { gateCacheDir } from './paths.mjs';
 
 const CACHE_SCHEMA_VERSION = 1;
@@ -81,7 +82,6 @@ export async function readGateCache(root, gateId, inputHash) {
 
 export async function writeGateCache(root, gateId, inputHash, { durationMs = 0, summary = '', metadata = {} } = {}) {
   const entryPath = cacheEntryPath(root, gateId, inputHash);
-  await mkdir(join(entryPath, '..'), { recursive: true });
   const payload = {
     schemaVersion: CACHE_SCHEMA_VERSION,
     gateId,
@@ -92,7 +92,7 @@ export async function writeGateCache(root, gateId, inputHash, { durationMs = 0, 
     metadata,
     at: new Date().toISOString(),
   };
-  await writeFile(entryPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  await writeJsonAtomic(entryPath, payload);
   return entryPath;
 }
 

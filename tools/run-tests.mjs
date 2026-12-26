@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeJsonAtomic } from './lib/common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const TEST_TIMINGS_REL = join('.cache', 'gate', 'test-timings.json');
@@ -168,8 +169,7 @@ async function persistTimingsFromTapOutput(projectRoot, outputText, ranFiles) {
         updatedAt: new Date().toISOString(),
       };
     }
-    await mkdir(dirname(timingsPath), { recursive: true });
-    await writeFile(timingsPath, `${JSON.stringify({ schemaVersion: 1, tests: next }, null, 2)}\n`, 'utf8');
+    await writeJsonAtomic(timingsPath, { schemaVersion: 1, tests: next });
 
     const failedPath = join(projectRoot, LAST_FAILED_REL);
     let existingFailed = { gateIds: [], testFiles: [] };
@@ -178,19 +178,14 @@ async function persistTimingsFromTapOutput(projectRoot, outputText, ranFiles) {
         existingFailed = JSON.parse(await readFile(failedPath, 'utf8'));
       } catch {}
     }
-    await writeFile(
-      failedPath,
-      `${JSON.stringify(
-        {
-          at: new Date().toISOString(),
-          gateIds: Array.isArray(existingFailed.gateIds) ? existingFailed.gateIds : [],
-          testFiles: [...failedFiles].sort(),
-        },
-        null,
-        2,
-      )}\n`,
-      'utf8',
-    );
+    const prevTestFiles = Array.isArray(existingFailed.testFiles) ? existingFailed.testFiles : [];
+    const mergedFailed = new Set(prevTestFiles.filter((f) => typeof f === 'string' && !fileSet.has(f)));
+    for (const f of failedFiles) mergedFailed.add(f);
+    await writeJsonAtomic(failedPath, {
+      at: new Date().toISOString(),
+      gateIds: Array.isArray(existingFailed.gateIds) ? existingFailed.gateIds : [],
+      testFiles: [...mergedFailed].sort(),
+    });
   } catch {
     // 非主仓库沙盒或只读目录时静默忽略
   }
