@@ -32,6 +32,8 @@ import {
 import { SWITCH_TOKEN_KEY, SWITCH_USER_KEY, sha256 } from '../dist/accounts/switch-db.js';
 import {
   completedRollbackJournal,
+  computeAccountIdentityPin,
+  computeAccountTargetRevision,
   expiredJournalRecord,
   isNonSensitiveIndexFile,
   journalReferencesAccount,
@@ -42,6 +44,7 @@ import {
   sanitizeJournalRows,
   tryParseJsonRecord,
   valueContainsEmail,
+  writeJournalWithTransientRetry,
 } from '../dist/accounts/switch-journal.js';
 import {
   applyKeychainSlotTransition,
@@ -255,7 +258,7 @@ test('switch-slots: scrypt 摘要校验、路径白名单、双槽位规划与�
   });
 });
 
-test('switch-journal: 脱敏、多格式邮箱引用检测、托管文件智能合并与状态转换', () => {
+test('switch-journal: 脱敏、多格式邮箱引用检测、托管文件智能合并与状态转换', async () => {
   // 1) sanitizeJournalRows / Files / CliSnapshots
   const sanitizedRows = sanitizeJournalRows({
     [ANTIGRAVITY_VSCDB_KEYS.ONBOARDING]: 'true',
@@ -474,6 +477,41 @@ test('switch-journal: 脱敏、多格式邮箱引用检测、托管文件智能�
   assert.equal(expired.status, 'expired');
   assert.equal(expired.expiredAt, '2026-12-21T00:00:00.000Z');
   assert.deepEqual(expired.files, []);
+
+  // 7) computeAccountTargetRevision / computeAccountIdentityPin / writeJournalWithTransientRetry
+  const baseAcc = makeAccount('acc-pin', 'pin@example.invalid', { refreshToken: 'rt-1' });
+  const refreshedAcc = {
+    ...baseAcc,
+    token: { ...baseAcc.token, access_token: 'at-new', expiry_timestamp: baseAcc.token.expiry_timestamp + 3600 },
+  };
+  const rotatedAcc = makeAccount('acc-pin', 'pin@example.invalid', { refreshToken: 'rt-2' });
+  assert.notEqual(computeAccountTargetRevision(baseAcc), computeAccountTargetRevision(refreshedAcc));
+  assert.equal(computeAccountIdentityPin(baseAcc), computeAccountIdentityPin(refreshedAcc));
+  assert.notEqual(computeAccountIdentityPin(baseAcc), computeAccountIdentityPin(rotatedAcc));
+
+  let attempts = 0;
+  let lastSaved = null;
+  await writeJournalWithTransientRetry('/tmp/j.json', { ok: true }, async (_p, val) => {
+    attempts += 1;
+    if (attempts === 1) {
+      const err = new Error('transient');
+      err.code = 'EBUSY';
+      throw err;
+    }
+    lastSaved = val;
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(lastSaved, { ok: true });
+
+  await assert.rejects(
+    () =>
+      writeJournalWithTransientRetry('/tmp/j.json', { ok: false }, async () => {
+        const err = new Error('disk full');
+        err.code = 'ENOSPC';
+        throw err;
+      }),
+    /disk full/,
+  );
 });
 
 test('switch-cli-and-reconcile: 路径白名单、CLI 快照捕获/同步/恢复与 fallback 回退', async (t) => {

@@ -1021,6 +1021,34 @@ test('write-accounts handler covers CRUD, delete purge states, reorder, switch, 
   assert.equal(swRes.replyPayload.switchedTo, 'acc-2');
   assert.ok(calls.some((c) => c[0] === 'consumeAndVerifyPreflightToken'));
 
+  // account_switch with consumePreflightTokenForSwitch passes expectedIdentityPin into switchAccount
+  const pinnedCalls = [];
+  const baseSwitchService = await ctx.getSwitchService();
+  const swPinnedRes = await runHandler(
+    handleAccountsWriteCommand,
+    'account_switch',
+    { id: 'acc-2', preflightToken: 'pf-pin', target: 'all' },
+    {
+      ...ctx,
+      getSwitchService: async () => ({
+        ...baseSwitchService,
+        consumePreflightTokenForSwitch: async (token, id) => {
+          pinnedCalls.push(['consumePreflightTokenForSwitch', token, id]);
+          return { identityPin: 'pin-abc' };
+        },
+        switchAccount: async (id, target, opts) => {
+          pinnedCalls.push(['switchAccount', id, target, opts]);
+          return { switchedTo: id, target };
+        },
+      }),
+    },
+  );
+  assert.equal(swPinnedRes.replyPayload.switchedTo, 'acc-2');
+  assert.deepEqual(pinnedCalls, [
+    ['consumePreflightTokenForSwitch', 'pf-pin', 'acc-2'],
+    ['switchAccount', 'acc-2', 'all', { expectedIdentityPin: 'pin-abc' }],
+  ]);
+
   // recovery clear & rollback
   await assert.rejects(() => runHandler(handleAccountsWriteCommand, 'account_recovery_clear', { digest: 'd1' }, ctx));
   assert.equal(
