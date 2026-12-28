@@ -754,7 +754,7 @@ test('P2: 多 DB 并发扫盘受限于 MAX_ACTIVE_SCAN_WORKERS=3 复用活跃 Wo
   }
 
   await closeSqliteReadPool();
-  setIdleWorkerTtlForTest(350);
+  setIdleWorkerTtlForTest(120);
   resetSqliteScanPoolTestCounters();
   t.after(async () => {
     setIdleWorkerTtlForTest();
@@ -1103,7 +1103,7 @@ test('P-ScanWorker: 多库冷扫通过 manager-collect 复用活跃 Worker（零
   }
 
   await closeSqliteReadPool();
-  setIdleWorkerTtlForTest(350);
+  setIdleWorkerTtlForTest(120);
   resetSqliteScanPoolTestCounters();
   const manager = new UsageStatsManager({ stateDir, geminiDir });
   manager.autoRemotePricingSync = false;

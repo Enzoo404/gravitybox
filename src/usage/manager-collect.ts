@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { bt } from '../i18n.js';
 import { getModelMappingEpoch } from '../model-catalog.js';
-import { MAX_ACTIVE_SCAN_WORKERS } from '../sqlite-read.js';
+import { MAX_ACTIVE_SCAN_WORKERS, withScanBatch } from '../sqlite-read.js';
 import {
   discoverDatabaseFiles as discoverDatabaseFilesInDir,
   scanDatabaseEvents as scanDatabaseEventsWithContext,
@@ -297,9 +297,9 @@ export async function runCollectScanPhase(
         return next;
       };
       // 派发协程上限设为 MAX_ACTIVE_SCAN_WORKERS * 4（3 活跃 + 最多 9 排队轻量路径占位，不预读 BLOB），
-      // 吸收主线程扫后 lstat/protobuf 处理窗口，确保 sqlite-read.ts 的 pendingScanTasks 在多库冷扫期间持续有待接力任务，
-      // Worker 完成单库后零销毁接管下一库（实际并发 Worker 仍由 MAX_ACTIVE_SCAN_WORKERS 严格限流）。
-      await Promise.all(Array.from({ length: Math.min(dbPaths.length, MAX_ACTIVE_SCAN_WORKERS * 4) }, async () => {
+      // 并通过 withScanBatch 在整批冷扫期间保留最多 3 个温池 Worker 吸收异步 stat/protobuf 间隙，
+      // 批扫退出 finally 立即裁剪回 <=1 空闲 Worker。
+      await withScanBatch(() => Promise.all(Array.from({ length: Math.min(dbPaths.length, MAX_ACTIVE_SCAN_WORKERS * 4) }, async () => {
         while (nextDatabase < dbPaths.length) {
           if (signal.aborted) { allCacheHits = false; break; }
           const p = dbPaths[nextDatabase++]!;
@@ -383,7 +383,7 @@ export async function runCollectScanPhase(
             lastSuccessAt: cached?.lastSuccessAt,
           });
         }
-      }));
+      })));
       await flushGate.catch(() => {});
       if (host.ledgerUnavailable && host.pendingLedgerEvents.size > 0) {
         for (const ev of host.pendingLedgerEvents.values()) allEvents.push(ev);

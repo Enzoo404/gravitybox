@@ -22,9 +22,31 @@ interface QueuedScanTask {
 
 let poolEpoch = 0;
 let activeScanWorkers = 0;
+let activeScanBatchDepth = 0;
 const activeScanWorkerSet = new Set<Worker>();
 const pendingScanTasks: QueuedScanTask[] = [];
 let totalWorkersCreatedForTest = 0;
+
+/**
+ * Keep up to MAX_ACTIVE_SCAN_WORKERS pooled workers warm for the duration of a multi-DB
+ * scan batch so brief async stat/parse gaps between queued tasks do not thrash workers.
+ * Immediately trims idle workers back to MAX_IDLE_WORKERS when the batch exits.
+ */
+export async function withScanBatch<T>(fn: () => Promise<T>): Promise<T> {
+  activeScanBatchDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    activeScanBatchDepth = Math.max(0, activeScanBatchDepth - 1);
+    if (activeScanBatchDepth === 0) {
+      while (idleWorkers.length > MAX_IDLE_WORKERS) {
+        const entry = idleWorkers.pop()!;
+        entry.cleanup();
+        void terminateWorkerSafely(entry.worker);
+      }
+    }
+  }
+}
 
 /** Test-only hook to override the pooled idle worker TTL for deterministic timer regression tests. */
 export function setIdleWorkerTtlForTest(ms?: number): void {
@@ -162,7 +184,8 @@ function releaseOrReuseScanWorker(worker: Worker, healthy: boolean, taskEpoch: n
 }
 
 function releasePooledWorker(worker: Worker, expectedEpoch = poolEpoch) {
-  if (expectedEpoch !== poolEpoch || idleWorkers.length >= MAX_IDLE_WORKERS || worker.threadId < 0) {
+  const maxIdle = activeScanBatchDepth > 0 ? MAX_ACTIVE_SCAN_WORKERS : MAX_IDLE_WORKERS;
+  if (expectedEpoch !== poolEpoch || idleWorkers.length >= maxIdle || worker.threadId < 0) {
     void terminateWorkerSafely(worker);
     return;
   }
