@@ -38,11 +38,14 @@ import {
 } from './switch-db.js';
 import {
   completedRollbackJournal,
+  computeAccountIdentityPin,
+  computeAccountTargetRevision,
   expiredJournalRecord,
   isNonSensitiveIndexFile,
   pendingCliRollbackJournal,
   resolveManagedFileTarget,
   sanitizeJournalRows,
+  writeJournalWithTransientRetry,
 } from './switch-journal.js';
 import {
   archivePreviousJournal,
@@ -107,51 +110,15 @@ export class AccountSwitchService {
   }
 
   private computeTargetRevision(acc: Account): string {
-    return sha256(JSON.stringify({
-      id: acc.id,
-      email: acc.email,
-      disabled: Boolean(acc.disabled),
-      validation_blocked: Boolean(acc.validation_blocked),
-      refresh_token: acc.token?.refresh_token ?? '',
-      access_token: acc.token?.access_token ?? '',
-      expiry_timestamp: acc.token?.expiry_timestamp ?? 0,
-      project_id: acc.token?.project_id ?? null,
-      unified: isUnifiedOauthAccount(acc),
-    }));
+    return computeAccountTargetRevision(acc);
   }
 
   private computeIdentityPin(acc: Account): string {
-    return sha256(JSON.stringify({
-      id: acc.id,
-      email: acc.email,
-      disabled: Boolean(acc.disabled),
-      validation_blocked: Boolean(acc.validation_blocked),
-      refresh_token: acc.token?.refresh_token ?? '',
-      project_id: acc.token?.project_id ?? null,
-      unified: isUnifiedOauthAccount(acc),
-    }));
+    return computeAccountIdentityPin(acc);
   }
 
-  private async writeJournalWithRetry(value: unknown, retryTransient = false): Promise<void> {
-    const writer = this.options.writeJournal ?? atomicJson;
-    if (!retryTransient) {
-      await writer(this.journalPath, value);
-      return;
-    }
-    const transientCodes = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
-    const delays = [50, 150];
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await writer(this.journalPath, value);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (!code || !transientCodes.has(code) || attempt >= delays.length) {
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-      }
-    }
+  private async writeJournalWithRetry(value: unknown): Promise<void> {
+    await writeJournalWithTransientRetry(this.journalPath, value, this.options.writeJournal);
   }
 
   async issuePreflightToken(targetAccountId: string): Promise<{ token: string; targetRevision: string; expiresAt: number } | null> {
@@ -378,7 +345,7 @@ export class AccountSwitchService {
           })),
           ...(cliSync.syncedPaths.length ? { cliSyncedPaths: cliSync.syncedPaths } : {}),
           ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
-        }, true);
+        });
         return {
           switchedTo: acc.email,
           message: bt('switch.msg.switched'),

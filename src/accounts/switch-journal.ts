@@ -3,7 +3,9 @@
  */
 
 import { basename } from 'node:path';
-import { decodeKeychainOauthPayload } from '../account-keychain.js';
+import { decodeKeychainOauthPayload, isUnifiedOauthAccount } from '../account-keychain.js';
+import { atomicJson } from '../files.js';
+import type { Account } from './types.js';
 import {
   ANTIGRAVITY_ALL_TOPIC_SENTINELS,
   ANTIGRAVITY_NON_SENSITIVE_VSCDB_KEYS,
@@ -302,4 +304,52 @@ export function expiredJournalRecord(journal: Journal, nowMs: number): Journal {
     keychainBefore: null,
     keychainAfter: '',
   };
+}
+
+export function computeAccountTargetRevision(acc: Account): string {
+  return sha256(JSON.stringify({
+    id: acc.id,
+    email: acc.email,
+    disabled: Boolean(acc.disabled),
+    validation_blocked: Boolean(acc.validation_blocked),
+    refresh_token: acc.token?.refresh_token ?? '',
+    access_token: acc.token?.access_token ?? '',
+    expiry_timestamp: acc.token?.expiry_timestamp ?? 0,
+    project_id: acc.token?.project_id ?? null,
+    unified: isUnifiedOauthAccount(acc),
+  }));
+}
+
+export function computeAccountIdentityPin(acc: Account): string {
+  return sha256(JSON.stringify({
+    id: acc.id,
+    email: acc.email,
+    disabled: Boolean(acc.disabled),
+    validation_blocked: Boolean(acc.validation_blocked),
+    refresh_token: acc.token?.refresh_token ?? '',
+    project_id: acc.token?.project_id ?? null,
+    unified: isUnifiedOauthAccount(acc),
+  }));
+}
+
+const TRANSIENT_JOURNAL_WRITE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+
+export async function writeJournalWithTransientRetry(
+  journalPath: string,
+  value: unknown,
+  writer: (path: string, payload: unknown) => Promise<void> = atomicJson,
+): Promise<void> {
+  const delays = [50, 150];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await writer(journalPath, value);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (!code || !TRANSIENT_JOURNAL_WRITE_CODES.has(code) || attempt >= delays.length) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
 }
