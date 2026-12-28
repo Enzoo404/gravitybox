@@ -328,7 +328,27 @@ struct NativeCoreFixesDriver {
                 // Expected timeout error
             }
             check(!stoleLiveLock && fm.fileExists(atPath: lockFile.path), "R2-P1-03: live PID lock must never be reclaimed on old mtime alone")
+            // No-op save must skip acquiring the file lock when known fields are unchanged and config.json exists
+            try cfgStore.save()
+            // force: true must still honor lock contention
+            var forcedBlocked = false
+            do {
+                try cfgStore.save(force: true)
+            } catch {
+                forcedBlocked = true
+            }
             try? fm.removeItem(at: lockFile)
+            check(forcedBlocked, "ConfigurationStore.save(force: true) must bypass no-op short-circuit")
+            // Changing a known field must bypass short-circuit and write through
+            let beforeInode = (try? fm.attributesOfItem(atPath: cfgStore.file.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+            cfgStore.value.lastPage = 2
+            try cfgStore.save()
+            let afterNoopInode = (try? fm.attributesOfItem(atPath: cfgStore.file.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+            check(beforeInode != nil && beforeInode == afterNoopInode, "ConfigurationStore.save() must skip atomic rewrite when no known fields changed")
+            // Removing config.json must force save even when known fields match lastSyncedFields
+            try fm.removeItem(at: cfgStore.file)
+            try cfgStore.save()
+            check(fm.fileExists(atPath: cfgStore.file.path), "ConfigurationStore.save() must recreate missing config.json even without field changes")
 
             // Team ID propagation in updater script (outer shellQuote escapes single quotes)
             let scriptWithTeam = AppUpdateManager.buildDetachedUpdaterScript(myPid: 1234, workDirPath: "/tmp/gb-work", i18nDirPath: "/tmp/gb-work/i18n", appLanguage: "en", expectedTeamID: "TEAM123456")

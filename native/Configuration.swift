@@ -255,7 +255,7 @@ final class ConfigurationStore {
                             throw BackendFailure(message: L10n.t("config.error.backup_failed"))
                         }
                     }
-                    try save()
+                    try save(force: true)
                 }
                 return
             }
@@ -395,9 +395,17 @@ final class ConfigurationStore {
         return try body()
     }
 
-    func save() throws {
+    func save(force: Bool = false) throws {
         value.applicationChannel = "stable"
         let currentKnown = try Self.encodeKnownFields(value)
+        // Skip lock acquisition, disk read, and atomic rename when no known fields changed and the file already exists.
+        if !force,
+           !lastSyncedFields.isEmpty,
+           FileManager.default.fileExists(atPath: file.path),
+           currentKnown.count == lastSyncedFields.count,
+           currentKnown.allSatisfy({ Self.jsonValuesEqual($0.value, lastSyncedFields[$0.key]) }) {
+            return
+        }
         try Self.withConfigFileLock(for: file) {
             // Merge only fields changed since lastSyncedFields into the latest disk document under lock,
             // preserving concurrent updates written by the Node backend to independent keys (R2-P1-03).

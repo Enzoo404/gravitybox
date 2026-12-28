@@ -11,10 +11,24 @@ protocol ProxyCredentialStoring: AnyObject {
 
 final class KeychainProxyCredentialStore: ProxyCredentialStoring {
     static let service = "com.gravitybox.antigravity.proxy"
+    private let cacheLock = NSLock()
+    private var readCache: [String: String] = [:]
+
+    func invalidateCache() {
+        cacheLock.lock()
+        readCache.removeAll()
+        cacheLock.unlock()
+    }
 
     func read(account: String) -> String? {
         let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        cacheLock.lock()
+        if let cached = readCache[trimmed] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
@@ -25,8 +39,11 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else { return nil }
-        let decoded = String(data: data, encoding: .utf8)
-        return (decoded?.isEmpty == false) ? decoded : nil
+        guard let decoded = String(data: data, encoding: .utf8), !decoded.isEmpty else { return nil }
+        cacheLock.lock()
+        readCache[trimmed] = decoded
+        cacheLock.unlock()
+        return decoded
     }
 
     func write(_ secret: String, account: String) throws {
@@ -45,6 +62,9 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
+            cacheLock.lock()
+            if secret.isEmpty { readCache.removeValue(forKey: trimmed) } else { readCache[trimmed] = secret }
+            cacheLock.unlock()
             return
         }
         if updateStatus == errSecItemNotFound {
@@ -53,6 +73,9 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus == errSecSuccess {
+                cacheLock.lock()
+                if secret.isEmpty { readCache.removeValue(forKey: trimmed) } else { readCache[trimmed] = secret }
+                cacheLock.unlock()
                 return
             }
             throw BackendFailure(message: L10n.t(
@@ -71,6 +94,9 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
     func delete(account: String) {
         let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        cacheLock.lock()
+        readCache.removeValue(forKey: trimmed)
+        cacheLock.unlock()
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
