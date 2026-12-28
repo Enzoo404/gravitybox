@@ -3,6 +3,8 @@ const RELEASES_LATEST_PAGE = `https://github.com/${REPO}/releases/latest`;
 const GITHUB_API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 const TAG_RE = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const CACHE_KEY_URL = "https://gravitybox.zanenx.com/__cache/github-latest-v1";
+const NEGATIVE_CACHE_TTL_SEC = 60;
+const NEGATIVE_CACHE_SENTINEL = { __negative: true };
 
 const SECURITY_HEADERS = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -105,6 +107,18 @@ export function parseLatestRelease(data) {
   };
 }
 
+async function putCachedLatest(cache, cacheReq, payload, maxAgeSec, ctx) {
+  if (!cache) return;
+  const toStore = new Response(JSON.stringify(payload), {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": `public, max-age=${maxAgeSec}`,
+    },
+  });
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cache.put(cacheReq, toStore));
+  else await cache.put(cacheReq, toStore);
+}
+
 async function resolveLatestRelease(ctx) {
   const cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
   const cacheReq = new Request(CACHE_KEY_URL);
@@ -112,7 +126,9 @@ async function resolveLatestRelease(ctx) {
     const hit = await cache.match(cacheReq);
     if (hit) {
       try {
-        return await hit.json();
+        const cached = await hit.json();
+        if (cached && cached.__negative === true) return null;
+        if (cached && cached.ok === true && typeof cached.tag === "string") return cached;
       } catch {}
     }
   }
@@ -126,23 +142,32 @@ async function resolveLatestRelease(ctx) {
       },
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) return null;
-    const parsed = parseLatestRelease(await res.json());
-    if (!parsed) return null;
-    if (cache) {
-      const toStore = new Response(JSON.stringify(parsed), {
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=600",
-        },
-      });
-      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cache.put(cacheReq, toStore));
-      else await cache.put(cacheReq, toStore);
+    if (!res.ok) {
+      await putCachedLatest(cache, cacheReq, NEGATIVE_CACHE_SENTINEL, NEGATIVE_CACHE_TTL_SEC, ctx);
+      return null;
     }
+    const parsed = parseLatestRelease(await res.json());
+    if (!parsed) {
+      await putCachedLatest(cache, cacheReq, NEGATIVE_CACHE_SENTINEL, NEGATIVE_CACHE_TTL_SEC, ctx);
+      return null;
+    }
+    await putCachedLatest(cache, cacheReq, parsed, 600, ctx);
     return parsed;
   } catch {
+    await putCachedLatest(cache, cacheReq, NEGATIVE_CACHE_SENTINEL, NEGATIVE_CACHE_TTL_SEC, ctx);
     return null;
   }
+}
+
+function isPublicImageAsset(pathname, response) {
+  if (!response.ok) return false;
+  const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+  if (contentType.startsWith("image/")) return true;
+  return (
+    pathname === "/og-cover.png" ||
+    pathname === "/brand-mark.png" ||
+    /^\/brands\/[a-z0-9._-]+\.(?:png|webp|jpg|jpeg|svg)$/i.test(pathname)
+  );
 }
 
 const DOWNLOAD_MAP = {
@@ -217,8 +242,11 @@ export default {
       );
     }
 
-    // 4. Serve static Pages assets with full security headers
+    // 4. Serve static Pages assets with full security headers (allow cross-origin embedding for public images)
     const assetRes = await env.ASSETS.fetch(request);
-    return withSecurityHeaders(assetRes);
+    return withSecurityHeaders(
+      assetRes,
+      isPublicImageAsset(pathname, assetRes) ? { "Cross-Origin-Resource-Policy": "cross-origin" } : {},
+    );
   },
 };

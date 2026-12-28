@@ -489,11 +489,11 @@
         background: radial-gradient(48% 54% at 50% 56%, rgba(94, 162, 255, 0.09) 0%, transparent 72%);
       }
 
-      /* 1:1 HUD Floating Popover (Fixed height 278px, dynamic bottom arrow) */
+      /* 1:1 HUD Floating Popover (Min-height 284px to prevent narrow-screen/zoom clipping) */
       .hud-inspector-wrap {
         position: relative;
         width: min(640px, 100%);
-        height: 284px;
+        min-height: 284px;
         margin-bottom: 14px;
         display: flex;
         align-items: flex-end;
@@ -896,9 +896,10 @@
         letter-spacing: -0.022em;
       }
 
-      /* 1:1 Authentic Native Popover / Card Window (Exact 486px Height Both Sides!) */
+      /* 1:1 Authentic Native Popover / Card Window (Min 486px both sides, expands cleanly on zoom/narrow widths) */
       .native-win {
-        height: 486px;
+        min-height: 486px;
+        flex: 1;
         border-radius: 18px;
         background: var(--panel-bg);
         box-shadow:
@@ -3040,8 +3041,23 @@
         maskBtns.forEach((b) => b.setAttribute("aria-pressed", String(next)));
       }
       maskBtns.forEach((b) => (b.onclick = toggleMask));
+      const companionSection = $("#companion");
+      let maskPointerInside = false;
+      mbWin.addEventListener("pointerenter", () => {
+        maskPointerInside = true;
+      });
+      mbWin.addEventListener("pointerleave", () => {
+        maskPointerInside = false;
+      });
       document.addEventListener("keydown", (e) => {
         if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+          const active = document.activeElement;
+          const isEditable =
+            active instanceof HTMLElement &&
+            (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
+          if (isEditable) return;
+          const inCompanionFocus = Boolean(companionSection && active && companionSection.contains(active));
+          if (!maskPointerInside && !inCompanionFocus) return;
           e.preventDefault();
           toggleMask();
         }

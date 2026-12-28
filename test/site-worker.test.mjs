@@ -246,10 +246,38 @@ test('site/_worker.js caches.default 命中、损坏回退与 waitUntil 写入�
   assert.equal((await res3.json()).tag, 'v1.4.6');
   assert.equal(fetchCount, 2);
 
-  // 4. Upstream 500 on cache miss -> graceful ok:false without caching bad payload
+  // 4. Upstream 500 on cache miss -> graceful ok:false with short-TTL negative cache preventing hammering
   store.clear();
   fetchStatus = 500;
   const res4 = await worker.fetch(new Request('https://gravitybox.zanenx.com/api/latest'), env, {});
   assert.equal((await res4.json()).ok, false);
-  assert.equal(store.size, 0);
+  assert.equal(fetchCount, 3);
+  assert.equal(store.size, 1);
+
+  const cachedNeg = [...store.values()][0];
+  assert.equal(cachedNeg.headers.get('Cache-Control'), 'public, max-age=60');
+
+  const res5 = await worker.fetch(new Request('https://gravitybox.zanenx.com/api/latest'), env, {});
+  assert.equal((await res5.json()).ok, false);
+  assert.equal(fetchCount, 3, '负缓存 TTL 内应直接回退，避免重复打爆 GitHub API');
+
+  // 5. Public image assets allow cross-origin embedding while HTML/API remain same-origin
+  const imgEnv = {
+    ASSETS: {
+      fetch: async (req) => {
+        const p = new URL(req.url).pathname;
+        if (p.endsWith('.png')) {
+          return new Response('png', { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
+        return new Response('html', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      },
+    },
+  };
+  const ogRes = await worker.fetch(new Request('https://gravitybox.zanenx.com/og-cover.png'), imgEnv, {});
+  assert.equal(ogRes.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+  const brandRes = await worker.fetch(new Request('https://gravitybox.zanenx.com/brand-mark.png'), imgEnv, {});
+  assert.equal(brandRes.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+  const htmlRes = await worker.fetch(new Request('https://gravitybox.zanenx.com/'), imgEnv, {});
+  assert.equal(htmlRes.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  assert.equal(res5.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
 });
