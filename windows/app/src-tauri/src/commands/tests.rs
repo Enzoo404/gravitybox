@@ -708,5 +708,68 @@ fn png_batch_session_creates_unique_folders_blocks_reserved_names_and_cleans_sta
         open_png_batch_checked(&state_dir.to_string_lossy(), "GravityBox-Replay-2026", &state_dir).is_err()
     );
 
+    // Window-scoped cleanup isolates "main" from "annual" sessions
+    let sid_main = super::png_batch::open_png_batch_for_window(
+        &export_dir.to_string_lossy(),
+        "GravityBox-Main-2026",
+        &state_dir,
+        "main",
+    )
+    .expect("main window batch open should succeed");
+    let sid_annual = super::png_batch::open_png_batch_for_window(
+        &export_dir.to_string_lossy(),
+        "GravityBox-Annual-2026",
+        &state_dir,
+        "annual",
+    )
+    .expect("annual window batch open should succeed");
+    super::png_batch::cleanup_png_batches_for_window("main");
+    assert!(write_png_batch_file_checked(&sid_main, "01.png", &[137, 80, 78, 71]).is_err());
+    write_png_batch_file_checked(&sid_annual, "01.png", &[137, 80, 78, 71]).unwrap();
+    let annual_dir = commit_png_batch_checked(&sid_annual).expect("annual batch must survive main hide");
+    assert_eq!(annual_dir, "GravityBox-Annual-2026");
+
+    // Failed write rolls back seen_names / counters so retry with the same file name succeeds
+    let sid_retry = super::png_batch::open_png_batch_for_window(
+        &export_dir.to_string_lossy(),
+        "GravityBox-Retry-2026",
+        &state_dir,
+        "annual",
+    )
+    .expect("retry batch open should succeed");
+    // Pre-create a conflicting directory with the target filename inside staging_dir to force write failure
+    let staging_entries: Vec<std::path::PathBuf> = std::fs::read_dir(&export_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".gb-exp-"))
+        })
+        .collect();
+    assert_eq!(staging_entries.len(), 1);
+    let blocker = staging_entries[0].join("01-retry.png");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(write_png_batch_file_checked(&sid_retry, "01-retry.png", &[137, 80, 78, 71]).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    write_png_batch_file_checked(&sid_retry, "01-retry.png", &[137, 80, 78, 71])
+        .expect("retrying same file name after rolled-back write failure must succeed");
+    let retry_dir = commit_png_batch_checked(&sid_retry).expect("retry batch should commit cleanly");
+    assert_eq!(retry_dir, "GravityBox-Retry-2026");
+
+    // OAuth completion broadcast guard
+    assert!(should_emit_oauth_succeeded(
+        Some("account_oauth_status"),
+        &serde_json::json!({ "ok": true, "phase": "succeeded" })
+    ));
+    assert!(!should_emit_oauth_succeeded(
+        Some("account_oauth_status"),
+        &serde_json::json!({ "ok": true, "phase": "waiting" })
+    ));
+    assert!(!should_emit_oauth_succeeded(
+        Some("status"),
+        &serde_json::json!({ "ok": true, "phase": "succeeded" })
+    ));
+
     let _ = std::fs::remove_dir_all(&base);
 }

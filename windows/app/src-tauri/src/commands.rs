@@ -99,6 +99,12 @@ fn should_emit_backend_data_changed(reply: &Value) -> bool {
         || reply.get("partial").and_then(|v| v.as_bool()) == Some(true)
 }
 
+fn should_emit_oauth_succeeded(cmd_name: Option<&str>, reply: &Value) -> bool {
+    cmd_name == Some("account_oauth_status")
+        && reply.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        && reply.get("phase").and_then(|v| v.as_str()) == Some("succeeded")
+}
+
 fn enrich_proxy_reply_with_plan<F, P>(reply: &mut Value, read_system_plan: P, inspect_fn: F)
 where
     P: FnOnce() -> Option<LaunchProxyPlan>,
@@ -178,9 +184,10 @@ pub async fn backend_request(
         .map(|s| s.trim().to_string());
     let mutating_cmd = is_backend_mutating_command(&payload).map(str::to_string);
     let mgr = Arc::clone(backend.inner());
+    let cmd_name_for_task = cmd_name.clone();
     let res = tokio::task::spawn_blocking(move || {
         let mut reply = mgr.request(payload)?;
-        if matches!(cmd_name.as_deref(), Some("proxy_get" | "proxy_set")) {
+        if matches!(cmd_name_for_task.as_deref(), Some("proxy_get" | "proxy_set")) {
             enrich_proxy_reply_with_running_state(&mut reply, mgr.resource_dir());
         }
         Ok::<Value, String>(reply)
@@ -191,6 +198,11 @@ pub async fn backend_request(
         if should_emit_backend_data_changed(&res) {
             let _ = app.emit("backend-data-changed", serde_json::json!({ "command": cmd }));
         }
+    } else if should_emit_oauth_succeeded(cmd_name.as_deref(), &res) {
+        let _ = app.emit(
+            "backend-data-changed",
+            serde_json::json!({ "command": "account_oauth_status" }),
+        );
     }
     Ok(res)
 }
@@ -523,7 +535,7 @@ use path_and_shell::{
     is_path_within_state_dir, resolve_explorer_exe, validate_dir_path, validate_json_save_path,
 };
 use path_and_shell::{open_folder_sync, open_recycle_bin_sync, reveal_in_explorer_sync};
-pub use png_batch::cleanup_all_png_batches;
+pub use png_batch::{cleanup_all_png_batches, cleanup_png_batches_for_window};
 
 #[tauri::command]
 pub async fn open_folder(path: String) -> Result<(), String> {

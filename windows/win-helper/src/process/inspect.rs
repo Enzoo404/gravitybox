@@ -7,7 +7,10 @@ use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
 use crate::error::HelperError;
-use crate::util::{path_file_name_lower, path_matches_prefix, process_has_same_user_sid, TokenUserBuffer};
+use crate::util::{
+    path_file_name_lower, path_matches_prefix, process_has_same_user_sid, query_process_creation_time,
+    TokenUserBuffer,
+};
 
 use super::env_scan::{scan_env_utf16_for_proxy, EnvProxyScan};
 use super::graceful::validate_close_prefix;
@@ -392,8 +395,19 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
             if !process_has_same_user_sid(query_handle.as_raw(), sid_ptr) {
                 continue;
             }
+            let initial_creation_time = query_process_creation_time(query_handle.as_raw());
             match open_process_for_inspect_checked(pid) {
-                Ok((upgraded, vm_read)) => (upgraded, vm_read, path),
+                Ok((upgraded, vm_read)) => {
+                    if initial_creation_time.is_some()
+                        && query_process_creation_time(upgraded.as_raw()) != initial_creation_time
+                    {
+                        continue;
+                    }
+                    if !process_has_same_user_sid(upgraded.as_raw(), sid_ptr) {
+                        continue;
+                    }
+                    (upgraded, vm_read, path)
+                }
                 Err(_) => (query_handle, false, path),
             }
         } else {

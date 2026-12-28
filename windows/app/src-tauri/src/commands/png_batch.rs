@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{State, WebviewWindow};
 
 const MAX_PNG_BATCH_FILES: usize = 24;
 const MAX_ACTIVE_PNG_BATCHES: usize = 8;
 const PNG_BATCH_IDLE_TTL_SECS: u64 = 1800;
 
 struct PngBatchSession {
+    owner_window: String,
     parent_dir: PathBuf,
     folder_base_name: String,
     staging_dir: PathBuf,
@@ -204,10 +205,40 @@ pub fn cleanup_all_png_batches() {
     }
 }
 
+pub fn cleanup_png_batches_for_window(owner_window: &str) {
+    let dirs: Vec<PathBuf> = {
+        let Ok(mut map) = png_batch_registry().lock() else {
+            return;
+        };
+        let matching_ids: Vec<String> = map
+            .iter()
+            .filter(|(_, s)| s.owner_window == owner_window)
+            .map(|(k, _)| k.clone())
+            .collect();
+        matching_ids
+            .into_iter()
+            .filter_map(|id| map.remove(&id).map(|s| s.staging_dir))
+            .collect()
+    };
+    for dir in dirs {
+        remove_dir_all_with_retry(&dir);
+    }
+}
+
+#[cfg(test)]
 pub(super) fn open_png_batch_checked(
     parent_dir: &str,
     folder_base_name: &str,
     state_dir: &Path,
+) -> Result<String, String> {
+    open_png_batch_for_window(parent_dir, folder_base_name, state_dir, "main")
+}
+
+pub(super) fn open_png_batch_for_window(
+    parent_dir: &str,
+    folder_base_name: &str,
+    state_dir: &Path,
+    owner_window: &str,
 ) -> Result<String, String> {
     let clean_base = folder_base_name.trim();
     if !is_safe_single_segment_name(clean_base, None) {
@@ -284,6 +315,7 @@ pub(super) fn open_png_batch_checked(
             map.insert(
                 session_id.clone(),
                 PngBatchSession {
+                    owner_window: owner_window.to_string(),
                     parent_dir: parent,
                     folder_base_name: clean_base.to_string(),
                     staging_dir: staging_dir.clone(),
@@ -334,6 +366,8 @@ pub(super) fn write_png_batch_file_checked(
         });
     }
 
+    let fold_key = clean_name.to_lowercase();
+    let written_len = bytes.len() as u64;
     let file_path = {
         let mut map = png_batch_registry()
             .lock()
@@ -351,7 +385,7 @@ pub(super) fn write_png_batch_file_checked(
                 format!("批量导出文件数超出上限（最多 {} 张）", MAX_PNG_BATCH_FILES)
             });
         }
-        let next_total = session.total_bytes.saturating_add(bytes.len() as u64);
+        let next_total = session.total_bytes.saturating_add(written_len);
         if next_total > MAX_EXPORT_STREAM_BYTES {
             let mib = MAX_EXPORT_STREAM_BYTES / (1024 * 1024);
             return Err(if crate::i18n::is_english() {
@@ -360,8 +394,7 @@ pub(super) fn write_png_batch_file_checked(
                 format!("批量导出总大小超出上限（{} MiB）", mib)
             });
         }
-        let fold_key = clean_name.to_lowercase();
-        if !session.seen_names.insert(fold_key) {
+        if !session.seen_names.insert(fold_key.clone()) {
             return Err(crate::i18n::tr_err(
                 "批量导出包含重复文件名",
                 "Batch export contains duplicate file name",
@@ -385,6 +418,13 @@ pub(super) fn write_png_batch_file_checked(
     })();
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&file_path);
+        if let Ok(mut map) = png_batch_registry().lock() {
+            if let Some(session) = map.get_mut(session_id) {
+                session.seen_names.remove(&fold_key);
+                session.file_count = session.file_count.saturating_sub(1);
+                session.total_bytes = session.total_bytes.saturating_sub(written_len);
+            }
+        }
         return Err(crate::i18n::tr_err("海报写入失败", "Failed to write poster", err));
     }
     Ok(())
@@ -470,14 +510,18 @@ pub(super) fn abort_png_batch_checked(session_id: &str) {
 
 #[tauri::command]
 pub async fn png_batch_open(
+    window: WebviewWindow,
     backend: State<'_, Arc<BackendManager>>,
     parent_dir: String,
     folder_base_name: String,
 ) -> Result<String, String> {
     let state_dir = backend.state_dir.clone();
-    tokio::task::spawn_blocking(move || open_png_batch_checked(&parent_dir, &folder_base_name, &state_dir))
-        .await
-        .map_err(|e| crate::i18n::tr_err("初始化批量导出失败", "Failed to initialize batch export", e))?
+    let owner_window = window.label().to_string();
+    tokio::task::spawn_blocking(move || {
+        open_png_batch_for_window(&parent_dir, &folder_base_name, &state_dir, &owner_window)
+    })
+    .await
+    .map_err(|e| crate::i18n::tr_err("初始化批量导出失败", "Failed to initialize batch export", e))?
 }
 
 #[tauri::command]

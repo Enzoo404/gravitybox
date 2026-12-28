@@ -62,6 +62,7 @@ fn strip_verbatim_and_cli_state_dir_work() {
     ));
 
     // VC-P1-22: Integrity level comparison & executable image name matching
+    assert!(!is_compatible_integrity_rid(0x1000, 0x1000)); // Low-IL server is always rejected
     assert!(!is_compatible_integrity_rid(0x1000, 0x2000)); // Low < Medium
     assert!(is_compatible_integrity_rid(0x2000, 0x2000)); // Medium >= Medium
     assert!(is_compatible_integrity_rid(0x3000, 0x2000)); // High >= Medium

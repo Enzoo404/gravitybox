@@ -262,8 +262,11 @@ pub fn is_valid_session_pipe_name(pipe_name: &str, state_dir: &Path) -> bool {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+
+#[cfg_attr(not(windows), allow(dead_code))]
 fn is_compatible_integrity_rid(server_rid: u32, current_rid: u32) -> bool {
-    server_rid >= current_rid
+    server_rid >= SECURITY_MANDATORY_MEDIUM_RID && server_rid >= current_rid
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

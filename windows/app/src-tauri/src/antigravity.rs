@@ -162,6 +162,9 @@ pub fn resolve_win_helper_exe(resource_dir: Option<&Path>) -> Option<PathBuf> {
         .map(|p| strip_verbatim_prefix(&p))
 }
 
+const MAX_WIN_HELPER_STDOUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_WIN_HELPER_STDERR_BYTES: u64 = 256 * 1024;
+
 fn run_win_helper_with_timeout(
     helper_path: &Path,
     args: &[&str],
@@ -183,15 +186,15 @@ fn run_win_helper_with_timeout(
     let stderr_pipe = child.stderr.take();
     let out_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stdout_pipe {
+            let _ = r.take(MAX_WIN_HELPER_STDOUT_BYTES + 1).read_to_end(&mut buf);
         }
         buf
     });
     let err_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stderr_pipe {
+            let _ = r.take(MAX_WIN_HELPER_STDERR_BYTES).read_to_end(&mut buf);
         }
         buf
     });
@@ -229,6 +232,12 @@ fn run_win_helper_with_timeout(
 
     let stdout_bytes = out_reader.join().unwrap_or_default();
     let _stderr_bytes = err_reader.join().unwrap_or_default();
+    if stdout_bytes.len() as u64 > MAX_WIN_HELPER_STDOUT_BYTES {
+        return Err(crate::i18n::tr_s(
+            "win-helper 输出超出大小限制",
+            "win-helper output exceeded size limit",
+        ));
+    }
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let first_line = stdout.lines().next().unwrap_or("").trim();
     if first_line.is_empty() {

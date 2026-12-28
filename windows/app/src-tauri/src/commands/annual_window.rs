@@ -118,6 +118,11 @@ pub(super) fn open_annual_report_window_impl(
         crate::apply_windows_rounded_corners(&win);
     }
     let _ = crate::apply_window_theme_and_backdrop(&win, false, dark);
+    win.on_window_event(|event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            super::png_batch::cleanup_png_batches_for_window("annual");
+        }
+    });
     let _ = win.show();
     let _ = win.set_focus();
     Ok(true)

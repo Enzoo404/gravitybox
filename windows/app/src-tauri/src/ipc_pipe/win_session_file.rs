@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::io::Read;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -14,8 +15,9 @@ use windows_sys::Win32::Security::{
     IsValidSid, TokenOwner, OWNER_SECURITY_INFORMATION, TOKEN_OWNER, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    GetFileAttributesW, GetFileType, GetFinalPathNameByHandleW, GetLongPathNameW,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -187,13 +189,144 @@ fn verify_file_handle_owned_by_current_user(handle: HANDLE) -> Result<bool, Pipe
     Ok(false)
 }
 
+fn to_wide_null(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+fn normalize_local_win_path_for_compare(raw: &str) -> String {
+    let mut s = raw.trim().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_prefix(r"\\.\") {
+        s = rest.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for ch in s.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                out.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for (idx, seg) in out.split('\\').enumerate() {
+        if idx > 0 && seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    let mut normalized = parts.join("\\");
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    if normalized.len() == 2 && normalized.as_bytes().get(1) == Some(&b':') {
+        normalized.push('\\');
+    }
+    normalized.to_lowercase()
+}
+
+fn expand_long_path_without_following_links(target: &Path) -> String {
+    let target_w = to_wide_null(target);
+    let needed = unsafe { GetLongPathNameW(target_w.as_ptr(), null_mut(), 0) };
+    if needed == 0 || needed > 32_768 {
+        return target.to_string_lossy().into_owned();
+    }
+    let mut buf = vec![0u16; needed as usize + 1];
+    let written = unsafe { GetLongPathNameW(target_w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if written == 0 || written as usize >= buf.len() {
+        return target.to_string_lossy().into_owned();
+    }
+    String::from_utf16_lossy(&buf[..written as usize])
+}
+
+fn verify_ancestors_not_reparse_points(session_path: &Path) -> Result<(), PipeError> {
+    let mut cur = session_path.parent();
+    while let Some(dir) = cur {
+        let dir_str = dir.to_string_lossy();
+        let trimmed = dir_str.trim_end_matches(['\\', '/']);
+        if trimmed.is_empty() || (trimmed.len() == 2 && trimmed.as_bytes().get(1) == Some(&b':')) {
+            break;
+        }
+        let wide = to_wide_null(dir);
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(PipeError {
+                message: crate::i18n::tr_s(
+                    "本机服务会话文件目录包含不安全链接，已拒绝连接",
+                    "Local service session file directory contains an unsafe link; connection rejected",
+                ),
+                retryable: false,
+            });
+        }
+        cur = dir.parent();
+    }
+    Ok(())
+}
+
+fn verify_handle_final_path_matches(raw_handle: HANDLE, expected_path: &Path) -> Result<(), PipeError> {
+    let needed = unsafe { GetFinalPathNameByHandleW(raw_handle, null_mut(), 0, FILE_NAME_NORMALIZED) };
+    if needed == 0 || needed > 32_768 {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "无法验证本机服务会话文件路径，已拒绝连接",
+                "Unable to verify local service session file path; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    let mut buf = vec![0u16; needed as usize + 1];
+    let written = unsafe {
+        GetFinalPathNameByHandleW(
+            raw_handle,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    };
+    if written == 0 || written as usize >= buf.len() {
+        return Err(PipeError {
+            message: crate::i18n::tr_s(
+                "无法验证本机服务会话文件路径，已拒绝连接",
+                "Unable to verify local service session file path; connection rejected",
+            ),
+            retryable: false,
+        });
+    }
+    let final_raw = String::from_utf16_lossy(&buf[..written as usize]);
+    let final_norm = normalize_local_win_path_for_compare(&final_raw);
+    let expected_norm = normalize_local_win_path_for_compare(&expected_path.to_string_lossy());
+    if final_norm == expected_norm {
+        return Ok(());
+    }
+    let expanded_expected = expand_long_path_without_following_links(expected_path);
+    let expanded_norm = normalize_local_win_path_for_compare(&expanded_expected);
+    if final_norm == expanded_norm {
+        return Ok(());
+    }
+    Err(PipeError {
+        message: crate::i18n::tr_s(
+            "本机服务会话文件路径校验不匹配，已拒绝连接",
+            "Local service session file path mismatch; connection rejected",
+        ),
+        retryable: false,
+    })
+}
+
 /// Single-handle defense-in-depth read for `<stateDir>/ipc-session.json` on Windows:
-/// opens with `FILE_FLAG_OPEN_REPARSE_POINT`, rejects reparse points / non-disk handles /
-/// oversized files / foreign NTFS Owner SIDs, and reads bounded bytes from the same handle.
+/// rejects ancestor reparse points, opens with `FILE_FLAG_OPEN_REPARSE_POINT`, verifies the
+/// opened handle's normalized final path via `GetFinalPathNameByHandleW`, rejects reparse points /
+/// non-disk handles / oversized files / foreign NTFS Owner SIDs, and reads bounded bytes from the same handle.
 pub(super) fn read_session_file_checked(
     session_path: &Path,
     max_bytes: u64,
 ) -> Result<Option<String>, PipeError> {
+    verify_ancestors_not_reparse_points(session_path)?;
+
     let file = match fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -249,6 +382,7 @@ pub(super) fn read_session_file_checked(
             retryable: false,
         });
     }
+    verify_handle_final_path_matches(raw_handle, session_path)?;
     if meta.len() > max_bytes {
         return Err(PipeError {
             message: crate::i18n::tr_s(
