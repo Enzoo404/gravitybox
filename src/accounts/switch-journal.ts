@@ -2,6 +2,7 @@
  * 切号事务日志（journal）脱敏、凭据引用检测与托管文件状态合并解析。
  */
 
+import { scryptSync } from 'node:crypto';
 import { basename } from 'node:path';
 import { decodeKeychainOauthPayload, isUnifiedOauthAccount } from '../account-keychain.js';
 import { atomicJson } from '../files.js';
@@ -307,7 +308,7 @@ export function expiredJournalRecord(journal: Journal, nowMs: number): Journal {
 }
 
 export function computeAccountTargetRevision(acc: Account): string {
-  return sha256(JSON.stringify({
+  const payload = JSON.stringify({
     id: acc.id,
     email: acc.email,
     disabled: Boolean(acc.disabled),
@@ -317,11 +318,12 @@ export function computeAccountTargetRevision(acc: Account): string {
     expiry_timestamp: acc.token?.expiry_timestamp ?? 0,
     project_id: acc.token?.project_id ?? null,
     unified: isUnifiedOauthAccount(acc),
-  }));
+  });
+  return scryptSync(payload, 'gravitybox:account-revision:v1', 32).toString('hex');
 }
 
 export function computeAccountIdentityPin(acc: Account): string {
-  return sha256(JSON.stringify({
+  const payload = JSON.stringify({
     id: acc.id,
     email: acc.email,
     disabled: Boolean(acc.disabled),
@@ -329,7 +331,8 @@ export function computeAccountIdentityPin(acc: Account): string {
     refresh_token: acc.token?.refresh_token ?? '',
     project_id: acc.token?.project_id ?? null,
     unified: isUnifiedOauthAccount(acc),
-  }));
+  });
+  return scryptSync(payload, 'gravitybox:account-identity-pin:v1', 32).toString('hex');
 }
 
 const TRANSIENT_JOURNAL_WRITE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
