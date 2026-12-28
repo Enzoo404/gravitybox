@@ -222,8 +222,15 @@ export async function handleAccountsWriteCommand(
   if (command === 'account_switch') {
     const switchService = await ctx.getSwitchService();
     const targetId = String(parsed.id || '');
+    let expectedIdentityPin: string | undefined;
     if (parsed.preflightToken !== undefined) {
-      await switchService.consumeAndVerifyPreflightToken(String(parsed.preflightToken ?? ''), targetId);
+      const token = String(parsed.preflightToken ?? '');
+      if (typeof switchService.consumePreflightTokenForSwitch === 'function') {
+        const verified = await switchService.consumePreflightTokenForSwitch(token, targetId);
+        expectedIdentityPin = verified.identityPin;
+      } else {
+        await switchService.consumeAndVerifyPreflightToken(token, targetId);
+      }
     }
     if (parsed.autoRefreshToken === true && targetId) {
       const existing = await ctx.accountsManager.getAccount(targetId);
@@ -240,7 +247,9 @@ export async function handleAccountsWriteCommand(
     }
     await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
     const switchTarget = optString(parsed.target) || 'all';
-    const result = await switchService.switchAccount(targetId, switchTarget);
+    const result = expectedIdentityPin
+      ? await switchService.switchAccount(targetId, switchTarget, { expectedIdentityPin })
+      : await switchService.switchAccount(targetId, switchTarget);
     ctx.setCachedLocalAccountSnapshot?.(null);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();

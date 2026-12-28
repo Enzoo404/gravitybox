@@ -802,6 +802,58 @@ describe('账号与切号回归 · CLI 回滚/预检令牌/软链拦截/过期�
     const issued3 = await service.issuePreflightToken(acc.id);
     await service.consumeAndVerifyPreflightToken(issued3.token, acc.id);
     await assert.rejects(() => service.consumeAndVerifyPreflightToken(issued3.token, acc.id), /已失效/);
+
+    // Lock-time identity pin rejects external refresh_token/project mutations between preflight & lock acquisition.
+    const issued4 = await service.issuePreflightToken(acc.id);
+    const { identityPin } = await service.consumePreflightTokenForSwitch(issued4.token, acc.id);
+    await manager.upsertAccount({
+      id: acc.id,
+      email: acc.email,
+      token: { access_token: 'a3', refresh_token: 'r-rotated', expiry_timestamp: Math.floor(Date.now() / 1000) + 9000 },
+    });
+    await assert.rejects(
+      () => service.switchAccount(acc.id, 'all', { expectedIdentityPin: identityPin }),
+      /发生变化/,
+    );
+
+    // Transient EBUSY while finalizing journal to complete retries cleanly instead of stranding pending state.
+    const { atomicJson } = await import('../dist/files.js');
+    const profileDir = join(dir, 'profile-retry');
+    await mkdir(join(profileDir, 'User', 'globalStorage'), { recursive: true });
+    let writeCalls = 0;
+    const fakeKeychain = {
+      readPassword: async () => null,
+      writePassword: async () => {},
+      deletePassword: async () => {},
+    };
+    const retryService = new AccountSwitchService(manager, {
+      stateDir: dir,
+      profile: profileDir,
+      keychain: fakeKeychain,
+      isRunning: async () => false,
+      writeJournal: async (p, val) => {
+        writeCalls += 1;
+        if (writeCalls === 1) {
+          const err = new Error('busy');
+          err.code = 'EBUSY';
+          throw err;
+        }
+        await atomicJson(p, val);
+      },
+    });
+    const issued5 = await retryService.issuePreflightToken(acc.id);
+    const { identityPin: pin5 } = await retryService.consumePreflightTokenForSwitch(issued5.token, acc.id);
+    // Simulate autoRefreshToken updating access_token/expiry_timestamp (allowed — refresh_token unchanged).
+    await manager.upsertAccount({
+      id: acc.id,
+      email: acc.email,
+      token: { access_token: 'a4-refreshed', refresh_token: 'r-rotated', expiry_timestamp: Math.floor(Date.now() / 1000) + 12000 },
+    });
+    const swRes = await retryService.switchAccount(acc.id, 'all', { expectedIdentityPin: pin5 });
+    assert.equal(swRes.switchedTo, acc.email);
+    assert.equal(writeCalls, 2);
+    const finalJournal = JSON.parse(await readFile(join(dir, 'account-switch-journal-stable.json'), 'utf8'));
+    assert.equal(finalJournal.status, 'complete');
   });
 
   test('S08: internal account files and local CLI session files reject symbolic links', async (t) => {

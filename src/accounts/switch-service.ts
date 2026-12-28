@@ -92,6 +92,7 @@ export class AccountSwitchService {
     geminiDir?: string;
     now?: () => number; // Isolated tests only; never accepted over IPC.
     writeCliText?: (path: string, content: string) => Promise<void>; // Fault injection, never accepted over IPC.
+    writeJournal?: (path: string, value: unknown) => Promise<void>; // Fault injection, never accepted over IPC.
     isRunning?: () => Promise<boolean>; // Isolated tests only; never accepted over IPC.
     inspectProcesses?: () => Promise<AntigravityProcessClassification>; // Isolated tests only; never accepted over IPC.
     databaseFactory?: (path: string) => DatabaseTransaction; // Fault injection, never accepted over IPC.
@@ -119,6 +120,40 @@ export class AccountSwitchService {
     }));
   }
 
+  private computeIdentityPin(acc: Account): string {
+    return sha256(JSON.stringify({
+      id: acc.id,
+      email: acc.email,
+      disabled: Boolean(acc.disabled),
+      validation_blocked: Boolean(acc.validation_blocked),
+      refresh_token: acc.token?.refresh_token ?? '',
+      project_id: acc.token?.project_id ?? null,
+      unified: isUnifiedOauthAccount(acc),
+    }));
+  }
+
+  private async writeJournalWithRetry(value: unknown, retryTransient = false): Promise<void> {
+    const writer = this.options.writeJournal ?? atomicJson;
+    if (!retryTransient) {
+      await writer(this.journalPath, value);
+      return;
+    }
+    const transientCodes = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+    const delays = [50, 150];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await writer(this.journalPath, value);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (!code || !transientCodes.has(code) || attempt >= delays.length) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    }
+  }
+
   async issuePreflightToken(targetAccountId: string): Promise<{ token: string; targetRevision: string; expiresAt: number } | null> {
     const id = targetAccountId.trim();
     if (!id) return null;
@@ -141,6 +176,10 @@ export class AccountSwitchService {
   }
 
   async consumeAndVerifyPreflightToken(token: string, targetAccountId: string): Promise<void> {
+    await this.consumePreflightTokenForSwitch(token, targetAccountId);
+  }
+
+  async consumePreflightTokenForSwitch(token: string, targetAccountId: string): Promise<{ identityPin: string }> {
     const trimmed = token.trim();
     const id = targetAccountId.trim();
     const now = this.nowMs();
@@ -156,6 +195,7 @@ export class AccountSwitchService {
     if (this.computeTargetRevision(acc) !== record.targetRevision) {
       throw new Error(bt('switch.err.preflight_target_changed'));
     }
+    return { identityPin: this.computeIdentityPin(acc) };
   }
 
   setTarget(target: ApplicationTarget) {
@@ -269,7 +309,7 @@ export class AccountSwitchService {
     );
   }
 
-  async switchAccount(id: string, target = 'all') {
+  async switchAccount(id: string, target = 'all', options?: { expectedIdentityPin?: string }) {
     if (!['all', 'app'].includes(target)) throw new Error(bt('switch.err.desktop_only'));
     return this.locked(async () => {
       await this.guardStopped();
@@ -285,6 +325,9 @@ export class AccountSwitchService {
       }
       const acc = await this.manager.getAccount(id);
       if (!acc || acc.disabled || acc.validation_blocked) throw new Error(bt('switch.err.account_unavailable'));
+      if (options?.expectedIdentityPin && this.computeIdentityPin(acc) !== options.expectedIdentityPin) {
+        throw new Error(bt('switch.err.preflight_target_changed'));
+      }
       if (!acc.token?.refresh_token) throw new Error(bt('switch.err.refresh_credentials_first'));
       // Best-effort harvest of outgoing account's fresher local session token before overwriting host credentials.
       const preHarvestIndex = await this.manager.loadIndex().catch(() => null);
@@ -319,7 +362,7 @@ export class AccountSwitchService {
         const cliSync = await this.syncExistingCliCredentials(activeCliPayload, {
           targetUnified: isUnifiedOauthAccount(acc),
         });
-        await atomicJson(this.journalPath, {
+        await this.writeJournalWithRetry({
           ...activeJournal,
           status: 'complete',
           after: sanitizeJournalRows(activeAfter),
@@ -335,7 +378,7 @@ export class AccountSwitchService {
           })),
           ...(cliSync.syncedPaths.length ? { cliSyncedPaths: cliSync.syncedPaths } : {}),
           ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
-        });
+        }, true);
         return {
           switchedTo: acc.email,
           message: bt('switch.msg.switched'),
