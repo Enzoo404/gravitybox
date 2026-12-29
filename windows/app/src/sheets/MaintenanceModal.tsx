@@ -1,3 +1,4 @@
+import { MaintenanceHeroCard } from './maintenance/MaintenanceHeroCard';
 import { MaintenanceScopeAndFooter } from './maintenance/MaintenanceScopeAndFooter';
 import {
   applyManualRuntimeCacheToggle,
@@ -65,11 +66,15 @@ export function MaintenanceModal({
   const [runtimeEnabled, setRuntimeEnabled] = useState<boolean>(true);
   const [historyEnabled, setHistoryEnabled] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>(null);
   const runtimeAutoDisabledRef = useRef<boolean>(false);
   const runtimeEnabledRef = useRef<boolean>(runtimeEnabled);
   runtimeEnabledRef.current = runtimeEnabled;
+  const retentionDaysRef = useRef<number>(retentionDays);
+  retentionDaysRef.current = retentionDays;
+  const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const relaunchTimerRef = useRef<number | null>(null);
 
@@ -107,14 +112,27 @@ export function MaintenanceModal({
   }, []);
 
   const runScan = useCallback(
-    async (days: number, preserveFeedback = false) => {
-      if (!reachable) return;
+    async (
+      days: number,
+      preserveFeedback = false,
+      opts?: { rollbackRetentionDays?: number },
+    ) => {
+      if (!reachable) {
+        if (opts?.rollbackRetentionDays !== undefined) {
+          setRetentionDays(opts.rollbackRetentionDays);
+        }
+        return;
+      }
+      const seq = ++scanSeqRef.current;
       setBusy(true);
+      setScanError(null);
       if (!preserveFeedback) setFeedback(null);
       try {
-        const res = await fetchMaintenanceScan(days, true);
+        const res = await fetchMaintenanceScan(days, true, { rethrow: true });
+        if (!mountedRef.current || seq !== scanSeqRef.current) return;
         if (res) {
           setScan(res);
+          setScanError(null);
           const rtBytes = res.buckets?.runtimeCache?.clearableBytes ?? res.safeBytes ?? 0;
           const hiBytes = res.buckets?.historyLogs?.clearableBytes ?? res.statefulBytes ?? 0;
           const nextRuntime = reconcileRuntimeCacheToggle(
@@ -132,19 +150,43 @@ export function MaintenanceModal({
           if (hiBytes <= 0) setHistoryEnabled(false);
         }
       } catch (err) {
-        setFeedback({ text: err instanceof Error ? err.message : String(err), error: true });
+        if (!mountedRef.current || seq !== scanSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setScanError(msg);
+        setFeedback({ text: msg, error: true });
+        if (opts?.rollbackRetentionDays !== undefined) {
+          setRetentionDays(opts.rollbackRetentionDays);
+        }
       } finally {
-        setBusy(false);
+        if (mountedRef.current && seq === scanSeqRef.current) {
+          setBusy(false);
+        }
       }
     },
     [fetchMaintenanceScan, reachable],
   );
 
+  const handleRetentionDaysChange = useCallback(
+    (nextDays: number) => {
+      if (nextDays === retentionDaysRef.current) return;
+      const prevDays = retentionDaysRef.current;
+      setRetentionDays(nextDays);
+      void runScan(nextDays, false, { rollbackRetentionDays: prevDays });
+    },
+    [runScan],
+  );
+
   useEffect(() => {
     if (open) {
-      if (maintenanceScan) setScan(maintenanceScan);
-      void runScan(retentionDays);
+      const targetDays = retentionDaysRef.current;
+      if (maintenanceScan && (maintenanceScan.retentionDays ?? 7) === targetDays) {
+        setScan(maintenanceScan);
+      }
+      void runScan(targetDays);
     } else {
+      scanSeqRef.current += 1;
+      setBusy(false);
+      setScanError(null);
       setDetailTab(null);
       setFeedback(null);
       const reset = resetRuntimeCacheToggle();
@@ -153,7 +195,7 @@ export function MaintenanceModal({
       setRuntimeEnabled(reset.enabled);
       setHistoryEnabled(false);
     }
-  }, [open, retentionDays, runScan]);
+  }, [open, runScan]);
 
   const entries = scan?.entries ?? [];
   const protectedEntries = scan?.protectedEntries ?? [];
@@ -564,158 +606,39 @@ export function MaintenanceModal({
         )}
 
         {/* Card 1: Hero Reclaimable Space + Tri-color composition bar */}
-        <div className="gb-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 11 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
-            <div>
-              <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
-                {t('maintenance.simple.hero_title')}
-              </div>
-              <div className="tabular" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, marginTop: 2 }}>
-                {scan ? formatBytes(selectedBytes) : t('maintenance.hero.scanning')}
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 3 }}>
-                {t('maintenance.simple.hero_subtitle')}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="gb-btn gb-btn-primary"
-              style={{ height: 34, padding: '0 18px', fontSize: 13, fontWeight: 600 }}
-              disabled={busy || !scan || selectedBytes <= 0 || selectedScopes.length === 0}
-              onClick={handleCleanNow}
-            >
-              {!scan || selectedBytes > 0
-                ? t('maintenance.simple.btn_clean_now')
-                : t('maintenance.simple.btn_nothing_to_clean')}
-            </button>
-          </div>
-
-          {/* 3-segment composition bar */}
-          <div
-            style={{
-              height: 8,
-              borderRadius: 999,
-              background: 'var(--track)',
-              overflow: 'hidden',
-              display: 'flex',
-              gap: 2,
-            }}
-          >
-            {rtPct > 0 && (
-              <div
-                style={{
-                  width: `${rtPct}%`,
-                  height: '100%',
-                  background: 'var(--blue-bright)',
-                  borderRadius: 999,
-                  transition: 'width 240ms ease',
-                }}
-              />
-            )}
-            {hiPct > 0 && (
-              <div
-                style={{
-                  width: `${hiPct}%`,
-                  height: '100%',
-                  background: '#d97706',
-                  borderRadius: 999,
-                  transition: 'width 240ms ease',
-                }}
-              />
-            )}
-            {prPct > 0 && (
-              <div
-                style={{
-                  width: `${prPct}%`,
-                  height: '100%',
-                  background: '#9ca3af',
-                  borderRadius: 999,
-                  transition: 'width 240ms ease',
-                }}
-              />
-            )}
-          </div>
-
-          {/* Interactive Legend */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', fontSize: 11.5 }}>
-            <button
-              type="button"
-              className="gb-btn-ghost"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                border: 'none',
-                padding: '2px 4px',
-                borderRadius: 5,
-                cursor: 'pointer',
-                color: detailTab === 'runtime' ? 'var(--blue)' : 'var(--text-secondary)',
-                fontSize: 11.5,
-              }}
-              onClick={() => setDetailTab((cur) => (cur === 'runtime' ? null : 'runtime'))}
-            >
-              <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--blue-bright)' }} />
-              <span className="tabular">{t('maintenance.simple.legend_runtime', { size: formatBytes(runtimeBytes) })}</span>
-            </button>
-
-            <button
-              type="button"
-              className="gb-btn-ghost"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                border: 'none',
-                padding: '2px 4px',
-                borderRadius: 5,
-                cursor: 'pointer',
-                color: detailTab === 'history' ? 'var(--warning)' : 'var(--text-secondary)',
-                fontSize: 11.5,
-              }}
-              onClick={() => setDetailTab((cur) => (cur === 'history' ? null : 'history'))}
-            >
-              <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#d97706' }} />
-              <span className="tabular">{t('maintenance.simple.legend_history', { size: formatBytes(historyBytes) })}</span>
-            </button>
-
-            <button
-              type="button"
-              className="gb-btn-ghost"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                border: 'none',
-                padding: '2px 4px',
-                borderRadius: 5,
-                cursor: 'pointer',
-                color: detailTab === 'protected' ? 'var(--text)' : 'var(--text-secondary)',
-                fontSize: 11.5,
-              }}
-              onClick={() => setDetailTab((cur) => (cur === 'protected' ? null : 'protected'))}
-            >
-              <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#9ca3af' }} />
-              <span className="tabular">
-                {protectedBytes > 0
-                  ? t('maintenance.simple.legend_protected', { size: formatBytes(protectedBytes) })
-                  : t('maintenance.simple.legend_protected_empty')}
-              </span>
-              <Info size={12} style={{ opacity: 0.7 }} />
-            </button>
-          </div>
-        </div>
+        <MaintenanceHeroCard
+          reachable={reachable}
+          busy={busy}
+          scan={scan}
+          scanError={scanError}
+          retentionDays={retentionDays}
+          selectedBytes={selectedBytes}
+          selectedScopesCount={selectedScopes.length}
+          runtimeBytes={runtimeBytes}
+          historyBytes={historyBytes}
+          protectedBytes={protectedBytes}
+          rtPct={rtPct}
+          hiPct={hiPct}
+          prPct={prPct}
+          detailTab={detailTab}
+          setDetailTab={setDetailTab}
+          handleCleanNow={handleCleanNow}
+          maskText={maskText}
+          t={t}
+        />
 
         <MaintenanceScopeAndFooter
           locale={locale}
           t={t}
           maskText={maskText}
           busy={busy}
+          reachable={reachable}
           detailTab={detailTab}
           setDetailTab={setDetailTab}
           detailItems={detailItems}
           retentionWindowLabel={retentionWindowLabel}
           retentionDays={retentionDays}
-          setRetentionDays={setRetentionDays}
+          setRetentionDays={handleRetentionDaysChange}
           runtimeEnabled={runtimeEnabled}
           setRuntimeEnabled={handleToggleRuntimeEnabled}
           runtimeBytes={runtimeBytes}

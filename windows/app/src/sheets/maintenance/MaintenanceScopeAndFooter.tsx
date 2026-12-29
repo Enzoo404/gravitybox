@@ -12,6 +12,7 @@ export interface MaintenanceScopeAndFooterProps {
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
   maskText: (raw: string | undefined | null) => string;
   busy: boolean;
+  reachable?: boolean;
   detailTab: MaintenanceDetailTab;
   setDetailTab: Dispatch<SetStateAction<MaintenanceDetailTab>>;
   detailItems: MaintenanceEntry[];
@@ -38,6 +39,7 @@ export function MaintenanceScopeAndFooter({
   t,
   maskText,
   busy,
+  reachable = true,
   detailTab,
   setDetailTab,
   detailItems,
@@ -208,7 +210,7 @@ export function MaintenanceScopeAndFooter({
                 className="gb-select"
                 style={{ height: 24, fontSize: 11, padding: '0 8px' }}
                 aria-label={t('maintenance.retention_a11y')}
-                disabled={busy}
+                disabled={busy || !reachable}
                 value={retentionDays}
                 onChange={(e) => {
                   const days = Number(e.target.value);

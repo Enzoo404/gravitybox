@@ -148,7 +148,11 @@ export interface AppActionsContextValue {
     endDate?: string,
     exactRange?: ExactUsageRange,
   ) => Promise<UsageSummaryReply | null>;
-  fetchMaintenanceScan: (retentionDays?: number, force?: boolean) => Promise<MaintenanceScanReply | null>;
+  fetchMaintenanceScan: (
+    retentionDays?: number,
+    force?: boolean,
+    opts?: { rethrow?: boolean },
+  ) => Promise<MaintenanceScanReply | null>;
   fetchProxy: (force?: boolean) => Promise<ProxyInfo | null>;
   applyProxy: (mode: ProxyMode, manualUrl?: string) => Promise<ProxyInfo>;
   refreshRemoteEnvironments: (environmentId?: string, opts?: { rethrow?: boolean }) => Promise<void>;

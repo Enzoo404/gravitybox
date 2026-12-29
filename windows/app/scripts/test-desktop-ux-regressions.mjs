@@ -12,9 +12,11 @@ const repoRoot = join(appRoot, '../..');
 async function loadTsModule(absPath, rewrite = (code) => code) {
   const source = await readFile(absPath, 'utf8');
   const js = ts.transpileModule(source, {
+    fileName: absPath,
     compilerOptions: {
       module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022,
+      ...(absPath.endsWith('.tsx') ? { jsx: ts.JsxEmit.React } : {}),
     },
   }).outputText;
   const rewritten = rewrite(js);
@@ -251,4 +253,354 @@ test('C6: normalizeEffortModelRows preserves distinct avgOutputTps and medianOut
 
   assert.equal(rows[4].avgOutputTps, 44.0);
   assert.equal(rows[4].medianOutputTps, 44.0);
+});
+
+test('W1 & W5: formatQuotaWarningSummary strips prefixes, filters Argon/Carbon, deduplicates, and TrayQuotaTab surfaces local alerts', async () => {
+  const i18nStubUrl = `data:text/javascript;base64,${Buffer.from(
+    `export function translate(locale, key, params = {}) {
+      if (key === 'quota.warning.more_suffix') return locale === 'en' ? '; +' + params.count + ' more' : '；另有 ' + params.count + ' 项';
+      if (key === 'quota.warning.partial_refresh') return locale === 'en' ? 'Partial refresh' : '本轮配额刷新部分完成';
+      return key;
+    }\n`,
+    'utf8',
+  ).toString('base64')}`;
+  const formatStubUrl = `data:text/javascript;base64,${Buffer.from(
+    'export function inferredBrands() { return ["gemini"]; }\nexport function localizeCountdown(s) { return s; }\nexport function modelDisplayName(s) { return s; }\n',
+    'utf8',
+  ).toString('base64')}`;
+
+  const contractSrc = await readFile(join(appRoot, 'src/lib/quota-contract.ts'), 'utf8');
+  const contractJs = ts
+    .transpileModule(contractSrc, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
+    .outputText.replace(/from ['"]\.\/i18n['"]/g, `from '${i18nStubUrl}'`)
+    .replace(/from ['"]\.\/format['"]/g, `from '${formatStubUrl}'`);
+  const contractUrl = `data:text/javascript;base64,${Buffer.from(contractJs, 'utf8').toString('base64')}`;
+
+  const quotaMod = await loadTsModule(join(appRoot, 'src/lib/quota.ts'), (code) =>
+    code
+      .replace(/from ['"]\.\/i18n['"]/g, `from '${i18nStubUrl}'`)
+      .replace(/from ['"]\.\/format['"]/g, `from '${formatStubUrl}'`)
+      .replace(/from ['"]\.\/quota-contract['"]/g, `from '${contractUrl}'`),
+  );
+
+  const { formatQuotaWarningSummary } = quotaMod;
+  const summaryEn = formatQuotaWarningSummary(
+    {
+      hasContract: true,
+      displayGroups: [],
+      coreGroups: [],
+      standaloneGroups: [],
+      quotaWarnings: [
+        'ARGON_DISABLED: Argon unavailable',
+        'CARBON_UNSUPPORTED: Carbon note',
+        'FALLBACK_ENDPOINT: Using backup endpoint for alice@example.invalid',
+        'FALLBACK_ENDPOINT: Using backup endpoint for alice@example.invalid',
+        'MISSING_WINDOW:gemini:5h: 5h window missing',
+        'EXTRA_CODE: Third warning detail',
+      ],
+      refreshComplete: false,
+      refreshMessage: '',
+      standbyMode: null,
+      argonMessage: 'Argon unavailable',
+      carbonMessage: 'Carbon note',
+    },
+    'en',
+    ['Using backup endpoint for alice@example.invalid'],
+  );
+  assert.equal(summaryEn, '5h window missing; Third warning detail');
+
+  const overflowZh = formatQuotaWarningSummary(
+    {
+      hasContract: true,
+      displayGroups: [],
+      coreGroups: [],
+      standaloneGroups: [],
+      quotaWarnings: ['CODE_A: 第一条', 'CODE_B: 第二条', 'CODE_C: 第三条'],
+      refreshComplete: true,
+      refreshMessage: '',
+      standbyMode: null,
+    },
+    'zh-Hans',
+  );
+  assert.equal(overflowZh, '第一条；第二条；另有 1 项');
+
+  const partialFallback = formatQuotaWarningSummary(
+    {
+      hasContract: true,
+      displayGroups: [],
+      coreGroups: [],
+      standaloneGroups: [],
+      quotaWarnings: [],
+      refreshComplete: false,
+      refreshMessage: '',
+      standbyMode: null,
+    },
+    'en',
+  );
+  assert.equal(partialFallback, 'Partial refresh');
+
+  const quotaUrl = `data:text/javascript;base64,${Buffer.from(
+    ts
+      .transpileModule(await readFile(join(appRoot, 'src/lib/quota.ts'), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      })
+      .outputText.replace(/from ['"]\.\/i18n['"]/g, `from '${i18nStubUrl}'`)
+      .replace(/from ['"]\.\/format['"]/g, `from '${formatStubUrl}'`)
+      .replace(/from ['"]\.\/quota-contract['"]/g, `from '${contractUrl}'`),
+    'utf8',
+  ).toString('base64')}`;
+  const sshStubUrl = `data:text/javascript;base64,${Buffer.from('export function toEpochMs(v) { return Number(v) || 0; }\n', 'utf8').toString('base64')}`;
+  const trayHelpers = await loadTsModule(join(appRoot, 'src/windows/tray/tray-helpers.ts'), (code) =>
+    code
+      .replace(/from ['"]\.\.\/\.\.\/lib\/quota['"]/g, `from '${quotaUrl}'`)
+      .replace(/from ['"]\.\.\/\.\.\/lib\/ssh['"]/g, `from '${sshStubUrl}'`),
+  );
+
+  const localAlerts = trayHelpers.collectTrayQuotaAlerts({
+    selectedQuotaSshHost: null,
+    effectiveActiveAccount: {
+      credentialReadiness: { state: 'needs_authorization' },
+      quota_refresh_error: 'timeout for alice@example.invalid',
+      stale_groups: [{ name: 'Gemini' }, { name: 'Claude' }],
+    },
+    dashboard: null,
+    quotaContract: {
+      hasContract: true,
+      displayGroups: [],
+      coreGroups: [],
+      standaloneGroups: [],
+      quotaWarnings: ['CARRIED_GROUPS:2: duplicate carried', 'FALLBACK_ENDPOINT: Using backup endpoint'],
+      refreshComplete: true,
+      refreshMessage: '',
+      standbyMode: null,
+    },
+    locale: 'en',
+    t: (k, p) => (p ? `${k}:${JSON.stringify(p)}` : k),
+    maskText: (raw) => String(raw ?? '').replace('alice@example.invalid', 'al•••@example.invalid'),
+  });
+  assert.deepEqual(
+    localAlerts.map((a) => a.key),
+    ['reauth', 'local-error', 'stale-groups', 'local-warnings'],
+  );
+  assert.equal(localAlerts[1].text, 'timeout for al•••@example.invalid');
+  assert.equal(localAlerts[3].text, 'Using backup endpoint');
+
+  // W2: Cold-start tray environment pruning must be blocked until backend delivers authoritative environments
+  assert.equal(
+    trayHelpers.hasAuthoritativeTrayEnvironments({ reachable: false, status: { mode: 'starting' }, dashboard: null }),
+    false,
+  );
+  assert.equal(
+    trayHelpers.shouldResetTrayUsageEnvironment({
+      environmentId: 'ssh:box.example.test',
+      normalizedSshHostIds: [],
+      hasAuthoritativeEnvironments: false,
+    }),
+    false,
+  );
+  assert.equal(
+    trayHelpers.hasAuthoritativeTrayEnvironments({
+      reachable: true,
+      status: { mode: 'ready', environments: [] },
+      dashboard: null,
+    }),
+    true,
+  );
+  assert.equal(
+    trayHelpers.shouldResetTrayUsageEnvironment({
+      environmentId: 'ssh:box.example.test',
+      normalizedSshHostIds: [],
+      hasAuthoritativeEnvironments: true,
+    }),
+    true,
+  );
+  assert.equal(
+    trayHelpers.shouldResetTrayUsageEnvironment({
+      environmentId: 'local',
+      normalizedSshHostIds: ['ssh:box.example.test'],
+      hasAuthoritativeEnvironments: true,
+    }),
+    false,
+  );
+});
+
+test('W3: reduceDownloadStatusSnapshot unsticks active Windows updater on backend idle reset while guarding startup race', async () => {
+  const { reduceCancelledDownloadState, reduceDownloadStatusSnapshot } = await loadTsModule(
+    join(appRoot, 'src/context/release-updater-reducer.ts'),
+  );
+
+  const downloadingForeground = {
+    status: 'downloading',
+    latestVersion: '1.4.6',
+    tagName: 'v1.4.6',
+    downloadedBytes: 512,
+    totalBytes: 2048,
+    downloadProgressPercent: 25,
+    downloadSilent: false,
+  };
+  const idleSnap = { phase: 'idle', downloadedBytes: 0, totalBytes: null, percent: null };
+
+  // During startup IPC in flight, transient idle snapshot must be ignored
+  const raceIgnored = reduceDownloadStatusSnapshot(downloadingForeground, idleSnap, {
+    demotedVersion: null,
+    startInFlight: true,
+    fallbackError: 'download reset',
+  });
+  assert.equal(raceIgnored.next.status, 'downloading');
+
+  // After backend sidecar restarts to idle while foreground download/verifying active -> transition to failed with retryable state
+  const fgReset = reduceDownloadStatusSnapshot(downloadingForeground, idleSnap, {
+    demotedVersion: null,
+    startInFlight: false,
+    fallbackError: 'download reset',
+  });
+  assert.equal(fgReset.next.status, 'failed');
+  assert.equal(fgReset.next.errorCode, 'backend_reset');
+  assert.equal(fgReset.next.error, 'download reset');
+  assert.equal(fgReset.nextReadyExpectedSha, null);
+
+  // Silent/demoted background download hitting backend idle resets quietly back to available
+  const bgReset = reduceDownloadStatusSnapshot(
+    { ...downloadingForeground, status: 'verifying', downloadSilent: true },
+    idleSnap,
+    { demotedVersion: '1.4.6', startInFlight: false, fallbackError: 'download reset' },
+  );
+  assert.equal(bgReset.next.status, 'available');
+  assert.equal(bgReset.nextDemotedVersion, null);
+
+  // Unified cancel cleanup always resets to available/idle
+  const cancelled = reduceCancelledDownloadState(downloadingForeground);
+  assert.equal(cancelled.status, 'available');
+  assert.equal(cancelled.downloadedBytes, 0);
+  assert.equal(cancelled.downloadProgressPercent, null);
+});
+
+test('W4, W6, W7 & W8: pricing header error priority, language switch rollback guard, maintenance scan gating, and annual report committed deck helpers', async () => {
+  // W4: PricingSyncModal header switches to warning when loadError is present despite cached synced payload
+  const { resolvePricingModalHeaderState } = await loadTsModule(join(appRoot, 'src/sheets/pricing-modal-helpers.ts'));
+  const recheckFailed = resolvePricingModalHeaderState({
+    payload: { synced: true, error: 'stale warning', status: { lastSyncSuccess: true } },
+    checking: false,
+    loadError: 'network timeout',
+  });
+  assert.equal(recheckFailed.effectiveSynced, false);
+  assert.equal(recheckFailed.activeError, 'network timeout');
+
+  const healthySynced = resolvePricingModalHeaderState({
+    payload: { synced: true, status: { lastSyncSuccess: true } },
+    checking: false,
+    loadError: null,
+  });
+  assert.equal(healthySynced.effectiveSynced, true);
+  assert.equal(healthySynced.activeError, '');
+
+  // W6: Language switch guard drops stale out-of-order replies and restores pre-batch baseline on latest failure
+  const langGuard = await loadTsModule(join(appRoot, 'src/context/language-switch-guard.ts'));
+  let g = langGuard.createLanguageSwitchGuardState();
+  const r1 = langGuard.beginLanguageSwitch(g, 'zh-Hans');
+  g = r1.next;
+  const r2 = langGuard.beginLanguageSwitch(g, 'en');
+  g = r2.next;
+  // Stale first reply failing must be ignored without clearing baseline
+  const s1Fail = langGuard.settleLanguageSwitchFailure(g, r1.seq);
+  assert.equal(s1Fail.stale, true);
+  g = s1Fail.next;
+  // Latest reply failing must restore initial pre-batch baseline ('zh-Hans'), not intermediate 'en'
+  const s2Fail = langGuard.settleLanguageSwitchFailure(g, r2.seq);
+  assert.equal(s2Fail.stale, false);
+  assert.equal(s2Fail.rollbackTo, 'zh-Hans');
+  g = s2Fail.next;
+  assert.equal(g.rollbackLanguage, null);
+
+  // W7: MaintenanceModal hero & Clean Now gate
+  const scanState = await loadTsModule(join(appRoot, 'src/sheets/maintenance/scan-state.ts'));
+  const t = (k) => k;
+  const offlineHero = scanState.resolveMaintenanceHeroView({
+    reachable: false,
+    scan: null,
+    scanError: null,
+    selectedBytes: 0,
+    formatBytes: (n) => `${n}B`,
+    maskText: (s) => String(s ?? ''),
+    t,
+  });
+  assert.equal(offlineHero.primaryText, '—');
+  assert.equal(offlineHero.subtitleText, 'maintenance.hero.waiting_service');
+
+  const failedHero = scanState.resolveMaintenanceHeroView({
+    reachable: true,
+    scan: null,
+    scanError: 'scan failed for alice@example.invalid',
+    selectedBytes: 0,
+    formatBytes: (n) => `${n}B`,
+    maskText: (s) => `masked:${s}`,
+    t,
+  });
+  assert.equal(failedHero.primaryText, 'maintenance.hero.scan_failed');
+  assert.equal(failedHero.subtitleText, 'masked:scan failed for alice@example.invalid');
+  assert.equal(failedHero.subtitleTone, 'warning');
+
+  assert.equal(
+    scanState.canRunMaintenanceClean({
+      busy: false,
+      reachable: true,
+      scan: { retentionDays: 7 },
+      scanError: null,
+      retentionDays: 0,
+      selectedBytes: 1024,
+      selectedScopesCount: 1,
+    }),
+    false,
+    'mismatched retentionDays must block Clean Now',
+  );
+  assert.equal(
+    scanState.canRunMaintenanceClean({
+      busy: false,
+      reachable: true,
+      scan: { retentionDays: 7 },
+      scanError: 'scan failed',
+      retentionDays: 7,
+      selectedBytes: 1024,
+      selectedScopesCount: 1,
+    }),
+    false,
+    'active scanError must block Clean Now',
+  );
+
+  // W8: AnnualReport committed deck helpers & rollback fetch skip
+  const reactStubUrl = `data:text/javascript;base64,${Buffer.from('export function useEffect() {}\nexport function useRef(v) { return { current: v }; }\n', 'utf8').toString('base64')}`;
+  const posterHelpers = await loadTsModule(join(appRoot, 'src/sheets/annual-report/poster-helpers.tsx'), (code) =>
+    code.replace(/from ['"]react['"]/g, `from '${reactStubUrl}'`),
+  );
+  const fullDeck = [
+    { width: 1080, height: 1440, svg: '<svg>1</svg>' },
+    { width: 1080, height: 2400, svg: '<svg>2</svg>' },
+  ];
+  assert.equal(posterHelpers.canCommitAnnualDeck(fullDeck, 2), true);
+  assert.equal(
+    posterHelpers.canCommitAnnualDeck([{ width: 1080, height: 1440, svg: '<svg>1</svg>' }, { width: 1080, height: 1440, svg: '' }], 2),
+    false,
+  );
+  const committed = {
+    selectedYear: '2026',
+    posterLocale: 'zh-Hans',
+    posterTheme: 'dark',
+    appliedNickname: '',
+    slideIdx: 1,
+    scopeBaseSignature: '2026|all|all',
+    report: { has_data: true, slides: [{ id: 'cover' }] },
+    reportReadyKey: '2026|all|all|zh-Hans',
+    previewPages: fullDeck,
+    previewReadyKey: '2026|all|all|zh-Hans|3:4|dark||snap-1',
+  };
+  assert.equal(posterHelpers.hasCommittedAnnualDeck(committed), true);
+  assert.equal(
+    posterHelpers.shouldSkipAnnualPreviewFetch({
+      committed,
+      previewReadyKey: committed.previewReadyKey,
+      expectedPreviewKey: committed.previewReadyKey,
+      previewFailed: false,
+    }),
+    true,
+  );
 });

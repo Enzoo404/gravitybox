@@ -182,6 +182,9 @@ export function parseQuotaContract(
       ? String(carbonObj?.pooledInFamily ?? '').trim().toLowerCase() || null
       : null;
 
+  const argonMessage = String(argonObj?.message ?? '').trim() || undefined;
+  const carbonMessage = String(carbonObj?.message ?? '').trim() || undefined;
+
   return {
     hasContract: displayGroups.length > 0 || familyWindows !== null || argonObj !== null || carbonObj !== null,
     displayGroups: [...coreGroups, ...standaloneGroups],
@@ -193,7 +196,68 @@ export function parseQuotaContract(
     standbyMode,
     argonPooledInFamily,
     carbonPooledInFamily,
+    argonMessage,
+    carbonMessage,
   };
+}
+
+function stripQuotaWarningPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  const sepIdx = trimmed.indexOf(': ');
+  if (sepIdx >= 0) {
+    return trimmed.slice(sepIdx + 2).trim();
+  }
+  return trimmed.replace(/^[A-Z0-9_]+(?::[A-Za-z0-9_.-]+)*:\s*/, '').trim();
+}
+
+export function formatQuotaWarningSummary(
+  contract: QuotaContractView,
+  locale: ResolvedLocale,
+  excluding: ReadonlyArray<string | null | undefined> = [],
+): string {
+  const normalizedExcluding = excluding
+    .map((item) => stripQuotaWarningPrefix(String(item ?? '')))
+    .filter(Boolean);
+  const excludeSet = new Set(normalizedExcluding);
+  const argonMsg = (contract.argonMessage ?? '').trim();
+  const carbonMsg = (contract.carbonMessage ?? '').trim();
+
+  if (contract.quotaWarnings.length > 0) {
+    const seen = new Set<string>();
+    const messages: string[] = [];
+    for (const rawWarning of contract.quotaWarnings) {
+      const warning = String(rawWarning ?? '').trim();
+      if (!warning) continue;
+      if (
+        warning.startsWith('ARGON_') ||
+        warning.startsWith('CARBON_') ||
+        (argonMsg && warning === argonMsg) ||
+        (carbonMsg && warning === carbonMsg)
+      ) {
+        continue;
+      }
+      const cleaned = stripQuotaWarningPrefix(warning);
+      if (!cleaned) continue;
+      if ((argonMsg && cleaned === argonMsg) || (carbonMsg && cleaned === carbonMsg)) continue;
+      if (excludeSet.has(cleaned) || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      messages.push(cleaned);
+    }
+    if (messages.length > 0) {
+      const sep = locale === 'en' ? '; ' : '；';
+      const more =
+        messages.length > 2
+          ? translate(locale, 'quota.warning.more_suffix', { count: messages.length - 2 })
+          : '';
+      return messages.slice(0, 2).join(sep) + more;
+    }
+    if (normalizedExcluding.length > 0) return '';
+  }
+
+  if (contract.refreshComplete === false) {
+    return translate(locale, 'quota.warning.partial_refresh');
+  }
+  return '';
 }
 
 export function formatBarTitleParts(

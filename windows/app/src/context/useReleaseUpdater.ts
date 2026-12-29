@@ -19,6 +19,7 @@ import type {
   UiConfig,
 } from '../lib/types';
 import type { UpdateCheckState } from './app-context-types';
+import { reduceCancelledDownloadState, reduceDownloadStatusSnapshot } from './release-updater-reducer';
 
 export interface UseReleaseUpdaterParams {
   windowRole: 'main' | 'tray';
@@ -48,6 +49,7 @@ export function useReleaseUpdater({
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [starPromptDismissed, setStarPromptDismissed] = useState<boolean>(() => readStarPromptDismissed());
   const updateCheckInFlightRef = useRef(false);
+  const downloadStartInFlightRef = useRef(false);
   const readyExpectedShaRef = useRef<string | null>(null);
   const demotedDownloadVersionRef = useRef<string | null>(null);
 
@@ -63,84 +65,16 @@ export function useReleaseUpdater({
 
   const applyDownloadStatusSnapshot = useCallback((dl: ReleaseUpdateDownloadStatus) => {
     setUpdateCheck((prev) => {
-      if (prev.status === 'installing') return prev;
-      const dlVersion = (dl.version ?? prev.latestVersion ?? '').trim().replace(/^v/i, '');
-      const isLocallyDemoted =
-        Boolean(demotedDownloadVersionRef.current) &&
-        Boolean(dlVersion) &&
-        demotedDownloadVersionRef.current === dlVersion;
-      if (dl.phase === 'downloading' || dl.phase === 'verifying') {
-        readyExpectedShaRef.current = null;
-        return {
-          ...prev,
-          status: dl.phase,
-          latestVersion: dl.version ?? prev.latestVersion ?? null,
-          tagName: dl.tagName ?? prev.tagName ?? null,
-          downloadedBytes: dl.downloadedBytes,
-          totalBytes: dl.totalBytes,
-          downloadProgressPercent: dl.percent,
-          downloadSilent: Boolean(dl.silent) || isLocallyDemoted,
-          error: undefined,
-          errorCode: undefined,
-        };
+      const reduced = reduceDownloadStatusSnapshot(prev, dl, {
+        demotedVersion: demotedDownloadVersionRef.current,
+        startInFlight: downloadStartInFlightRef.current,
+        fallbackError: t('update.error.save_failed'),
+      });
+      demotedDownloadVersionRef.current = reduced.nextDemotedVersion;
+      if (reduced.nextReadyExpectedSha !== undefined) {
+        readyExpectedShaRef.current = reduced.nextReadyExpectedSha;
       }
-      if (dl.phase === 'ready') {
-        demotedDownloadVersionRef.current = null;
-        readyExpectedShaRef.current =
-          typeof dl.expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(dl.expectedSha256.trim())
-            ? dl.expectedSha256.trim().toLowerCase()
-            : null;
-        return {
-          ...prev,
-          status: 'readyToInstall',
-          latestVersion: dl.version ?? prev.latestVersion ?? null,
-          tagName: dl.tagName ?? prev.tagName ?? null,
-          downloadedBytes: dl.downloadedBytes,
-          totalBytes: dl.totalBytes,
-          downloadProgressPercent: 100,
-          downloadSilent: false,
-          error: undefined,
-          errorCode: undefined,
-        };
-      }
-      if (dl.phase === 'cancelled') {
-        demotedDownloadVersionRef.current = null;
-        readyExpectedShaRef.current = null;
-        return {
-          ...prev,
-          status: prev.latestVersion ? 'available' : 'idle',
-          downloadProgressPercent: null,
-          downloadedBytes: 0,
-          totalBytes: null,
-          downloadSilent: false,
-          error: undefined,
-          errorCode: undefined,
-        };
-      }
-      if (dl.phase === 'failed') {
-        demotedDownloadVersionRef.current = null;
-        readyExpectedShaRef.current = null;
-        // 后台静默预下载或用户已降级到后台的下载瞬时失败不打扰用户、保留可用版本状态；显式前景下载失败才展示错误与重试按钮。
-        if (prev.downloadSilent || isLocallyDemoted) {
-          return {
-            ...prev,
-            status: prev.latestVersion ? 'available' : 'idle',
-            downloadProgressPercent: null,
-            downloadedBytes: 0,
-            totalBytes: null,
-            downloadSilent: false,
-          };
-        }
-        return {
-          ...prev,
-          status: 'failed',
-          downloadProgressPercent: null,
-          downloadSilent: false,
-          error: dl.error || t('update.error.save_failed'),
-          errorCode: dl.errorCode ?? undefined,
-        };
-      }
-      return prev;
+      return reduced.next;
     });
   }, [t]);
 
@@ -151,6 +85,7 @@ export function useReleaseUpdater({
       if (!version) return;
       const silent = opts?.silent === true;
       demotedDownloadVersionRef.current = silent ? version : null;
+      downloadStartInFlightRef.current = true;
       setUpdateCheck((prev) => ({
         ...prev,
         ...(opts?.releaseOverride ?? {}),
@@ -170,6 +105,7 @@ export function useReleaseUpdater({
           sha256Url: current.sha256Url ?? undefined,
           silent,
         });
+        downloadStartInFlightRef.current = false;
         if (!mountedRef.current) return;
         if (res?.ok && res.state) {
           applyDownloadStatusSnapshot(res.state);
@@ -188,6 +124,7 @@ export function useReleaseUpdater({
           }));
         }
       } catch (err) {
+        downloadStartInFlightRef.current = false;
         if (!mountedRef.current) return;
         if (!silent) {
           setUpdateCheck((prev) => ({
@@ -203,33 +140,31 @@ export function useReleaseUpdater({
             downloadSilent: false,
           }));
         }
+      } finally {
+        downloadStartInFlightRef.current = false;
       }
     },
     [applyDownloadStatusSnapshot, t],
   );
 
   const cancelUpdateDownload = useCallback(async (): Promise<void> => {
+    downloadStartInFlightRef.current = false;
     try {
       const res = await backendRequest<ReleaseUpdateDownloadReply>({
         command: 'release_update_download_cancel',
       });
       if (!mountedRef.current) return;
-      if (res?.state) {
+      if (res?.state && res.state.phase === 'ready') {
         applyDownloadStatusSnapshot(res.state);
         return;
       }
     } catch {
       // Fall through to local reset
     }
+    demotedDownloadVersionRef.current = null;
+    readyExpectedShaRef.current = null;
     if (mountedRef.current) {
-      setUpdateCheck((prev) => ({
-        ...prev,
-        status: prev.latestVersion ? 'available' : 'idle',
-        downloadProgressPercent: null,
-        downloadedBytes: 0,
-        totalBytes: null,
-        downloadSilent: false,
-      }));
+      setUpdateCheck((prev) => reduceCancelledDownloadState(prev));
     }
   }, [applyDownloadStatusSnapshot]);
 

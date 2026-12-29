@@ -1,4 +1,10 @@
-import { PERIODS, resolveQuotaUpdatedTs } from './tray/tray-helpers';
+import {
+  hasAuthoritativeTrayEnvironments,
+  PERIODS,
+  resolveQuotaUpdatedTs,
+  shouldResetTrayQuotaEnvironment,
+  shouldResetTrayUsageEnvironment,
+} from './tray/tray-helpers';
 import { TrayUsageTab } from './tray/TrayUsageTab';
 import { TrayQuotaTab } from './tray/TrayQuotaTab';
 import { TrayAccountsTab } from './tray/TrayAccountsTab';
@@ -121,17 +127,31 @@ export function TrayWindow() {
     [accounts, normalizedSshHosts],
   );
 
-  useEffect(() => {
-    if (quotaEnvId !== 'local' && !normalizedSshHosts.some((h) => h.id === quotaEnvId)) {
-      setQuotaEnvId('local');
-    }
-  }, [normalizedSshHosts, quotaEnvId]);
+  const hasAuthoritativeEnvironments = useMemo(
+    () => hasAuthoritativeTrayEnvironments({ reachable, status, dashboard }),
+    [dashboard, reachable, status],
+  );
+  const normalizedSshHostIds = useMemo(() => normalizedSshHosts.map((h) => h.id), [normalizedSshHosts]);
 
   useEffect(() => {
     if (
-      environmentId !== 'all' &&
-      (normalizedSshHosts.length === 0 ||
-        (environmentId !== 'local' && !normalizedSshHosts.some((h) => h.id === environmentId)))
+      shouldResetTrayQuotaEnvironment({
+        quotaEnvId,
+        normalizedSshHostIds,
+        hasAuthoritativeEnvironments,
+      })
+    ) {
+      setQuotaEnvId('local');
+    }
+  }, [hasAuthoritativeEnvironments, normalizedSshHostIds, quotaEnvId]);
+
+  useEffect(() => {
+    if (
+      shouldResetTrayUsageEnvironment({
+        environmentId,
+        normalizedSshHostIds,
+        hasAuthoritativeEnvironments,
+      })
     ) {
       setEnvironmentId('all');
       setScopedUsage(null);
@@ -139,7 +159,7 @@ export function TrayWindow() {
       setScopedFailedKey('');
       void updateConfig({ menuUsageEnvironmentId: 'all' });
     }
-  }, [environmentId, normalizedSshHosts, updateConfig]);
+  }, [environmentId, hasAuthoritativeEnvironments, normalizedSshHostIds, updateConfig]);
 
   useEffect(() => {
     setTab(config.menuSelectedTab ?? 0);

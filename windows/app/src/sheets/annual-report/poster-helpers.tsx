@@ -1,7 +1,69 @@
 import { useEffect, useRef } from 'react';
-import type { PosterSvgPage, } from '../../lib/types';
+import type { AnnualReportPayload, PosterSvgPage } from '../../lib/types';
 
 export type ExportKind = 'slide' | 'batch' | 'long' | 'copy';
+
+export interface CommittedAnnualGalleryState {
+  selectedYear: string;
+  posterLocale: 'zh-Hans' | 'en';
+  posterTheme: 'dark' | 'light';
+  appliedNickname: string;
+  slideIdx: number;
+  scopeBaseSignature: string;
+  report: AnnualReportPayload;
+  reportReadyKey: string;
+  previewPages: PosterSvgPage[];
+  previewReadyKey: string;
+}
+
+export function hasCommittedAnnualDeck(
+  state: CommittedAnnualGalleryState | null | undefined,
+): state is CommittedAnnualGalleryState {
+  return Boolean(
+    state &&
+      state.report &&
+      state.report.has_data !== false &&
+      Array.isArray(state.previewPages) &&
+      state.previewPages.length > 0 &&
+      state.previewPages.every((page) => Boolean(page?.svg?.trim())),
+  );
+}
+
+export function canCommitAnnualDeck(pages: ReadonlyArray<PosterSvgPage>, expectedTotal: number): boolean {
+  return (
+    expectedTotal > 0 &&
+    pages.length === expectedTotal &&
+    pages.every((page) => Boolean(page?.svg?.trim()))
+  );
+}
+
+export function shouldSkipAnnualReportFetch(params: {
+  committed: CommittedAnnualGalleryState | null;
+  reportReadyKey: string;
+  scopeSignature: string;
+  reportLoadFailed: boolean;
+}): boolean {
+  return Boolean(
+    !params.reportLoadFailed &&
+      params.committed &&
+      params.reportReadyKey === params.scopeSignature &&
+      params.committed.reportReadyKey === params.scopeSignature,
+  );
+}
+
+export function shouldSkipAnnualPreviewFetch(params: {
+  committed: CommittedAnnualGalleryState | null;
+  previewReadyKey: string;
+  expectedPreviewKey: string;
+  previewFailed: boolean;
+}): boolean {
+  return Boolean(
+    !params.previewFailed &&
+      hasCommittedAnnualDeck(params.committed) &&
+      params.previewReadyKey === params.expectedPreviewKey &&
+      params.committed.previewReadyKey === params.expectedPreviewKey,
+  );
+}
 
 export function normalizePosterPages(
   rawPages: Array<string | PosterSvgPage> | undefined,

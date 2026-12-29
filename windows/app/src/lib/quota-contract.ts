@@ -39,6 +39,8 @@ export interface QuotaContractView {
   standbyMode: string | null;
   argonPooledInFamily?: string | null;
   carbonPooledInFamily?: string | null;
+  argonMessage?: string;
+  carbonMessage?: string;
 }
 
 const ORCHESTRATOR_RE = /^orchestrator(?:[-_].+|\s*\([^)]*\)|\s+.+)?$/i;

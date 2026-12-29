@@ -12,7 +12,7 @@ import {
   formatDetachedDaemonKinds,
   maskEmailsInText,
 } from '../lib/format';
-import { getSystemLocales, type ResolvedLocale } from '../lib/i18n';
+import { getSystemLocales, normalizeLanguageSetting, resolveLocale, type ResolvedLocale } from '../lib/i18n';
 import { cleanSshHostLabel, displaySshHostLabel } from '../lib/ssh';
 import {
   classifyCloseAntigravityFailure,
@@ -27,6 +27,7 @@ import {
   quitAntigravityAndWait,
   restartBackend,
   safeRelaunchAntigravity,
+  syncTrayLanguage,
 } from '../lib/tauri';
 import type {
   AccountRecord,
@@ -41,6 +42,12 @@ import type {
   UiConfig,
 } from '../lib/types';
 import type { AppContextValue, ConfirmDialogState } from './app-context-types';
+import {
+  beginLanguageSwitch,
+  createLanguageSwitchGuardState,
+  settleLanguageSwitchFailure,
+  settleLanguageSwitchSuccess,
+} from './language-switch-guard';
 
 export interface UseAccountAndSystemActionsParams {
   windowRole: 'main' | 'tray';
@@ -188,25 +195,56 @@ export function useAccountAndSystemActions({
     [fetchAccounts, fetchDashboard, fetchStatus, locale, reachable, remoteSyncing, showToast, t],
   );
 
+  const languageGuardRef = useRef(createLanguageSwitchGuardState());
+
   const setLanguage = useCallback(
     async (lang: LanguageSetting) => {
+      const begun = beginLanguageSwitch(languageGuardRef.current, configRef.current.appLanguage);
+      languageGuardRef.current = begun.next;
+      const { seq } = begun;
       await updateConfig({ appLanguage: lang });
+      if (!mountedRef.current || seq !== languageGuardRef.current.seq) return;
       try {
         const res = await backendRequest<{ status?: LiveStatus }>({
           command: 'language_set',
           language: lang,
           systemLocales: getSystemLocales(),
         });
+        if (!mountedRef.current) return;
+        const settled = settleLanguageSwitchSuccess(languageGuardRef.current, seq);
+        languageGuardRef.current = settled.next;
+        if (settled.stale) return;
         if (res?.status) mergePartialStatus(res.status);
         void fetchDashboard(true);
         void fetchAccounts();
       } catch (err) {
+        if (!mountedRef.current) return;
+        const settled = settleLanguageSwitchFailure(languageGuardRef.current, seq);
+        languageGuardRef.current = settled.next;
+        if (settled.stale) return;
         statusFingerprintRef.current = '';
+        if (settled.rollbackTo !== null) {
+          await updateConfig({ appLanguage: settled.rollbackTo });
+          if (windowRole === 'tray') {
+            void syncTrayLanguage(resolveLocale(normalizeLanguageSetting(settled.rollbackTo)) === 'en');
+          }
+        }
         showToast(err instanceof Error ? err.message : String(err), true);
         void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchAccounts, fetchDashboard, fetchStatus, mergePartialStatus, showToast, updateConfig],
+    [
+      configRef,
+      fetchAccounts,
+      fetchDashboard,
+      fetchStatus,
+      mergePartialStatus,
+      mountedRef,
+      showToast,
+      statusFingerprintRef,
+      updateConfig,
+      windowRole,
+    ],
   );
 
   const setThemeMode = useCallback(

@@ -33,6 +33,7 @@ import {
   sortModelsByUsage,
 } from '../lib/format';
 import {
+  formatQuotaWarningSummary,
   parseQuotaContract,
 } from '../lib/quota';
 import {
@@ -641,17 +642,25 @@ export function OverviewPage() {
         )}
 
         {/* Hero Quota Alerts: quotaRefreshError / quotaWarnings / stale_groups / standbyMode (VC-P2-33, VC-P1-32) */}
-        {(heroQuotaRefreshError || heroStaleGroups.length > 0 || contract.quotaWarnings.length > 0) && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: 'var(--warning)' }}>
-            {heroQuotaRefreshError && <div>{maskText(heroQuotaRefreshError)}</div>}
-            {heroStaleGroups.length > 0 && (
-              <div>{t('overview.status.stale_groups', { count: heroStaleGroups.length })}</div>
-            )}
-            {contract.quotaWarnings.slice(0, 2).map((w, i) => (
-              <div key={`warn-${i}`}>{maskText(w)}</div>
-            ))}
-          </div>
-        )}
+        {(() => {
+          const heroWarningSummary = formatQuotaWarningSummary(
+            contract,
+            locale,
+            heroQuotaRefreshError ? [heroQuotaRefreshError] : [],
+          );
+          if (!heroQuotaRefreshError && heroStaleGroups.length === 0 && !heroWarningSummary) {
+            return null;
+          }
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: 'var(--warning)' }}>
+              {heroQuotaRefreshError && <div>{maskText(heroQuotaRefreshError)}</div>}
+              {heroStaleGroups.length > 0 && (
+                <div>{t('overview.status.stale_groups', { count: heroStaleGroups.length })}</div>
+              )}
+              {heroWarningSummary && <div>{maskText(heroWarningSummary)}</div>}
+            </div>
+          );
+        })()}
 
         {quotaUpdatedTs > 0 && (
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>

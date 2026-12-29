@@ -1,6 +1,11 @@
 import {
+  canCommitAnnualDeck,
   canReuseAnnualPreviewPage,
+  hasCommittedAnnualDeck,
   normalizePosterPages,
+  shouldSkipAnnualPreviewFetch,
+  shouldSkipAnnualReportFetch,
+  type CommittedAnnualGalleryState,
   type ExportKind,
 } from './annual-report/poster-helpers';
 import { useAnnualReportExport } from './annual-report/useAnnualReportExport';
@@ -114,6 +119,7 @@ export function AnnualReportGallery({
 
   const reportSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const committedRef = useRef<CommittedAnnualGalleryState | null>(null);
   const wasActiveRef = useRef(false);
   const prevStandaloneScopeRef = useRef<string>('');
   const prevScopeBaseRef = useRef<string>('');
@@ -137,10 +143,16 @@ export function AnnualReportGallery({
     if (looksLikeEmail(trimmed)) {
       return;
     }
+    setPreviewFailed(false);
     setNicknameDraft(trimmed);
     setAppliedNickname(trimmed);
     setStyleMenuOpen(false);
   }, [nicknameDraft]);
+
+  const handleThemeChange = useCallback((nextTheme: 'dark' | 'light') => {
+    setPreviewFailed(false);
+    setPosterTheme(nextTheme);
+  }, []);
 
   const showFloatingToast = useCallback((text: string, isError = false, durationMs = 2200) => {
     if (toastTimerRef.current !== null) {
@@ -183,6 +195,7 @@ export function AnnualReportGallery({
       const targetScopeBase = `${targetYear}|${accountId}|${environmentId}`;
       if (openingFromInactive || (standaloneScopeChanged && targetScopeBase !== scopeBaseSignature)) {
         const hadPriorOpen = prevScopeBaseRef.current !== '';
+        committedRef.current = null;
         setSelectedYear(targetYear);
         setPosterTheme('dark');
         setPosterLocale(locale);
@@ -190,6 +203,9 @@ export function AnnualReportGallery({
         setReport(null);
         setReportReadyKey('');
         setPreviewPages([]);
+        setPreviewReadyKey('');
+        setReportLoadFailed(false);
+        setPreviewFailed(false);
         setStyleMenuOpen(false);
         setExportMenuOpen(false);
         setExportProgress('');
@@ -263,19 +279,51 @@ export function AnnualReportGallery({
     return msg.includes('SNAPSHOT_EXPIRED');
   };
 
+  const restoreCommittedDeck = useCallback((): boolean => {
+    const committed = committedRef.current;
+    if (!hasCommittedAnnualDeck(committed)) return false;
+    prevScopeBaseRef.current = committed.scopeBaseSignature;
+    setSelectedYear(committed.selectedYear);
+    setPosterLocale(committed.posterLocale);
+    setPosterTheme(committed.posterTheme);
+    setAppliedNickname(committed.appliedNickname);
+    setNicknameDraft(committed.appliedNickname);
+    setSlideIdx(committed.slideIdx);
+    setReport(committed.report);
+    setReportReadyKey(committed.reportReadyKey);
+    setPreviewPages(committed.previewPages);
+    setPreviewReadyKey(committed.previewReadyKey);
+    setReportLoadFailed(false);
+    setPreviewFailed(false);
+    setLoadingReport(false);
+    setLoadingPreview(false);
+    return true;
+  }, []);
+
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
     if (!active) return;
+    if (
+      shouldSkipAnnualReportFetch({
+        committed: committedRef.current,
+        reportReadyKey,
+        scopeSignature,
+        reportLoadFailed,
+      })
+    ) {
+      return;
+    }
     const seq = ++reportSeqRef.current;
     previewSeqRef.current += 1;
     const sameScopeBase = prevScopeBaseRef.current === scopeBaseSignature;
     prevScopeBaseRef.current = scopeBaseSignature;
-    setLoadingReport(!sameScopeBase);
-    setLoadingPreview(sameScopeBase);
+    const hasCommitted = hasCommittedAnnualDeck(committedRef.current);
+    setLoadingReport(!sameScopeBase && !hasCommitted);
+    setLoadingPreview(sameScopeBase || hasCommitted);
     setReportLoadFailed(false);
     setPreviewFailed(false);
     setPreviewReadyKey('');
-    if (!sameScopeBase) {
+    if (!sameScopeBase && !hasCommitted) {
       setReport(null);
       setPreviewPages([]);
     }
@@ -294,6 +342,11 @@ export function AnnualReportGallery({
         if (seq !== reportSeqRef.current) return;
         if (reply?.ok && reply.report) {
           reportCommitted = true;
+          if (reply.report.has_data === false || !Array.isArray(reply.report.slides) || reply.report.slides.length === 0) {
+            committedRef.current = null;
+            setPreviewPages([]);
+            setPreviewReadyKey('');
+          }
           setReport(reply.report);
           if (!sameScopeBase) {
             setSlideIdx(0);
@@ -305,13 +358,19 @@ export function AnnualReportGallery({
           }
           setReportReadyKey(scopeSignature);
         } else {
-          setReportLoadFailed(true);
-          showFloatingToast(reply?.error || t('common.action_incomplete'), true, 3200);
+          const errMsg = reply?.error || t('common.action_incomplete');
+          if (!restoreCommittedDeck()) {
+            setReportLoadFailed(true);
+          }
+          showFloatingToast(errMsg, true, 3200);
         }
       } catch (err) {
         if (seq !== reportSeqRef.current) return;
-        setReportLoadFailed(true);
-        showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (!restoreCommittedDeck()) {
+          setReportLoadFailed(true);
+        }
+        showFloatingToast(errMsg, true, 3200);
       } finally {
         if (seq === reportSeqRef.current) {
           setLoadingReport(false);
@@ -324,7 +383,7 @@ export function AnnualReportGallery({
     return () => {
       reportSeqRef.current += 1;
     };
-  }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, reloadNonce, showFloatingToast]);
+  }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, reloadNonce, restoreCommittedDeck, showFloatingToast]);
 
   const slides: AnnualReportSlide[] = useMemo(
     () => (Array.isArray(report?.slides) ? report.slides : []),
@@ -339,6 +398,16 @@ export function AnnualReportGallery({
   useEffect(() => {
     if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
       setPreviewReadyKey('');
+      return;
+    }
+    if (
+      shouldSkipAnnualPreviewFetch({
+        committed: committedRef.current,
+        previewReadyKey,
+        expectedPreviewKey,
+        previewFailed,
+      })
+    ) {
       return;
     }
     const seq = ++previewSeqRef.current;
@@ -418,23 +487,51 @@ export function AnnualReportGallery({
               svg: longReply.svg,
             });
           }
+          if (normalized.length === 0) {
+            const errMsg = pagesReply?.error || t('insights.ui.export.err_render');
+            if (!restoreCommittedDeck()) {
+              setPreviewFailed(true);
+            }
+            showFloatingToast(errMsg, true, 3200);
+            return;
+          }
           // Preserve exact SVG reference for already-painted active slide so SafeInlinePosterSvg skips re-parsing/re-animating
           if (firstFrameSvg && normalized[targetIdx] && normalized[targetIdx].svg === firstFrameSvg) {
             normalized[targetIdx] = { ...normalized[targetIdx], svg: firstFrameSvg };
           }
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
+          if (report && canCommitAnnualDeck(normalized, totalExpected)) {
+            committedRef.current = {
+              selectedYear,
+              posterLocale,
+              posterTheme,
+              appliedNickname,
+              slideIdx: targetIdx,
+              scopeBaseSignature,
+              report,
+              reportReadyKey: scopeSignature,
+              previewPages: normalized,
+              previewReadyKey: reqPreviewKey,
+            };
+          }
         } else {
-          setPreviewFailed(true);
-          showFloatingToast(pagesReply?.error || t('insights.ui.export.err_render'), true, 3200);
+          const errMsg = pagesReply?.error || t('insights.ui.export.err_render');
+          if (!restoreCommittedDeck()) {
+            setPreviewFailed(true);
+          }
+          showFloatingToast(errMsg, true, 3200);
         }
       } catch (err) {
         if (seq === previewSeqRef.current) {
           if (isSnapshotExpiredFailure(err)) {
             setReloadNonce((n) => n + 1);
           } else {
-            setPreviewFailed(true);
-            showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (!restoreCommittedDeck()) {
+              setPreviewFailed(true);
+            }
+            showFloatingToast(errMsg, true, 3200);
           }
         }
       } finally {
@@ -466,6 +563,12 @@ export function AnnualReportGallery({
   const totalGalleryPages = hasData && slides.length > 0 ? slides.length + 1 : 0;
   const isOnLongScrollPage = hasData && slides.length > 0 && slideIdx === slides.length;
   const currentSlide = slides[slideIdx] ?? null;
+
+  useEffect(() => {
+    if (committedRef.current && previewReadyKey === expectedPreviewKey) {
+      committedRef.current = { ...committedRef.current, slideIdx };
+    }
+  }, [slideIdx, previewReadyKey, expectedPreviewKey]);
   const activePreviewPage = previewPages[slideIdx] ?? null;
 
   const navigateToSlide = useCallback(
@@ -569,7 +672,7 @@ export function AnnualReportGallery({
         nicknameInvalidEmail={nicknameInvalidEmail}
         handleApplyNickname={handleApplyNickname}
         posterTheme={posterTheme}
-        setPosterTheme={setPosterTheme}
+        setPosterTheme={handleThemeChange}
         posterLocale={posterLocale}
         setPosterLocale={setPosterLocale}
         actionsDisabled={actionsDisabled}

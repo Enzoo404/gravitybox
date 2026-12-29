@@ -389,7 +389,11 @@ export function useBackendQueries({
 
   const maintenanceSeqRef = useRef(0);
   const fetchMaintenanceScan = useCallback(
-    async (retentionDays = 7, _force = false): Promise<MaintenanceScanReply | null> => {
+    async (
+      retentionDays = 7,
+      _force = false,
+      opts?: { rethrow?: boolean },
+    ): Promise<MaintenanceScanReply | null> => {
       const seq = ++maintenanceSeqRef.current;
       try {
         const res = await backendRequest<MaintenanceScanReply>({
@@ -399,8 +403,9 @@ export function useBackendQueries({
         if (mountedRef.current && seq === maintenanceSeqRef.current) {
           setMaintenanceScan(res);
         }
-        return res;
-      } catch {
+        return seq === maintenanceSeqRef.current ? res : null;
+      } catch (err) {
+        if (opts?.rethrow) throw err;
         return null;
       }
     },

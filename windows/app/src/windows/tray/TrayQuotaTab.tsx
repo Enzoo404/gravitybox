@@ -16,6 +16,7 @@ import {
 } from '../../lib/ssh';
 import { showMainWindow } from '../../lib/tauri';
 import type { AccountRecord, DashboardSummaryReply, UiConfig } from '../../lib/types';
+import { collectTrayQuotaAlerts } from './tray-helpers';
 
 export interface TrayQuotaTabProps {
   normalizedSshHosts: NormalizedSshEnv[];
@@ -142,6 +143,15 @@ export function TrayQuotaTab({
                       : (effectiveActiveAccount?.subscription_tier ?? dashboard?.accounts?.activeTier),
                     locale,
                   );
+                  const quotaAlerts = collectTrayQuotaAlerts({
+                    selectedQuotaSshHost,
+                    effectiveActiveAccount: effectiveActiveAccount as Record<string, unknown> | null,
+                    dashboard,
+                    quotaContract,
+                    locale,
+                    t,
+                    maskText,
+                  });
                   return (
                     <div className="gb-tray-card" style={{ padding: '11px 12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
@@ -200,9 +210,13 @@ export function TrayQuotaTab({
                       >
                         {displaySub}
                       </div>
-                      {selectedQuotaSshHost?.lastError && (
-                        <div style={{ fontSize: 11, color: 'var(--warning)', marginTop: 4 }}>
-                          {maskText(selectedQuotaSshHost.lastError)}
+                      {quotaAlerts.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 4 }}>
+                          {quotaAlerts.map((alert) => (
+                            <div key={alert.key} style={{ fontSize: 11, color: 'var(--warning)' }}>
+                              {alert.text}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>

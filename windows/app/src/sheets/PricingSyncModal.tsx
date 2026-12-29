@@ -4,6 +4,7 @@ import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { backendRequest, openExternalUrl } from '../lib/tauri';
 import type { PricingPayload } from '../lib/types';
+import { resolvePricingModalHeaderState } from './pricing-modal-helpers';
 
 function fmtRate(val: number | undefined): string {
   if (val === undefined || !Number.isFinite(val)) return '$0.00';
@@ -105,6 +106,7 @@ export function PricingSyncModal({
     if (!open) {
       reqSeqRef.current += 1;
       setChecking(false);
+      setLoadError(null);
       return;
     }
     if (initialPayload) {
@@ -207,13 +209,11 @@ export function PricingSyncModal({
   const modelCount = activeCount > 0 ? activeCount : (payload?.status?.modelCount ?? 0);
   const version = payload?.version ?? payload?.status?.feedVersion ?? payload?.status?.version ?? '';
   const healedRecords = payload?.healedCount ?? payload?.healedRecords ?? 0;
-  const isInitialLoading = payload === null && checking;
-  const effectiveSynced =
-    payload === null
-      ? false
-      : payload.synced !== undefined
-        ? payload.synced
-        : (payload.status?.lastSyncSuccess ?? payload.status?.lastCheckSuccess ?? false);
+  const { isInitialLoading, effectiveSynced, activeError } = resolvePricingModalHeaderState({
+    payload,
+    checking,
+    loadError,
+  });
   const lastCheckMs =
     payload?.status?.lastCheckAt ??
     payload?.status?.lastCheckedAt ??
@@ -242,8 +242,8 @@ export function PricingSyncModal({
       ? healedRecords > 0
         ? t('pricing_sheet.healed_sub', { count: healedRecords })
         : ''
-      : payload?.error || loadError
-        ? t('pricing_sheet.check_hint', { error: maskText(payload?.error || loadError) })
+      : activeError
+        ? t('pricing_sheet.check_hint', { error: maskText(activeError) })
         : t('pricing_sheet.remote_unreachable');
 
   const summaryPillText = lastCheckMs > 0
