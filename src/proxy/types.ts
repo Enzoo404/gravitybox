@@ -1,3 +1,5 @@
+import type { open as fsOpen } from 'node:fs';
+
 export type ProxyMode = 'off' | 'system' | 'manual';
 
 export interface ProxyRuntimeConfig {
@@ -56,6 +58,7 @@ export interface ProxyStreamDownloadOptions {
   allowCustomPort?: boolean;
   tlsCa?: string | Buffer | Array<string | Buffer>;
   resolveProxy?: () => Promise<EffectiveProxyResolution>;
+  openFile?: typeof fsOpen;
   onProgress?: (info: { downloadedBytes: number; totalBytes: number | null; percent: number | null }) => void;
 }
 

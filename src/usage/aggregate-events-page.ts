@@ -276,12 +276,25 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push(`(ei.source_id<>'' OR ei.db_file NOT IN (${effectiveLiveFiles.map(() => '?').join(',')}))`);
             params.push(...effectiveLiveFiles);
         }
+        let periodEndExclusiveSec: number | null = null;
+        let periodEndCondIdx = -1;
+        let periodEndParamIdx = -1;
         if (options.period === 'custom' && effectiveCustomRange) {
-            conditions.push('ei.timestamp>0 AND ei.timestamp>=? AND ei.timestamp<?');
-            params.push(effectiveCustomRange.startSec, effectiveCustomRange.endExclusiveSec);
+            conditions.push('ei.timestamp>0 AND ei.timestamp>=?');
+            params.push(effectiveCustomRange.startSec);
+            periodEndExclusiveSec = effectiveCustomRange.endExclusiveSec;
+            periodEndCondIdx = conditions.length;
+            periodEndParamIdx = params.length;
+            conditions.push('ei.timestamp<?');
+            params.push(effectiveCustomRange.endExclusiveSec);
         } else if (options.period !== 'all') {
-            conditions.push('ei.timestamp>=? AND ei.timestamp<?');
-            params.push(start.getTime() / 1000, end.getTime() / 1000);
+            conditions.push('ei.timestamp>=?');
+            params.push(start.getTime() / 1000);
+            periodEndExclusiveSec = end.getTime() / 1000;
+            periodEndCondIdx = conditions.length;
+            periodEndParamIdx = params.length;
+            conditions.push('ei.timestamp<?');
+            params.push(periodEndExclusiveSec);
         }
         if (effectiveAccountId === 'unattributed') {
             conditions.push("ei.account_id='' AND ei.account_email=''");
@@ -424,13 +437,23 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 hasMore = false;
                 rawPageRows = [];
             } else if (decodedCursor) {
-                const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.${seqCol} < ? OR (ei.${seqCol} = ? AND ei.event_key < ?))))`;
+                const omitRedundantPeriodUpperBound =
+                    periodEndExclusiveSec !== null &&
+                    periodEndCondIdx >= 0 &&
+                    decodedCursor.ts < periodEndExclusiveSec;
+                const cursorBaseWhere = omitRedundantPeriodUpperBound
+                    ? conditions.filter((_, idx) => idx !== periodEndCondIdx).join(' AND ')
+                    : where;
+                const cursorBaseParams = omitRedundantPeriodUpperBound
+                    ? params.filter((_, idx) => idx !== periodEndParamIdx)
+                    : params;
+                const pageWhere = `${cursorBaseWhere} AND (ei.timestamp, ei.${seqCol}, ei.event_key) < (?, ?, ?)`;
                 const fetched = db.prepare(
                     `${pageSelectSql}
                      WHERE ${pageWhere}
                      ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
                      LIMIT ?`
-                ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
+                ).all(...cursorBaseParams, decodedCursor.ts, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
                 hasMore = fetched.length > options.limit;
                 rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
             } else {
@@ -570,7 +593,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 hasMore = false;
                 rawPageRows = [];
             } else if (decodedCursor) {
-                const pageWhere = `${where} AND (r.timestamp < ? OR (r.timestamp = ? AND (r.seq < ? OR (r.seq = ? AND r.event_key < ?))))`;
+                const pageWhere = `${where} AND (r.timestamp, r.seq, r.event_key) < (?, ?, ?)`;
                 const fetched = db.prepare(
                     `${pinnedCte!.cteSql}
                      SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
@@ -580,7 +603,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                      WHERE ${pageWhere}
                      ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
                      LIMIT ?`
-                ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
+                ).all(...params, decodedCursor.ts, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
                 hasMore = fetched.length > options.limit;
                 rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
             } else {

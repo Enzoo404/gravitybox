@@ -54,6 +54,9 @@ import {
   hudInstanceRebindResizeObserver,
   hudInstanceHandleContainerResize,
   hudInstanceHandleWindowResize,
+  hudInstanceCleanupListeners,
+} from './hud-instance-events.js';
+import {
   hudInstanceHandleCapsuleHover,
   hudInstanceHandleCapsuleLeave,
   hudInstanceHandleCapsuleClick,
@@ -65,14 +68,13 @@ import {
   hudInstanceSyncPopoverScrollCue,
   hudInstanceRepositionActivePopover,
   hudInstanceHideAllPopovers,
-  hudInstanceCleanupListeners,
-} from './hud-instance-events.js';
+} from './hud-instance-popover.js';
 
 /**
  * 单分栏自治 HUD 实例 (HudInstance - Antigravity Native v2.1)
  * 负责实例宿主挂载、主题联动、垂直/水平几何平衡、Shadow DOM 缓存与对外契约；
  * 状态机位于 hud-instance-state.js，指标渲染位于 hud-instance-render.js，
- * 事件与 Popover 交互位于 hud-instance-events.js。
+ * 宿主挂载与事件位于 hud-instance-events.js，Popover 交互定位位于 hud-instance-popover.js。
  */
 
 export class HudInstance {

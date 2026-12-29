@@ -334,9 +334,27 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
       row.classList?.add?.('has-tip');
     }
   };
-  const modelTurnSec = durationText(liveTurnModel, locale);
-  const toolTurnSec = durationText(liveTurnTool, locale);
-  setMetricTip('#val-turn-dur', inst.t('turnBreakdownDesc', { model: modelTurnSec, tool: toolTurnSec }));
+  const clearMetricTip = (selector, fallbackRowSelector) => {
+    const el = q(selector);
+    if (el) {
+      el.removeAttribute('aria-description');
+      el.removeAttribute('title');
+    }
+    const row =
+      (el && typeof el.closest === 'function' ? el.closest('.hud-popover-row') : null) ||
+      (fallbackRowSelector ? q(fallbackRowSelector) : null);
+    if (row) {
+      row.removeAttribute('title');
+      row.classList?.remove?.('has-tip');
+    }
+  };
+  if (hasTelemetry) {
+    const modelTurnSec = durationText(liveTurnModel, locale);
+    const toolTurnSec = durationText(liveTurnTool, locale);
+    setMetricTip('#val-turn-dur', inst.t('turnBreakdownDesc', { model: modelTurnSec, tool: toolTurnSec }));
+  } else {
+    clearMetricTip('#val-turn-dur', '#row-turn-dur');
+  }
   const statusNoteEl = q('#hud-session-status-note');
   if (statusNoteEl) {
     if (isRemoteUnbridged) {

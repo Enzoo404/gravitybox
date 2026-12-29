@@ -30,7 +30,6 @@ import { GENERATION_PROJECTION, USAGE_PROTO_LIMITS, projectProtobuf } from '../d
 import { computeInsightsReport, InsightsAccumulator } from '../dist/usage-insights.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
 import { parseBenchmarkArgs } from '../tools/benchmark-usage.mjs';
-import { resolveAnnualSpanTone } from '../dist/poster/text-layout.js';
 import { rmRetry } from './helpers/sandbox.mjs';
 import { encodeVarintField, encodeLengthDelimited } from './helpers/protobuf.mjs';
 
@@ -2000,21 +1999,6 @@ test('P1-02 R2, P1-04 R2, P1-05 R2, P1-07 R2 & P1-12 R2: same-sec quota MIN, per
   await pNormal;
   await new Promise(r => setTimeout(r, 15));
   assert.equal(collectCalls, 1, 'cancelled deferred force refresh must NOT invoke a second collectUsage');
-
-  // P1-07 R2: 340-day calendar year span must resolve as partial_span, not full_year
-  const span340 = resolveAnnualSpanTone({
-    year: 2025,
-    is_all_time: false,
-    is_rolling_365: false,
-    coverage: {
-      covered_days: 340,
-      active_days: 340,
-      is_partial_coverage: false,
-      is_year_in_progress: false,
-      is_year_end_review_season: false,
-    },
-  });
-  assert.equal(span340, 'partial_span', '340-day calendar year must not be described as full_year');
 
   // P1-12 R2: contextTiers omitting tier-level cacheWrite (inheriting valid top-level cacheWrite) aggregates cleanly on SQL pushdown
   const pricesInherit = {

@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  open as fsOpen,
   readFileSync,
   rmSync,
   unlinkSync,
@@ -615,6 +616,54 @@ test('downloadFileWithProxy handles chunked maxBytes overflow, premature close, 
     /aborted|Download response closed prematurely/,
   );
   await waitForFileRemoved(prematureDest);
+
+  // 2b. Deterministic early-close while fs.open('wx') is still in flight:
+  // guarantees onEarlyClose + fsClose + unlinkWithBoundedRetry cleanup run regardless of CPU/disk load.
+  const delayedPrematureDest = join(dir, 'premature-delayed-open.bin');
+  let deferredOpenCalled = false;
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/premature-close`,
+        destinationPath: delayedPrematureDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 100_000,
+        timeoutMs: 3_000,
+        openFile: (pathArg, flags, mode, cb) => {
+          deferredOpenCalled = true;
+          // Hold open callback briefly so TCP RST reaches res before fd completes
+          setTimeout(() => fsOpen(pathArg, flags, mode, cb), 40);
+        },
+      }),
+    /aborted|Download response closed prematurely/,
+  );
+  assert.equal(deferredOpenCalled, true);
+  assert.equal(existsSync(delayedPrematureDest), false);
+
+  // 2c. Deterministic abort while fs.open('wx') is still in flight cleans up newly opened fd and file
+  const delayedAbortDest = join(dir, 'abort-delayed-open.bin');
+  const openAbortAc = new AbortController();
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: `${baseUrl}/chunked-ok`,
+        destinationPath: delayedAbortDest,
+        allowedHosts,
+        allowCustomPort: true,
+        tlsCa: cert,
+        maxBytes: 100_000,
+        timeoutMs: 3_000,
+        signal: openAbortAc.signal,
+        openFile: (pathArg, flags, mode, cb) => {
+          openAbortAc.abort(new Error('aborted during openFile'));
+          setTimeout(() => fsOpen(pathArg, flags, mode, cb), 15);
+        },
+      }),
+    /aborted during openFile|aborted/i,
+  );
+  assert.equal(existsSync(delayedAbortDest), false);
 
   // 3. Non-200 status error preserves statusCode and creates no file
   const err503Dest = join(dir, 'err-503.bin');
