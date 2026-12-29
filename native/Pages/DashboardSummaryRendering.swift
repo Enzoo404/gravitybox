@@ -326,13 +326,19 @@ extension DashboardPage {
             let quotaContract = QuotaPresentation.contract(acc)
 
             if email.isEmpty {
-                self.privacyEyeButton.isHidden = true
                 self.activeAccountLabel.stringValue = L10n.t("overview.account.no_saved")
                 applyStatusLine(warnings: [], hasWarning: false)
                 self.activeEmailLabel.stringValue = L10n.t("overview.account.add_hint")
                 self.activeEmailLabel.menu = nil
                 self.activeEmailLabel.toolTip = nil
                 syncCompanionSection(localEmail: "")
+                let hasVisibleSshHosts = currentScope.isAll && !app.canonicalRemoteHosts().isEmpty
+                if hasVisibleSshHosts {
+                    applyPrivacyEyeButtonState(self.privacyEyeButton, masked: app.privacyMaskAccounts, symbolSize: 13)
+                    self.privacyEyeButton.isHidden = false
+                } else {
+                    self.privacyEyeButton.isHidden = true
+                }
             } else {
                 let masked = app.privacyMaskAccounts
                 applyPrivacyEyeButtonState(self.privacyEyeButton, masked: masked, symbolSize: 13)

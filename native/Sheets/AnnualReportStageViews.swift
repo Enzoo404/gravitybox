@@ -217,8 +217,8 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
 
     /// 后台无闪烁补齐剩余页面 SVG 到已就绪的 WKWebView 舞台；若舞台尚未初始化或页数不匹配则回退为整包载入。
     func hydrateSlides(_ svgs: [String], activeIndex: Int, scrollableIndex: Int? = nil) {
-        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !cleaned.isEmpty else { return }
+        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard cleaned.contains(where: { !$0.isEmpty }) else { return }
         if deckSlideCount != cleaned.count || lastDeckHash == 0 {
             loadSlides(cleaned, initialIndex: activeIndex, scrollableIndex: scrollableIndex)
             return
@@ -286,8 +286,8 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     }
 
     func loadSlides(_ svgs: [String], initialIndex: Int, scrollableIndex: Int? = nil) {
-        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !cleaned.isEmpty else { return }
+        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard cleaned.contains(where: { !$0.isEmpty }) else { return }
         loadSlidesInternal(cleaned, initialIndex: initialIndex, scrollableIndex: scrollableIndex, isPartial: false)
     }
 

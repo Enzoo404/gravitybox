@@ -3,18 +3,64 @@ import QuartzCore
 
 extension InsightsPage {
 
+    var isCommittedScopeStale: Bool {
+        guard latestReport != nil, let scope = committedScope else { return false }
+        return scope.range != currentRangeKey
+            || scope.accountId != selectedAccountId
+            || scope.environmentId != selectedEnvironmentId
+    }
+
+    func renderErrorBanner() {
+        if let rawErr = bannerErrorRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !rawErr.isEmpty {
+            let maskedErr = app.maskSensitiveText(rawErr)
+            if isCommittedScopeStale,
+               let scope = committedScope,
+               let scopeText = sanitizedFilterScopeLabel(
+                   includeRange: true,
+                   rangeKey: scope.range,
+                   accountId: scope.accountId,
+                   environmentId: scope.environmentId
+               ) {
+                errorBannerLabel.stringValue = L10n.t(
+                    "insights.ui.error_banner_stale_scope",
+                    ["scope": scopeText, "error": maskedErr],
+                    fallback: "读取本地洞察失败（当前仍显示：\(scopeText)）：\(maskedErr)"
+                )
+            } else {
+                errorBannerLabel.stringValue = L10n.t(
+                    "insights.ui.error_banner",
+                    ["error": maskedErr],
+                    fallback: "读取本地洞察失败：\(maskedErr)"
+                )
+            }
+            errorBannerBox.isHidden = false
+            return
+        }
+        if isShowingHistoricalOnlyNotice {
+            errorBannerLabel.stringValue = L10n.t(
+                "insights.ui.historical_only_notice",
+                fallback: "实时扫描暂不可用，当前仅展示已持久化历史账本。"
+            )
+            errorBannerBox.isHidden = false
+            return
+        }
+        errorBannerBox.isHidden = true
+    }
+
     func fetch(force: Bool) {
         let canAttempt = app.reachable || app.bridge.isOwnedProcessRunning
         guard canAttempt else {
-            errorBannerBox.isHidden = true
+            let offlineMsg = L10n.t("backend.error.not_connected", fallback: "后台尚未连接。请稍候，或点击重新连接。")
             if latestReport == nil {
                 for tile in tileCards.values where !tile.isSkeleton {
                     tile.setSkeleton(true, animated: false)
                 }
+                bannerErrorRaw = force ? offlineMsg : nil
+            } else {
+                bannerErrorRaw = (force || isCommittedScopeStale) ? offlineMsg : nil
             }
-            detailSheet?.notifySnapshotRefreshFailed(
-                errorMessage: L10n.t("backend.error.not_connected", fallback: "后台尚未连接。请稍候，或点击重新连接。")
-            )
+            renderErrorBanner()
+            detailSheet?.notifySnapshotRefreshFailed(errorMessage: offlineMsg)
             return
         }
         loading = true
@@ -26,6 +72,7 @@ extension InsightsPage {
         fetchGeneration += 1
         let gen = fetchGeneration
         refreshButton.setBusy(true, available: true)
+        bannerErrorRaw = nil
         errorBannerBox.isHidden = true
 
         let reqRange = currentRangeKey
@@ -47,12 +94,14 @@ extension InsightsPage {
                 case .success(let value):
                     self.refreshButton.setBusy(false, available: true)
                     guard let report = value["report"] as? [String: Any] else {
+                        self.lastFailedAt = Date()
+                        let missingErr = L10n.t("common.action_incomplete", fallback: "未能刷新最新快照，请重试")
                         for tile in self.tileCards.values where tile.isSkeleton {
                             tile.setSkeleton(false, animated: false)
                         }
-                        self.detailSheet?.notifySnapshotRefreshFailed(
-                            errorMessage: L10n.t("common.action_incomplete", fallback: "未能刷新最新快照，请重试")
-                        )
+                        self.bannerErrorRaw = missingErr
+                        self.renderErrorBanner()
+                        self.detailSheet?.notifySnapshotRefreshFailed(errorMessage: missingErr)
                         return
                     }
                     self.lastFailedAt = .distantPast
@@ -71,7 +120,7 @@ extension InsightsPage {
                         environmentId: reqEnvironmentId,
                         locale: reqLocale
                     )
-                    self.errorBannerBox.isHidden = true
+                    self.bannerErrorRaw = nil
                     self.applyReport(report)
                     if let sheet = self.detailSheet {
                         if sheet.range == reqRange,
@@ -98,19 +147,16 @@ extension InsightsPage {
                         for tile in self.tileCards.values where !tile.isSkeleton {
                             tile.setSkeleton(true, animated: false)
                         }
-                        self.errorBannerBox.isHidden = true
+                        self.bannerErrorRaw = nil
+                        self.renderErrorBanner()
                         self.detailSheet?.notifySnapshotRefreshFailed(errorMessage: errMsg)
                         return
                     }
                     for tile in self.tileCards.values where tile.isSkeleton {
                         tile.setSkeleton(false, animated: false)
                     }
-                    self.errorBannerLabel.stringValue = L10n.t(
-                        "insights.ui.error_banner",
-                        ["error": errMsg],
-                        fallback: "读取本地洞察失败：\(errMsg)"
-                    )
-                    self.errorBannerBox.isHidden = false
+                    self.bannerErrorRaw = error.localizedDescription
+                    self.renderErrorBanner()
                     self.detailSheet?.notifySnapshotRefreshFailed(errorMessage: errMsg)
                 }
             }
@@ -140,15 +186,9 @@ extension InsightsPage {
         rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
 
         let availability = report["data_availability"] as? String ?? "complete"
-        if availability == "historical_only" {
-            errorBannerLabel.stringValue = L10n.t(
-                "insights.ui.historical_only_notice",
-                fallback: "实时扫描暂不可用，当前仅展示已持久化历史账本。"
-            )
-            errorBannerBox.isHidden = false
-        } else {
-            errorBannerBox.isHidden = true
-        }
+        bannerErrorRaw = nil
+        isShowingHistoricalOnlyNotice = (availability == "historical_only")
+        renderErrorBanner()
     }
 
     func refreshPrivacyMaskState() {
@@ -157,6 +197,7 @@ extension InsightsPage {
         let filters = latestReport?["filters"] as? [String: Any]
         let hasSshFlag = (filters?["has_ssh_data"] as? Bool) == true
         rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
+        renderErrorBanner()
         if let annualSheet {
             annualSheet.updateScopeLabel(
                 sanitizedFilterScopeLabel(

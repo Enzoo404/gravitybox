@@ -707,6 +707,83 @@ extension FixtureContext {
                 assistant.reachable = prevReachable
             }
 
+            // Verify InsightsPage stale-scope warning banner on offline switch, missing report payload, fetch failure, privacy toggle, and reconnect recovery
+            do {
+                let prevReachable = assistant.reachable
+                let originalReply = assistant.bridge.fixtureReply
+                let prevMask = assistant.privacyMaskAccounts
+                let savedBootstrapCache = assistant.cachedInsightsBootstrapReports
+                assistant.cachedInsightsBootstrapReports.removeAll()
+                defer {
+                    assistant.cachedInsightsBootstrapReports = savedBootstrapCache
+                    assistant.bridge.fixtureReply = originalReply
+                    assistant.reachable = prevReachable
+                    if assistant.privacyMaskAccounts != prevMask {
+                        assistant.togglePrivacyMaskAccounts()
+                    }
+                }
+
+                let stalePage = InsightsPage(app: assistant)
+                stalePage.selectedRangeIndex = 0 // 30d
+                stalePage.fetch(force: true)
+                waitUntil(step: 0.01, description: "Insights stale-scope initial load") {
+                    !stalePage.loading && stalePage.latestReport != nil && stalePage.committedScope?.range == "30d"
+                }
+                check(stalePage.errorBannerBox.isHidden, "Insights initial loaded state must hide error banner")
+
+                // 1. Offline switch to uncached scope (90d) -> banner must be visible and show committed 30d scope
+                assistant.reachable = false
+                stalePage.rangeSegment.selectedSegment = 1 // 90d
+                stalePage.rangeChanged()
+                check(!stalePage.errorBannerBox.isHidden, "Offline switch to uncached scope must show warning banner while stale cards remain visible")
+                check(stalePage.committedScope?.range == "30d", "Offline switch must keep D03 committedScope bound to 30d")
+                check(stalePage.errorBannerLabel.stringValue.contains("30"), "Offline switch banner must identify committed 30d scope: \(stalePage.errorBannerLabel.stringValue)")
+
+                // 2. Missing report payload while online -> banner must be visible instead of silent return
+                assistant.reachable = true
+                assistant.bridge.fixtureReply = { payload in
+                    if (payload["command"] as? String) == "insights_summary" {
+                        return ["ok": true]
+                    }
+                    return originalReply?(payload) ?? ["ok": false]
+                }
+                stalePage.fetch(force: true)
+                waitUntil(step: 0.01, description: "Insights missing report payload settle") {
+                    !stalePage.loading
+                }
+                check(!stalePage.errorBannerBox.isHidden, "Missing report payload must display inline error banner")
+                check(stalePage.errorBannerLabel.stringValue.contains("30"), "Missing report payload banner must include committed 30d scope")
+
+                // 3. Fetch failure containing sensitive email -> privacy mask toggle re-renders error banner immediately
+                assistant.bridge.fixtureReply = { payload in
+                    if (payload["command"] as? String) == "insights_summary" {
+                        return ["ok": false, "error": "read failed for alice@example.invalid"]
+                    }
+                    return originalReply?(payload) ?? ["ok": false]
+                }
+                stalePage.fetch(force: true)
+                waitUntil(step: 0.01, description: "Insights fetch failure settle") {
+                    !stalePage.loading
+                }
+                check(!stalePage.errorBannerBox.isHidden && stalePage.errorBannerLabel.stringValue.contains("alice@example.invalid"), "Unmasked fetch error banner shows error text")
+                if !assistant.privacyMaskAccounts {
+                    assistant.togglePrivacyMaskAccounts()
+                }
+                stalePage.refreshPrivacyMaskState()
+                check(!stalePage.errorBannerLabel.stringValue.contains("alice@example.invalid"), "refreshPrivacyMaskState must immediately mask sensitive text in error banner: \(stalePage.errorBannerLabel.stringValue)")
+                if assistant.privacyMaskAccounts != prevMask {
+                    assistant.togglePrivacyMaskAccounts()
+                }
+
+                // 4. Reconnect / next successful fetch clears banner and advances committedScope to 90d
+                assistant.bridge.fixtureReply = originalReply
+                stalePage.fetch(force: false)
+                waitUntil(step: 0.01, description: "Insights recovery fetch settle") {
+                    !stalePage.loading && stalePage.committedScope?.range == "90d"
+                }
+                check(stalePage.errorBannerBox.isHidden, "Successful recovery fetch must clear error banner")
+            }
+
             // Verify language switch preserves Insights filter state
             insPage.selectedRangeIndex = 2
             assistant.applyLocalizedChrome(); pump()
@@ -1128,6 +1205,8 @@ extension FixtureContext {
                 var failReportYear: Int? = nil
                 var failReportLocale: String? = nil
                 var failSvgYear: Int? = nil
+                var failStage2OnlyYear: Int? = nil
+                var failPagesOnlyYear: Int? = nil
                 var failSvgTheme: String? = nil
                 var failSvgNickname: String? = nil
 
@@ -1150,8 +1229,17 @@ extension FixtureContext {
                         return base
                     }
                     if cmd == "insights_poster_svg" {
+                        let reqKind = payload["kind"] as? String ?? ""
                         if let reqYear = payload["year"] as? Int, reqYear == failSvgYear {
                             return ["ok": false, "error": "Simulated preview SVG failure for \(reqYear)"]
+                        }
+                        if let reqYear = payload["year"] as? Int, reqYear == failStage2OnlyYear,
+                           (reqKind == "annual_pages" || reqKind == "annual_long") {
+                            return ["ok": false, "error": "Simulated Stage-2 full failure for \(reqYear)"]
+                        }
+                        if let reqYear = payload["year"] as? Int, reqYear == failPagesOnlyYear,
+                           reqKind == "annual_pages" {
+                            return ["ok": false, "error": "Simulated Stage-2 pages partial failure for \(reqYear)"]
                         }
                         if let reqTheme = payload["theme"] as? String, reqTheme == failSvgTheme {
                             return ["ok": false, "error": "Simulated preview theme failure"]
@@ -1245,7 +1333,48 @@ extension FixtureContext {
                 check(rollbackSheet.hasData && rollbackSheet.previewPageSvgs.count == 7, "UX-3: failed language switch must preserve committed previewPageSvgs")
                 failReportLocale = nil
 
+                // 5b. Stage-1 annual_slide succeeds while Stage-2 (annual_pages + annual_long) fails -> must NOT commit sparse deck; roll back to full 7-page 2026 deck
+                failStage2OnlyYear = 2025
+                rollbackSheet.selectYearToken("2025")
+                waitUntil(step: 0.02, description: "UX-3 Stage-1 ok / Stage-2 full failure rollback") {
+                    !rollbackSheet.isLoadingPreview && rollbackSheet.selectedYearToken == "2026"
+                }
+                check(rollbackSheet.selectedYearToken == "2026", "Stage-2 full failure after Stage-1 first frame must roll back yearToken to 2026")
+                check(rollbackSheet.reportSnapshotId == "snap-2026", "Stage-2 full failure must restore snap-2026")
+                check(rollbackSheet.previewPageSvgs.count == 7 && rollbackSheet.previewPageSvgs.allSatisfy { !$0.isEmpty }, "Stage-2 full failure must restore complete 7-page committed deck instead of 1/7 sparse slots")
+                failStage2OnlyYear = nil
+
+                // 5c. Stage-1 succeeds + Stage-2 partial failure (annual_pages fails, annual_long succeeds) -> must roll back committed deck
+                failPagesOnlyYear = 2025
+                rollbackSheet.selectYearToken("2025")
+                waitUntil(step: 0.02, description: "UX-3 Stage-2 partial failure rollback") {
+                    !rollbackSheet.isLoadingPreview && rollbackSheet.selectedYearToken == "2026"
+                }
+                check(rollbackSheet.selectedYearToken == "2026", "Stage-2 partial failure must roll back to committed 2026 deck")
+                check(rollbackSheet.previewPageSvgs.count == 7 && rollbackSheet.previewPageSvgs.allSatisfy { !$0.isEmpty }, "Stage-2 partial failure must keep full 7-page committed deck")
+                failPagesOnlyYear = nil
+
                 rollbackSheet.dismissSheet(); pump()
+
+                // 5d. Fresh sheet with NO committed state hitting Stage-2 partial failure (annual_pages fails, annual_long succeeds) -> preserves 7-slot layout without collapsing stage
+                failPagesOnlyYear = 2025
+                let partialFreshSheet = AnnualReportSheetController(
+                    app: assistant,
+                    availableYears: [2026, 2025],
+                    accountId: "all",
+                    environmentId: "all",
+                    initialYear: 2025,
+                    scopeLabel: nil
+                )
+                waitUntil(step: 0.02, description: "UX-3 fresh Stage-2 partial failure settle") {
+                    !partialFreshSheet.isLoadingPreview && partialFreshSheet.previewPageSvgs.count == 7 && !partialFreshSheet.previewPageSvgs[6].isEmpty
+                }
+                check(partialFreshSheet.previewPageSvgs.count == 7, "Fresh Stage-2 partial failure must keep 7 slot positions aligned with progress bars (got \(partialFreshSheet.previewPageSvgs.count))")
+                check(partialFreshSheet.progressBars.count == 7, "Fresh Stage-2 partial failure must keep 7 progress bars")
+                check(!partialFreshSheet.previewPageSvgs[6].isEmpty, "Fresh Stage-2 partial failure must keep long scroll at slot index 6")
+                check(partialFreshSheet.committedState == nil, "Fresh Stage-2 partial failure must not commit incomplete deck as rollback state")
+                failPagesOnlyYear = nil
+                partialFreshSheet.dismissSheet(); pump()
 
                 // 6. Fresh sheet with no committed state failing on initial load -> must still enter unavailable empty state
                 failReportYear = 2025

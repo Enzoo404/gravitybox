@@ -120,7 +120,8 @@ extension DashboardPage {
         guard app.selectedOverviewRemoteSession() == nil else { return }
         guard let boot = app.cachedDashboardBootstrapSummary, boot["accounts"] != nil else { return }
         let envId = currentOverviewEnvironmentId()
-        if let existing = cachedSummariesByEnv[envId] ?? lastSuccessfulSummary,
+        let hasActiveError = activeFetchErrorByEnv[envId] != nil
+        if let existing = cachedSummariesByEnv[envId] ?? scopedLastSuccessfulSummary(for: envId),
            let existingUsage = existing["usage"] as? [String: Any],
            boot["usage"] == nil {
             var merged = existing
@@ -128,9 +129,9 @@ extension DashboardPage {
             merged.removeValue(forKey: "accountsError")
             merged.removeValue(forKey: "accounts_error")
             merged["usage"] = existingUsage
-            renderSummary(merged, isStaleFallback: false, isBootstrapPreview: metricsLoading)
-        } else {
-            renderSummary(boot, isStaleFallback: false, isBootstrapPreview: metricsLoading)
+            renderSummary(merged, isStaleFallback: hasActiveError, isBootstrapPreview: metricsLoading)
+        } else if envId == "all" {
+            renderSummary(boot, isStaleFallback: hasActiveError, isBootstrapPreview: metricsLoading)
         }
     }
 
@@ -151,7 +152,7 @@ extension DashboardPage {
             return
         }
         let requestedEnvId = currentOverviewEnvironmentId()
-        let activeCache = cachedSummariesByEnv[requestedEnvId] ?? (requestedEnvId == "all" ? lastSuccessfulSummary : nil)
+        let activeCache = cachedSummariesByEnv[requestedEnvId] ?? scopedLastSuccessfulSummary(for: requestedEnvId)
         let hasDashboardBentoData = (activeCache?["usage"] as? [String: Any])?["todayByModel"] != nil
         if activeCache != nil && !hasDashboardBentoData {
             app.fetchUsageSummary(period: "today", environmentId: requestedEnvId == "all" ? nil : requestedEnvId, force: force) { [weak self] _ in
@@ -203,18 +204,18 @@ extension DashboardPage {
                 let failedAt = Date()
                 self.lastMetricsFetchTime = failedAt
                 self.cachedSummaryFetchTimeByEnv[requestedEnvId] = failedAt
+                self.activeFetchErrorByEnv[requestedEnvId] = error.localizedDescription
                 self.metricsKey = currentKey
-                if let old = self.cachedSummariesByEnv[requestedEnvId] ?? (requestedEnvId == "all" ? self.lastSuccessfulSummary : nil) {
+                if let old = self.cachedSummariesByEnv[requestedEnvId] ?? self.scopedLastSuccessfulSummary(for: requestedEnvId) {
                     self.renderSummary(old, isStaleFallback: true)
                 } else {
-                    self.dataTimestampLabel.isHidden = false
-                    self.dataTimestampLabel.stringValue = L10n.t("overview.status.fetch_failed", ["error": self.app.maskSensitiveText(error.localizedDescription)])
-                    self.dataTimestampLabel.textColor = accessibleWarningColor()
+                    self.applyStandaloneFetchErrorBanner(error.localizedDescription)
                 }
             case .success(let result):
                 let fetchedAt = Date()
                 self.cachedSummariesByEnv[requestedEnvId] = result
                 self.cachedSummaryFetchTimeByEnv[requestedEnvId] = fetchedAt
+                self.activeFetchErrorByEnv.removeValue(forKey: requestedEnvId)
                 if result["environments"] != nil {
                     self.app.syncEnvironmentsFromPayload(result, notifyUI: false)
                 } else if let incomingRemotes = result["remoteSessions"] as? [[String: Any]] {

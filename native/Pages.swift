@@ -263,6 +263,7 @@ final class DashboardPage: NSObject {
     var lastRenderedSummary: [String: Any]?
     var cachedSummariesByEnv: [String: [String: Any]] = [:]
     var cachedSummaryFetchTimeByEnv: [String: Date] = [:]
+    var activeFetchErrorByEnv: [String: String] = [:]
     var lastRenderedContextKey: String = "all"
     let dataTimestampLabel = text("", size: 11, color: .secondaryLabelColor)
     let usageQualityLabel = text("", size: 11.5, color: .secondaryLabelColor, wrap: true)
@@ -592,10 +593,17 @@ final class DashboardPage: NSObject {
         metricsKey = ""
         companionFingerprint = ""
         let envId = currentOverviewEnvironmentId()
-        if let cached = cachedSummariesByEnv[envId] ?? (envId == "all" ? lastSuccessfulSummary : nil) {
-            renderSummary(cached, isStaleFallback: false)
+        let activeErr = activeFetchErrorByEnv[envId]
+        let hasActiveError = activeErr != nil
+        if let cached = cachedSummariesByEnv[envId] ?? scopedLastSuccessfulSummary(for: envId) {
+            renderSummary(cached, isStaleFallback: hasActiveError)
         } else if let remote = app.selectedOverviewRemoteSession() {
-            renderRemoteHeroSection(remote)
+            renderRemoteHeroSection(remote, preserveErrorBanner: hasActiveError)
+            if let rawErr = activeErr {
+                applyStandaloneFetchErrorBanner(rawErr)
+            }
+        } else if let rawErr = activeErr {
+            applyStandaloneFetchErrorBanner(rawErr)
         }
     }
 

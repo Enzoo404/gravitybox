@@ -16,21 +16,6 @@ extension AppUpdateManager {
         return true
     }
 
-    func matchesVerifiedCacheRecord(for release: AppReleaseInfo, file: URL) -> Bool {
-        guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
-            return release.dmgURL == nil && release.sha256URL == nil
-        }
-        guard let record = verifiedCacheRecord,
-              record.version == release.version,
-              record.tagName == release.tagName,
-              record.dmgURL == dmgURL.absoluteString,
-              record.sha256URL == shaURL.absoluteString,
-              record.filePath == file.path else {
-            return false
-        }
-        return (try? UpdatePackageIntegrity.fileHash(file)) == record.expectedHash
-    }
-
     /// 将整包 DMG SHA-256 校验移出主线程，避免主线程同步读取大文件造成 UI 卡顿。
     func matchesVerifiedCacheRecordAsync(
         for release: AppReleaseInfo,

@@ -410,6 +410,7 @@
     "insights.ui.detail.hover_hint": "Hover chart to inspect period details",
     "insights.ui.empty_chart": "No chart data in this range",
     "insights.ui.error_banner": "Failed to compute local insights: {error}",
+    "insights.ui.error_banner_stale_scope": "Failed to compute local insights (still showing {scope}): {error}",
     "insights.ui.export.copied": "Copied to clipboard",
     "insights.ui.export.copy_failed": "Failed to copy image",
     "insights.ui.export.copy_image": "Copy Image",

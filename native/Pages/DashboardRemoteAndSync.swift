@@ -327,18 +327,30 @@ extension DashboardPage {
         EnvironmentScope(rawEnvironmentId: app.overviewEnvironmentKey)
     }
 
+    func scopedLastSuccessfulSummary(for envId: String) -> [String: Any]? {
+        guard let summary = lastSuccessfulSummary, summaryEnvironmentId(summary) == envId else { return nil }
+        return summary
+    }
+
+    func applyStandaloneFetchErrorBanner(_ rawError: String) {
+        dataTimestampLabel.isHidden = false
+        dataTimestampLabel.stringValue = L10n.t("overview.status.fetch_failed", ["error": app.maskSensitiveText(rawError)])
+        dataTimestampLabel.textColor = accessibleWarningColor()
+    }
+
     /// 当用户点击总览「刷新配额」遇到失败或恢复时，立即将前端刷新错误状态同步到总览状态行（零额外 RPC）。
     func syncLiveQuotaRefreshStatus() {
         guard app.selectedOverviewRemoteSession() == nil else { return }
         let envId = currentOverviewEnvironmentId()
-        guard let summary = cachedSummariesByEnv[envId] ?? lastSuccessfulSummary ?? lastRenderedSummary else { return }
+        let renderedScoped = lastRenderedSummary.flatMap { summaryEnvironmentId($0) == envId ? $0 : nil }
+        guard let summary = cachedSummariesByEnv[envId] ?? scopedLastSuccessfulSummary(for: envId) ?? renderedScoped else { return }
         let activeId = ((summary["accounts"] as? [String: Any])?["currentAccountId"] as? String) ?? app.activeAccountId
         let activeErr = (!activeId.isEmpty ? app.singleAccountRefreshErrors[activeId] : nil) ?? ""
         let globalErr = app.quotaRefreshError ?? ""
         let nextKey = "\(envId)|\(activeId)|\(app.quotaRefreshing ? 1 : 0)|\(app.reachable ? 1 : 0)|\(activeErr)|\(globalErr)"
         guard nextKey != lastLiveQuotaRefreshBannerKey else { return }
         lastLiveQuotaRefreshBannerKey = nextKey
-        renderSummary(summary, isStaleFallback: false)
+        renderSummary(summary, isStaleFallback: activeFetchErrorByEnv[envId] != nil)
     }
 
     @objc func refreshActiveQuota() {
@@ -362,14 +374,21 @@ extension DashboardPage {
     func handleOverviewEnvironmentChanged() {
         syncContextHeader()
         let envId = currentOverviewEnvironmentId()
+        let activeErr = activeFetchErrorByEnv[envId]
+        let hasActiveError = activeErr != nil
         let cached = cachedSummariesByEnv[envId] ?? syntheticSummaryFromUsageCache(for: envId)
         if let cached {
-            renderSummary(cached, isStaleFallback: false)
+            renderSummary(cached, isStaleFallback: hasActiveError)
         } else if let remote = app.selectedOverviewRemoteSession() {
             animateContextTransitionIfNeeded()
-            renderRemoteHeroSection(remote)
-        } else if let base = lastSuccessfulSummary {
-            renderSummary(base, isStaleFallback: false)
+            renderRemoteHeroSection(remote, preserveErrorBanner: hasActiveError)
+            if let rawErr = activeErr {
+                applyStandaloneFetchErrorBanner(rawErr)
+            }
+        } else if let base = scopedLastSuccessfulSummary(for: envId) {
+            renderSummary(base, isStaleFallback: hasActiveError)
+        } else if let rawErr = activeErr {
+            applyStandaloneFetchErrorBanner(rawErr)
         }
         metricsKey = ""
         environmentChangeGeneration &+= 1
@@ -383,10 +402,17 @@ extension DashboardPage {
     func syncRemoteSessionsUI() {
         syncContextHeader()
         let envId = currentOverviewEnvironmentId()
-        if let summary = cachedSummariesByEnv[envId] ?? syntheticSummaryFromUsageCache(for: envId) ?? lastSuccessfulSummary {
-            renderSummary(summary, isStaleFallback: false)
+        let activeErr = activeFetchErrorByEnv[envId]
+        let hasActiveError = activeErr != nil
+        if let summary = cachedSummariesByEnv[envId] ?? syntheticSummaryFromUsageCache(for: envId) ?? scopedLastSuccessfulSummary(for: envId) {
+            renderSummary(summary, isStaleFallback: hasActiveError)
         } else if let remote = app.selectedOverviewRemoteSession() {
-            renderRemoteHeroSection(remote)
+            renderRemoteHeroSection(remote, preserveErrorBanner: hasActiveError)
+            if let rawErr = activeErr {
+                applyStandaloneFetchErrorBanner(rawErr)
+            }
+        } else if let rawErr = activeErr {
+            applyStandaloneFetchErrorBanner(rawErr)
         }
     }
 
@@ -538,10 +564,6 @@ extension DashboardPage {
     func isLowCoreQuota(_ contract: QuotaPresentation.Contract) -> Bool {
         guard let summary = tightestCoreQuotaSummary(contract) else { return false }
         return summary.severity == .warning || summary.severity == .danger
-    }
-
-    func primaryCoreQuotaPercentage(_ contract: QuotaPresentation.Contract) -> Int? {
-        tightestCoreQuotaSummary(contract)?.percentage
     }
 
     @objc func inspectCompanionHost(_ sender: NSButton) {

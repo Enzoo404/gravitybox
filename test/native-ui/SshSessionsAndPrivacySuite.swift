@@ -2040,6 +2040,54 @@ extension FixtureContext {
             maskHost.togglePrivacyMaskAccounts()
             pump()
             check(maskHost.privacyMaskAccounts == false && dash.activeAccountLabel.stringValue == "主力工作号" && dash.activeEmailLabel.stringValue == "zhangsan@example.invalid" && mPanel.quotaAccountNameLabel.stringValue == "主力工作号" && mPanel.quotaEmailLabel.stringValue == "zhangsan@example.invalid", "Second toggle must restore unmasked nicknames and emails everywhere")
+
+            // Verify SSH-only hosts in `all` scope keep overview privacyEyeButton visible while `local` scope hides it when no local account exists
+            let sshOnlyHost = Assistant(state: maskStateDir)
+            sshOnlyHost.configuration = try ConfigurationStore(state: maskStateDir)
+            AccountIdentity.isPrivacyMaskEnabled = sshOnlyHost.configuration.value.privacyMaskAccounts
+            sshOnlyHost.bridge = BackendBridge(resources: state, state: maskStateDir)
+            sshOnlyHost.reachable = true
+            sshOnlyHost.syncRemoteSessionsFromPayload([
+                [
+                    "environmentId": "ssh:remote-only.example.test",
+                    "remoteKey": "remote-only.example.test",
+                    "hostLabel": "remote-only.example.test",
+                    "state": "connected",
+                    "email": "remote@example.invalid",
+                    "name": "Remote Dev",
+                ]
+            ], focusedKey: "all", notifyUI: false)
+            let sshOnlyDash = DashboardPage(app: sshOnlyHost)
+            sshOnlyHost.overview = sshOnlyDash
+            let emptyLocalSummary: [String: Any] = [
+                "accounts": ["activeEmail": "", "activeName": "", "activeTier": ""],
+                "usage": ["selectedEnvironmentId": "all", "availability": "complete", "todayTokens": 0, "requestCount": 0, "estimatedUsd": 0.0, "totalTokens": 0, "totalRequestCount": 0, "allTimeEstimatedUsd": 0.0]
+            ]
+            sshOnlyHost.overviewEnvironmentKey = "all"
+            sshOnlyDash.renderSummary(emptyLocalSummary, isStaleFallback: false)
+            check(!sshOnlyDash.privacyEyeButton.isHidden && hasRealSymbolImage(sshOnlyDash.privacyEyeButton), "Overview in all scope with SSH-only hosts must keep privacyEyeButton visible with SF Symbol")
+            sshOnlyHost.overviewEnvironmentKey = "local"
+            sshOnlyDash.renderSummary([
+                "accounts": ["activeEmail": "", "activeName": "", "activeTier": ""],
+                "usage": ["selectedEnvironmentId": "local", "availability": "complete", "todayTokens": 0, "requestCount": 0, "estimatedUsd": 0.0, "totalTokens": 0, "totalRequestCount": 0, "allTimeEstimatedUsd": 0.0]
+            ], isStaleFallback: false)
+            check(sshOnlyDash.privacyEyeButton.isHidden, "Overview in local scope without local account must keep privacyEyeButton hidden even when SSH hosts exist")
+
+            // Verify DashboardPage preserves fetch error banners across routine syncRemoteSessionsUI & privacy toggles and gates lastSuccessfulSummary by envId
+            sshOnlyHost.overviewEnvironmentKey = "all"
+            sshOnlyDash.lastSuccessfulSummary = emptyLocalSummary
+            sshOnlyDash.cachedSummariesByEnv["all"] = emptyLocalSummary
+            sshOnlyHost.overviewEnvironmentKey = "env:ssh:remote-only.example.test"
+            sshOnlyDash.activeFetchErrorByEnv["ssh:remote-only.example.test"] = "ssh timeout for remote@example.invalid"
+            sshOnlyDash.applyStandaloneFetchErrorBanner("ssh timeout for remote@example.invalid")
+            check(!sshOnlyDash.dataTimestampLabel.isHidden && sshOnlyDash.dataTimestampLabel.stringValue.contains("remote@example.invalid"), "Remote fetch error banner precondition must show error")
+            sshOnlyDash.syncRemoteSessionsUI()
+            check(!sshOnlyDash.dataTimestampLabel.isHidden && sshOnlyDash.dataTimestampLabel.stringValue.contains("remote@example.invalid"), "Routine syncRemoteSessionsUI must NOT clear active remote fetch error banner or cross-fallback to all-scope lastSuccessfulSummary")
+            sshOnlyHost.togglePrivacyMaskAccounts()
+            pump()
+            check(!sshOnlyDash.dataTimestampLabel.isHidden && !sshOnlyDash.dataTimestampLabel.stringValue.contains("remote@example.invalid"), "refreshPrivacyMaskState must preserve active fetch error banner while masking sensitive email: \(sshOnlyDash.dataTimestampLabel.stringValue)")
+            sshOnlyHost.togglePrivacyMaskAccounts()
+            pump()
         }
 
     }

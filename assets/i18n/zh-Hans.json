@@ -410,6 +410,7 @@
     "insights.ui.detail.hover_hint": "移动指针查看周期明细",
     "insights.ui.empty_chart": "当前范围暂无图表数据",
     "insights.ui.error_banner": "读取本地洞察失败：{error}",
+    "insights.ui.error_banner_stale_scope": "读取本地洞察失败（当前仍显示：{scope}）：{error}",
     "insights.ui.export.copied": "已复制到剪贴板",
     "insights.ui.export.copy_failed": "复制图片失败",
     "insights.ui.export.copy_image": "复制图片",

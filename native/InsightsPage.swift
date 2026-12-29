@@ -56,6 +56,8 @@ final class InsightsPage: NSObject {
     var availableEnvironments: [[String: Any]] = []
     var latestReport: [String: Any]?
     var committedScope: CommittedInsightsScope?
+    var bannerErrorRaw: String?
+    var isShowingHistoricalOnlyNotice = false
     var lastFetchedAt: Date = .distantPast
     var lastFailedAt: Date = .distantPast
     var wasReachableAtLastUpdate = false

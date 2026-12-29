@@ -52,7 +52,11 @@ extension AnnualReportSheetController {
     }
 
     func commitCurrentState() {
-        guard hasData, !previewPageSvgs.isEmpty, previewPageSvgs.contains(where: { !$0.isEmpty }) else { return }
+        let expectedTotal = totalGalleryPages
+        guard hasData,
+              expectedTotal > 0,
+              previewPageSvgs.count == expectedTotal,
+              previewPageSvgs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return }
         committedState = CommittedState(
             yearToken: selectedYearToken,
             languageSegmentIndex: languageSegment.selectedSegment,
@@ -101,6 +105,11 @@ extension AnnualReportSheetController {
         rebuildProgressBars(count: pageCount)
         currentSlideIndex = max(0, min(pageCount - 1, committed.slideIndex))
         applyDataAvailabilityState()
+        posterStage.loadSlides(
+            committed.previewPageSvgs,
+            initialIndex: currentSlideIndex,
+            scrollableIndex: committed.slides.isEmpty ? nil : committed.slides.count
+        )
         renderCurrentSlide(direction: 0)
         return true
     }
@@ -343,7 +352,6 @@ extension AnnualReportSheetController {
                             scrollableIndex: longScrollIdx
                         )
                         self.setLoadingOverlayVisible(false)
-                        self.commitCurrentState()
                     }
                 }
             }
@@ -406,7 +414,6 @@ extension AnnualReportSheetController {
                             scrollableIndex: longScrollIdx
                         )
                         self.setLoadingOverlayVisible(false)
-                        self.commitCurrentState()
                     }
                 }
             }
@@ -420,11 +427,39 @@ extension AnnualReportSheetController {
             }
             fullDeckApplied = true
             self.setLoadingOverlayVisible(false)
-            guard !slideSvgs.isEmpty || longSvg != nil else {
+            let hasFullSlides = slideSvgs.count == self.slides.count
+                && !slideSvgs.isEmpty
+                && slideSvgs.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let trimmedLong = longSvg?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasLong = !trimmedLong.isEmpty
+            guard hasFullSlides && hasLong else {
                 let errText = firstPreviewError ?? L10n.t("insights.ui.export.err_render", fallback: "海报预览渲染失败，请重试")
-                if !firstFrameApplied && !self.rollbackToCommittedStateIfAvailable() {
+                if self.rollbackToCommittedStateIfAvailable() {
+                    self.showToast(errText, isError: true)
+                    return
+                }
+                if !slideSvgs.isEmpty || hasLong {
+                    // 首次打开部分失败：保留完整 7 槽位与长卷索引避免分页错位，但不提交残缺 deck 为回滚点
+                    var combined = Array(repeating: "", count: max(1, expectedTotal))
+                    if self.previewPageSvgs.count == combined.count {
+                        combined = self.previewPageSvgs
+                    }
+                    for i in 0..<min(slideSvgs.count, self.slides.count) where !slideSvgs[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        combined[i] = slideSvgs[i]
+                    }
+                    if hasLong, let rawLong = longSvg {
+                        combined[min(combined.count - 1, max(0, self.slides.count))] = rawLong
+                    }
+                    self.previewPageSvgs = combined
+                    if firstFrameApplied {
+                        self.posterStage.hydrateSlides(combined, activeIndex: self.currentSlideIndex, scrollableIndex: longScrollIdx)
+                    } else {
+                        self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: longScrollIdx)
+                    }
+                } else {
                     self.hasData = false
                     self.dataAvailability = "unavailable"
+                    self.previewPageSvgs = []
                     self.posterStage.clear()
                     self.applyDataAvailabilityState()
                     self.rebuildEmptyActions()
@@ -433,31 +468,12 @@ extension AnnualReportSheetController {
                 return
             }
             self.snapshotExpiredRetryCount = 0
-            // 若 6 页单页请求失败但长卷成功，保留既有单页槽位避免 7 页舞台坍缩为 1 页
-            var combined: [String]
-            var scrollIdx: Int? = nil
-            if !slideSvgs.isEmpty {
-                combined = slideSvgs
-                if let longSvg {
-                    scrollIdx = combined.count
-                    combined.append(longSvg)
-                }
-            } else if let longSvg {
-                combined = Array(repeating: "", count: max(1, expectedTotal))
-                let slot = min(combined.count - 1, max(0, self.slides.count))
-                if self.previewPageSvgs.count == combined.count {
-                    combined = self.previewPageSvgs
-                }
-                combined[slot] = longSvg
-                scrollIdx = slot
-            } else {
-                return
-            }
+            let combined = slideSvgs + [longSvg!]
             self.previewPageSvgs = combined
             if firstFrameApplied {
-                self.posterStage.hydrateSlides(combined, activeIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
+                self.posterStage.hydrateSlides(combined, activeIndex: self.currentSlideIndex, scrollableIndex: slideSvgs.count)
             } else {
-                self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
+                self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: slideSvgs.count)
             }
             self.commitCurrentState()
         }
