@@ -2,7 +2,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseSha256Sidecar } from '../release-integrity.mjs';
-import { isDirectEntry, SHA256_HEX_RE } from './common.mjs';
+import {
+  cliFlagValue,
+  compareSemver as compareSemverBase,
+  isDirectEntry,
+  SHA256_HEX_RE,
+} from './common.mjs';
+
+export { cliFlagValue };
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -17,12 +24,7 @@ export function normalizeVersion(raw) {
 }
 
 export function compareSemver(a, b) {
-  const pa = normalizeVersion(a).split('.').map(Number);
-  const pb = normalizeVersion(b).split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  }
-  return 0;
+  return compareSemverBase(normalizeVersion(a), normalizeVersion(b));
 }
 
 export function normalizeSha256(raw) {
@@ -33,16 +35,6 @@ export function normalizeSha256(raw) {
     throw new Error(`SHA-256 必须为 64 位十六进制摘要：${String(raw)}`);
   }
   return cleaned;
-}
-
-export function cliFlagValue(argv, flag) {
-  const idx = argv.indexOf(flag);
-  if (idx === -1) return null;
-  const next = argv[idx + 1];
-  if (!next || next.startsWith('--')) {
-    throw new Error(`参数 ${flag} 缺少值`);
-  }
-  return next;
 }
 
 function extractNormalizedVersion(extractExistingVersion, content) {

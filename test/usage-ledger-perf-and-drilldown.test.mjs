@@ -1586,3 +1586,101 @@ test('Perf-2: v3 aggregateLedger 写锁直接复用流式 created_seq 避免逐�
     db.close();
   }
 });
+
+test('Perf-3: ledgerEventPage 游标分页采用三列行值比较直达 events_active_order B-tree seek，且跨同时间戳并列行零漏零重', () => {
+  const db = createV3SeqPerfDb();
+  try {
+    const middaySec = Math.floor(new Date(2026, 5, 15, 12, 0, 0, 0).getTime() / 1000);
+    // 构造多组同时间戳/同 updated_seq 并列事件 + 跨时间窗口事件，覆盖所有 tie-breaking 边界
+    const seeded = [
+      { eventKey: 'k-09-c', timestamp: middaySec - 10, seq: 20, tagTokens: 1001 },
+      { eventKey: 'k-09-b', timestamp: middaySec - 10, seq: 21, tagTokens: 1002 },
+      { eventKey: 'k-09-a', timestamp: middaySec - 10, seq: 15, tagTokens: 1003 },
+      { eventKey: 'k-08-z', timestamp: middaySec - 20, seq: 30, tagTokens: 1004 },
+      { eventKey: 'k-08-m', timestamp: middaySec - 20, seq: 31, tagTokens: 1005 },
+      { eventKey: 'k-08-a', timestamp: middaySec - 20, seq: 10, tagTokens: 1006 },
+      { eventKey: 'k-07-a', timestamp: middaySec - 30, seq: 5, tagTokens: 1007 },
+      { eventKey: 'k-old', timestamp: middaySec - 40 * 86400, seq: 1, tagTokens: 1008 },
+    ];
+    for (const item of seeded) {
+      seedV3SeqPerfEvent(db, item);
+      db.prepare('UPDATE events SET total_tokens = ? WHERE event_key = ?').run(item.tagTokens, item.eventKey);
+    }
+    // 同步压平两条事件的 updated_seq 以覆盖三列行值比较的 event_key 决胜分支
+    db.prepare("UPDATE events SET updated_seq = 20 WHERE event_key = 'k-09-b'").run();
+    db.prepare("UPDATE events SET updated_seq = 30 WHERE event_key = 'k-08-m'").run();
+    db.exec('ANALYZE');
+
+    const prices = { 'gemini-3-flash': { model: 'gemini-3-flash', input: 1, output: 2, cached: 0.1 } };
+    const agg = aggregateLedger(db, {
+      prices,
+      accountId: 'all',
+      environmentId: 'all',
+      accounts: [],
+      now: middaySec,
+    });
+    const snapshot = agg.ledger_snapshot;
+
+    const capturedCursorPlans = [];
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      if (typeof sql === 'string' && sql.includes('(ei.timestamp, ei.updated_seq, ei.event_key) < (?, ?, ?)')) {
+        const stmt = origPrepare(sql);
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = (...args) => {
+          const plan = origPrepare(`EXPLAIN QUERY PLAN ${sql}`)
+            .all(...args)
+            .map((r) => String(r.detail ?? ''))
+            .join(' | ');
+          capturedCursorPlans.push({ sql, plan });
+          return origAll(...args);
+        };
+        return stmt;
+      }
+      return origPrepare(sql);
+    };
+
+    const paginateAll = (period) => {
+      const seenTags = [];
+      let cursor = undefined;
+      let pages = 0;
+      while (pages < 20) {
+        const page = ledgerEventPage(db, {
+          snapshot,
+          period,
+          query: '',
+          limit: 2,
+          offset: 0,
+          cursor,
+          now: middaySec,
+        });
+        for (const row of page.rows) seenTags.push(row.total_tokens);
+        pages += 1;
+        if (!page.has_more) break;
+        assert.ok(page.next_cursor, `period=${period} page=${pages} 必须返回 next_cursor`);
+        cursor = page.next_cursor;
+      }
+      return seenTags;
+    };
+
+    // 1. period='all'：完整 8 条严格按 (timestamp DESC, updated_seq DESC, event_key DESC) 翻页无遗漏无重复
+    const allTags = paginateAll('all');
+    assert.deepEqual(allTags, [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]);
+
+    // 2. period='30d'：排除 40 天前 k-old，且省略冗余上界后依然命中三列行值 seek
+    const recentTags = paginateAll('30d');
+    assert.deepEqual(recentTags, [1001, 1002, 1003, 1004, 1005, 1006, 1007]);
+
+    assert.ok(capturedCursorPlans.length >= 6, `预期捕获多页游标计划，实际 ${capturedCursorPlans.length}`);
+    for (const { plan } of capturedCursorPlans) {
+      assert.match(
+        plan,
+        /SEARCH ei USING INDEX events_active_order \(.*\(timestamp,updated_seq,event_key\)<\(\?,\?,\?\)\)/,
+        `游标分页必须命中三列行值 B-tree seek，实际计划：${plan}`,
+      );
+      assert.doesNotMatch(plan, /\bSCAN ei\b/, `游标分页不得退化为索引全扫：${plan}`);
+    }
+  } finally {
+    db.close();
+  }
+});

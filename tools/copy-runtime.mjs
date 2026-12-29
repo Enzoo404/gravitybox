@@ -23,6 +23,7 @@ const HUD_RUNTIME_FILES = [
   'hud-instance-state.js',
   'hud-instance-render.js',
   'hud-instance-events.js',
+  'hud-instance-popover.js',
   'hud-instance.js',
   'hud-dom-probe.js',
   'hud-dom-activity-probe.js',

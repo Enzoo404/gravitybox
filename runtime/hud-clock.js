@@ -218,20 +218,25 @@ export function freezeActiveClocksState(inst) {
         inst.frozenClockSnapshot?.convId === inst.currentConvId ? (inst.frozenClockSnapshot?.turnSeconds ?? 0) : 0,
         cappedBackendSec
       );
-  const liveModelSec = inst.modelClockAnchor
-    ? inst.getLiveClockSeconds(inst.modelClockAnchor, nowMs)
-    : Math.max(
-        inst.frozenClockSnapshot?.convId === inst.currentConvId ? (inst.frozenClockSnapshot?.modelSeconds ?? 0) : 0,
-        (isRawNumber(s.modelDurationSeconds) ? s.modelDurationSeconds : 0) +
-          (isRawNumber(s.inFlightModelDurationSeconds) ? s.inFlightModelDurationSeconds : 0)
-      );
-  const liveToolSec = inst.toolClockAnchor
-    ? inst.getLiveClockSeconds(inst.toolClockAnchor, nowMs)
-    : Math.max(
-        inst.frozenClockSnapshot?.convId === inst.currentConvId ? (inst.frozenClockSnapshot?.toolSeconds ?? 0) : 0,
-        (isRawNumber(s.toolDurationSeconds) ? s.toolDurationSeconds : 0) +
-          (isRawNumber(s.inFlightToolDurationSeconds) ? s.inFlightToolDurationSeconds : 0)
-      );
+  const isRemoteUnbridged = inst.lastMetrics?.availability === 'remote_unbridged';
+  const liveModelSec = isRemoteUnbridged
+    ? 0
+    : inst.modelClockAnchor
+      ? inst.getLiveClockSeconds(inst.modelClockAnchor, nowMs)
+      : Math.max(
+          inst.frozenClockSnapshot?.convId === inst.currentConvId ? (inst.frozenClockSnapshot?.modelSeconds ?? 0) : 0,
+          (isRawNumber(s.modelDurationSeconds) ? s.modelDurationSeconds : 0) +
+            (isRawNumber(s.inFlightModelDurationSeconds) ? s.inFlightModelDurationSeconds : 0)
+        );
+  const liveToolSec = isRemoteUnbridged
+    ? 0
+    : inst.toolClockAnchor
+      ? inst.getLiveClockSeconds(inst.toolClockAnchor, nowMs)
+      : Math.max(
+          inst.frozenClockSnapshot?.convId === inst.currentConvId ? (inst.frozenClockSnapshot?.toolSeconds ?? 0) : 0,
+          (isRawNumber(s.toolDurationSeconds) ? s.toolDurationSeconds : 0) +
+            (isRawNumber(s.inFlightToolDurationSeconds) ? s.inFlightToolDurationSeconds : 0)
+        );
   inst.frozenClockSnapshot = {
     convId: inst.currentConvId,
     turns,
@@ -307,26 +312,33 @@ export function syncTurnClockState(inst, metrics, isWorkingNow) {
     inst.frozenClockSnapshot.convId === inst.currentConvId
       ? inst.frozenClockSnapshot.toolSeconds
       : 0;
-  const modelBase = isRawNumber(s.modelDurationSeconds) ? Math.max(0, s.modelDurationSeconds) : 0;
-  const modelInFlight = isRawNumber(s.inFlightModelDurationSeconds) ? Math.max(0, s.inFlightModelDurationSeconds) : 0;
-  const modelBackendTotal = modelBase + modelInFlight;
-  const activeModels = isRawNumber(s.activeModelStepCount) ? Math.max(0, Math.floor(s.activeModelStepCount)) : 0;
-  const toolBase = isRawNumber(s.toolDurationSeconds) ? Math.max(0, s.toolDurationSeconds) : 0;
-  const toolInFlight = isRawNumber(s.inFlightToolDurationSeconds) ? Math.max(0, s.inFlightToolDurationSeconds) : 0;
-  const toolBackendTotal = toolBase + toolInFlight;
-  const activeTools = isRawNumber(s.activeToolStepCount) ? Math.max(0, Math.floor(s.activeToolStepCount)) : 0;
-  let modelRate = activeModels > 0 ? 1 : 0;
-  let toolRate = activeTools > 0 ? 1 : 0;
-  const isOptimisticBoot =
-    (inst.domIsStreaming || (s.isSubagentTrajectory === true && metrics.isStreaming === true)) &&
-    !inst.isSubagentRunning &&
-    ((modelBackendTotal === 0 && toolBackendTotal === 0) || s.awaitingFirstTurnStep === true || awaitingNewTurnFlush);
-  if (modelRate === 0 && toolRate === 0 && isOptimisticBoot) {
-    if (inst.activityPhase === 'executing') toolRate = 1;
-    else modelRate = 1;
+  const isRemoteUnbridged = metrics?.availability === 'remote_unbridged';
+  if (isRemoteUnbridged) {
+    // 远端无遥测桥接会话不伪造模型/工具子时钟，仅维持总轮次观测计时
+    inst.modelClockAnchor = null;
+    inst.toolClockAnchor = null;
+  } else {
+    const modelBase = isRawNumber(s.modelDurationSeconds) ? Math.max(0, s.modelDurationSeconds) : 0;
+    const modelInFlight = isRawNumber(s.inFlightModelDurationSeconds) ? Math.max(0, s.inFlightModelDurationSeconds) : 0;
+    const modelBackendTotal = modelBase + modelInFlight;
+    const activeModels = isRawNumber(s.activeModelStepCount) ? Math.max(0, Math.floor(s.activeModelStepCount)) : 0;
+    const toolBase = isRawNumber(s.toolDurationSeconds) ? Math.max(0, s.toolDurationSeconds) : 0;
+    const toolInFlight = isRawNumber(s.inFlightToolDurationSeconds) ? Math.max(0, s.inFlightToolDurationSeconds) : 0;
+    const toolBackendTotal = toolBase + toolInFlight;
+    const activeTools = isRawNumber(s.activeToolStepCount) ? Math.max(0, Math.floor(s.activeToolStepCount)) : 0;
+    let modelRate = activeModels > 0 ? 1 : 0;
+    let toolRate = activeTools > 0 ? 1 : 0;
+    const isOptimisticBoot =
+      (inst.domIsStreaming || (s.isSubagentTrajectory === true && metrics.isStreaming === true)) &&
+      !inst.isSubagentRunning &&
+      ((modelBackendTotal === 0 && toolBackendTotal === 0) || s.awaitingFirstTurnStep === true || awaitingNewTurnFlush);
+    if (modelRate === 0 && toolRate === 0 && isOptimisticBoot) {
+      if (inst.activityPhase === 'executing') toolRate = 1;
+      else modelRate = 1;
+    }
+    inst.syncSubClock('modelClockAnchor', modelBackendTotal, modelBase, modelRate, isWorkingNow, nowMs, frozenModelFloor);
+    inst.syncSubClock('toolClockAnchor', toolBackendTotal, toolBase, toolRate, isWorkingNow, nowMs, frozenToolFloor);
   }
-  inst.syncSubClock('modelClockAnchor', modelBackendTotal, modelBase, modelRate, isWorkingNow, nowMs, frozenModelFloor);
-  inst.syncSubClock('toolClockAnchor', toolBackendTotal, toolBase, toolRate, isWorkingNow, nowMs, frozenToolFloor);
 
   if (!inst.turnClockAnchor) {
     const sameTurnResumeFloor =
@@ -451,16 +463,20 @@ export function resolveLiveClockMetrics(
         hwMatchesRawTurns ? inst.turnHighWaterMark.seconds : 0
       )
     : effectiveIdleTurnSec;
-  const liveModelSec = clockActive && inst.modelClockAnchor
-    ? inst.getLiveClockSeconds(inst.modelClockAnchor, clockNowMs)
-    : frozenMatchesRawTurns
-    ? Math.max(Number(s.modelDurationSeconds || 0), inst.frozenClockSnapshot.modelSeconds)
-    : s.modelDurationSeconds;
-  const liveToolSec = clockActive && inst.toolClockAnchor
-    ? inst.getLiveClockSeconds(inst.toolClockAnchor, clockNowMs)
-    : frozenMatchesRawTurns
-    ? Math.max(Number(s.toolDurationSeconds || 0), inst.frozenClockSnapshot.toolSeconds)
-    : s.toolDurationSeconds;
+  const liveModelSec = isRemoteUnbridged
+    ? s.modelDurationSeconds
+    : clockActive && inst.modelClockAnchor
+      ? inst.getLiveClockSeconds(inst.modelClockAnchor, clockNowMs)
+      : frozenMatchesRawTurns
+        ? Math.max(Number(s.modelDurationSeconds || 0), inst.frozenClockSnapshot.modelSeconds)
+        : s.modelDurationSeconds;
+  const liveToolSec = isRemoteUnbridged
+    ? s.toolDurationSeconds
+    : clockActive && inst.toolClockAnchor
+      ? inst.getLiveClockSeconds(inst.toolClockAnchor, clockNowMs)
+      : frozenMatchesRawTurns
+        ? Math.max(Number(s.toolDurationSeconds || 0), inst.frozenClockSnapshot.toolSeconds)
+        : s.toolDurationSeconds;
   if (inst.turnClockAnchor && isRawNumber(liveElapsedSec)) {
     inst.turnClockAnchor.lastRenderedSec = Math.max(
       inst.turnClockAnchor.lastRenderedSec ?? 0,
@@ -505,9 +521,16 @@ export function tickTurnClockStep(inst) {
     return;
   }
   const nowMs = monotonicNowMs();
-  const modelAdvanced = inst.updateSubClockDom(inst.modelClockAnchor, '#val-model-dur', inst.locale, nowMs);
-  const toolAdvanced = inst.updateSubClockDom(inst.toolClockAnchor, '#val-tool-dur', inst.locale, nowMs);
-  if (modelAdvanced || toolAdvanced) {
+  const availability = inst.lastMetrics?.availability;
+  const hasTelemetry =
+    availability !== 'remote_unbridged' && availability !== 'unavailable' && availability !== 'loading';
+  const modelAdvanced = hasTelemetry
+    ? inst.updateSubClockDom(inst.modelClockAnchor, '#val-model-dur', inst.locale, nowMs)
+    : false;
+  const toolAdvanced = hasTelemetry
+    ? inst.updateSubClockDom(inst.toolClockAnchor, '#val-tool-dur', inst.locale, nowMs)
+    : false;
+  if (hasTelemetry && (modelAdvanced || toolAdvanced)) {
     const s = inst.lastMetrics?.session || {};
     const rawTurns = finiteInt(s.turns);
     const rawSteps = finiteInt(s.steps);

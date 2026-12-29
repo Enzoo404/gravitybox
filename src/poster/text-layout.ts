@@ -396,25 +396,6 @@ export function formatShortMonthLabel(yyyyMm: string, isEn: boolean, compactLett
   return `${m}月`;
 }
 
-export function resolveAnnualSpanTone(annual: AnnualReport): 'all_time' | 'rolling_365' | 'full_year' | 'partial_span' {
-  if (annual.is_all_time) return 'all_time';
-  if (annual.is_rolling_365) return 'rolling_365';
-  const fullYearDays =
-    typeof annual.year === 'number' && ((annual.year % 4 === 0 && annual.year % 100 !== 0) || annual.year % 400 === 0)
-      ? 366
-      : 365;
-  const coveredDays = annual.coverage.covered_days ?? 0;
-  const isEndSeason = Boolean(annual.coverage.is_year_end_review_season);
-  if (
-    !annual.coverage.is_partial_coverage &&
-    coveredDays >= fullYearDays &&
-    (!annual.coverage.is_year_in_progress || isEndSeason)
-  ) {
-    return 'full_year';
-  }
-  return 'partial_span';
-}
-
 export function buildReplayTag(annual: AnnualReport, isEn = true): string {
   if (annual.year) return `ANTIGRAVITY REPLAY ’${String(annual.year).slice(-2)}`;
   if (annual.is_rolling_365) return 'ANTIGRAVITY REPLAY · 365D';

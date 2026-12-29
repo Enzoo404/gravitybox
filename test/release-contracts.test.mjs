@@ -9,6 +9,7 @@ import { sourceDigest, windowsSourceDigest, vendorEvidence, includeSourceDigestP
 import {
   assertKnownVersions,
   buildInfoPayload,
+  compareVersions,
   describeValidationScope,
   parseTargetAppVersionArg,
   readRecordedScope,
@@ -722,5 +723,73 @@ test('release docs specify single-week timing and manual Scoop dispatch; packagi
   ]) {
     const content = await readFile(new URL('../' + file, import.meta.url), 'utf8');
     for (const pattern of patterns) assert.match(content, pattern);
+  }
+});
+
+test('package-manifest CLI accepts --flag=value arguments and release-scope compareVersions preserves numeric + tie-break ordering', async () => {
+  const { cliFlagValue, compareSemver, runPackageManifestCli } = await import('../tools/lib/package-manifest.mjs');
+
+  assert.equal(cliFlagValue(['--version=1.4.5', '--out=/tmp/out.rb'], '--version'), '1.4.5');
+  assert.equal(cliFlagValue(['--version=1.4.5', '--out=/tmp/out.rb'], '--out'), '/tmp/out.rb');
+  assert.equal(cliFlagValue(['--version', '1.4.5'], '--version'), '1.4.5');
+  assert.equal(cliFlagValue(['--check'], '--version'), null);
+  assert.throws(() => cliFlagValue(['--version='], '--version'), /缺少有效值/);
+  assert.throws(() => cliFlagValue(['--version', '--check'], '--version'), /缺少有效值/);
+
+  // Strict X.Y.Z validation preserved in package-manifest compareSemver
+  assert.ok(compareSemver('1.4.6', '1.4.5') > 0);
+  assert.ok(compareSemver('1.10.0', '1.4.9') > 0);
+  assert.throws(() => compareSemver('1.4.x', '1.4.5'), /严格的 X\.Y\.Z/);
+
+  // release-scope compareVersions preserves numeric order + deterministic tie-breaking
+  assert.ok(compareVersions('2.10.0', '2.9.9') > 0);
+  assert.ok(compareVersions('2.9.0', '2.10.0') < 0);
+  assert.equal(compareVersions('2.40.0', '2.40.0'), 0);
+  assert.ok(compareVersions('v2.40.0', '2.40.0') !== 0);
+
+  // End-to-end equals-style flags through runPackageManifestCli
+  const dir = await mkdtemp(join(tmpdir(), 'gb-manifest-eq-'));
+  try {
+    const sha = 'a'.repeat(64);
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ version: '1.4.5' }));
+    const tplPath = join(dir, 'tpl.json');
+    const outPath = join(dir, 'custom-out.json');
+    await writeFile(tplPath, '{"version":"{{VERSION}}","sha256":"{{SHA256}}"}\n');
+    const prevWrite = process.stdout.write.bind(process.stdout);
+    let logged = '';
+    process.stdout.write = (chunk) => {
+      logged += String(chunk);
+      return true;
+    };
+    try {
+      await runPackageManifestCli(
+        {
+          defaultProjectRoot: dir,
+          defaultTemplateRel: 'missing-default.json',
+          defaultOutputRel: 'default-out.json',
+          manifestFileName: 'manifest.json',
+          manifestLabel: 'test-manifest',
+          assetLabel: 'ZIP',
+          assetNameKey: 'zipName',
+          missingTargetLabel: 'target',
+          logPrefix: '[test-manifest]',
+          helpLines: ['help'],
+          formatAssetName: (v) => `asset-${v}.zip`,
+          formatMissingHashError: () => 'missing hash',
+          getManifestAsset: () => null,
+          extractExistingVersion: (raw) => JSON.parse(raw).version,
+          validateRendered: () => {},
+        },
+        [`--version=1.4.5`, `--sha256=${sha}`, `--template=${tplPath}`, `--out=${outPath}`],
+      );
+    } finally {
+      process.stdout.write = prevWrite;
+    }
+    const rendered = JSON.parse(await readFile(outPath, 'utf8'));
+    assert.equal(rendered.version, '1.4.5');
+    assert.equal(rendered.sha256, sha);
+    assert.match(logged, /v1\.4\.5/);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

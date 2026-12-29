@@ -3657,9 +3657,20 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
       session: { turns: 0, steps: 0, currentTurnDurationSeconds: 0 },
     });
 
-    // 模拟已运行 15 秒并再次收到 remote_unbridged 流式快照：卡片 #val-turn-dur 不得被抹成 '—'
+    // 模拟已运行 15 秒并再次收到 remote_unbridged 流式快照：卡片 #val-turn-dur 不得被抹成 '—'，
+    // 同时模型/工具子时钟必须保持为空，不得在 '—' 与虚构秒数之间闪烁或写入虚构 turnBreakdownDesc tooltip
+    assert.equal(inst.modelClockAnchor, null, 'remote_unbridged 生成阶段不得创建乐观 modelClockAnchor');
+    assert.equal(inst.toolClockAnchor, null, 'remote_unbridged 生成阶段不得创建乐观 toolClockAnchor');
     inst.turnClockAnchor.anchorMs = performance.now() - 15_000;
     inst.tickTurnClock();
+    assert.equal(shadow.querySelector('#val-model-dur').textContent, '—', 'remote_unbridged tick 后模型耗时必须维持 —');
+    assert.equal(shadow.querySelector('#val-tool-dur').textContent, '—', 'remote_unbridged tick 后工具耗时必须维持 —');
+    assert.equal(shadow.querySelector('#val-turn-dur').getAttribute('title'), null, 'remote_unbridged 不得写入虚构 turnBreakdownDesc title');
+    assert.equal(shadow.querySelector('#val-turn-dur').getAttribute('aria-description'), null, 'remote_unbridged 不得写入虚构 aria-description');
+    assert.equal(shadow.querySelector('#row-turn-dur').getAttribute('title'), null, 'remote_unbridged 整行不得写入虚构 title');
+
+    // 切换至 executing 阶段并 tick 同样不得伪造 toolClockAnchor 或写入 tooltip
+    inst.notifyModelOrStreamingChange('gemini-3.8-flash', true, false, 0, null, 'executing');
     inst.updateMetrics({
       conversationId: 'conv-ssh-p13',
       paneSlotId: 'pane-p13',
@@ -3670,13 +3681,20 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
       sourceKind: 'remote',
       remoteHostLabel: 'prod-box',
       isStreaming: true,
-      activityPhase: 'generating',
+      activityPhase: 'executing',
       session: { turns: 0, steps: 0, currentTurnDurationSeconds: 0 },
     });
+    assert.equal(inst.modelClockAnchor, null, 'remote_unbridged executing 阶段不得创建 modelClockAnchor');
+    assert.equal(inst.toolClockAnchor, null, 'remote_unbridged executing 阶段不得创建 toolClockAnchor');
+    inst.turnClockAnchor.anchorMs = performance.now() - 15_000;
+    inst.tickTurnClock();
+    assert.equal(shadow.querySelector('#val-model-dur').textContent, '—');
+    assert.equal(shadow.querySelector('#val-tool-dur').textContent, '—');
+    assert.equal(shadow.querySelector('#val-turn-dur').getAttribute('title'), null);
     assert.match(shadow.querySelector('#val-turn-dur').textContent, /1[56]秒/, '流式期卡片 #val-turn-dur 必须展示观测耗时而非 —');
     assert.match(shadow.querySelector('#hud-txt-session .hud-turn-dur').textContent, /已观测.*1[56]s/);
 
-    // 流式结束收到 idle 包：必须保留最近一次观测高水位而不归零
+    // 流式结束收到 idle 包：必须保留最近一次观测高水位而不归零，且清除/不伪造 tooltip
     inst.notifyModelOrStreamingChange('gemini-3.8-flash', false, false, 0, null, 'idle');
     inst.updateMetrics({
       conversationId: 'conv-ssh-p13',
@@ -3694,8 +3712,44 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
     assert.ok((inst.turnHighWaterMark?.seconds ?? 0) >= 14, 'idle 后 remote_unbridged 必须保留观测高水位');
     assert.match(shadow.querySelector('#val-turn-dur').textContent, /1[56]秒/, 'idle 后卡片 #val-turn-dur 应保留观测耗时');
     assert.match(shadow.querySelector('#hud-txt-session .hud-turn-dur').textContent, /已观测.*1[56]s/);
+    assert.equal(shadow.querySelector('#val-model-dur').textContent, '—');
+    assert.equal(shadow.querySelector('#val-tool-dur').textContent, '—');
+    assert.equal(shadow.querySelector('#val-turn-dur').getAttribute('title'), null);
+
+    // 从有遥测本地会话切回 remote_unbridged 时，旧的 turnBreakdownDesc tooltip 也必须被清除
+    const localRev = inst.switchConversation('conv-local-tip', 'gemini-3.8-flash', false, false, 0, null, 'idle');
+    inst.updateMetrics({
+      conversationId: 'conv-local-tip',
+      paneSlotId: 'pane-p13',
+      sessionRevision: localRev,
+      metricsSequence: 1,
+      updatedAt: Date.now(),
+      availability: 'live',
+      sourceKind: 'local',
+      isStreaming: false,
+      activityPhase: 'idle',
+      session: { turns: 1, steps: 2, currentTurnDurationSeconds: 10, currentTurnModelDurationSeconds: 6, currentTurnToolDurationSeconds: 4 },
+    });
+    assert.ok(shadow.querySelector('#val-turn-dur').getAttribute('title'), '本地有遥测时应存在 turnBreakdownDesc title');
+    const backRemoteRev = inst.switchConversation('conv-ssh-p13-b', 'gemini-3.8-flash', true, false, 0, null, 'generating');
+    inst.updateMetrics({
+      conversationId: 'conv-ssh-p13-b',
+      paneSlotId: 'pane-p13',
+      sessionRevision: backRemoteRev,
+      metricsSequence: 1,
+      updatedAt: Date.now(),
+      availability: 'remote_unbridged',
+      sourceKind: 'remote',
+      remoteHostLabel: 'prod-box',
+      isStreaming: true,
+      activityPhase: 'generating',
+      session: { turns: 0, steps: 0, currentTurnDurationSeconds: 0 },
+    });
+    assert.equal(shadow.querySelector('#val-turn-dur').getAttribute('title'), null, '切回 remote_unbridged 后必须清除旧本地 tooltip');
+    assert.equal(shadow.querySelector('#row-turn-dur').getAttribute('title'), null);
 
     // 下一轮流式重启时应清零旧高水位，从 0 秒重新开始观测计时
+    inst.notifyModelOrStreamingChange('gemini-3.8-flash', false, false, 0, null, 'idle');
     inst.notifyModelOrStreamingChange('gemini-3.8-flash', true, false, 0, null, 'generating');
     assert.ok((inst.turnClockAnchor?.baseSeconds ?? 99) < 2, '下轮 remote_unbridged 流式重启应从 0 秒重新计时');
     inst.dispose();

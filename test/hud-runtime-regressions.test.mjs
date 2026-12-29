@@ -1435,7 +1435,7 @@ describe('HR-13: HUD 运行时子模块边界与零耦合守卫', () => {
   });
 
   it('U10: HUD popover exposes visible pin state, allows sibling hover switching, and dismisses pinned popover on window blur', async () => {
-    const eventsMod = await import('../runtime/hud-instance-events.js');
+    const eventsMod = await import('../runtime/hud-instance-popover.js');
     const makeEl = (attrs = {}) => {
       const attrMap = new Map(Object.entries(attrs));
       const classes = new Set();

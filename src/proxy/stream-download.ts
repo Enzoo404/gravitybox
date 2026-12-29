@@ -109,6 +109,7 @@ export async function downloadFileWithProxy(
       ? Math.min(options.maxRedirects, MAX_REDIRECT_HOPS)
       : DEFAULT_STREAM_DOWNLOAD_MAX_REDIRECTS;
   const resolveProxyFn = options.resolveProxy ?? (() => resolveEffectiveProxy());
+  const openFile = options.openFile ?? fsOpen;
 
   let currentUrl: URL;
   try {
@@ -284,7 +285,7 @@ export async function downloadFileWithProxy(
         res.once('error', onEarlyError);
         res.once('close', onEarlyClose);
 
-        fsOpen(destinationPath, 'wx', 0o600, (openErr, fd) => {
+        openFile(destinationPath, 'wx', 0o600, (openErr, fd) => {
           openInFlight = false;
           if (openErr) {
             resolvePendingOpenCleanup?.(null);
@@ -420,16 +421,13 @@ export async function downloadFileWithProxy(
         );
       }
 
-      wallTimer = setTimeout(() => {
+      const onTimeout = () => {
         finishReject(new Error(`Download request timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
+      };
+      wallTimer = setTimeout(onTimeout, timeoutMs);
       wallTimer.unref?.();
-      req.setTimeout(timeoutMs, () => {
-        finishReject(new Error(`Download request timed out after ${timeoutMs}ms`));
-      });
-      tlsSocket?.setTimeout(timeoutMs, () => {
-        finishReject(new Error(`Download tunnel timed out after ${timeoutMs}ms`));
-      });
+      req.setTimeout(timeoutMs, onTimeout);
+      tlsSocket?.setTimeout(timeoutMs, onTimeout);
       req.on('error', err => finishReject(err));
       req.end();
     });

@@ -9,6 +9,7 @@
  * 本模块无副作用，供 tools/gate.mjs、tools/package-mac.mjs 与测试共用。
  */
 
+import { compareSemver } from './lib/common.mjs';
 import { SUPPORTED_APP_VERSIONS } from './lib/supported-versions.mjs';
 
 export const VALIDATION_SCOPE_ALL = 'all';
@@ -35,13 +36,7 @@ export function assertKnownVersions(supportedVersions) {
 }
 
 export function compareVersions(left, right) {
-  const a = String(left).split('.').map(Number);
-  const b = String(right).split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const diff = (a[index] ?? 0) - (b[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return String(left).localeCompare(String(right));
+  return compareSemver(left, right) || String(left).localeCompare(String(right));
 }
 
 /**
