@@ -896,6 +896,24 @@ test('aggregate-conversations-page: direct SQLite v3 columnar, append-only, pinn
       tuples: [['local', 'local', '', '', '', '11111111-1111-1111-1111-111111111111.db']],
     },
   );
+  const anonConvId = derivePublicConversationId({
+    event_key: 'ev-anon',
+    timestamp_seconds: nowSec - 2,
+    environment_kind: 'local',
+    environment_id: 'local',
+    model: 'claude-sonnet-4-6',
+    total_tokens: 20,
+  });
+  assert.deepEqual(
+    lookupCachedConversationTuples(
+      db,
+      'branch-cov-db-anon',
+      scopeKeyAnon,
+      EMPTY_CONVERSATION_METADATA_INDEX,
+      anonConvId,
+    ),
+    { hit: true, hasAnonymousRows: true, tuples: null, anonEventKeys: ['ev-anon'] },
+  );
   assert.deepEqual(
     lookupCachedConversationTuples(
       db,
@@ -904,7 +922,7 @@ test('aggregate-conversations-page: direct SQLite v3 columnar, append-only, pinn
       EMPTY_CONVERSATION_METADATA_INDEX,
       'ffffffffffff',
     ),
-    { hit: true, hasAnonymousRows: true, tuples: null },
+    { hit: true, hasAnonymousRows: true, tuples: [] },
   );
 
   // Also test UsageLedger end-to-end save/close smoke to confirm v3 compatibility

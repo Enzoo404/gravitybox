@@ -105,7 +105,7 @@ export function handleLoadQuotaSnapshotsOp(db: DatabaseSync, version: number, op
     return readQuotaCycleSnapshotRows(db, (options ?? {}) as QuotaCycleSnapshotQueryOptions);
 }
 
-export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
+export function handleQueryInsightsOp(db: DatabaseSync, options: unknown, dbPath?: string) {
     const queryOpts = (options ?? {}) as InsightsQueryOptions;
     const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
         ? queryOpts.nowMs
@@ -151,7 +151,7 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
         };
         // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + cursor scan
         const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
-        const preloadResult = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : undefined;
+        const preloadResult = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec, dbPath) : undefined;
         const indexMeta = preloadResult?.meta;
         const fallbackPairs = useIndex ? undefined : preloadFallbackAccountIdentityPairs(db, asOfExclusiveSec);
         const snapshots = readQuotaCycleSnapshotsForInsights(
@@ -232,8 +232,9 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
                     useIndex: true,
                     filter: insightsPushFilter,
                     orderBySessionGroup: useOrderedStream,
+                    reuseSampleObject: true,
                 }
-                : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
+                : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true, reuseSampleObject: true },
         );
         const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? fallbackScope?.toRollup();
         return { accumulator, scopeRollup: resolvedScopeRollup };
@@ -245,7 +246,7 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
     return finalized;
 }
 
-export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
+export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown, dbPath?: string) {
     const queryOpts = (options ?? {}) as AnnualReportQueryOptions;
     const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
         ? queryOpts.nowMs
@@ -279,7 +280,7 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
             accountEmail: emailIsConflicting ? undefined : (rawFilterAccEmail || undefined),
         };
         const preloadResult = useIndex
-            ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs)
+            ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs, dbPath)
             : undefined;
         const useOrderedStream = useIndex ? (preloadResult?.meta.streamOrderedBySessionGroup === true) : true;
         const preloadedMeta: AnnualReportPreloadedMeta = preloadResult?.meta ?? {
@@ -310,8 +311,9 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
                         environmentId: resolvedOpts.environmentId,
                     },
                     orderBySessionGroup: useOrderedStream,
+                    reuseSampleObject: true,
                 }
-                : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
+                : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true, reuseSampleObject: true },
         );
         const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? fallbackScope?.toRollup();
         return { accumulator, scopeRollup: resolvedScopeRollup };

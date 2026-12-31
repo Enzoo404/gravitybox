@@ -10,6 +10,7 @@ import type {
 import { ledgerConversationsPage, ledgerEventPage } from './usage-aggregate.js';
 import { clearLedgerConversationsCacheForDb } from './usage/aggregate-conversations-page.js';
 import { clearDistinctModelEffortCacheForDb } from './usage/aggregate-events-helpers.js';
+import { clearInsightsFacetCacheForDb } from './usage/worker-insights-facet-cache.js';
 import { InsightsAccumulator, type InsightsQueryOptions } from './usage-insights.js';
 import { AnnualReportAccumulator, type AnnualReportQueryOptions } from './annual-report.js';
 import { bt, setActiveLocale } from './i18n.js';
@@ -85,6 +86,7 @@ function clearDbCachesForTransition(path: string, prevDbId: string, nextDbId: st
         invalidateAggregateIndexCache(id);
         clearLedgerConversationsCacheForDb(id);
         clearDistinctModelEffortCacheForDb(id);
+        clearInsightsFacetCacheForDb(id);
     }
     if (prevDbId && prevDbId !== nextDbId) {
         for (const key of initializedDbIdentities) {
@@ -196,8 +198,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'receipts') return handleReceiptsOp(db, version, options);
         if (operation === 'local-source-receipts') return handleLocalSourceReceiptsOp(db, version);
         if (operation === 'load-quota-snapshots') return handleLoadQuotaSnapshotsOp(db, version, options);
-        if (operation === 'query-insights') return handleQueryInsightsOp(db, options);
-        if (operation === 'query-annual-report') return handleQueryAnnualReportOp(db, options);
+        if (operation === 'query-insights') return handleQueryInsightsOp(db, options, path);
+        if (operation === 'query-annual-report') return handleQueryAnnualReportOp(db, options, path);
         if (operation === 'ledger-state') return handleLedgerStateOp(db, options as Parameters<typeof handleLedgerStateOp>[1]);
         if (
             (version !== 0 && version !== LEDGER_SCHEMA_VERSION_V2 && version !== LEDGER_SCHEMA_VERSION_V3) ||
@@ -324,10 +326,20 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 if (operation === 'prune') return { pruned: true };
             }
         }
-        if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);
-        if (operation === 'save-locks') return handleSaveLocksOp(db, path, options as Parameters<typeof handleSaveLocksOp>[2]);
-        if (operation === 'import-legacy-baseline') return handleImportLegacyBaselineOp(db, path, legacyPath, getLegacyEvents);
+        if (operation === 'purge-forked-clones') {
+            clearInsightsFacetCacheForDb(path);
+            return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);
+        }
+        if (operation === 'save-locks') {
+            clearInsightsFacetCacheForDb(path);
+            return handleSaveLocksOp(db, path, options as Parameters<typeof handleSaveLocksOp>[2]);
+        }
+        if (operation === 'import-legacy-baseline') {
+            clearInsightsFacetCacheForDb(path);
+            return handleImportLegacyBaselineOp(db, path, legacyPath, getLegacyEvents);
+        }
         if (operation === 'aggregate') return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
+        clearInsightsFacetCacheForDb(path);
         return handleSaveOp(db, path, events, options as Parameters<typeof handleSaveOp>[3], getLegacyEvents);
     } catch (err) {
         failedDuringOp = true;

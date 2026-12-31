@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { LedgerEvent } from '../usage-types.js';
 import {
     isCompatibleLegacyEventMatch,
-    registerSessionGroupKeyFunction,
 } from './aggregate-identity.js';
 import {
     hasRateProfilesTable,
@@ -141,12 +140,79 @@ export function buildColumnarLedgerRangeWhere(options: {
     return { conds, params, whereSql: conds.join(' AND ') };
 }
 
+const PURE_SQL_ASCII_WS = "' ' || char(9) || char(10) || char(13)";
+const PURE_SQL_UUID_DB_GLOB =
+    "'[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].[dp]b'";
+
+/**
+ * Pure-SQL session grouping key matching `resolveCanonicalSessionGroupKey` in `aggregate-identity.ts`
+ * without invoking a per-row JavaScript UDF across 100k+ SQLite sort rows.
+ */
+function buildPureSqlSessionGroupOrderExpr(alias: string): string {
+    const p = `${alias}.`;
+    const tidNorm = `lower(trim(${p}trajectory_id, ${PURE_SQL_ASCII_WS}))`;
+    const dbNorm = `lower(trim(${p}db_file, ${PURE_SQL_ASCII_WS}))`;
+    const srcNorm = `trim(${p}source_id, ${PURE_SQL_ASCII_WS})`;
+    const baseKeyExpr = `CASE
+        WHEN ${tidNorm} <> '' THEN 'traj:' || ${tidNorm}
+        WHEN ${dbNorm} = 'token_usage_archive.db' THEN ''
+        WHEN ${dbNorm} GLOB ${PURE_SQL_UUID_DB_GLOB} THEN 'local:' || substr(${dbNorm}, 1, 36)
+        WHEN ${srcNorm} <> '' THEN 'src:' || ${srcNorm}
+        ELSE ''
+    END`;
+    const envIdNorm = `trim(${p}env_id, ${PURE_SQL_ASCII_WS})`;
+    const envLabelNorm = `trim(${p}env_label, ${PURE_SQL_ASCII_WS})`;
+    const envScopeExpr = `CASE
+        WHEN ${p}env_kind = 'ssh' OR ${envIdNorm} LIKE 'ssh:%' THEN
+            'ssh:' || COALESCE(NULLIF(${envIdNorm}, ''), CASE WHEN ${envLabelNorm} <> '' THEN 'ssh:' || ${envLabelNorm} ELSE 'ssh' END)
+        ELSE 'local'
+    END`;
+    return `CASE WHEN (${baseKeyExpr}) = '' THEN '' ELSE (${envScopeExpr}) || char(31) || (${baseKeyExpr}) END`;
+}
+
+/**
+ * Fixed column index map for `buildInsightEventIndexSelectQuery` array-mode streaming (`stmt.setReturnArrays(true)`).
+ */
+export const INSIGHT_SELECT_COL = {
+    event_key: 0,
+    timestamp: 1,
+    account_id: 2,
+    account_email_lower: 3,
+    account_confidence: 4,
+    env_kind: 5,
+    env_id: 6,
+    env_label: 7,
+    model: 8,
+    thinking_effort: 9,
+    input_tokens: 10,
+    output_tokens: 11,
+    cached_tokens: 12,
+    cache_write_tokens: 13,
+    total_tokens: 14,
+    streaming_duration_seconds: 15,
+    ttft_seconds: 16,
+    source_id: 17,
+    db_file: 18,
+    legacy_event_key: 19,
+    trajectory_id: 20,
+    generation_index: 21,
+    execution: 22,
+    account_type: 23,
+    timestamp_kind: 24,
+    turn_index: 25,
+    turn_active_seconds: 26,
+    turn_tool_calls: 27,
+    lock_usd: 28,
+    lock_unit_price: 29,
+} as const;
+
 export function buildInsightEventIndexSelectQuery(options: {
     hasRateLocks: boolean;
     startSec?: number | null;
     endExclusiveSec?: number | null;
     filter?: EventIndexFilter;
     orderBySessionGroup?: boolean;
+    preloadRateProfiles?: boolean;
     conn?: DatabaseSync;
 }): { sql: string; params: Array<string | number> } {
     const src = options.conn ? resolveActiveEventsSource(options.conn) : {
@@ -211,9 +277,16 @@ export function buildInsightEventIndexSelectQuery(options: {
         hasTurnActiveCol ? 'ei.turn_active_seconds' : 'NULL AS turn_active_seconds',
         hasTurnToolCallsCol ? 'ei.turn_tool_calls' : 'NULL AS turn_tool_calls',
     ].join(', ');
-    const hasRateProfiles = Boolean(options.hasRateLocks && options.conn && hasRateProfilesTable(options.conn));
+    const hasRateProfiles = Boolean(
+        options.hasRateLocks &&
+        !options.preloadRateProfiles &&
+        options.conn &&
+        hasRateProfilesTable(options.conn),
+    );
     const rateProfileJoin = rateProfilesLeftJoinSql('rl', 'rp', hasRateProfiles);
-    const ratePriceExpr = resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
+    const ratePriceExpr = options.preloadRateProfiles
+        ? 'rl.unit_price'
+        : resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
     const accConfExpr = src.isV3 ? "COALESCE(NULLIF(ei.account_confidence, ''), 'unknown') AS account_confidence" : 'ei.account_confidence';
     const buildSelectCols = (tableScanHint: string) =>
         options.hasRateLocks
@@ -232,9 +305,6 @@ export function buildInsightEventIndexSelectQuery(options: {
                   NULL AS lock_usd, NULL AS lock_unit_price
            FROM ${src.table} ei${tableScanHint}`;
     const selectCols = buildSelectCols('');
-    if (options.orderBySessionGroup && options.conn) {
-        registerSessionGroupKeyFunction(options.conn);
-    }
 
     // P1-03: When filtering by explicit accountId + non-conflicting legacy email that DOES have email-only index rows,
     // split into two mutually exclusive UNION ALL branches so SQLite uses event_index_synth_acc_time and
@@ -257,7 +327,7 @@ export function buildInsightEventIndexSelectQuery(options: {
         const branch2Params = [...baseParams, filterAccEmail, ...envFilt.params];
         const unionSql = `${selectCols} WHERE ${branch1Where} UNION ALL ${selectCols} WHERE ${branch2Where}`;
         if (options.orderBySessionGroup) {
-            const sql = `SELECT * FROM (${unionSql}) u ORDER BY gb_session_group_key(u.env_kind, u.env_id, u.env_label, u.trajectory_id, u.source_id, u.db_file), u.timestamp`;
+            const sql = `SELECT * FROM (${unionSql}) u ORDER BY ${buildPureSqlSessionGroupOrderExpr('u')}`;
             return { sql, params: [...branch1Params, ...branch2Params] };
         }
         return { sql: unionSql, params: [...branch1Params, ...branch2Params] };
@@ -278,7 +348,7 @@ export function buildInsightEventIndexSelectQuery(options: {
     const finalSelectCols = src.isV3 && !hasLowerTimeBound && !hasSelectiveFilter ? buildSelectCols(' NOT INDEXED') : selectCols;
     const whereSql = `WHERE ${whereParts.join(' AND ')}`;
     const orderSql = options.orderBySessionGroup
-        ? ' ORDER BY gb_session_group_key(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file), ei.timestamp'
+        ? ` ORDER BY ${buildPureSqlSessionGroupOrderExpr('ei')}`
         : '';
     return { sql: `${finalSelectCols} ${whereSql}${orderSql}`, params };
 }

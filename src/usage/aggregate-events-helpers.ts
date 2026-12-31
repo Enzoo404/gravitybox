@@ -8,7 +8,10 @@ import {
   derivePublicConversationIdForRootUuid,
   extractLocalConversationUuid,
 } from './conversation-id.js';
-import type { ActiveEventsSource } from './ledger-schema-v3.js';
+import {
+  type ActiveEventsSource,
+  hasSqliteIndex,
+} from './ledger-schema-v3.js';
 
 const PROCESS_CURSOR_HMAC_FALLBACK = randomBytes(32).toString('hex');
 
@@ -211,27 +214,63 @@ export function getCachedDistinctModelEffortRows(
       })();
   if (cached) return cached;
 
+  const hasModelEffortOrderIdx =
+    useColumnarIndex &&
+    colSrc.isV3 &&
+    pinnedMaxSeq === null &&
+    hasSqliteIndex(db, 'events_active_model_effort_order');
   const scanHint = useColumnarIndex && colSrc.isV3 && pinnedMaxSeq === null ? ' NOT INDEXED' : '';
   const rawRows = (
-    useColumnarIndex
-      ? pinnedMaxSeq !== null
-        ? db
-            .prepare(
-              `SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()} AND updated_seq <= ?`,
-            )
-            .all(pinnedMaxSeq)
+    hasModelEffortOrderIdx
+      ? db
+          .prepare(
+            `WITH RECURSIVE models(m) AS (
+               SELECT (SELECT model FROM events WHERE is_superseded = 0 AND is_synthetic = 0 ORDER BY model LIMIT 1)
+               UNION ALL
+               SELECT (
+                 SELECT model FROM events
+                 WHERE is_superseded = 0 AND is_synthetic = 0 AND model > models.m
+                 ORDER BY model LIMIT 1
+               )
+               FROM models WHERE models.m IS NOT NULL
+             ),
+             pairs(m, eff) AS (
+               SELECT m, (
+                 SELECT thinking_effort FROM events
+                 WHERE is_superseded = 0 AND is_synthetic = 0 AND model = models.m
+                 ORDER BY thinking_effort LIMIT 1
+               )
+               FROM models WHERE m IS NOT NULL
+               UNION ALL
+               SELECT p.m, (
+                 SELECT thinking_effort FROM events
+                 WHERE is_superseded = 0 AND is_synthetic = 0 AND model = p.m AND thinking_effort > p.eff
+                 ORDER BY thinking_effort LIMIT 1
+               )
+               FROM pairs p WHERE p.eff IS NOT NULL
+             )
+             SELECT m, eff FROM pairs WHERE m IS NOT NULL AND eff IS NOT NULL`,
+          )
+          .all()
+      : useColumnarIndex
+        ? pinnedMaxSeq !== null
+          ? db
+              .prepare(
+                `SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.nonSyntheticActiveCond()} AND updated_seq <= ?`,
+              )
+              .all(pinnedMaxSeq)
+          : db
+              .prepare(
+                `SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table}${scanHint} WHERE ${colSrc.nonSyntheticActiveCond()}`,
+              )
+              .all()
         : db
             .prepare(
-              `SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table}${scanHint} WHERE ${colSrc.activeCond()}`,
-            )
-            .all()
-      : db
-          .prepare(
-            `${pinnedCte!.cteSql}
+              `${pinnedCte!.cteSql}
            SELECT DISTINCT json_extract(r.payload,'$.model') AS m, COALESCE(json_extract(r.payload,'$.thinking_effort'), '') AS eff
            FROM _pinned_revs r`,
-          )
-          .all(...pinnedCte!.cteParams)
+            )
+            .all(...pinnedCte!.cteParams)
   ) as Array<{ m?: unknown; eff?: unknown }>;
 
   const pairs: DistinctModelEffortPair[] = [];
@@ -251,4 +290,179 @@ export function getCachedDistinctModelEffortRows(
     setCachedPairsInMap(dbMap, scopeKey, pairs, MAX_DISTINCT_MODEL_CACHE_PER_DB);
   }
   return pairs;
+}
+
+function sqlAsciiLower(input: string): string {
+  return input.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+function matchesSqlSubstringLike(candidate: string, needle: string): boolean {
+  if (!needle) return true;
+  return sqlAsciiLower(candidate).includes(sqlAsciiLower(needle));
+}
+
+/**
+ * PERF-4: Build index-friendly exact `ei.model IN (...)` / grouped `(ei.model = ? AND ei.thinking_effort IN (...))`
+ * predicates from the ledger's complete distinct `(model, thinking_effort)` catalog so SQLite uses
+ * `events_active_model_effort_order` without `LIKE '%...%'` or `lower(...)` full-table scans.
+ */
+export function buildColumnarModelSearchPredicate(params: {
+  distinctModelRows: readonly DistinctModelEffortPair[];
+  rawQuery: string;
+  qLower: string;
+  qCleanNorm: string;
+  requiresExactEffortPairs: boolean;
+  modelMatchesQuery: (candidate: string, candidateEffort?: string | null) => boolean;
+  aliasMatchSet: ReadonlySet<string>;
+  exactModelEffortPairs: ReadonlyArray<{ modelLower: string; effortLower: string }>;
+  likePatterns: readonly string[];
+}): { clause: string; clauseParams: Array<string | number>; usedExactIndexableClause: boolean } {
+  const {
+    distinctModelRows,
+    rawQuery,
+    qLower,
+    qCleanNorm,
+    requiresExactEffortPairs,
+    modelMatchesQuery,
+    aliasMatchSet,
+    exactModelEffortPairs,
+    likePatterns,
+  } = params;
+  if (!qLower) {
+    return { clause: '1=1', clauseParams: [], usedExactIndexableClause: false };
+  }
+  if (requiresExactEffortPairs) {
+    if (exactModelEffortPairs.length === 0) {
+      return { clause: '1=0', clauseParams: [], usedExactIndexableClause: true };
+    }
+    if (exactModelEffortPairs.length < 500) {
+      const byRawModel = new Map<string, Set<string>>();
+      let totalPairs = 0;
+      for (const row of distinctModelRows) {
+        if (!modelMatchesQuery(row.m, row.eff || undefined)) continue;
+        let effSet = byRawModel.get(row.m);
+        if (!effSet) {
+          effSet = new Set<string>();
+          byRawModel.set(row.m, effSet);
+        }
+        if (!effSet.has(row.eff)) {
+          effSet.add(row.eff);
+          totalPairs += 1;
+        }
+      }
+      if (totalPairs === 0) {
+        return { clause: '1=0', clauseParams: [], usedExactIndexableClause: true };
+      }
+      if (totalPairs < 500) {
+        const parts: string[] = [];
+        const clauseParams: Array<string | number> = [];
+        for (const [rawModel, effSet] of byRawModel.entries()) {
+          const effs = [...effSet];
+          if (effs.length === 1) {
+            parts.push('(ei.model=? AND ei.thinking_effort=?)');
+            clauseParams.push(rawModel, effs[0]!);
+          } else {
+            parts.push(`(ei.model=? AND ei.thinking_effort IN (${effs.map(() => '?').join(',')}))`);
+            clauseParams.push(rawModel, ...effs);
+          }
+        }
+        return {
+          clause: parts.length === 1 ? parts[0]! : `(${parts.join(' OR ')})`,
+          clauseParams,
+          usedExactIndexableClause: true,
+        };
+      }
+    }
+    const clauseParams: Array<string | number> = [];
+    for (const pair of exactModelEffortPairs) {
+      clauseParams.push(pair.modelLower, pair.effortLower);
+    }
+    return {
+      clause: `(${exactModelEffortPairs.map(() => '(lower(ei.model)=? AND lower(ei.thinking_effort)=?)').join(' OR ')})`,
+      clauseParams,
+      usedExactIndexableClause: false,
+    };
+  }
+
+  // Non-effort query: resolve exact raw `model` values present in the ledger
+  const matchedRawModels = new Set<string>();
+  const extraLikeNeedle = qCleanNorm && qCleanNorm !== qLower ? qCleanNorm : '';
+  let overflowed = false;
+  for (const row of distinctModelRows) {
+    if (matchedRawModels.has(row.m)) continue;
+    const matched =
+      modelMatchesQuery(row.m) ||
+      aliasMatchSet.has(row.m.toLowerCase()) ||
+      matchesSqlSubstringLike(row.m, rawQuery) ||
+      (extraLikeNeedle.length > 0 && matchesSqlSubstringLike(row.m, extraLikeNeedle));
+    if (!matched) continue;
+    matchedRawModels.add(row.m);
+    if (matchedRawModels.size >= 500) {
+      overflowed = true;
+      break;
+    }
+  }
+  if (!overflowed) {
+    if (matchedRawModels.size === 0) {
+      return { clause: '1=0', clauseParams: [], usedExactIndexableClause: true };
+    }
+    const rawList = [...matchedRawModels];
+    return {
+      clause:
+        rawList.length === 1
+          ? 'ei.model=?'
+          : `ei.model IN (${rawList.map(() => '?').join(',')})`,
+      clauseParams: rawList,
+      usedExactIndexableClause: true,
+    };
+  }
+
+  const aliasMatches = [...aliasMatchSet];
+  const likeClauses = likePatterns.map(() => "ei.model LIKE ? ESCAPE '\\'").join(' OR ');
+  const parts = [likeClauses];
+  const clauseParams: Array<string | number> = [...likePatterns];
+  if (aliasMatches.length > 0) {
+    parts.push(`lower(ei.model) IN (${aliasMatches.map(() => '?').join(',')})`);
+    clauseParams.push(...aliasMatches);
+  }
+  return { clause: `(${parts.join(' OR ')})`, clauseParams, usedExactIndexableClause: false };
+}
+
+/**
+ * PERF-5: Build index-safe SQL predicates for 6-column conversation drill-down tuples:
+ * - Wraps empty `source_id` with unary `+ei.source_id=?` when `db_file` is non-empty so SQLite
+ *   never selects `events_source_gen(source_id='')` over `events_active_db_file`/`events_active_conv_identity`.
+ * - Adds leading `ei.db_file IN (...)` or `ei.source_id IN (...)` guards for multi-tuple `OR` lists
+ *   (e.g., parent + subagent conversations) so SQLite uses B-tree index seeks instead of full index scans.
+ */
+export function buildConvTuplePushdownPredicate(
+  tuples: ReadonlyArray<readonly [string, string, string, string, string, string]>,
+): { clause: string; clauseParams: Array<string | number> } {
+  if (tuples.length === 0) {
+    return { clause: '1=0', clauseParams: [] };
+  }
+  const clauseParams: Array<string | number> = [];
+  const leadGuards: string[] = [];
+  if (tuples.length > 1) {
+    if (tuples.every((t) => t[5].length > 0)) {
+      const dbFiles = [...new Set(tuples.map((t) => t[5]))];
+      leadGuards.push(`ei.db_file IN (${dbFiles.map(() => '?').join(',')})`);
+      clauseParams.push(...dbFiles);
+    } else if (tuples.every((t) => t[5].length === 0 && t[4].length > 0)) {
+      const sourceIds = [...new Set(tuples.map((t) => t[4]))];
+      leadGuards.push(`ei.source_id IN (${sourceIds.map(() => '?').join(',')})`);
+      clauseParams.push(...sourceIds);
+    }
+  }
+  const tupleClauses: string[] = [];
+  for (const tuple of tuples) {
+    const sourcePred = tuple[4] === '' && tuple[5] !== '' ? '+ei.source_id=?' : 'ei.source_id=?';
+    tupleClauses.push(
+      `(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ${sourcePred} AND ei.db_file=?)`,
+    );
+    clauseParams.push(...tuple);
+  }
+  const orExpr = tupleClauses.length === 1 ? tupleClauses[0]! : `(${tupleClauses.join(' OR ')})`;
+  const clause = leadGuards.length > 0 ? `(${leadGuards.join(' AND ')} AND ${orExpr})` : orExpr;
+  return { clause, clauseParams };
 }

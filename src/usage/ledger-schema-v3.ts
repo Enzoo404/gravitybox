@@ -79,6 +79,9 @@ export const V3_INDEXES_AND_TRIGGERS_SQL: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS events_active_email_time ON events(account_email_lower, timestamp) WHERE is_superseded = 0 AND is_synthetic = 0;',
   'CREATE INDEX IF NOT EXISTS events_active_env_time ON events(env_id, timestamp) WHERE is_superseded = 0;',
   'CREATE INDEX IF NOT EXISTS events_active_db_file ON events(db_file, timestamp) WHERE is_superseded = 0 AND is_synthetic = 0;',
+  "CREATE INDEX IF NOT EXISTS events_active_traj_time ON events(lower(trajectory_id), timestamp) WHERE is_superseded = 0 AND is_synthetic = 0 AND trajectory_id <> '';",
+  'CREATE INDEX IF NOT EXISTS events_active_model_effort_order ON events(model, thinking_effort, timestamp, updated_seq, event_key) WHERE is_superseded = 0 AND is_synthetic = 0;',
+  'CREATE INDEX IF NOT EXISTS events_active_conv_identity ON events(db_file, source_id, trajectory_id, env_kind, env_id, env_label) WHERE is_superseded = 0 AND is_synthetic = 0;',
   'CREATE INDEX IF NOT EXISTS events_legacy_key ON events(legacy_event_key);',
   'CREATE INDEX IF NOT EXISTS events_source_gen ON events(source_id, generation_index);',
   'CREATE INDEX IF NOT EXISTS revisions_key ON event_revisions(event_key, seq);',
@@ -751,4 +754,18 @@ export function areLedgerEventsEqualIgnoringObservedAt(a: LedgerEvent, b: Ledger
     return false;
   }
   return encodeEventExtraJson(a) === encodeEventExtraJson(b);
+}
+
+/**
+ * Runtime index existence check so read-only connections on older v3 ledgers
+ * gracefully fall back without mutating the database file.
+ */
+export function hasSqliteIndex(db: DatabaseSync, indexName: string): boolean {
+  try {
+    return Boolean(
+      db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1").get(indexName)?.ok,
+    );
+  } catch {
+    return false;
+  }
 }

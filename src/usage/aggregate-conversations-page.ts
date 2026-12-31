@@ -35,6 +35,7 @@ import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { resolveNonAnonymousTupleConversationId } from './aggregate-events-helpers.js';
 import {
   MAX_CACHED_CONV_TUPLES_PER_CONV,
+  recordCachedAnonymousEventKey,
   tryRunConversationsSqlPushdown,
   type CachedConversationTupleIndex,
   type ConversationRawTuple,
@@ -163,19 +164,34 @@ export function lookupCachedConversationTuples(
   scopeKey: string,
   metadataIndex: ConversationMetadataIndex,
   conversationId: string,
-): { hit: false } | { hit: true; hasAnonymousRows: boolean; tuples: readonly ConversationRawTuple[] | null } {
+):
+  | { hit: false }
+  | {
+      hit: true;
+      hasAnonymousRows: boolean;
+      tuples: readonly ConversationRawTuple[] | null;
+      anonEventKeys?: readonly string[] | null;
+    } {
   const cleanDbKey = typeof dbCacheKey === 'string' && dbCacheKey.trim() ? dbCacheKey.trim() : undefined;
   const entry = getCachedConversationScopeEntry(db, cleanDbKey, scopeKey, metadataIndex);
   if (!entry || !entry.tupleIndex) return { hit: false };
-  const { hasAnonymousRows, byConvId } = entry.tupleIndex;
+  const { hasAnonymousRows, byConvId, anonEventKeysByConvId, anonIndexComplete } = entry.tupleIndex;
   const tuples = byConvId.get(conversationId);
   if (tuples !== undefined) {
     return { hit: true, hasAnonymousRows, tuples };
   }
-  if (hasAnonymousRows) {
-    return { hit: true, hasAnonymousRows: true, tuples: null };
+  if (anonEventKeysByConvId.has(conversationId)) {
+    return {
+      hit: true,
+      hasAnonymousRows: true,
+      tuples: null,
+      anonEventKeys: anonEventKeysByConvId.get(conversationId) ?? null,
+    };
   }
-  return { hit: true, hasAnonymousRows: false, tuples: [] };
+  if (hasAnonymousRows && !anonIndexComplete) {
+    return { hit: true, hasAnonymousRows: true, tuples: null, anonEventKeys: null };
+  }
+  return { hit: true, hasAnonymousRows, tuples: [] };
 }
 
 function setCachedConversationScope(
@@ -550,6 +566,8 @@ export function ledgerConversationsPage(
   const collectTupleIndex = useColumnarIndex && colSrc.isV3;
   let scopeHasAnonymousRows = false;
   const tupleSetsByConvId = new Map<string, Map<string, ConversationRawTuple> | null>();
+  const anonEventKeysByConvId = new Map<string, string[] | null>();
+  const anonKeyState = { total: 0, complete: true };
 
   for (const row of rowIterable) {
     const isJsonPayload = typeof row.payload === 'string';
@@ -617,6 +635,8 @@ export function ledgerConversationsPage(
       const tupleConvId = resolveNonAnonymousTupleConversationId(row, metadataIndex.parentMap);
       if (tupleConvId === null) {
         scopeHasAnonymousRows = true;
+        const anonConvId = derivePublicConversationId(event, metadataIndex.parentMap);
+        recordCachedAnonymousEventKey(anonEventKeysByConvId, anonKeyState, anonConvId, event.event_key ?? '');
       } else {
         const existingMap = tupleSetsByConvId.get(tupleConvId);
         if (existingMap !== null) {
@@ -650,7 +670,12 @@ export function ledgerConversationsPage(
     for (const [cid, tMap] of tupleSetsByConvId.entries()) {
       byConvId.set(cid, tMap ? [...tMap.values()] : null);
     }
-    tupleIndex = { hasAnonymousRows: scopeHasAnonymousRows, byConvId };
+    tupleIndex = {
+      hasAnonymousRows: scopeHasAnonymousRows,
+      byConvId,
+      anonEventKeysByConvId,
+      anonIndexComplete: anonKeyState.complete,
+    };
   }
 
   const materializedEntries = materializeConversationEntries(buckets, metadataIndex);

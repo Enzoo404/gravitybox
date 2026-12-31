@@ -17,9 +17,46 @@ export type ConversationRawTuple = readonly [string, string, string, string, str
 export interface CachedConversationTupleIndex {
   hasAnonymousRows: boolean;
   byConvId: Map<string, ConversationRawTuple[] | null>;
+  anonEventKeysByConvId: Map<string, string[] | null>;
+  anonIndexComplete: boolean;
 }
 
 export const MAX_CACHED_CONV_TUPLES_PER_CONV = 24;
+export const MAX_CACHED_ANON_KEYS_PER_CONV = 64;
+export const MAX_CACHED_ANON_KEYS_TOTAL = 8_192;
+
+export function recordCachedAnonymousEventKey(
+  map: Map<string, string[] | null>,
+  state: { total: number; complete: boolean },
+  convId: string,
+  eventKey: string,
+): void {
+  if (!eventKey) {
+    state.complete = false;
+    map.set(convId, null);
+    return;
+  }
+  const existing = map.get(convId);
+  if (existing === null) return;
+  if (!existing) {
+    if (state.total >= MAX_CACHED_ANON_KEYS_TOTAL) {
+      state.complete = false;
+      map.set(convId, null);
+      return;
+    }
+    map.set(convId, [eventKey]);
+    state.total += 1;
+    return;
+  }
+  if (existing.includes(eventKey)) return;
+  if (existing.length >= MAX_CACHED_ANON_KEYS_PER_CONV || state.total >= MAX_CACHED_ANON_KEYS_TOTAL) {
+    state.complete = false;
+    map.set(convId, null);
+    return;
+  }
+  existing.push(eventKey);
+  state.total += 1;
+}
 
 const UUID_DB_GLOB =
   "'[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].[dp]b'";
@@ -160,6 +197,8 @@ GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, e
   const buckets = new Map<string, ConversationAccumulator>();
   const latestMetaByConvId = new Map<string, { lastEmailTs: number; lastEnvTs: number }>();
   const tupleSetsByConvId = new Map<string, Map<string, ConversationRawTuple> | null>();
+  const anonEventKeysByConvId = new Map<string, string[] | null>();
+  const anonKeyState = { total: 0, complete: true };
   let scopeHasAnonymousRows = false;
 
   for (const g of groupedRows) {
@@ -323,6 +362,8 @@ GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, e
 
     if (tupleConvId === null) {
       scopeHasAnonymousRows = true;
+      const sampleKey = typeof g.sample_event_key === 'string' ? g.sample_event_key : '';
+      recordCachedAnonymousEventKey(anonEventKeysByConvId, anonKeyState, convId, sampleKey);
     } else {
       const existingMap = tupleSetsByConvId.get(tupleConvId);
       if (existingMap !== null) {
@@ -356,6 +397,11 @@ GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, e
   return {
     applied: true,
     buckets,
-    tupleIndex: { hasAnonymousRows: scopeHasAnonymousRows, byConvId },
+    tupleIndex: {
+      hasAnonymousRows: scopeHasAnonymousRows,
+      byConvId,
+      anonEventKeysByConvId,
+      anonIndexComplete: anonKeyState.complete,
+    },
   };
 }
