@@ -217,8 +217,58 @@ test('隐私门禁 --staged 模式：仅检查暂存区快照，不误检未暂�
     assert.equal(blockedStaged.issues.length, 1);
     assert.equal(blockedStaged.issues[0].code, 'DISALLOWED_EMAIL_DOMAIN');
   } finally {
-    await rm(tempRepo, { recursive: true, force: true }).catch(() => {});
+    await rm(tempRepo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
+});
+
+test('隐私门禁 runPrivacyCheck: 非 Git 目录遍历、--range 区间去重与多线程 Worker 池全路径', async (t) => {
+  // 1) 非 Git 目录（无 .git）走 walkDirectory + scanWorkspaceFileBatch
+  const plainDir = await mkdtemp(join(tmpdir(), 'gb-privacy-plain-'));
+  t.after(() => rm(plainDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  await mkdir(join(plainDir, 'sub'), { recursive: true });
+  await writeFile(join(plainDir, 'sub', 'clean.js'), "export const ok = 'safe@example.invalid';\n");
+  await writeFile(join(plainDir, 'sub', 'leak.js'), `export const bad = '${['leak', 'gmail.com'].join('@')}';\n`);
+  const plainRes = await runPrivacyCheck({ repoRoot: plainDir });
+  assert.equal(plainRes.scannedCount, 2);
+  assert.equal(plainRes.issues.length, 1);
+  assert.equal(plainRes.issues[0].code, 'DISALLOWED_EMAIL_DOMAIN');
+
+  // 2) >=120 个文件触发多线程 Worker 并发扫描并准确汇总问题
+  const workerDir = await mkdtemp(join(tmpdir(), 'gb-privacy-workers-'));
+  t.after(() => rm(workerDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  await mkdir(join(workerDir, 'src'), { recursive: true });
+  const writes = [];
+  for (let i = 0; i < 124; i++) {
+    const content = i === 120
+      ? `export const leaked = '${['worker', 'qq.com'].join('@')}';\n`
+      : `export const id${i} = ${i};\n`;
+    writes.push(writeFile(join(workerDir, 'src', `f${i}.js`), content));
+  }
+  await Promise.all(writes);
+  const workerRes = await runPrivacyCheck({ repoRoot: workerDir });
+  assert.equal(workerRes.scannedCount, 124);
+  assert.equal(workerRes.issues.length, 1);
+  assert.equal(workerRes.issues[0].file, 'src/f120.js');
+
+  // 3) --range 模式：扫描提交历史、跳过二进制 NUL blob、按 blob OID 去重
+  const rangeRepo = await mkdtemp(join(tmpdir(), 'gb-privacy-range-'));
+  t.after(() => rm(rangeRepo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const git = (args) => execFileAsync('git', args, { cwd: rangeRepo });
+  await git(['init']);
+  await git(['config', 'user.email', 'ci@example.invalid']);
+  await git(['config', 'user.name', 'CI']);
+  await writeFile(join(rangeRepo, 'a.txt'), 'clean baseline\n');
+  await git(['add', 'a.txt']);
+  await git(['commit', '-m', 'init']);
+  await writeFile(join(rangeRepo, 'leak.txt'), `contact=${['hist', 'gmail.com'].join('@')}\n`);
+  await writeFile(join(rangeRepo, 'dup.txt'), `contact=${['hist', 'gmail.com'].join('@')}\n`);
+  await writeFile(join(rangeRepo, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0x41]));
+  await git(['add', '.']);
+  await git(['commit', '-m', 'add leak and binary']);
+  const rangeRes = await runPrivacyCheck({ repoRoot: rangeRepo, range: 'HEAD~1..HEAD' });
+  assert.equal(rangeRes.scannedCount, 1, '相同内容 blob 去重且二进制 NUL blob 自动跳过');
+  assert.equal(rangeRes.issues.length, 1);
+  assert.equal(rangeRes.issues[0].code, 'DISALLOWED_EMAIL_DOMAIN');
 });
 
 test('隐私门禁扫描器：拦截硬编码 SSH CSRF / 长 Bearer 凭据，放行 localStorage 只读键名与测试占位串', () => {
