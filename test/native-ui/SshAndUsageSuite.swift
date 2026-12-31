@@ -1033,6 +1033,17 @@ extension FixtureContext {
             m2Usage.fetch(force: true)
             pump()
             check(!m2Usage.exportButton.isEnabled && !m2Usage.readErrorBannerBox.isHidden, "M2: Mismatched selectedEnvironmentId must disable exportButton and show warning banner")
+            check(
+                m2Usage.totalTokensMetric.stringValue == "—" && m2Usage.modelRows.isEmpty && m2Usage.latestReport.isEmpty,
+                "UX-4: Mismatched scope payload must clear stale KPI and model state (got tokens='\(m2Usage.totalTokensMetric.stringValue)', models=\(m2Usage.modelRows.count))"
+            )
+            let reqCountAfterMismatch = summaryRequests.count
+            m2Usage.update(force: false)
+            pump()
+            check(
+                summaryRequests.count == reqCountAfterMismatch,
+                "UX-4: Mismatched scope payload must update metricsKey for 15s polling backoff instead of refetching every tick"
+            )
 
             m2Mode = .mixedSsh
             let reqCountBeforeSyncRev = summaryRequests.count
@@ -1859,7 +1870,10 @@ extension FixtureContext {
             SystemProxyResolver.testRunningProxyStateOverride = .unknown
             prefs.update()
             check(prefs.proxyRelaunchBtn.isHidden, "Active + unknown must conservatively hide proxyRelaunchBtn")
-            check(prefs.proxySubtitleLabel.stringValue.contains("7891"), "Active + unknown must display target proxy URL")
+            check(
+                prefs.proxySubtitleLabel.stringValue.contains("7891") && !prefs.proxySubtitleLabel.stringValue.contains("点击安全重启"),
+                "UX-5: Active + unknown must display target proxy URL and manual restart guidance without promising hidden relaunch button (got '\(prefs.proxySubtitleLabel.stringValue)')"
+            )
 
             // Switch to manual mode (empty field -> shows manual input container without snapping back)
             autoreleasepool {
@@ -2029,6 +2043,10 @@ extension FixtureContext {
                 assertNoHan(enPrefs.proxySubtitleLabel.stringValue, "state=\(label)")
             }
             check(enPrefs.proxyRelaunchBtn.isHidden, "English unknown must hide relaunch button")
+            check(
+                !enPrefs.proxySubtitleLabel.stringValue.contains("Relaunch to ensure"),
+                "UX-5: English unknown must instruct manual restart instead of promising hidden relaunch button (got '\(enPrefs.proxySubtitleLabel.stringValue)')"
+            )
             enPrefs.proxyModePopup.selectItem(at: 2)
             enPrefs.proxyModeChanged()
             assertNoHan(enPrefs.proxySubtitleLabel.stringValue, "manual prompt")

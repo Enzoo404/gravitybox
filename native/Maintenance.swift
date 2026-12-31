@@ -118,6 +118,7 @@ final class CachePage: NSObject, NSPopoverDelegate {
     var userToggledRuntimeSwitch = false
     var userToggledHistorySwitch = false
     var hasCompletedScan = false
+    var wasOffline = false
     var selectedRetentionDays: Int = 7
     var runtimeBucketBytes: Int64 = 0
     var historyBucketBytes: Int64 = 0
@@ -647,13 +648,14 @@ final class CachePage: NSObject, NSPopoverDelegate {
 
     func update(force: Bool = false) {
         guard !busy, !confirmDialogOpen else { return }
+        let online = app?.reachable == true
         let expired = Date().timeIntervalSince(lastFetchTime) >= 60.0
-        if !force && !expired && hasCompletedScan { return }
-        fetch(force: force)
+        if online && !wasOffline && !force && !expired && hasCompletedScan { return }
+        fetch(force: force || (online && wasOffline))
     }
 
     @objc func scanNow() {
-        guard !busy, !confirmDialogOpen else { return }
+        guard !busy, !confirmDialogOpen, app?.reachable == true else { return }
         dismissDetailPopover()
         clearTransientFeedback()
         fetch(force: true)
@@ -664,7 +666,7 @@ final class CachePage: NSObject, NSPopoverDelegate {
         busy = isBusy
         scanButton.setBusy(isBusy, available: reachable)
         retentionPopup.isEnabled = !isBusy && reachable
-        restoreLatestButton.isEnabled = !isBusy
+        restoreLatestButton.isEnabled = !isBusy && reachable
         sheetDoneButton.isEnabled = !isBusy
         if isBusy {
             clearButton.isEnabled = false
@@ -672,6 +674,7 @@ final class CachePage: NSObject, NSPopoverDelegate {
             historyLogsSwitch.isEnabled = false
         } else {
             updateSummaryAndControls()
+            updateRecoveryFooter()
             if let app, app.pendingLocalizedRebuildAfterMaintenance && app.preferencesController?.maintenanceSheet == nil {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.busy,

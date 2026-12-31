@@ -486,6 +486,11 @@ extension Assistant {
                 usagePage?.update(force: true)
             case 3:
                 insightsPage?.update()
+            case 4:
+                preferencesController?.update()
+                if preferencesController?.maintenanceSheet?.sheet.isVisible == true {
+                    cachePage?.update(force: true)
+                }
             default:
                 break
             }

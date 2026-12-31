@@ -545,6 +545,21 @@ extension PricingSyncSheetController {
         }
     }
 
+    static func failedRecheckPayload(
+        from previous: [String: Any]?,
+        error: String,
+        nowMs: Double = Date().timeIntervalSince1970 * 1000.0
+    ) -> [String: Any] {
+        var payload = previous ?? [:]
+        payload["synced"] = false
+        payload["healed"] = 0
+        payload["error"] = error
+        var status = payload["status"] as? [String: Any] ?? [:]
+        status["lastCheckAt"] = nowMs
+        payload["status"] = status
+        return payload
+    }
+
     @objc func recheck() {
         guard !isClosed, !checking, let app else { return }
         checking = true
@@ -566,6 +581,9 @@ extension PricingSyncSheetController {
             if case .success(let payload) = result {
                 self.apply(payload: payload)
             } else if case .failure(let err) = result {
+                let failedPayload = Self.failedRecheckPayload(from: self.lastPayload, error: err.localizedDescription)
+                self.lastPayload = failedPayload
+                self.renderPayload(failedPayload, resetScroll: false)
                 self.app?.showMessage(L10n.t("pricing_sheet.check_failed", ["error": err.localizedDescription]), error: true)
             }
         }

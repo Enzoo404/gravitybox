@@ -2,9 +2,33 @@ import Cocoa
 
 extension CachePage {
 
+    private var isOnline: Bool {
+        app?.reachable == true
+    }
+
     func fetch(force: Bool = false, rollbackRetentionDays: Int? = nil) {
         guard !confirmDialogOpen, let app else { return }
-        if !force && !hasCompletedScan,
+        guard app.reachable else {
+            wasOffline = true
+            let isConnecting = app.bridge.isOwnedProcessRunning
+            if !hasCompletedScan {
+                reclaimableValueLabel.stringValue = "—"
+            }
+            clearButton.isEnabled = false
+            runtimeCacheSwitch.isEnabled = false
+            historyLogsSwitch.isEnabled = false
+            restoreLatestButton.isEnabled = false
+            retentionPopup.isEnabled = false
+            heroSubtitleLabel.stringValue = isConnecting
+                ? L10n.t("maintenance.hero.waiting_service")
+                : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+            heroSubtitleLabel.textColor = isConnecting ? Design.secondary : accessibleWarningColor()
+            scanButton.setBusy(false, available: false)
+            return
+        }
+        let recoveringFromOffline = wasOffline
+        wasOffline = false
+        if !force && !recoveringFromOffline && !hasCompletedScan,
            let cached = app.lastMaintenanceScanPayload,
            intVal(cached, "retentionDays", fallback: 7) == selectedRetentionDays,
            Date().timeIntervalSince(app.lastMaintenanceScanAt) < 30.0 {
@@ -14,24 +38,10 @@ extension CachePage {
                 return
             }
         }
-        if !force && Date().timeIntervalSince(lastFetchTime) < 3.0 && hasCompletedScan {
+        if !force && !recoveringFromOffline && Date().timeIntervalSince(lastFetchTime) < 3.0 && hasCompletedScan {
             return
         }
-        guard app.reachable, !busy else {
-            if !app.reachable {
-                if !hasCompletedScan {
-                    reclaimableValueLabel.stringValue = "—"
-                    clearButton.isEnabled = false
-                    runtimeCacheSwitch.isEnabled = false
-                    historyLogsSwitch.isEnabled = false
-                }
-                retentionPopup.isEnabled = false
-                heroSubtitleLabel.stringValue = L10n.t("maintenance.hero.waiting_service")
-                heroSubtitleLabel.textColor = Design.secondary
-                scanButton.setBusy(false, available: false)
-            }
-            return
-        }
+        guard !busy else { return }
         setBusy(true)
         if !hasCompletedScan {
             reclaimableValueLabel.stringValue = L10n.t("maintenance.hero.scanning")
@@ -101,14 +111,20 @@ extension CachePage {
     }
 
     @objc func runtimeScopeToggled() {
-        guard !busy else { return }
+        guard !busy, isOnline else {
+            updateSummaryAndControls()
+            return
+        }
         userToggledRuntimeSwitch = true
         runtimeCacheEnabled = (runtimeCacheSwitch.state == .on) && runtimeBucketBytes > 0
         updateSummaryAndControls()
     }
 
     @objc func historyScopeToggled() {
-        guard !busy else { return }
+        guard !busy, isOnline else {
+            updateSummaryAndControls()
+            return
+        }
         userToggledHistorySwitch = true
         historyLogsEnabled = (historyLogsSwitch.state == .on) && historyBucketBytes > 0
         updateSummaryAndControls()
@@ -211,9 +227,21 @@ extension CachePage {
     }
 
     func updateSummaryAndControls() {
+        let online = isOnline
         let selectedBytes = selectedReclaimableBytes
         reclaimableTitleLabel.stringValue = L10n.t("maintenance.simple.hero_title")
-        if let scanError = lastScanError {
+        if !online {
+            if hasCompletedScan {
+                reclaimableValueLabel.stringValue = formatBytes(selectedBytes)
+            } else {
+                reclaimableValueLabel.stringValue = "—"
+            }
+            let isConnecting = app?.bridge.isOwnedProcessRunning == true
+            heroSubtitleLabel.stringValue = isConnecting
+                ? L10n.t("maintenance.hero.waiting_service")
+                : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+            heroSubtitleLabel.textColor = isConnecting ? Design.secondary : accessibleWarningColor()
+        } else if let scanError = lastScanError {
             if hasCompletedScan {
                 reclaimableValueLabel.stringValue = formatBytes(selectedBytes)
             } else {
@@ -245,7 +273,7 @@ extension CachePage {
         let canToggleRuntime = runtimeBucketBytes > 0
         let runtimeActive = canToggleRuntime && runtimeCacheEnabled
         runtimeCacheSwitch.state = runtimeActive ? .on : .off
-        runtimeCacheSwitch.isEnabled = !busy && canToggleRuntime
+        runtimeCacheSwitch.isEnabled = online && !busy && canToggleRuntime
         runtimeSizeLabel.stringValue = formatBytes(runtimeBucketBytes)
         runtimeSizeLabel.textColor = runtimeActive ? .labelColor : Design.secondary
         runtimeSubtitleLabel.stringValue = L10n.t("maintenance.simple.scope_runtime_sub")
@@ -254,13 +282,13 @@ extension CachePage {
         let canToggleHistory = historyBucketBytes > 0
         let historyActive = canToggleHistory && historyLogsEnabled
         historyLogsSwitch.state = historyActive ? .on : .off
-        historyLogsSwitch.isEnabled = !busy && canToggleHistory
+        historyLogsSwitch.isEnabled = online && !busy && canToggleHistory
         historySizeLabel.stringValue = formatBytes(historyBucketBytes)
         historySizeLabel.textColor = historyActive ? .labelColor : Design.secondary
         historySubtitleLabel.stringValue = resolvedHistorySubtitle(hasClearableBytes: canToggleHistory)
 
         // Primary CTA Button
-        let canClean = !busy && hasCompletedScan && lastScanError == nil && selectedBytes > 0 && !selectedScopes.isEmpty
+        let canClean = online && !busy && hasCompletedScan && lastScanError == nil && selectedBytes > 0 && !selectedScopes.isEmpty
         clearButton.isEnabled = canClean
         let nextClearTitle = (!hasCompletedScan || selectedBytes > 0)
             ? L10n.t("maintenance.simple.btn_clean_now")
@@ -283,7 +311,7 @@ extension CachePage {
             recoveryTitleLabel.stringValue = L10n.t("maintenance.simple.undo_ready_title", ["size": sizeStr, "time": timeStr])
             recoverySubtitleLabel.stringValue = L10n.t("maintenance.simple.undo_ready_sub")
             restoreLatestButton.isHidden = false
-            restoreLatestButton.isEnabled = !busy
+            restoreLatestButton.isEnabled = isOnline && !busy
         } else if let latestSnap = snapshots.first, latestSnap["restoredAt"] != nil {
             let ts = intVal(latestSnap, "timestamp")
             let timeStr = ts > 0
@@ -434,7 +462,7 @@ extension CachePage {
     }
 
     @objc func clearSelectedCaches() {
-        guard !busy, !confirmDialogOpen, hasCompletedScan, lastScanError == nil else { return }
+        guard isOnline, !busy, !confirmDialogOpen, hasCompletedScan, lastScanError == nil else { return }
         dismissDetailPopover()
         syncLiveRunningState()
         let scopesToClear = selectedScopes
@@ -627,7 +655,7 @@ extension CachePage {
     }
 
     @objc func restoreLatestSnapshot() {
-        guard !busy, !confirmDialogOpen, !latestRestorableSnapshotId.isEmpty else { return }
+        guard isOnline, !busy, !confirmDialogOpen, !latestRestorableSnapshotId.isEmpty else { return }
         dismissDetailPopover()
         let snapshotId = latestRestorableSnapshotId
         syncLiveRunningState()

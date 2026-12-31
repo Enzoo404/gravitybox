@@ -79,7 +79,7 @@ enum UpdateInstaller {
 
     static func swap(_ first: URL, _ second: URL) throws {
         guard renameatx_np(AT_FDCWD, first.path, AT_FDCWD, second.path, UInt32(RENAME_SWAP)) == 0 else {
-            throw UpdatePackageIntegrity.failure(L10n.t("update.error.atomic_swap_failed", ["errno": errno], fallback: "无法原子替换应用，旧版本已保留（错误 \(errno)）。"))
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.atomic_swap_failed", fallback: "无法安全替换应用，已自动保留旧版本。"))
         }
     }
 

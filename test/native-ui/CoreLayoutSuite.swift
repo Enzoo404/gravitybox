@@ -692,7 +692,7 @@ extension FixtureContext {
         assistant.reachable = false
         assistant.cachedUsageReportsByPeriod.removeValue(forKey: "today")
         menuPanel.selectTab(0, persist: false); pump()
-        check(menuPanel.usageScopeLabel.stringValue == "正在等待本机服务…", "Offline Tab 0 must show 正在等待本机服务…")
+        check(menuPanel.usageScopeLabel.stringValue == "本机服务离线", "Offline Tab 0 must show 本机服务离线 when local service is stopped")
         check(menuPanel.usageFooterLabel.stringValue == "本机服务离线", "Offline Tab 0 footer must show 本机服务离线")
         check(menuPanel.tokensTile.valueLabel.stringValue == "—", "Offline metric tiles must show —")
 
@@ -752,7 +752,7 @@ extension FixtureContext {
 
         assistant.reachable = false
         menuPanel.selectTab(2, persist: false); pump()
-        check(allTextValues(menuPanel.accountsCardsStack).contains { $0.contains("正在等待本机服务读取账号列表…") }, "Offline accounts tab must show waiting message")
+        check(allTextValues(menuPanel.accountsCardsStack).contains { $0.contains("本机服务离线") }, "Offline accounts tab must show 本机服务离线 when local service is stopped")
 
         // Restore accounts and reports
         accounts = savedFixtureAccounts

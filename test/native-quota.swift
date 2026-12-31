@@ -57,6 +57,32 @@ import Cocoa
         check(QuotaPresentation.warningSummary(warning, excluding:["HTTP 403"]) == "Other information", "Refresh error not repeated; independent warnings retained")
         let same = QuotaPresentation.contract(["quotaWarnings":["UNVERIFIED_CLOUD_SCOPE: HTTP 403"], "refreshState":["complete":false]])
         check(QuotaPresentation.warningSummary(same, excluding:["HTTP 403"]).isEmpty, "Single failure renders only once")
+        let prefixedOnly = QuotaPresentation.contract([
+            "quotaWarnings": [
+                "CARRIED_GROUPS:2: Gemini, Claude carried over from last record",
+                "CUSTOM_CODE:SUB:Compact error without space",
+                "ALT_PREFIX: Argon quota disabled",
+                "DUP_CODE: Same raw error",
+            ],
+            "argonStatus": ["availability": "disabled", "quotaState": "not_reported", "message": "Argon quota disabled"],
+            "refreshState": ["complete": false],
+        ])
+        check(
+            QuotaPresentation.warningSummary(prefixedOnly, excluding: ["OTHER_CODE: Same raw error"], suppressCarriedGroups: true) == "Compact error without space",
+            "CH-5: warningSummary must strip colon prefixes without space, normalize excluding, dedup argon/carbon after stripping, and suppress CARRIED_GROUPS when opted in"
+        )
+        let carriedOnly = QuotaPresentation.contract([
+            "quotaWarnings": ["CARRIED_GROUPS:1: Gemini 沿用上次记录"],
+            "refreshState": ["complete": false],
+        ])
+        check(
+            QuotaPresentation.warningSummary(carriedOnly, suppressCarriedGroups: true).isEmpty,
+            "CH-5: suppressing CARRIED_GROUPS when stale_groups is already rendered must not emit partial_refresh fallback"
+        )
+        check(
+            QuotaPresentation.warningSummary(carriedOnly, suppressCarriedGroups: false).contains("Gemini 沿用上次记录"),
+            "CH-5: CARRIED_GROUPS remains visible when suppressCarriedGroups is false"
+        )
         check(ModelDisplayName.name("gemini-3.8-flash-n") == "gemini-3.8-flash-n", "Response model with -n suffix stays exact")
         check(ModelDisplayName.name("claude-opus-5-5-high") == "claude-opus-5-5-high", "Raw response model with -high suffix is preserved verbatim")
         check(ModelDisplayName.name("gemini-4-argon-trial") == "gemini-4-argon-trial", "Response model with trial variant stays exact raw slug")

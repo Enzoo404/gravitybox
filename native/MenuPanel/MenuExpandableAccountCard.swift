@@ -366,13 +366,15 @@ final class MenuExpandableAccountCardView: NSBox {
         } else if let refreshErr = account["quota_refresh_error"] as? String, !refreshErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !InterfaceText.isInternalDualWindowError(refreshErr) {
             warnings.append(InterfaceText.quotaMessage(refreshErr))
         }
+        var hasStaleGroups = false
         if let quota = account["quota"] as? [String: Any], let staleGroups = quota["stale_groups"] as? [[String: Any]], !staleGroups.isEmpty {
+            hasStaleGroups = true
             let names = staleGroups.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
             let sep = L10n.shared.isEnglish ? ", " : "、"
             let namesStr = names.isEmpty ? L10n.t("menu_panel.quota.partial_groups", fallback: "部分分组") : names.joined(separator: sep)
             warnings.append(L10n.t("menu_panel.quota.stale_groups", ["names": namesStr], fallback: "部分分组沿用上次记录：\(namesStr)"))
         }
-        let contractWarn = QuotaPresentation.warningSummary(contract, excluding: warnings)
+        let contractWarn = QuotaPresentation.warningSummary(contract, excluding: warnings, suppressCarriedGroups: hasStaleGroups)
         if !contractWarn.isEmpty {
             warnings.append(contractWarn)
         }

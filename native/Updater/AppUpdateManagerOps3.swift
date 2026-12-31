@@ -240,13 +240,12 @@ extension AppUpdateManager {
                     updater.waitUntilExit()
                     guard updater.terminationStatus == 0 else {
                         Self.cleanupPreparedInstallArtifactsIfUnexchanged(workDir: workDir, fileManager: fm)
-                        let exitCode = updater.terminationStatus
                         DispatchQueue.main.async {
                             self.installationInFlight = false
                             self.transition(.failed(L10n.t(
                                 "update.error.helper_launch_failed",
-                                ["error": "exit \(exitCode)"],
-                                fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留（退出码 \(exitCode)）"
+                                ["error": L10n.t("update.error.helper_exited_unexpectedly", fallback: "安装程序意外中止")],
+                                fallback: "无法启动更新安装程序，已保留旧版本与恢复记录。"
                             )))
                         }
                         return
@@ -259,7 +258,7 @@ extension AppUpdateManager {
                     let errMsg = error.localizedDescription
                     DispatchQueue.main.async {
                         self.installationInFlight = false
-                        self.transition(.failed(L10n.t("update.error.helper_launch_failed", ["error": errMsg], fallback: "无法启动安装辅助脚本，旧版本和恢复材料已保留：\(errMsg)")))
+                        self.transition(.failed(L10n.t("update.error.helper_launch_failed", ["error": errMsg], fallback: "无法启动更新安装程序，已保留旧版本与恢复记录：\(errMsg)")))
                     }
                 }
             } catch {

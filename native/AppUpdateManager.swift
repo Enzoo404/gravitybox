@@ -426,7 +426,7 @@ final class AppUpdateManager {
                 let httpResp = response as? HTTPURLResponse
                 let statusCode = httpResp?.statusCode ?? 0
                 if let finalRespURL = httpResp?.url, !Self.isAllowedApiURL(finalRespURL) {
-                    self.finishCheckFailure(ctx, message: L10n.t("update.error.github_http", ["status": statusCode], fallback: "获取 GitHub 版本信息失败（来源不受信任）"))
+                    self.finishCheckFailure(ctx, message: L10n.t("update.error.untrusted_source", fallback: "无法验证更新来源，请检查网络或代理设置后重试。"))
                     return
                 }
                 if statusCode == 404 {

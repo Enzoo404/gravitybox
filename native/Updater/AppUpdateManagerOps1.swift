@@ -82,27 +82,41 @@ extension AppUpdateManager {
         func stripBalancedHtmlBlocks(_ source: String, tag: String) -> String {
             let openPattern = "<\(tag)\\b[^>]*>"
             guard let openRe = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]) else { return source }
-            var s = source
-            while let openMatch = openRe.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-                  let openRange = Range(openMatch.range, in: s) {
-                if let (_, closeEnd) = findMatchingCloseTagEnd(s, tag: tag, from: openRange.upperBound) {
-                    s.replaceSubrange(openRange.lowerBound..<closeEnd, with: "\n")
+            var out = ""
+            var cursor = source.startIndex
+            while cursor < source.endIndex,
+                  let openMatch = openRe.firstMatch(in: source, range: NSRange(cursor..<source.endIndex, in: source)),
+                  let openRange = Range(openMatch.range, in: source) {
+                out.append(contentsOf: source[cursor..<openRange.lowerBound])
+                out.append("\n")
+                if source[openRange].hasSuffix("/>") {
+                    cursor = openRange.upperBound
+                    continue
+                }
+                if let (_, closeEnd) = findMatchingCloseTagEnd(source, tag: tag, from: openRange.upperBound) {
+                    cursor = closeEnd
                 } else {
+                    cursor = source.endIndex
                     break
                 }
             }
-            return s
+            if cursor < source.endIndex {
+                out.append(contentsOf: source[cursor..<source.endIndex])
+            }
+            return out
         }
 
         func extractChineseDetailsBody(_ source: String) -> String? {
             let openPattern = #"<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*</summary>"#
             guard let regex = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]),
                   let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
-                  let openRange = Range(match.range, in: source),
-                  let (contentEnd, _) = findMatchingCloseTagEnd(source, tag: "details", from: openRange.upperBound) else {
+                  let openRange = Range(match.range, in: source) else {
                 return nil
             }
-            return String(source[openRange.upperBound..<contentEnd])
+            if let (contentEnd, _) = findMatchingCloseTagEnd(source, tag: "details", from: openRange.upperBound) {
+                return String(source[openRange.upperBound..<contentEnd])
+            }
+            return String(source[openRange.upperBound...])
         }
 
         func stripHtmlBlocks(_ source: String, stripDetails: Bool) -> String {

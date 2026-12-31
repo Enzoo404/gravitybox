@@ -569,9 +569,13 @@ extension MenuPanelController {
         }
         switch selectedTab {
         case 0:
-            let cacheKey = currentUsageCacheKey
-            let busy = app.usageManualRefreshPeriods.contains(cacheKey)
-            headerRefreshButton.setBusy(busy, available: true)
+            if !app.reachable {
+                headerRefreshButton.setBusy(false, available: true)
+            } else {
+                let cacheKey = currentUsageCacheKey
+                let busy = app.usageManualRefreshPeriods.contains(cacheKey)
+                headerRefreshButton.setBusy(busy, available: true)
+            }
         case 1:
             if !app.reachable {
                 headerRefreshButton.setBusy(false, available: true)

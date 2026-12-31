@@ -395,7 +395,13 @@ extension DashboardPage {
                     if isSavedOnlyBadge { finalBadgeTint = accessibleWarningColor() }
                     finalStatus = finalStatus.isEmpty ? stale.hint : "\(finalStatus) · \(stale.hint)"
                 }
-                let quotaWarning = QuotaPresentation.warningSummary(quotaContract)
+                let refreshErrForExclude = (acc["quota_refresh_error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let excluded = [statusText, refreshErrForExclude].compactMap { $0 }.filter { !$0.isEmpty }
+                let quotaWarning = QuotaPresentation.warningSummary(
+                    quotaContract,
+                    excluding: excluded,
+                    suppressCarriedGroups: !stale.hint.isEmpty
+                )
                 var warnings: [String] = []
                 if !finalStatus.isEmpty { warnings.append(finalStatus) }
                 if !quotaWarning.isEmpty { warnings.append(quotaWarning) }

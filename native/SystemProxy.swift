@@ -14,12 +14,6 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
     private let cacheLock = NSLock()
     private var readCache: [String: String] = [:]
 
-    func invalidateCache() {
-        cacheLock.lock()
-        readCache.removeAll()
-        cacheLock.unlock()
-    }
-
     func read(account: String) -> String? {
         let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -80,14 +74,12 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
             }
             throw BackendFailure(message: L10n.t(
                 "settings.proxy.keychain_save_failed",
-                ["status": "\(addStatus)"],
-                fallback: "无法将代理凭据保存至钥匙串（OSStatus \(addStatus)）"
+                fallback: "无法将代理凭据保存至钥匙串，请检查钥匙串权限或解锁后重试。"
             ))
         }
         throw BackendFailure(message: L10n.t(
             "settings.proxy.keychain_update_failed",
-            ["status": "\(updateStatus)"],
-            fallback: "无法更新钥匙串中的代理凭据（OSStatus \(updateStatus)）"
+            fallback: "无法更新钥匙串中的代理凭据，请检查钥匙串权限或解锁后重试。"
         ))
     }
 
