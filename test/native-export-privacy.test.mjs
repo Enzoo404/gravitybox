@@ -358,9 +358,7 @@ import Foundation
     const targetTriple = nativeTargetTriple();
     assert.ok(baseArgs.includes(targetTriple), `nativeBuildArgs 必须包含当前架构目标三元组 ${targetTriple}`);
     const hasMainGuard = (await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8')).includes('#if !NATIVE_UI_TEST');
-    if (!hasMainGuard) {
-      return;
-    }
+    assert.ok(hasMainGuard, 'native/Assistant.swift 必须包含 #if !NATIVE_UI_TEST 守卫以便运行原生脱敏契约测试');
     await compileAgainstSwiftCore(repoRoot, {
       sources: [runnerFile],
       output: outBin,
@@ -383,6 +381,6 @@ import Foundation
     assert.deepEqual(JSON.parse(parsed), [['a\r\nb', "'\r\n=1+1", "'  =SUM(A1)", '-0.12', "'-0.12"]]);
     t.diagnostic('OK_02_NATIVE_PRIVACY · OK_03_NATIVE_PROTECTED_PATHS · OK_05_CSV_RFC4180_PARITY');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

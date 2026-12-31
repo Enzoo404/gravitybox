@@ -20,6 +20,7 @@ import {
   ConversationMetricsEngine,
 } from '../dist/hud/metrics-engine.js';
 import { CdpHudBridge } from '../dist/hud/hud-bridge.js';
+import { waitFor } from './helpers/async.mjs';
 
 class MiniElement {
   constructor(tagName = 'div', ownerDocument = null) {
@@ -528,7 +529,10 @@ describe('HR-03 & HR-07: CdpHudBridge 远端局部失败/截断保护与异步�
           timestamp: Date.now(),
         })
       );
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(
+        () => pushed.at(-1)?.availability === 'ready',
+        { timeoutMs: 2000, label: 'initial BTW ready metrics' },
+      );
       const first = pushed.at(-1);
       assert.equal(first.availability, 'ready');
       // forkStepIndex=1 剔除 idx<=1 (9000+1000)，仅计步 3 (100+50=150) + 子步 (20+10=30) = 180
@@ -648,7 +652,10 @@ describe('HR-03 & HR-07: CdpHudBridge 远端局部失败/截断保护与异步�
       bridge.handleRawBindingPayload('t-race', JSON.stringify({
         type: 'SESSION_ATTACHED', conversationId: convB, cascadeId: 'slot-1', paneSlotId: 'slot-1', sessionRevision: 2, timestamp: Date.now(),
       }));
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(
+        () => pushed.some((m) => m.conversationId === convB && m.tokens.totalTokens === 150),
+        { timeoutMs: 2000, label: 'convB immediate push' },
+      );
       assert.ok(pushed.some((m) => m.conversationId === convB && m.tokens.totalTokens === 150), '切至会话 B 必须立即推送，不被旧会话 A 锁饿死');
 
       // 放行 A 第 1 批，断言 A 立即早退，绝不发起第 2 批 (children 5..8)
@@ -1111,7 +1118,7 @@ describe('HR-05 & HR-08 & HR-14: metrics-engine 跨轮子步、swarm_wait 排除
       assert.equal(engine.cache.size, 0, 'clearCache 后在途读取 resolve 绝不得重新填充 cache');
       assert.equal(engine.terminalChildCache.size, 0);
     } finally {
-      await rm(tmp, { recursive: true, force: true });
+      await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 });

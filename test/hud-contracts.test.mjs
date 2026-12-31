@@ -547,7 +547,7 @@ test('复验 5: ConversationMetricsEngine 两级 lstat 门控、子智能体会�
     childDb.close();
     db.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 });
@@ -1679,7 +1679,7 @@ test('Case L: 独立模型切至 Orchestrator/新模型思考与首步流式瞬�
     engine.clearCache();
     db.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 
   // Scenario 3 (防误切 A): Turn 1 Hydrogen 仍在流式生成中，用户预先下拉切换 Orchestrator Neon -> 必须停留在 Hydrogen

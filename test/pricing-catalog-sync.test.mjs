@@ -31,6 +31,7 @@ import {
   sanitizeLiveIdeModelsSnapshot,
 } from '../dist/main.js';
 import { sendBackendRpc, stopBackendChild } from './test-ipc.mjs';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -292,8 +293,8 @@ test('多账号池：ULTRA 当前 + FREE 备用补充 claude-opus-4-6 / claude-s
 });
 
 test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.modelCount 同步计数', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-unpriced-live-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const sandbox = await createSandbox(t, 'gb-unpriced-live-');
+  const dir = sandbox.dir;
 
   const snap = resolvePricingCatalogSnapshot({
     rawPricingTable: DEFAULT_API_PRICES,
@@ -318,6 +319,7 @@ test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.model
   assert.equal(snap.pricingStatus['gemini-5-nova'], undefined);
 
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+  sandbox.register(() => manager.shutdown(2000));
   manager.setActiveOfficialModels(
     Object.keys(snap.prices),
     snap.unpricedLiveModels.map((m) => m.key)
@@ -350,6 +352,7 @@ test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.model
     },
   ]);
   const foldedMgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+  sandbox.register(() => foldedMgr.shutdown(2000));
   foldedMgr.setActiveOfficialModels(
     Object.keys(foldedSnap.prices),
     foldedSnap.unpricedLiveModels.map((m) => m.key)
@@ -364,8 +367,8 @@ test('全新未定价实时模型 unpricedLiveModels 与 UsageStatsManager.model
 });
 
 test('远端缓存与用户自定义价格追踪 publicPricingKeys，同时屏蔽内部实验键', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-public-keys-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const sandbox = await createSandbox(t, 'gb-public-keys-');
+  const dir = sandbox.dir;
 
   await writeFile(
     join(dir, 'remote_pricing.json'),
@@ -380,6 +383,7 @@ test('远端缓存与用户自定义价格追踪 publicPricingKeys，同时屏�
   );
 
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+  sandbox.register(() => manager.shutdown(2000));
   await manager.savePricingTable({
     'my-custom-retired': {
       model: 'my-custom-retired',
@@ -994,11 +998,9 @@ test('远端完整目录热更新：全权接管公开 feedModels/aliases/active
 });
 
 test('P2-C: 远端移出旧公开模型时 UI 公开表同步剔除，但历史未落锁 SQLite 用量仍按内置历史费率准确计价', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-billing-fallback-'));
-  t.after(async () => {
-    resetAndRegisterRemoteModelMetadata({});
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  });
+  const sandbox = await createSandbox(t, 'gb-billing-fallback-');
+  const dir = sandbox.dir;
+  sandbox.register(() => resetAndRegisterRemoteModelMetadata({}));
 
   await writeFile(
     join(dir, 'remote_pricing.json'),
@@ -1051,6 +1053,7 @@ test('P2-C: 远端移出旧公开模型时 UI 公开表同步剔除，但历史�
   }
 
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir: dir });
+  sandbox.register(() => manager.shutdown(2000));
   const { raw, publicKeys } = await manager.getRawPricingCatalog();
   assert.equal(raw['gpt-4o-mini'], undefined);
   assert.equal(publicKeys.has('gpt-4o-mini'), false);
@@ -1184,8 +1187,8 @@ test('main.js 后端启动预热 remote_pricing.json、默认关闭静默外联�
 });
 
 test('autoHealUnpricedHistory 仅计入实际获得有效新定价的记录，不把仍未定价的 $0 哨兵计入 healedCount', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-heal-count-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const sandbox = await createSandbox(t, 'gb-heal-count-');
+  const dir = sandbox.dir;
 
   const convDir = join(dir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
@@ -1212,6 +1215,7 @@ test('autoHealUnpricedHistory 仅计入实际获得有效新定价的记录，�
   }
 
   const mgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
+  sandbox.register(() => mgr.shutdown(2000));
   const before = await mgr.getUsageSummary(true);
   assert.equal(before.all_time.unpriced_models, 2);
 
@@ -1501,16 +1505,15 @@ test('P0-06 & P1-14: gpt-oss-120b 新事件保持未定价且旧锁价保留原�
   const { resolvePricingFromTable, calculateEstimatedUsd } = await import('../dist/pricing.js');
   const { UsageLedger } = await import('../dist/usage-ledger.js');
   const { MODEL_NAMES, MODEL_CAPACITIES } = await import('../dist/model-catalog.js');
-  const { mkdtemp, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
 
   assert.equal(MODEL_NAMES['gpt-oss-120b'], 'GPT-OSS 120B');
   assert.equal(MODEL_CAPACITIES['gpt-oss-120b'], 128000);
   assert.equal(resolvePricingFromTable(DEFAULT_API_PRICES, 'gpt-oss-120b', 1_760_000_000), null);
 
-  const dir = await mkdtemp(join(tmpdir(), 'gb-oss-unpriced-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const sandbox = await createSandbox(t, 'gb-oss-unpriced-');
+  const dir = sandbox.dir;
   const ledger = new UsageLedger(dir);
+  sandbox.register(() => ledger.close(2000));
   const nowSec = Math.floor(Date.now() / 1000);
 
   // 1) 新事件保留 Token 且不生成默认美元金额

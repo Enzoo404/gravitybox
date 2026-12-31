@@ -3130,7 +3130,7 @@ test('[02] Windows 汇总和流式明细 JSON/CSV 最终文件隐去完整账号
   const { join } = await import('node:path');
   const ts = (await import('typescript')).default;
   const directory = await mkdtemp(join(tmpdir(), 'gb-usage-export-privacy-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText).toString('base64')}`;
@@ -3191,7 +3191,7 @@ test('[08] 隐私导出兜底脱敏无 email 历史账号、保留全部账号�
   const { join } = await import('node:path');
   const ts = (await import('typescript')).default;
   const dir = await mkdtemp(join(tmpdir(), 'gb-csv-closure-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText).toString('base64')}`;
@@ -3236,7 +3236,7 @@ test('[09] Windows 用量缓存剥离嵌套 periods 并支持失效，Scoop 清�
   assert.equal(coord.getFreshCache('today', 1), null);
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-scoop-manifest-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const { updateScoopManifest } = await import('../tools/update-scoop-manifest.mjs');
   const pkgVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
   const hash = 'a'.repeat(64);

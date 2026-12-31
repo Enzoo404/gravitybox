@@ -102,7 +102,7 @@ test('D02: 账号删除受阻保留原文件与恢复日志，权限恢复后完
     assert.equal(await mgr.getAccount(acc.id),null);
   } finally {
     await chmod(accountsDir, 0o700).catch(() => {});
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -127,7 +127,7 @@ test('D02: 删除成功后残留文件不会在重启 reconcile 中复活（tomb
     assert.equal(index.accounts.some(item => item.id === acc.id), false, '残留文件不得复活已删除账号');
     assert.equal(await restarted.getAccount(acc.id), null, '残留文件应被 tombstone 清理');
   } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -148,7 +148,7 @@ test('D04: 已取消的 signal 直接拒绝刷新，且不写任何文件', asyn
     assert.equal(fetchCalls, 0, '取消后不得发起任何网络请求');
     assert.equal(await accountFile(dir, acc.id), before, '取消后不得写账号文件');
   } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -178,7 +178,7 @@ test('D04: 刷新途中取消 → 不落盘 token/配额/错误，也不继续�
     const persisted = JSON.parse(await accountFile(dir, first.id));
     assert.equal(persisted.quota_refresh_error ?? null, null, '取消不得写成刷新错误');
   } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -212,7 +212,7 @@ test('gemini_all 监控范围聚合 Gemini 主池与 Argon/Carbon 可用配额�
     assert.equal(mgr.getAccountRemaining(acc, 'gemini_all'), 25);
     assert.equal(mgr.getAccountRemaining(acc, 'gemini'), 80);
   } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 });
@@ -221,7 +221,7 @@ test('gemini_all 监控范围聚合 Gemini 主池与 Argon/Carbon 可用配额�
 describeContractGroup("账号与事务 · cleanup-contracts", { concurrency: false }, async () => {
 test('a successful live quota refresh commits its final account exactly once', async t => {
   const state = await mkdtemp(join(tmpdir(), 'gb-refresh-commit-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
+  t.after(() => rm(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const manager = new AccountsManager(state);
   const account = await manager.upsertAccount({
     email: 'fixture@example.invalid', refreshToken: 'synthetic-refresh',
@@ -271,7 +271,7 @@ test('恢复材料有7天期限，超期自动脱敏清理，待完成事务不�
 describeContractGroup("账号与事务 · optimization-20261023", { concurrency: false }, async () => {
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'gb-optimization-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -470,7 +470,7 @@ test('R04: computeAccountRevision 与卡片重绘指纹契约对齐', async () =
     assert.ok(accSummary.revision, 'listAccounts 必须包含顶层 revision');
     assert.equal(accSummary.quota_last_updated, baseAccount.quota.last_updated, 'listAccounts 必须包含顶层 quota_last_updated');
   } finally {
-    await rm(sandbox, { recursive: true, force: true }).catch(() => {});
+    await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 });
@@ -544,7 +544,7 @@ test('A07: setAutoSwitchConfig 支持局部更新且 selectBestAccount 遵守 en
     assert.equal(resEnabled.shouldSwitch, true, `额度降至 5%（<=15%）时应当推荐切号, 实际: ${JSON.stringify(resEnabled)}`);
     assert.equal(resEnabled.bestCandidate?.email, 'spare@example.com');
   } finally {
-    await rm(sandbox, { recursive: true, force: true }).catch(() => {});
+    await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 });
@@ -776,7 +776,7 @@ test('AccountsManager: BOM/NUL 容错、CRUD、重排序与快照持久化', asy
     assert.equal(afterDelete.accounts.length, 1);
     assert.equal(afterDelete.accounts[0].id, acc2.id);
   } finally {
-    await rm(sandbox, { recursive: true, force: true });
+    await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -803,14 +803,14 @@ test('AccountsManager: 多账号索引与自定义标签保存读取验证', asy
     assert.equal(loaded.accounts[0].email, 'export2@test.com');
     assert.equal(loaded.accounts[0].custom_label, '标签2');
   } finally {
-    await rm(sandbox, { recursive: true, force: true });
+    await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 });
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("账号与事务 · visual-audit-optimization", { concurrency: false }, async () => {
-test('账号重命名仅更新名称，保持凭据、禁用状态、配额与顺序',async t=>{const d=await mkdtemp(join(tmpdir(),'gb-name-'));t.after(()=>rm(d,{recursive:true,force:true}));const m=new AccountsManager(d);let a=await m.upsertAccount({email:'fixture@example.invalid',refreshToken:'synthetic-refresh',accessToken:'synthetic-access',expiresIn:3600});a.disabled=true;a.disabled_reason='fixture';a.quota={models:[],last_updated:123,quota_groups:[],source:'cloud'};await m.saveAccount(a);const before=JSON.parse(JSON.stringify(await m.getAccount(a.id))),idx=await m.loadIndex();const renamed=await m.renameAccount(a.id,'  新名称  ');assert.equal(renamed.name,'新名称');for(const key of Object.keys(before).filter(k=>k!=='name'))assert.deepEqual(renamed[key],before[key],key);const next=await m.loadIndex();assert.deepEqual(next.accounts.map(a=>a.id),idx.accounts.map(a=>a.id));assert.equal(next.current_account_id,idx.current_account_id);for(const name of[null,undefined,'x'.repeat(81)])await assert.rejects(m.renameAccount(a.id,name));assert.equal((await m.getAccount(a.id)).name,'新名称');const reset=await m.renameAccount(a.id,' ');assert.equal(reset.name,'fixture');for(const key of Object.keys(before).filter(k=>k!=='name'))assert.deepEqual(reset[key],before[key],key);});
+test('账号重命名仅更新名称，保持凭据、禁用状态、配额与顺序',async t=>{const d=await mkdtemp(join(tmpdir(),'gb-name-'));t.after(()=>rm(d,{ recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));const m=new AccountsManager(d);let a=await m.upsertAccount({email:'fixture@example.invalid',refreshToken:'synthetic-refresh',accessToken:'synthetic-access',expiresIn:3600});a.disabled=true;a.disabled_reason='fixture';a.quota={models:[],last_updated:123,quota_groups:[],source:'cloud'};await m.saveAccount(a);const before=JSON.parse(JSON.stringify(await m.getAccount(a.id))),idx=await m.loadIndex();const renamed=await m.renameAccount(a.id,'  新名称  ');assert.equal(renamed.name,'新名称');for(const key of Object.keys(before).filter(k=>k!=='name'))assert.deepEqual(renamed[key],before[key],key);const next=await m.loadIndex();assert.deepEqual(next.accounts.map(a=>a.id),idx.accounts.map(a=>a.id));assert.equal(next.current_account_id,idx.current_account_id);for(const name of[null,undefined,'x'.repeat(81)])await assert.rejects(m.renameAccount(a.id,name));assert.equal((await m.getAccount(a.id)).name,'新名称');const reset=await m.renameAccount(a.id,' ');assert.equal(reset.name,'fixture');for(const key of Object.keys(before).filter(k=>k!=='name'))assert.deepEqual(reset[key],before[key],key);});
 
 test('P1-16 & P1-20: 落盘配额告警/错误跨语种动态重翻译并语义去重，rebuildIndex 失效内存缓存', async t => {
   const { bt, setActiveLocale, getActiveLocale } = await import('../dist/i18n.js');
@@ -819,7 +819,7 @@ test('P1-16 & P1-20: 落盘配额告警/错误跨语种动态重翻译并语义�
   t.after(() => setActiveLocale(prevLocale));
 
   const d = await mkdtemp(join(tmpdir(), 'gb-p116-'));
-  t.after(() => rm(d, { recursive: true, force: true }));
+  t.after(() => rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const mgr = new AccountsManager(d);
 
   setActiveLocale('zh-Hans');
@@ -942,9 +942,9 @@ test('v1.1.3 Issue #20: JSON 批量导入、嵌套 token 解析、过期时间�
   const stateDir = await mkdtemp(join(tmpdir(), 'gb-v113-import-state-'));
   const restoreDir = await mkdtemp(join(tmpdir(), 'gb-v113-restore-state-'));
   t.after(async () => {
-    await rm(srcDir, { recursive: true, force: true });
-    await rm(stateDir, { recursive: true, force: true });
-    await rm(restoreDir, { recursive: true, force: true });
+    await rm(srcDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await rm(restoreDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const prevClientId = process.env.GRAVITYBOX_GOOGLE_CLIENT_ID;
@@ -1147,7 +1147,7 @@ test('v1.1.3 Issue #20: JSON 批量导入、嵌套 token 解析、过期时间�
 
 test('删号同步静默清理命中的切号恢复快照，并保护未完成事务与无关账号快照', async t => {
   const rootDir = await mkdtemp(join(tmpdir(), 'gb-purge-recovery-'));
-  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const stateDir = join(rootDir, 'state');
   const profileDir = join(rootDir, 'profile');
   await mkdir(stateDir, { recursive: true });
@@ -1296,7 +1296,7 @@ test('删号同步静默清理命中的切号恢复快照，并保护未完成�
 
 test('Core-P2-4: getAccount / saveAccount / deleteAccount 拒绝非字符串与空白账号 ID', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-invalid-id-guard-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const mgr = new AccountsManager(dir);
 
   for (const badId of [undefined, null, 123, '', '   ', '../escape']) {

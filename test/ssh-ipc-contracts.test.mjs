@@ -23,6 +23,7 @@ import {
 } from '../dist/main.js';
 import { AccountsManager } from '../dist/accounts.js';
 import { resolveClientIpcTarget } from '../dist/platform/ipc.js';
+import { waitFor } from './helpers/async.mjs';
 import { stopBackendChild } from './test-ipc.mjs';
 
 function startMockCdpServer({ dictVersion = 'test-dict', onEvaluate } = {}) {
@@ -329,9 +330,11 @@ test('Controller remoteSessions：30s 缓存、并发去重、10m 断连保留�
     assert.ok(expiredRes[0].quota, 'auth_expired 必须保留上次配额快照');
 
     // 焦点追踪：远程窗口触发 focus -> remote:<key>
-    await new Promise(r => setTimeout(r, 10));
     cdpServer.emitFocus('remote-1');
-    await new Promise(r => setTimeout(r, 25));
+    await waitFor(
+      () => controller.getFocusedContextKey() === `remote:${remoteKey}`,
+      { timeoutMs: 2000, label: 'focused remote context key' },
+    );
     assert.equal(controller.getFocusedContextKey(), `remote:${remoteKey}`);
 
     // maintenancePreflight 返回活跃 SSH 窗口计数与脱敏主机名
@@ -615,9 +618,11 @@ test('关HUD（observeOnly）不断开页面发现与SSH观测，且同主机多
 
     // 窗口焦点事件节流触发 publish() 且更新 focusedEnvironmentId
     const publishesBeforeFocus = publishCount;
-    await new Promise(r => setTimeout(r, 15));
     cdpServer.emitFocus('ssh-win-2');
-    await new Promise(r => setTimeout(r, 30));
+    await waitFor(
+      () => controller.getFocusedEnvironmentId() === expectedEnvId && publishCount > publishesBeforeFocus,
+      { timeoutMs: 2000, label: 'focused environment publish' },
+    );
     assert.equal(controller.getFocusedEnvironmentId(), expectedEnvId);
     assert.ok(publishCount > publishesBeforeFocus, '__gravityboxWindowFocus 必须触发 publish()');
   } finally {

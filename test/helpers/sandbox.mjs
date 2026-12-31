@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,14 +8,17 @@ import { join } from 'node:path';
  */
 export async function rmRetry(target, opts = {}) {
   if (!target) return;
-  const {
-    recursive = true,
-    force = true,
-    maxRetries = 6,
-    retryDelay = 50,
-    ...rest
-  } = opts;
+  const { recursive = true, force = true, maxRetries = 10, retryDelay = 50, ...rest } = opts;
   await rm(target, { recursive, force, maxRetries, retryDelay, ...rest });
+}
+
+/**
+ * Synchronous Windows EBUSY-safe recursive removal with bounded retries.
+ */
+export function rmSyncRetry(target, opts = {}) {
+  if (!target) return;
+  const { recursive = true, force = true, maxRetries = 10, retryDelay = 50, ...rest } = opts;
+  rmSync(target, { recursive, force, maxRetries, retryDelay, ...rest });
 }
 
 /**

@@ -49,7 +49,8 @@ test('P1-05: canonicalPayload 限制嵌套深度，不触发栈溢出', async ()
   assert.throws(() => canonicalPayload({ command: 'ping', a: deep }), /nesting depth exceeded/);
 });
 
-test('P1-06: IdempotencyStore 在途预约超时唤醒 waiter 后，绝不再为同一幂等键授予第二个 owner', async () => {
+test('P1-06: IdempotencyStore 在途预约超时唤醒 waiter 后，绝不再为同一幂等键授予第二个 owner', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const store = new IdempotencyStore({
     inFlightTimeoutMs: 40,
   });
@@ -64,8 +65,8 @@ test('P1-06: IdempotencyStore 在途预约超时唤醒 waiter 后，绝不再为
   });
   assert.equal(waiter.state, 'waiting');
 
-  // 真实等待超过 inFlightTimeoutMs，原 owner 尚未 complete/fail
-  await new Promise((resolve) => setTimeout(resolve, 90));
+  // 虚拟时钟推进超过 inFlightTimeoutMs，原 owner 尚未 complete/fail
+  t.mock.timers.tick(90);
   const retryReplies = [];
   const retry = store.reserveWithToken('idem-p106', 'fp-1', (val) => retryReplies.push(val), {
     ok: false,

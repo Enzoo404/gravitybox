@@ -22,12 +22,12 @@ test('Google account login uses loopback, state and S256 PKCE; tokens stay behin
 test('OAuth cancel, expiration and denied consent do not save accounts',async t=>{
  let saves=0;const login=new GoogleAccountLogin(async()=>{saves++},async()=>{throw Error('must not request token')},80);t.after(()=>login.close());
  const a=await login.begin();assert.equal(login.cancel(a.id).phase,'cancelled');await assert.rejects(fetch(callback(a.url,new URL(a.url).searchParams.get('state'))));
- const b=await login.begin();await new Promise(r=>setTimeout(r,100));assert.equal(login.status(b.id).phase,'expired');
+ const b=await login.begin();assert.equal((await settled(login,b.id)).phase,'expired');
  const c=await login.begin();const denied=callback(c.url,new URL(c.url).searchParams.get('state'));denied.searchParams.set('error','access_denied');await fetch(denied);assert.equal(login.status(c.id).phase,'cancelled');assert.equal(saves,0);
 });
 test('OAuth cancelled during exchange aborts network and prevents saving',async t=>{
  let saves=0;const login=new GoogleAccountLogin(async()=>{saves++},async(_u,options)=>new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true})));t.after(()=>login.close());
- const a=await login.begin();await fetch(callback(a.url,new URL(a.url).searchParams.get('state')));assert.equal(login.status(a.id).phase,'exchanging');login.cancel(a.id);await turn();assert.equal(login.status(a.id).phase,'cancelled');assert.equal(saves,0);
+ const a=await login.begin();await fetch(callback(a.url,new URL(a.url).searchParams.get('state')));assert.equal(login.status(a.id).phase,'exchanging');login.cancel(a.id);assert.equal((await settled(login,a.id)).phase,'cancelled');assert.equal(saves,0);
 });
 test('OAuth malformed token and Google errors are sanitized, never stored',async t=>{
  for(const reply of [()=>Response.json({access_token:'only-access'}),()=>new Response('sensitive-token-error',{status:400})]){

@@ -65,7 +65,7 @@ test('check-arch: 域 Barrel 边界拦截越界深层导入并放行同域与 ty
 
 test('check-arch: 棘轮能拦截新增超行文件、any 增长与循环依赖增长', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-arch-gate-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   await mkdir(join(dir, 'src'), { recursive: true });
   await mkdir(join(dir, 'runtime'), { recursive: true });
 
@@ -176,7 +176,7 @@ test('Phase 1A 性能契约：IPC 路由器按需懒加载冷门域，空账本�
 
 test('Phase 2A 门禁契约：全栈棘轮覆盖 Swift/React/Rust 超行拦截，且 native-build 支持递归子目录', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-fullstack-arch-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   await mkdir(join(dir, 'src'), { recursive: true });
   await mkdir(join(dir, 'runtime'), { recursive: true });
   await mkdir(join(dir, 'native', 'Core'), { recursive: true });
@@ -210,7 +210,7 @@ test('Phase 2A 门禁契约：全栈棘轮覆盖 Swift/React/Rust 超行拦截�
 
 test('check-arch: arch/i18n-unused-keys 拦截死键并放行动态前缀与 .win 平台后缀', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-i18n-unused-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   await mkdir(join(dir, 'src'), { recursive: true });
   await mkdir(join(dir, 'assets', 'i18n'), { recursive: true });
 
@@ -273,7 +273,7 @@ test('check-arch: arch/i18n-unused-keys 拦截死键并放行动态前缀与 .wi
 
 test('check-arch: evaluateArchitectureGate 对非数值或负数棘轮上限 fail-closed，不因 NaN 静默放行', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-arch-invalid-ratchet-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   await mkdir(join(dir, 'src'), { recursive: true });
   await writeFile(join(dir, 'src', 'a.ts'), "import { b } from './b.js';\nexport const a: any = b;\n");
   await writeFile(join(dir, 'src', 'b.ts'), "import { a } from './a.js';\nexport const b = a;\n");

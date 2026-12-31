@@ -13,7 +13,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const quota = pct => ({ models: [{ name: 'gemini-test', percentage: pct, percentage_known: true, reset_time: '' }], quota_groups: [{ display_name: 'Gemini', buckets: [{ bucket_id: 'gemini-5h', window: '5h', remaining_fraction: pct / 100, remaining_fraction_known: true, reset_time: '' }] }], last_updated: now(), is_forbidden: false, model_forwarding_rules: {} });
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'gb-lifecycle-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const stateDir = join(root, 'state'), profile = join(root, 'profile');
   await mkdir(join(profile, 'User', 'globalStorage'), { recursive: true });
   const db = join(profile, 'User', 'globalStorage', 'state.vscdb');

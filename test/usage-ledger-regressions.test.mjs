@@ -1201,11 +1201,12 @@ test('R2-P2-01: corrupt historical rate_locks JSON does not abort saving valid s
   }
 });
 
-test('P1-06: IdempotencyStore never grants a second owner while the original task is still in-flight past maxInFlightHoldMs', async () => {
+test('P1-06: IdempotencyStore never grants a second owner while the original task is still in-flight past maxInFlightHoldMs', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const store = new IdempotencyStore({ inFlightTimeoutMs: 25, maxInFlightHoldMs: 50, resultTtlMs: 60_000 });
   const r1 = store.reserveWithToken('k-long', 'fp-long', () => {});
   assert.equal(r1.state, 'owner');
-  await new Promise(r => setTimeout(r, 80));
+  t.mock.timers.tick(80);
 
   const retryReplies = [];
   const r2 = store.reserveWithToken('k-long', 'fp-long', res => retryReplies.push(res), { ok: false, error: 'timeout' });

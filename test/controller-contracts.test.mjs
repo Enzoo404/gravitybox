@@ -281,7 +281,7 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       await mockServer.close();
       httpsServer.closeAllConnections?.();
       await new Promise((resolve) => httpsServer.close(() => resolve()));
-      await rm(profileDir, { recursive: true, force: true });
+      await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 

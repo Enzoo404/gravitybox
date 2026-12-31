@@ -279,7 +279,9 @@ test('Gemini 4 Hydrogen / Helium 归入基础 Gemini 共享池，不单独列为
       'gemini-4-xenon-high': { displayName: 'Gemini 4 Xenon (High)', quotaBucketName: 'Gemini 4 Xenon', quotaInfo: { remainingFraction: 0.85, resetTime: future } },
     },
   }, stamp);
-  for (const m of models.filter(m => m.model_id.includes('hydrogen') || m.model_id.includes('helium'))) {
+  const hydrogenHeliumModels = models.filter(m => m.model_id.includes('hydrogen') || m.model_id.includes('helium'));
+  assert.equal(hydrogenHeliumModels.length, 5);
+  for (const m of hydrogenHeliumModels) {
     assert.equal(m.family, 'gemini');
   }
 

@@ -168,7 +168,7 @@ test('AccountSwitchService.guardStopped 区分 UI 运行、仅残留守护进程
     const okRes = await crashpadOnlySvc.switchAccount(acc.id);
     assert.equal(okRes.switchedTo, 'guard@example.test');
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

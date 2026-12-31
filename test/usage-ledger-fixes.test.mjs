@@ -21,6 +21,7 @@ import {
 } from '../dist/usage-aggregate.js';
 import { ProtobufWriter as W } from '../dist/protobuf.js';
 import { setActiveLocale, getActiveLocale } from '../dist/i18n.js';
+import { waitFor } from './helpers/async.mjs';
 
 async function withFixture(t, fn) {
   const root = await mkdtemp(join(tmpdir(), 'gb-usage-fixes-'));
@@ -258,6 +259,7 @@ test('P0-10 & P0-11: zero-sentinel 与缺失 cacheWrite 锁在 lockedCost 与 le
       limit: 10,
     });
     assert.equal(page.total, 2);
+    assert.equal(page.rows.length, 2);
     for (const row of page.rows) {
       assert.equal(row.estimated_usd, null);
       assert.equal(row.priced, false);
@@ -753,6 +755,7 @@ test('P1-3: 未知模型盘上语言中立存储与中英切换零分裂聚合/�
       limit: 10,
     });
     assert.equal(searchEn.total, 2);
+    assert.equal(searchEn.rows.length, 2);
     assert.ok(searchEn.rows.every(r => r.model === 'Unknown Model'));
 
     setActiveLocale('zh-Hans');
@@ -968,8 +971,17 @@ test('跨 source_id 三轮以上归并、存量重复自愈、稳定 source_id �
     // 4. 验证 largeLedger 分支也会保存持久化文件缓存
     mgr.largeLedger = true;
     await mgr.getUsageSummary(true);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const persistedRaw = JSON.parse(await readFile(persistPath, 'utf8'));
+    const persistedRaw = await waitFor(
+      async () => {
+        try {
+          const raw = JSON.parse(await readFile(persistPath, 'utf8'));
+          return raw?.entries?.[stableDb] ? raw : false;
+        } catch {
+          return false;
+        }
+      },
+      { timeoutMs: 3000, label: 'persisted file cache in largeLedger branch' },
+    );
     assert.ok(persistedRaw?.entries?.[stableDb], 'largeLedger 分支下也必须持久化文件缓存');
   });
 });

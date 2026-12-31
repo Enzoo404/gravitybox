@@ -160,7 +160,7 @@ test('Scenario 1: computeStandbyRefreshStatus, plain-language OAuth patterns, IP
   const prevLocale = getActiveLocale();
   t.after(async () => {
     setActiveLocale(prevLocale);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const mgr = new AccountsManager(dir);
@@ -331,7 +331,7 @@ test('Scenario 2: refreshAllQuotas skips expired standby without OAuth client an
     else process.env.GRAVITYBOX_GOOGLE_CLIENT_ID = prevCid;
     if (prevSec === undefined) delete process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET;
     else process.env.GRAVITYBOX_GOOGLE_CLIENT_SECRET = prevSec;
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -417,7 +417,7 @@ test('Scenario 2: refreshAllQuotas skips expired standby without OAuth client an
 test('Scenario 3: opportunistic token harvest (strict email match, >+60s expiry, live & outgoing switch)', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gb-standby-s3-'));
   t.after(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const stateDir = join(root, 'state');
@@ -544,7 +544,7 @@ test('Scenario 4: evaluateStandbyCandidate & selectBestAccount 3-tier ordering, 
   const prevLocale = getActiveLocale();
   t.after(async () => {
     setActiveLocale(prevLocale);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   setActiveLocale('zh-Hans');
 

@@ -490,7 +490,7 @@ test('v2 存储治理: macOS TCC ~/.Trash 受限(EPERM/EACCES)时退出重扫、
     assert.equal((await lstat(join(profile, 'Code Cache', 'b.bin'))).size, 1024);
 
     // 5a. 目标目录不存在时，clear 不会生成空快照目录
-    await rm(join(profile, 'GPUCache'), { recursive: true, force: true });
+    await rm(join(profile, 'GPUCache'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     const missingScan = await m.scan();
     const zeroClear = await m.clear(missingScan.token, ['GPUCache']);
     assert.equal(zeroClear.moved, 0);

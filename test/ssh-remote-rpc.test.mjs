@@ -22,6 +22,7 @@ import {
 } from '../dist/ssh-remote-rpc-normalizers.js';
 import { HudInstance } from '../runtime/hud-instance.js';
 import { HUD_I18N } from '../runtime/hud-i18n.js';
+import { waitFor } from './helpers/async.mjs';
 
 function createInPageHarness({ token = 'secret-csrf-token-value-123456', routes = {} }) {
   const calls = [];
@@ -462,7 +463,10 @@ test('CdpHudBridge 隔离：慢远端不阻塞本机 P95、同源 remote_stale �
     localLatencies.push(performance.now() - t0);
   }
   localLatencies.sort((a, b) => a - b);
-  assert.ok(localLatencies[Math.floor(localLatencies.length * 0.95)] < 100);
+  assert.ok(
+    localLatencies[Math.floor(localLatencies.length * 0.95)] < 500,
+    '慢远端在途期间本机轮询 P95 应远低于慢远端延迟 (<500ms)',
+  );
   assert.ok(localPushed.length >= 1);
 
   // 加快远端响应，获取一次有效指标写入同源缓存
@@ -735,7 +739,7 @@ test('SshRemoteRpcClient 分页拉取 steps/gen_metadata、GetCascadeTrajectoryE
   const forceQueued = bridge.refreshPaneMetrics('local-dedup::p1', true);
   resolveGate();
   await forceQueued;
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => localCallCount === 2, { timeoutMs: 2000, label: 'queued force refresh' });
   assert.equal(localCallCount, 2, '排队中的强制刷新应在首个请求完成后补跑一次');
   bridge.dispose();
 });

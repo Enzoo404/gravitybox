@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { UsageStatsManager } from '../dist/usage.js';
@@ -25,15 +24,13 @@ function sha256(text) {
 }
 
 async function createIsolatedWorkspace(t, prefix) {
-  const root = await mkdtemp(join(tmpdir(), prefix));
+  const sandbox = await createSandbox(t, prefix);
+  const root = sandbox.dir;
   const geminiDir = join(root, 'gemini');
   const stateDir = join(root, 'state');
   await mkdir(geminiDir, { recursive: true, mode: 0o700 });
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
-  });
-  return { root, geminiDir, stateDir };
+  return { root, geminiDir, stateDir, register: sandbox.register };
 }
 
 function makeLocalEvent({
@@ -124,15 +121,17 @@ function createWiredCoordinator({ stateDir, usageManager, getTargets, resolveMat
 }
 
 test('M2-E2E-1: 本地账号A + 远端SSH账号B混账并账、默认加总占比、离线主机提示与IPC投影', async t => {
-  const { geminiDir, stateDir } = await createIsolatedWorkspace(t, 'gb-m2-e2e-1-');
+  const { geminiDir, stateDir, register } = await createIsolatedWorkspace(t, 'gb-m2-e2e-1-');
   const nowSec = Math.floor(Date.now() / 1000) - 60;
   const ledger = new UsageLedger(stateDir);
+  register(() => ledger.close(2000));
   await ledger.save([
     makeLocalEvent({ id: 'a1', ts: nowSec - 120, input: 3000, output: 1000, cached: 0 }),
     makeLocalEvent({ id: 'a2', ts: nowSec - 60, input: 1500, output: 500, cached: 0 }),
   ]);
 
   const usageManager = new UsageStatsManager({ geminiDir, stateDir });
+  register(() => usageManager.shutdown(2000));
   usageManager.setKnownAccounts([
     { id: 'acc-a', email: 'local-a@example.invalid', name: 'Local A' },
   ]);
@@ -233,9 +232,10 @@ test('M2-E2E-1: 本地账号A + 远端SSH账号B混账并账、默认加总占�
 });
 
 test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 筛选、缓存隔离与 IPC periods 约束', async t => {
-  const { geminiDir, stateDir } = await createIsolatedWorkspace(t, 'gb-m2-e2e-2-');
+  const { geminiDir, stateDir, register } = await createIsolatedWorkspace(t, 'gb-m2-e2e-2-');
   const nowSec = Math.floor(Date.now() / 1000) - 120;
   const ledger = new UsageLedger(stateDir);
+  register(() => ledger.close(2000));
   await ledger.save([
     makeLocalEvent({ id: 'la', ts: nowSec - 10, input: 700, output: 200, cached: 100, accountId: 'acc-a', accountEmail: 'local-a@example.invalid' }),
     makeLocalEvent({ id: 'lb', ts: nowSec - 5, input: 300, output: 150, cached: 50, accountId: 'acc-b', accountEmail: 'remote-b@example.invalid' }),
@@ -244,6 +244,7 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
   const ssh1Id = buildRemoteEnvironmentId('demo-ssh-host');
   const ssh2Id = buildRemoteEnvironmentId('demo-ssh-host-b');
   const usageManager = new UsageStatsManager({ geminiDir, stateDir });
+  register(() => usageManager.shutdown(2000));
   usageManager.setKnownAccounts([
     { id: 'acc-a', email: 'local-a@example.invalid' },
     { id: 'acc-b', email: 'remote-b@example.invalid' },
@@ -330,8 +331,9 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
   assert.equal('periods' in ipcFiltered, false);
 
   // 切换至大账本路径（> 50,000 行）并验证双路径对齐
-  const { geminiDir: lgGemini, stateDir: lgState } = await createIsolatedWorkspace(t, 'gb-m2-e2e-2-lg-');
+  const { geminiDir: lgGemini, stateDir: lgState, register: registerLg } = await createIsolatedWorkspace(t, 'gb-m2-e2e-2-lg-');
   const lgLedger = new UsageLedger(lgState);
+  registerLg(() => lgLedger.close(2000));
   await lgLedger.save([
     makeLocalEvent({ id: 'lg-init', ts: nowSec - 20, input: 700, output: 200, cached: 100, accountId: 'acc-a', accountEmail: 'local-a@example.invalid' }),
   ]);
@@ -372,6 +374,7 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
   }
 
   const lgManager = new UsageStatsManager({ geminiDir: lgGemini, stateDir: lgState });
+  registerLg(() => lgManager.shutdown(2000));
   lgManager.setKnownAccounts([
     { id: 'acc-a', email: 'local-a@example.invalid' },
     { id: 'acc-b', email: 'remote-b@example.invalid' },
@@ -423,9 +426,10 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
 });
 
 test('M2-E2E-3: usage_events 小账本与大账本脱敏字段与环境/置信度字段对齐', async t => {
-  const { geminiDir, stateDir } = await createIsolatedWorkspace(t, 'gb-m2-e2e-3-');
+  const { geminiDir, stateDir, register } = await createIsolatedWorkspace(t, 'gb-m2-e2e-3-');
   const nowSec = Math.floor(Date.now() / 1000) - 90;
   const ledger = new UsageLedger(stateDir);
+  register(() => ledger.close(2000));
   await ledger.save([
     {
       ...makeLocalEvent({ id: 'loc-1', ts: nowSec - 20, input: 100, output: 50, cached: 0 }),
@@ -435,6 +439,7 @@ test('M2-E2E-3: usage_events 小账本与大账本脱敏字段与环境/置信�
 
   const sshEnvId = buildRemoteEnvironmentId('demo-ssh-host');
   const usageManager = new UsageStatsManager({ geminiDir, stateDir });
+  register(() => usageManager.shutdown(2000));
   usageManager.setKnownAccounts([{ id: 'acc-a', email: 'local-a@example.invalid' }]);
   const coordinator = createWiredCoordinator({
     stateDir,
@@ -495,9 +500,10 @@ test('M2-E2E-3: usage_events 小账本与大账本脱敏字段与环境/置信�
 });
 
 test('M2-E2E-5: 断线重连后尾重叠 10 -> 12 流式修订锁价不漂移与重放幂等', async t => {
-  const { geminiDir, stateDir } = await createIsolatedWorkspace(t, 'gb-m2-e2e-5-');
+  const { geminiDir, stateDir, register } = await createIsolatedWorkspace(t, 'gb-m2-e2e-5-');
   const t0 = Math.floor(Date.now() / 1000) - 300;
   const usageManager = new UsageStatsManager({ geminiDir, stateDir });
+  register(() => usageManager.shutdown(2000));
   await usageManager.savePricingTable({
     'claude-sonnet-4-5': { model: 'Claude Sonnet 4.5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
   });
@@ -583,14 +589,16 @@ test('M2-E2E-5: 断线重连后尾重叠 10 -> 12 流式修订锁价不漂移与
 });
 
 test('M2-E2E-6: SSH 未关联归属精确筛选、单账号提示计数透传与 receipt-only 不抬升 remoteSyncRevision', async t => {
-  const { geminiDir, stateDir } = await createIsolatedWorkspace(t, 'gb-m2-e2e-6-');
+  const { geminiDir, stateDir, register } = await createIsolatedWorkspace(t, 'gb-m2-e2e-6-');
   const nowSec = Math.floor(Date.now() / 1000) - 60;
   const ledger = new UsageLedger(stateDir);
+  register(() => ledger.close(2000));
   await ledger.save([
     makeLocalEvent({ id: 'e6-local', ts: nowSec - 120, input: 100_000, output: 0, cached: 0 }),
   ]);
 
   const usageManager = new UsageStatsManager({ geminiDir, stateDir });
+  register(() => usageManager.shutdown(2000));
   usageManager.setKnownAccounts([
     { id: 'acc-a', email: 'local-a@example.invalid', name: 'Local A' },
     { id: 'acc-remote', email: 'remote-b@example.invalid', name: 'Remote B' },
@@ -1368,6 +1376,8 @@ test('F01: 同机多 SSH 别名缺失 executionId 零重复记账（含重启后
       assert.equal(afterIns.meta.total_tokens, expectedFinal);
       assert.equal(afterAnn.totals.total_tokens, expectedFinal);
       assert.equal(afterSum.all_time.estimated_usd, usdBefore, `${order}: 计价锁金额不得漂移`);
+      assert.equal(page.total, expectedReqs, `${order}: 明细总数应与汇总一致`);
+      assert.equal(page.rows.length, expectedReqs, `${order}: 明细返回行非空且数量匹配`);
       assert.equal(page.rows.every((row) => !('alias_environment_ids' in row)), true, '对外 IPC 明细不得泄露 alias_environment_ids');
 
       // 重启后再缺失 executionId（以 B 别名重读）依然零重复记账

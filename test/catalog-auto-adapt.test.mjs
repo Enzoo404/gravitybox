@@ -28,6 +28,8 @@ import {
   matchPricingKeys,
   resolvePricingCatalogSnapshot,
 } from '../dist/pricing.js';
+import { withFixedLocalNoon } from './helpers/clock.mjs';
+import { createSandbox } from './helpers/sandbox.mjs';
 import {
   readValidLiveIdeModelsSnapshot,
   sanitizeLiveIdeModelsSnapshot,
@@ -204,7 +206,7 @@ test('pricing.ts 上游元数据过滤 + -tiered 活跃不误杀 + -extra 折叠
 
 test('live-ide-models.json schema 2 持久化扩展字段并保持 v1 读取兼容', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-live-models-v2-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const snap = sanitizeLiveIdeModelsSnapshot(
     {
@@ -335,8 +337,8 @@ test('usage-scanner 时间戳回查回退：支持多步链接与 usage protobuf
   );
 
   // 5) 端到端 SQLite 扫描验证（无内联时间戳 + 演进字段 + 多步链接含非匹配步）
-  const dir = await mkdtemp(join(tmpdir(), 'gb-scanner-fallback-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sandbox = await createSandbox(t, 'gb-scanner-fallback-');
+  const dir = sandbox.dir;
   const convDir = join(dir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
   const dbPath = join(convDir, 'evolved.db');
@@ -373,21 +375,23 @@ test('usage-scanner 时间戳回查回退：支持多步链接与 usage protobuf
   db.close();
 
   const mgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
+  sandbox.register(() => mgr.shutdown(2000));
   const scan = await mgr.scanDatabaseEvents(dbPath);
   assert.equal(scan.events.length, 1);
   assert.equal(scan.events[0].timestamp_seconds, nowSec);
 });
 
 test('UsageStatsManager 持久化缓存校验拒绝任意 MODEL_PLACEHOLDER_M*，且 ledger worker 同步加载 live-ide-models.json', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-cache-placeholder-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { nowSec: fixedMiddaySec } = withFixedLocalNoon(t);
+  const sandbox = await createSandbox(t, 'gb-cache-placeholder-');
+  const dir = sandbox.dir;
   const convDir = join(dir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
   const dbPath = join(convDir, 'placeholder.db');
   const db = new DatabaseSync(dbPath);
   db.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB); CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
 
-  const nowSec = Math.floor(Date.now() / 1000) - 30;
+  const nowSec = fixedMiddaySec - 30;
   const usageMsg = Buffer.concat([
     W.encodeVarintField(1, 1532),
     W.encodeVarintField(2, 1000),
@@ -467,6 +471,7 @@ test('UsageStatsManager 持久化缓存校验拒绝任意 MODEL_PLACEHOLDER_M*�
   t.after(() => clearObservedIdeModelsForTest());
 
   const mgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
+  sandbox.register(() => mgr.shutdown(2000));
   // 注入自定义 persistCachePath 测试 loadPersistentFileCache 对任意 MODEL_PLACEHOLDER_M* 的拒收
   mgr.persistCachePath = cachePath;
   const summary = await mgr.getUsageSummary(false);
