@@ -29,7 +29,11 @@ import {
   classifyScanErrorCategory,
   runLargeLedgerAggregate as runLargeLedgerAggregateWithCtx,
 } from './manager-collect-large.js';
-import { computeSummaryDiskFingerprint, SUMMARY_DISK_REUSE_WINDOW_MS } from './summary-disk-fingerprint.js';
+import {
+  computeSummaryDiskFingerprint,
+  SUMMARY_DISK_REUSE_WINDOW_MS,
+  type SummaryFingerprintSampledDbTag,
+} from './summary-disk-fingerprint.js';
 
 export interface CollectScanPhaseContext {
   currentMappingEpoch: number;
@@ -55,6 +59,7 @@ export interface CollectScanPhaseContext {
   clearedMemoryDuringLargeScan: boolean;
   liveEventsCount: number;
   precomputedEventsDigest?: string;
+  probeSampledDbTags?: Map<string, SummaryFingerprintSampledDbTag>;
 }
 
 export type CollectScanPhaseOutcome =
@@ -146,6 +151,7 @@ export async function runCollectScanPhase(
   const existingSnapForDiskReuse = cachedByAcc?.data.snapshot_id
     ? host.snapshots.get(cachedByAcc.data.snapshot_id)
     : undefined;
+  let probeSampledDbTags: Map<string, SummaryFingerprintSampledDbTag> | undefined;
   if (
     !forceRefresh &&
     !reportIngestionOnly &&
@@ -164,7 +170,14 @@ export async function runCollectScanPhase(
     (cachedByAcc.data.remote_sync_revision ?? 0) === host.remoteSyncRevision
   ) {
     const probePaths = await discoverDatabaseFiles(host);
-    const probeFp = await computeSummaryDiskFingerprint(host, probePaths, currentMappingEpoch);
+    probeSampledDbTags = new Map<string, SummaryFingerprintSampledDbTag>();
+    const probeFp = await computeSummaryDiskFingerprint(
+      host,
+      probePaths,
+      currentMappingEpoch,
+      undefined,
+      { sampledDbTags: probeSampledDbTags },
+    );
     if (probeFp === cachedByAcc.diskFingerprint) {
       cachedByAcc.expiresAt = Date.now() + 30_000;
       host.touchCustomSummaryCacheOrder(cacheKey);
@@ -521,6 +534,7 @@ export async function runCollectScanPhase(
     skippedLargeRecords,
     failedDatabasesCount,
     diagnostics,
+    probeSampledDbTags,
   };
   const buildReportIngestionSummary = (): TokenUsageSummary =>
     buildReportIngestionSummaryWithCtx(largeCollectCtx);
@@ -563,6 +577,7 @@ export async function runCollectScanPhase(
       clearedMemoryDuringLargeScan,
       liveEventsCount,
       precomputedEventsDigest,
+      probeSampledDbTags,
     },
     runLargeLedgerAggregate,
     buildReportIngestionSummary,

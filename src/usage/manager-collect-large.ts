@@ -9,7 +9,10 @@ import type { CustomDateRange, GenerationEvent, TokenUsageSummary } from '../usa
 import { hydrateLoadedLedgerEvents } from './manager-ledger-sync.js';
 import { computeArchivedEventsFileStamp } from './manager-persistence.js';
 import type { UsageManagerHost } from './manager-types.js';
-import { computeSummaryDiskFingerprint } from './summary-disk-fingerprint.js';
+import {
+  computeSummaryDiskFingerprint,
+  type SummaryFingerprintSampledDbTag,
+} from './summary-disk-fingerprint.js';
 
 export interface LargeLedgerCollectContext {
   host: UsageManagerHost;
@@ -32,6 +35,7 @@ export interface LargeLedgerCollectContext {
   skippedLargeRecords: number;
   failedDatabasesCount: number;
   diagnostics: NonNullable<TokenUsageSummary['database_diagnostics']>;
+  probeSampledDbTags?: Map<string, SummaryFingerprintSampledDbTag>;
 }
 
 export function classifyScanErrorCategory(message = ''): string {
@@ -226,7 +230,13 @@ export async function runLargeLedgerAggregate(ctx: LargeLedgerCollectContext): P
     const activeDbPaths = reuseRecentLargeScan ? (host.lastLargeLedgerScanMeta?.dbPaths ?? dbPaths) : dbPaths;
     const reuseFp =
       failedDatabasesCount === 0 && host.discoveryErrors.length === 0
-        ? await computeSummaryDiskFingerprint(host, activeDbPaths, currentMappingEpoch)
+        ? await computeSummaryDiskFingerprint(
+            host,
+            activeDbPaths,
+            currentMappingEpoch,
+            undefined,
+            ctx.probeSampledDbTags ? { sampledDbTags: ctx.probeSampledDbTags } : undefined,
+          )
         : undefined;
     host.setSummaryCacheEntry(
       cacheKey,
@@ -336,7 +346,13 @@ export async function runLargeLedgerAggregate(ctx: LargeLedgerCollectContext): P
   const activeDbPaths = reuseRecentLargeScan ? (host.lastLargeLedgerScanMeta?.dbPaths ?? dbPaths) : dbPaths;
   const diskFp =
     failedDatabasesCount === 0 && host.discoveryErrors.length === 0
-      ? await computeSummaryDiskFingerprint(host, activeDbPaths, currentMappingEpoch)
+      ? await computeSummaryDiskFingerprint(
+          host,
+          activeDbPaths,
+          currentMappingEpoch,
+          undefined,
+          ctx.probeSampledDbTags ? { sampledDbTags: ctx.probeSampledDbTags } : undefined,
+        )
       : undefined;
   host.setSummaryCacheEntry(
     cacheKey,

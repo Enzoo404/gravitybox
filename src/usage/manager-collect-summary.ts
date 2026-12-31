@@ -424,6 +424,7 @@ export async function collectUsage(
     allCacheHits,
     clearedMemoryDuringLargeScan,
     precomputedEventsDigest,
+    probeSampledDbTags,
   } = ctx;
   let { archivedDbCount, liveEventsCount } = ctx;
 
@@ -729,7 +730,13 @@ export async function collectUsage(
     host.lastAggregationKeysByAccount.delete(cacheKey);
   }
   const smallDiskFp = !incompleteLargeFallback && failedDatabasesCount === 0 && host.discoveryErrors.length === 0
-    ? await computeSummaryDiskFingerprint(host, dbPaths, currentMappingEpoch)
+    ? await computeSummaryDiskFingerprint(
+        host,
+        dbPaths,
+        currentMappingEpoch,
+        undefined,
+        probeSampledDbTags ? { sampledDbTags: probeSampledDbTags } : undefined,
+      )
     : undefined;
   host.setSummaryCacheEntry(
     cacheKey,

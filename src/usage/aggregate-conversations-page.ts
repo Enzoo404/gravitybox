@@ -34,6 +34,12 @@ import { loadConversationMetadataIndex, type ConversationMetadataIndex } from '.
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
 import { resolveNonAnonymousTupleConversationId } from './aggregate-events-helpers.js';
 import {
+  MAX_CACHED_CONV_TUPLES_PER_CONV,
+  tryRunConversationsSqlPushdown,
+  type CachedConversationTupleIndex,
+  type ConversationRawTuple,
+} from './aggregate-conversations-sql-pushdown.js';
+import {
   buildPinnedRevisionCte,
   rateProfilesLeftJoinSql,
   resolvedRatePriceExpr,
@@ -46,17 +52,12 @@ export {
   normalizeConversationSortBy,
   normalizePublicConversationIdFilter,
   queryInMemoryUsageConversationsPage,
+  type CachedConversationTupleIndex,
+  type ConversationRawTuple,
   type UsageConversationRow,
   type UsageConversationSortBy,
   type UsageConversationsPage,
 };
-
-export type ConversationRawTuple = readonly [string, string, string, string, string, string];
-
-export interface CachedConversationTupleIndex {
-  hasAnonymousRows: boolean;
-  byConvId: Map<string, ConversationRawTuple[] | null>;
-}
 
 interface CachedConversationScope {
   metadataIndex: ConversationMetadataIndex;
@@ -66,7 +67,6 @@ interface CachedConversationScope {
 
 const MAX_CACHED_CONVERSATION_SCOPES_PER_DB = 8;
 const MAX_CACHED_CONVERSATION_SCOPES_GLOBAL = 8;
-const MAX_CACHED_CONV_TUPLES_PER_CONV = 24;
 const V3_CONVERSATION_SELECT_COLS =
   'ei.event_key, ei.timestamp, ei.source_id, ei.legacy_event_key, ei.account_id, ei.account_email, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.model, ei.thinking_effort, ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens, ei.streaming_duration_seconds, ei.turn_index, ei.db_file';
 let conversationScopeCacheByDb = new WeakMap<DatabaseSync, Map<string, CachedConversationScope>>();
@@ -423,18 +423,49 @@ export function ledgerConversationsPage(
       effectiveAccountId === 'all' &&
       effectiveEnvId === 'all';
     const scanHint = isUnfilteredFullScan ? ' NOT INDEXED' : '';
+    const whereSql = conditions.join(' AND ');
+    if (colSrc.isV3 && pinnedMaxSeq === null) {
+      const pushdown = tryRunConversationsSqlPushdown({
+        db,
+        revision: snapshot.revision,
+        rateRevision: snapshot.rateRevision,
+        whereSql,
+        params,
+        scanHint,
+        hasProfiles,
+        metadataIndex,
+      });
+      if (pushdown.applied) {
+        const materializedEntries = materializeConversationEntries(pushdown.buckets, metadataIndex);
+        setCachedConversationScope(
+          db,
+          dbCacheKey,
+          scopeCacheKey,
+          metadataIndex,
+          materializedEntries,
+          pushdown.tupleIndex,
+        );
+        return sliceMaterializedConversationsPage(
+          materializedEntries,
+          normalizeConversationSortBy(options.sortBy),
+          options.offset,
+          options.limit,
+          options.query,
+        );
+      }
+    }
     const selectSql = colSrc.isV3
       ? `SELECT ${V3_CONVERSATION_SELECT_COLS}, ${priceExpr} AS unit_price, l.usd
          FROM events ei${scanHint}
          LEFT JOIN rate_locks l ON l.event_key=ei.event_key
          ${profileJoin}
-         WHERE ${conditions.join(' AND ')}`
+         WHERE ${whereSql}`
       : `SELECT e.payload, ${priceExpr} AS unit_price, l.usd
          FROM event_index ei
          JOIN events e ON e.event_key=ei.event_key
          LEFT JOIN rate_locks l ON l.event_key=ei.event_key
          ${profileJoin}
-         WHERE ${conditions.join(' AND ')}`;
+         WHERE ${whereSql}`;
     rowIterable = db.prepare(selectSql).iterate(...params) as Iterable<Record<string, unknown>>;
   } else {
     const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);

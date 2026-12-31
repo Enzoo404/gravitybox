@@ -1684,3 +1684,327 @@ test('Perf-3: ledgerEventPage 游标分页采用三列行值比较直达 events_
     db.close();
   }
 });
+
+test('PERF-2: ledgerConversationsPage v3 SQL GROUP BY pushdown matches JS streaming baseline bit-for-bit across subagents, turns, anonymous rows, unpriced models, and tuple index', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-perf2-conv-pushdown-'));
+  let db;
+  t.after(async () => {
+    try {
+      db?.close();
+    } catch {
+      // ignore already closed
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+  const summariesDbPath = join(dir, 'conversation_summaries.db');
+  const parentUuid = '11111111-2222-3333-4444-555555555555';
+  const subUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const subOnlyParentUuid = '66666666-7777-8888-9999-000000000000';
+  const subOnlyChildUuid = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+
+  // Seed conversation_summaries.db with parent -> subagent links
+  const sumDb = new DatabaseSync(summariesDbPath);
+  sumDb.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      workspace_uris TEXT,
+      parent_conversation_id TEXT
+    );
+  `);
+  sumDb
+    .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+    .run(parentUuid, 'Parent Flow', 'file:///Users/demo/gravitybox', null);
+  sumDb
+    .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+    .run(subUuid, 'Subagent Task', 'file:///Users/demo/gravitybox', parentUuid);
+  sumDb
+    .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+    .run(subOnlyChildUuid, 'Child Only', 'file:///Users/demo/sub-ws', subOnlyParentUuid);
+  sumDb.close();
+
+  db = new DatabaseSync(dbPath);
+  db.exec(V3_EVENTS_TABLE_SQL);
+  for (const sql of V3_SECONDARY_TABLES_SQL) db.exec(sql);
+  for (const sql of V3_INDEXES_AND_TRIGGERS_SQL) db.exec(sql);
+  db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION_V3};`);
+
+  const baseTs = Math.floor(new Date(2026, 5, 15, 12, 0, 0).getTime() / 1000);
+  const events = [
+    // Parent turn 1 model A (source_id non-empty to verify reconciled l.usd parity)
+    {
+      event_key: 'perf2-p1-a',
+      source_id: 'src-parent-1',
+      generation_index: 1,
+      db_file: `${parentUuid}.db`,
+      trajectory_id: 'traj-p1',
+      model: 'claude-sonnet-4-5',
+      thinking_effort: 'high',
+      input_tokens: 1000,
+      output_tokens: 400,
+      cached_tokens: 200,
+      cache_write_tokens: 50,
+      total_tokens: 1650,
+      timestamp_seconds: baseTs - 300,
+      streaming_duration_seconds: 2.0,
+      turn_index: 1,
+      account_id: 'acc-1',
+      account_email: 'early@example.invalid',
+      account_confidence: 'inferred',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    // Same parent turn 1 switched to model B (turn_index=1 must deduplicate across models!)
+    {
+      event_key: 'perf2-p1-b',
+      source_id: 'src-parent-1',
+      generation_index: 2,
+      db_file: `${parentUuid}.db`,
+      trajectory_id: 'traj-p1',
+      model: 'gemini-3-flash',
+      input_tokens: 600,
+      output_tokens: 300,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 900,
+      timestamp_seconds: baseTs - 200,
+      streaming_duration_seconds: 1.5,
+      turn_index: 1,
+      account_id: 'acc-1',
+      account_email: 'latest@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    // Subagent under parentUuid (merges into parentUuid; subagent turn_index=7 must not inflate parent turn_count=1)
+    {
+      event_key: 'perf2-sub-1',
+      source_id: 'src-sub-1',
+      generation_index: 1,
+      db_file: `${subUuid}.db`,
+      trajectory_id: 'traj-sub',
+      model: 'gemini-3-flash',
+      input_tokens: 500,
+      output_tokens: 100,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 600,
+      timestamp_seconds: baseTs - 150,
+      streaming_duration_seconds: 1.0,
+      turn_index: 7,
+      account_id: 'acc-1',
+      account_email: 'latest@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    // Subagent-only conversation (no parent rows -> fallbackTurnKeys counts child's turn_index)
+    {
+      event_key: 'perf2-subonly-1',
+      source_id: 'src-subonly',
+      generation_index: 1,
+      db_file: `${subOnlyChildUuid}.db`,
+      trajectory_id: 'traj-subonly',
+      model: 'claude-sonnet-4-5',
+      input_tokens: 300,
+      output_tokens: 80,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 380,
+      timestamp_seconds: baseTs - 120,
+      streaming_duration_seconds: 0.8,
+      turn_index: 2,
+      account_id: 'acc-1',
+      account_email: 'latest@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    // SSH conversation with unpriced model + unknown timestamp row
+    {
+      event_key: 'perf2-ssh-unpriced',
+      source_id: 'ssh-src-1',
+      generation_index: 1,
+      db_file: '',
+      trajectory_id: 'traj-ssh-1',
+      model: 'mystery-unpriced-model',
+      input_tokens: 700,
+      output_tokens: 200,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 900,
+      timestamp_seconds: baseTs - 90,
+      streaming_duration_seconds: 2.0,
+      turn_index: 1,
+      account_id: 'acc-2',
+      account_email: 'ssh@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'ssh',
+      environment_id: 'ssh:gpu-box',
+      environment_label: 'gpu-box',
+    },
+    {
+      event_key: 'perf2-ssh-ts0',
+      source_id: 'ssh-src-1',
+      generation_index: 2,
+      db_file: '',
+      trajectory_id: 'traj-ssh-1',
+      model: 'gemini-3-flash',
+      input_tokens: 200,
+      output_tokens: 50,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 250,
+      timestamp_seconds: 0,
+      environment_kind: 'ssh',
+      environment_id: 'ssh:gpu-box',
+      environment_label: 'gpu-box-newer',
+    },
+    // Anonymous rows: token_usage_archive.db (even with source_id!) + non-UUID db_file
+    {
+      event_key: 'perf2-anon-1',
+      source_id: 'archive-row-a',
+      db_file: 'token_usage_archive.db',
+      model: 'gemini-3-flash',
+      input_tokens: 120,
+      output_tokens: 30,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 150,
+      timestamp_seconds: baseTs - 60,
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: 'perf2-anon-2',
+      source_id: 'archive-row-a',
+      db_file: 'token_usage_archive.db',
+      model: 'gemini-3-flash',
+      input_tokens: 180,
+      output_tokens: 40,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 220,
+      timestamp_seconds: baseTs - 50,
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: 'perf2-anon-nonuuid',
+      db_file: 'custom_notes.db',
+      model: 'gemini-3-flash',
+      input_tokens: 90,
+      output_tokens: 20,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 110,
+      timestamp_seconds: baseTs - 40,
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+  ];
+
+  const prices = {
+    'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
+    'gemini-3-flash': { model: 'gemini-3-flash', input: 0.5, output: 3, cached: 0.05 },
+  };
+  handleSaveOp(db, dbPath, events, { billingPrices: prices }, () => []);
+  const agg = aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: baseTs });
+  const snapshot = agg.ledger_snapshot;
+
+  // 1. Baseline: delete rates_reconciled_rev to force row-by-row JS streaming
+  db.prepare("DELETE FROM ledger_meta WHERE key IN ('rates_reconciled_rev', 'rates_clean_rev')").run();
+  clearLedgerConversationsCacheForTests();
+  const baselinePage = ledgerConversationsPage(db, {
+    snapshot,
+    period: 'all',
+    query: '',
+    sortBy: 'cost',
+    offset: 0,
+    limit: 50,
+    summariesDbPath,
+    dbCacheKey: `${dbPath}#baseline`,
+  });
+
+  // 2. Pushdown: restore rates_reconciled_rev and verify SQL GROUP BY executes & matches baseline bit-for-bit
+  db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_reconciled_rev',?)").run(
+    `${snapshot.revision}:${snapshot.rateRevision}`,
+  );
+  clearLedgerConversationsCacheForTests();
+  const executedSqls = [];
+  const origPrepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    executedSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  let pushdownPage;
+  try {
+    pushdownPage = ledgerConversationsPage(db, {
+      snapshot,
+      period: 'all',
+      query: '',
+      sortBy: 'cost',
+      offset: 0,
+      limit: 50,
+      summariesDbPath,
+      dbCacheKey: `${dbPath}#pushdown`,
+    });
+  } finally {
+    db.prepare = origPrepare;
+  }
+
+  assert.equal(
+    executedSqls.some((s) => /GROUP\s+BY\s+ei\.env_kind/i.test(s)),
+    true,
+    'PERF-2: v3 reconciled snapshot must execute SQL GROUP BY pushdown',
+  );
+  assert.equal(
+    executedSqls.some((s) => s.includes('ei.legacy_event_key, ei.account_id')),
+    false,
+    'PERF-2: SQL GROUP BY pushdown must not fall back to 21-column row streaming',
+  );
+  assert.deepEqual(pushdownPage, baselinePage);
+  assert.equal(pushdownPage.total, 6, 'expected parent+sub, sub-only, ssh, and 3 distinct anonymous rows');
+
+  // Verify parent conversation merged subagent cleanly and deduplicated cross-model turn 1
+  const parentRow = pushdownPage.rows.find((r) => r.title === 'Parent Flow');
+  assert.ok(parentRow);
+  assert.equal(parentRow.request_count, 3);
+  assert.equal(parentRow.subagent_count, 1);
+  assert.equal(parentRow.turn_count, 1);
+  assert.equal(parentRow.account_email, 'latest@example.invalid');
+
+  // Verify subagent-only conversation used fallback turn count
+  const subOnlyRow = pushdownPage.rows.find((r) => r.workspace_name === 'sub-ws');
+  assert.ok(subOnlyRow);
+  assert.equal(subOnlyRow.turn_count, 1);
+
+  // Verify CachedConversationTupleIndex was populated directly from grouped tuples and enables drill-down without gb_conv_id
+  const drillSqls = [];
+  db.prepare = (sql) => {
+    drillSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  try {
+    const drillParent = ledgerEventPage(db, {
+      snapshot,
+      period: 'all',
+      query: '',
+      offset: 0,
+      limit: 20,
+      conversationId: parentRow.conversation_id,
+      summariesDbPath,
+      dbCacheKey: `${dbPath}#pushdown`,
+    });
+    assert.equal(drillParent.total, 3);
+    assert.equal(
+      drillSqls.some((s) => s.includes('gb_conv_id(')),
+      false,
+      'PERF-2: pushdown-populated tuple index must serve non-anonymous drill-down without gb_conv_id scan',
+    );
+  } finally {
+    db.prepare = origPrepare;
+  }
+});

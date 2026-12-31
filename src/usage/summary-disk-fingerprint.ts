@@ -8,6 +8,25 @@ import { loadRawPricingTable } from './pricing-local.js';
 /** Maximum window for zero-worker disk-fingerprint reuse (kept strictly below the 600s SQLite snapshot_pins TTL). */
 export const SUMMARY_DISK_REUSE_WINDOW_MS = 480_000;
 
+/** Bounded async concurrency for per-database head/tail sampling (each slot reads at most `.db` + `-wal` = 2 FDs). */
+const DB_FINGERPRINT_SAMPLE_CONCURRENCY = 24;
+
+export interface SummaryFingerprintSampledDbTag {
+  statKey: string;
+  dbTag: string;
+  walTag: string;
+}
+
+export interface SummaryDiskFingerprintOptions {
+  /**
+   * Single-request reuse map populated during a disk-reuse probe and optionally consumed by the
+   * post-scan fingerprint inside the same `collectUsage` call. Only reuses content tags when a DB's
+   * `(dev, ino, mtimeMs, size, walMtimeMs, walSize)` tuple is unchanged; metadata files (ledger,
+   * archive, rate locks, pricing) are always freshly sampled. Never share across requests.
+   */
+  sampledDbTags?: Map<string, SummaryFingerprintSampledDbTag>;
+}
+
 /**
  * Lightweight main-thread content sample (<128B) to defeat Windows NTFS 15.625ms mtime tick
  * collisions when two equal-size writes occur within the same clock tick:
@@ -77,8 +96,12 @@ export async function computeSummaryDiskFingerprint(
   dbPaths: readonly string[],
   mappingEpoch: number,
   nowSec = Math.floor(Date.now() / 1000),
+  options?: SummaryDiskFingerprintOptions,
 ): Promise<string> {
   const sortedPaths = [...dbPaths].sort();
+  // Snapshot discovered stats synchronously before async awaits so concurrent discovery cannot clear entries.
+  const statsSnapshot = sortedPaths.map((dbPath) => host.discoveredStats.get(dbPath));
+  const sampledDbTags = options?.sampledDbTags;
   const fallbackStateDir = dirname(host.ledger.path);
   const remotePricingPath = host.remotePricingCachePath || join(fallbackStateDir, 'remote_pricing.json');
   const customPricingPath = host.pricingCachePath || join(fallbackStateDir, 'pricing.json');
@@ -111,21 +134,44 @@ export async function computeSummaryDiskFingerprint(
   hash.update(`|acc=${knownAccSig}`);
   hash.update(`|dbs=${sortedPaths.length}`);
 
-  for (const dbPath of sortedPaths) {
-    const stat = host.discoveredStats.get(dbPath);
-    if (stat) {
-      const safeSize = Number.isFinite(stat.size) && stat.size > 0 ? BigInt(Math.trunc(stat.size)) : 0n;
-      const safeWalSize = Number.isFinite(stat.walSize) && stat.walSize > 0 ? BigInt(Math.trunc(stat.walSize)) : 0n;
-      const [dbContentTag, walContentTag] = await Promise.all([
-        sampleContentTag(dbPath, safeSize),
-        safeWalSize > 0n ? sampleContentTag(`${dbPath}-wal`, safeWalSize) : Promise.resolve(''),
-      ]);
-      const walPart = stat.walSize > 0 ? `${stat.walMtimeMs}:${stat.walSize}:${walContentTag}` : 'empty';
-      hash.update(`|${dbPath}=${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${dbContentTag}:${walPart}`);
-    } else {
-      const [dbTok, walTok] = await Promise.all([statToken(dbPath), walStatToken(`${dbPath}-wal`)]);
-      hash.update(`|${dbPath}=${dbTok}:${walTok}`);
+  const dbSegments = new Array<string>(sortedPaths.length);
+  const workerCount = Math.min(DB_FINGERPRINT_SAMPLE_CONCURRENCY, sortedPaths.length);
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < sortedPaths.length) {
+      const idx = nextIndex++;
+      const dbPath = sortedPaths[idx]!;
+      const stat = statsSnapshot[idx];
+      if (stat) {
+        const statKey = `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.walMtimeMs}:${stat.walSize}`;
+        const reused = sampledDbTags?.get(dbPath);
+        let dbContentTag: string;
+        let walContentTag: string;
+        if (reused && reused.statKey === statKey) {
+          dbContentTag = reused.dbTag;
+          walContentTag = reused.walTag;
+        } else {
+          const safeSize = Number.isFinite(stat.size) && stat.size > 0 ? BigInt(Math.trunc(stat.size)) : 0n;
+          const safeWalSize = Number.isFinite(stat.walSize) && stat.walSize > 0 ? BigInt(Math.trunc(stat.walSize)) : 0n;
+          [dbContentTag, walContentTag] = await Promise.all([
+            sampleContentTag(dbPath, safeSize),
+            safeWalSize > 0n ? sampleContentTag(`${dbPath}-wal`, safeWalSize) : Promise.resolve(''),
+          ]);
+          sampledDbTags?.set(dbPath, { statKey, dbTag: dbContentTag, walTag: walContentTag });
+        }
+        const walPart = stat.walSize > 0 ? `${stat.walMtimeMs}:${stat.walSize}:${walContentTag}` : 'empty';
+        dbSegments[idx] = `|${dbPath}=${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${dbContentTag}:${walPart}`;
+      } else {
+        const [dbTok, walTok] = await Promise.all([statToken(dbPath), walStatToken(`${dbPath}-wal`)]);
+        dbSegments[idx] = `|${dbPath}=${dbTok}:${walTok}`;
+      }
     }
+  };
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  }
+  for (let i = 0; i < dbSegments.length; i++) {
+    hash.update(dbSegments[i]!);
   }
   return hash.digest('hex');
 }
