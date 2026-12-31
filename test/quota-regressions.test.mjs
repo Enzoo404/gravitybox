@@ -1335,3 +1335,19 @@ test('P1-01 & P1-02: quota cycle folds id->email atomically and historical as-of
   assert.equal(afterLaterPeak[0].max_used_pct, 40);
   assert.equal(afterLaterPeak[0].peak_observed_at, nowSec + 60);
 });
+
+test('buildLiveProbeResultFromRpc: empty model list emits single NO_MODEL_RECORDS prefix without duplication', () => {
+  const result = buildLiveProbeResultFromRpc(
+    {
+      email: 'empty-models@example.invalid',
+      userTier: { id: 'g1-pro-tier' },
+      cascadeModelConfigData: { clientModelConfigs: [] },
+    },
+    null,
+  );
+  assert.ok(result?.quota);
+  const warnings = result.quota.quota_warnings ?? [];
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].startsWith('NO_MODEL_RECORDS: '), `expected single prefix, got: ${warnings[0]}`);
+  assert.ok(!warnings[0].startsWith('NO_MODEL_RECORDS:NO_MODEL_RECORDS:'), `duplicated prefix: ${warnings[0]}`);
+});

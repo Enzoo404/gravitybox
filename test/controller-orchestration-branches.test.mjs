@@ -15,7 +15,7 @@ import {
 } from '../dist/controller/remote-bundle-verify.js';
 import { StaleExecutionContextError } from '../dist/controller/types.js';
 
-test('hud-coordinator: bootHud cache, bridge delegation, ensureMounted, disableSessionHud, and bootstrapHudOnlySession', async () => {
+test('hud-coordinator: bootHud cache, bridge delegation, ensureMounted, and bootstrapHudOnlySession', async () => {
   const evalCalls = [];
   const syncCalls = [];
   let hudEnabled = true;
@@ -87,17 +87,12 @@ test('hud-coordinator: bootHud cache, bridge delegation, ensureMounted, disableS
     throw new Error('transient eval err');
   };
   await coord.ensureMounted(session, 10, 1, { locale: 'en', standalone: true, swallowNonStaleError: true });
-  await coord.disableSessionHud(session, 10, 1, { detachBridge: true });
 
   evalBehavior = async () => {
     throw new StaleExecutionContextError('stale');
   };
   await assert.rejects(
     () => coord.ensureMounted(session, 10, 1, { locale: 'en', standalone: true, swallowNonStaleError: true }),
-    StaleExecutionContextError,
-  );
-  await assert.rejects(
-    () => coord.disableSessionHud(session, 10, 1, { detachBridge: false }),
     StaleExecutionContextError,
   );
 
@@ -213,7 +208,6 @@ test('lifecycle-actions: observe-only, setLocale, resumeConnection, and configur
       attachBridge: async (s) => events.push(['attachBridge', s.targetId]),
       refreshAllForLocaleChange: async () => events.push(['refreshHudLocale']),
       ensureMounted: async (s, _c, _g, opts) => events.push(['ensureMounted', s.targetId, opts.standalone]),
-      disableSessionHud: async (s, _c, _g, opts) => events.push(['disableHud', s.targetId, opts?.detachBridge]),
     },
     options: { hudEnabled: true },
     status: { mode: 'connected', errors: [] },
