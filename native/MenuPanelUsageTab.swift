@@ -46,8 +46,10 @@ extension MenuPanelController {
                 usageFooterLabel.textColor = accessibleWarningColor()
             } else if !app.reachable {
                 let isConnecting = app.bridge.isOwnedProcessRunning
-                usageScopeLabel.stringValue = L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
-                usageScopeLabel.textColor = Design.secondary
+                usageScopeLabel.stringValue = isConnecting
+                    ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                    : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+                usageScopeLabel.textColor = isConnecting ? Design.secondary : accessibleWarningColor()
                 usageScopeLabel.isHidden = false
                 for tile in [tokensTile, requestsTile, costTile, cacheTile] { tile.setValueText("—") }
                 usageFooterLabel.stringValue = isConnecting
@@ -183,7 +185,15 @@ extension MenuPanelController {
 
         let lastScan = doubleVal(summary, "lastScannedAt", fallback: doubleVal(summary, "generated_at"))
         let timeStr = lastScan > 0 ? Self.timeFormatter.string(from: Date(timeIntervalSince1970: lastScan)) : L10n.t("common.just_now", fallback: "刚刚")
-        var footerParts: [String] = [L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)")]
+        let usageOffline = !app.reachable
+        let usageConnecting = usageOffline && app.bridge.isOwnedProcessRunning
+        var footerParts: [String] = []
+        if usageOffline {
+            footerParts.append(usageConnecting
+                ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线"))
+        }
+        footerParts.append(L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)"))
         if let fetchErr = app.usageFetchErrorsByPeriod[cacheKey], !fetchErr.isEmpty {
             footerParts.append(L10n.t("menu_panel.usage.refresh_failed_cached", fallback: "刷新失败 · 沿用上次记录"))
         } else if availability == "cached" {
@@ -209,7 +219,7 @@ extension MenuPanelController {
             }
         }
         usageFooterLabel.stringValue = footerParts.joined(separator: " · ")
-        usageFooterLabel.textColor = (app.usageFetchErrorsByPeriod[cacheKey] != nil || failed > 0 || availability == "cached")
+        usageFooterLabel.textColor = ((usageOffline && !usageConnecting) || app.usageFetchErrorsByPeriod[cacheKey] != nil || failed > 0 || availability == "cached")
             ? accessibleWarningColor()
             : Design.secondary
     }

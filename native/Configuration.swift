@@ -453,7 +453,7 @@ final class ConfigurationStore {
             let temp = file.deletingLastPathComponent().appendingPathComponent("config-\(UUID().uuidString).tmp")
             guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw BackendFailure(message: L10n.t("config.error.unwritable")) }
             defer { try? FileManager.default.removeItem(at: temp) }
-            if rename(temp.path, file.path) != 0 { throw BackendFailure(message: L10n.t("config.error.save_failed", ["errno": errno])) }
+            if rename(temp.path, file.path) != 0 { throw BackendFailure(message: L10n.t("config.error.save_failed")) }
             retainedDocument = document
             if let merged = try? JSONDecoder().decode(AppConfiguration.self, from: data) {
                 value = merged

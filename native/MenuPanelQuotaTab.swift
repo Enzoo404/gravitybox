@@ -151,6 +151,13 @@ extension MenuPanelController {
             quotaWarningLabel.isHidden = warnings.isEmpty
 
             var footerParts: [String] = []
+            let remoteOffline = !app.reachable
+            let remoteConnecting = remoteOffline && app.bridge.isOwnedProcessRunning
+            if remoteOffline {
+                footerParts.append(remoteConnecting
+                    ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                    : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线"))
+            }
             let localEmail = (app.resolvedMenuAccount()?["email"] as? String ?? app.statusValue.liveAccountEmail).trimmingCharacters(in: .whitespacesAndNewlines)
             if let sameAsLocal = SshEnvironmentResolver.isSameAccountAsLocal(host: host, localEmail: localEmail) {
                 footerParts.append(sameAsLocal
@@ -178,7 +185,9 @@ extension MenuPanelController {
                 footerParts.append(L10n.t("menu_panel.ssh.following_focus_footer", fallback: "跟随当前窗口"))
             }
             quotaFooterLabel.stringValue = footerParts.joined(separator: " · ")
-            quotaFooterLabel.textColor = (!app.remoteQuotaRefreshing && isStale) ? accessibleWarningColor() : .secondaryLabelColor
+            quotaFooterLabel.textColor = ((remoteOffline && !remoteConnecting) || (!app.remoteQuotaRefreshing && isStale))
+                ? accessibleWarningColor()
+                : .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(nil)
             return
@@ -187,17 +196,32 @@ extension MenuPanelController {
         let active = app.resolvedMenuAccount()
         guard let account = active else {
             let masked = app.privacyMaskAccounts
-            let liveUnsaved = !app.statusValue.liveAccountEmail.isEmpty
+            let isOffline = !app.reachable
+            let isConnecting = isOffline && app.bridge.isOwnedProcessRunning
+            let liveUnsaved = !isOffline && !app.statusValue.liveAccountEmail.isEmpty
             quotaPrivacyEyeButton.isHidden = !liveUnsaved
             applyPrivacyEyeButtonState(quotaPrivacyEyeButton, masked: masked, symbolSize: 12.5)
             let shownLiveEmail = AccountIdentity.displayEmail(app.statusValue.liveAccountEmail, masked: masked)
-            quotaAccountNameLabel.stringValue = !app.reachable ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…") : (liveUnsaved ? L10n.t("menu_panel.quota.unsaved_live", fallback: "运行中账号尚未保存") : L10n.t("menu_panel.quota.no_saved", fallback: "尚未保存账号"))
-            quotaEmailLabel.stringValue = liveUnsaved ? L10n.t("menu_panel.quota.detected_unsaved", ["email": shownLiveEmail], fallback: "检测到 \(shownLiveEmail)，请前往账号页保存") : L10n.t("menu_panel.quota.empty_hint", fallback: "点击下方按钮前往账号页，保存当前账号或从 JSON 导入")
-            quotaHeaderEmail = app.statusValue.liveAccountEmail
+            if isOffline {
+                quotaAccountNameLabel.stringValue = isConnecting
+                    ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                    : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+                quotaEmailLabel.stringValue = isConnecting
+                    ? L10n.t("menu_panel.accounts.waiting_list", fallback: "正在等待本机服务读取账号列表…")
+                    : L10n.t("menu_panel.usage.retry_footer", fallback: "无法读取统计 · 点击右上角「刷新」重试")
+            } else {
+                quotaAccountNameLabel.stringValue = liveUnsaved
+                    ? L10n.t("menu_panel.quota.unsaved_live", fallback: "运行中账号尚未保存")
+                    : L10n.t("menu_panel.quota.no_saved", fallback: "尚未保存账号")
+                quotaEmailLabel.stringValue = liveUnsaved
+                    ? L10n.t("menu_panel.quota.detected_unsaved", ["email": shownLiveEmail], fallback: "检测到 \(shownLiveEmail)，请前往账号页保存")
+                    : L10n.t("menu_panel.quota.empty_hint", fallback: "点击下方按钮前往账号页，保存当前账号或从 JSON 导入")
+            }
+            quotaHeaderEmail = isOffline ? "" : app.statusValue.liveAccountEmail
             quotaTierBadge.isHidden = true
             quotaStatusBadge.isHidden = true
             quotaGroupsContainer.isHidden = true
-            quotaEmptyButton.isHidden = false
+            quotaEmptyButton.isHidden = isOffline
             if showHistoricalQuotaFallbackNotice {
                 quotaWarningLabel.stringValue = L10n.t("usage.env.historical_fallback_notice", fallback: "历史主机暂无实时配额，已切回本机配额。")
                 quotaWarningLabel.textColor = .secondaryLabelColor
@@ -205,12 +229,12 @@ extension MenuPanelController {
             } else {
                 quotaWarningLabel.isHidden = true
             }
-            quotaFooterLabel.stringValue = app.reachable
+            quotaFooterLabel.stringValue = !isOffline
                 ? L10n.t("menu_panel.quota.empty_footer", fallback: "保存账号后即可在菜单栏实时查看各模型周期配额")
-                : (app.bridge.isOwnedProcessRunning
+                : (isConnecting
                     ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
                     : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线"))
-            quotaFooterLabel.textColor = .secondaryLabelColor
+            quotaFooterLabel.textColor = (isOffline && !isConnecting) ? accessibleWarningColor() : .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(nil)
             return
@@ -273,13 +297,15 @@ extension MenuPanelController {
         } else if let globalErr = app.quotaRefreshError, !globalErr.isEmpty, !InterfaceText.isMultiAccountSummary(globalErr) {
             warnings.append(InterfaceText.quotaMessage(globalErr))
         }
+        var hasStaleGroups = false
         if let staleGroups = quota?["stale_groups"] as? [[String: Any]], !staleGroups.isEmpty {
+            hasStaleGroups = true
             let names = staleGroups.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
             let sep = L10n.shared.isEnglish ? ", " : "、"
             let namesStr = names.isEmpty ? L10n.t("menu_panel.quota.partial_groups", fallback: "部分分组") : names.joined(separator: sep)
             warnings.append(L10n.t("menu_panel.quota.stale_groups", ["names": namesStr], fallback: "部分分组沿用上次记录：\(namesStr)"))
         }
-        let contractWarn = QuotaPresentation.warningSummary(contract, excluding: warnings)
+        let contractWarn = QuotaPresentation.warningSummary(contract, excluding: warnings, suppressCarriedGroups: hasStaleGroups)
         if !contractWarn.isEmpty {
             warnings.append(contractWarn)
         }
@@ -300,7 +326,14 @@ extension MenuPanelController {
             quotaWarningLabel.isHidden = true
         }
 
-        let offlinePrefix = !app.reachable ? L10n.t("menu_panel.quota.offline_prefix", fallback: "本机服务离线 · ") : ""
+        let isOffline = !app.reachable
+        let isConnecting = isOffline && app.bridge.isOwnedProcessRunning
+        let offlinePrefix = isOffline
+            ? (isConnecting
+                ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…") + " · "
+                : L10n.t("menu_panel.quota.offline_prefix", fallback: "本机服务离线 · "))
+            : ""
+        let offlineStopped = isOffline && !isConnecting
         if app.quotaRefreshing || (!id.isEmpty && app.refreshingAccountIds.contains(id)) {
             quotaFooterLabel.stringValue = L10n.t("menu_panel.quota.refreshing", fallback: "正在刷新配额…")
             quotaFooterLabel.textColor = .secondaryLabelColor
@@ -308,14 +341,14 @@ extension MenuPanelController {
             quotaFooterLabel.setAccessibilityHelp(nil)
         } else if standbyMode == "snapshot_cooldown_elapsed" {
             quotaFooterLabel.stringValue = offlinePrefix + L10n.t("accounts.standby.reset_passed", fallback: "已到重置时间 · 切换后更新")
-            quotaFooterLabel.textColor = Design.blue
+            quotaFooterLabel.textColor = offlineStopped ? accessibleWarningColor() : Design.blue
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(L10n.t("accounts.standby.multi_device_hint"))
         } else if standbyMode == "snapshot_cooling", stamp > 0 {
             let date = Date(timeIntervalSince1970: stamp)
             let fmt = Calendar.current.isDateInToday(date) ? Self.timeFormatter : Self.dateTimeFormatter
             quotaFooterLabel.stringValue = offlinePrefix + L10n.t("accounts.standby.recorded_at", ["time": fmt.string(from: date)], fallback: "记录于 \(fmt.string(from: date)) · 切换后更新")
-            quotaFooterLabel.textColor = .secondaryLabelColor
+            quotaFooterLabel.textColor = offlineStopped ? accessibleWarningColor() : .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(L10n.t("accounts.standby.multi_device_hint"))
         } else if stamp > 0 {
@@ -332,15 +365,15 @@ extension MenuPanelController {
                 baseText = L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)")
             }
             quotaFooterLabel.stringValue = offlinePrefix + baseText + (isStale ? L10n.t("menu_panel.quota.stale_suffix", fallback: " · 待刷新") : "")
-            quotaFooterLabel.textColor = isStale ? accessibleWarningColor() : .secondaryLabelColor
+            quotaFooterLabel.textColor = (offlineStopped || isStale) ? accessibleWarningColor() : .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(nil)
         } else {
             let hasKnownQuota = contract.displayGroups.contains { $0.windows.contains { $0.percentage != nil } }
-            quotaFooterLabel.stringValue = hasKnownQuota
-                ? offlinePrefix + L10n.t("menu_panel.quota.unknown_time", fallback: "采样时间未知")
-                : L10n.t("menu_panel.quota.no_record", fallback: "尚未取得配额记录")
-            quotaFooterLabel.textColor = .secondaryLabelColor
+            quotaFooterLabel.stringValue = offlinePrefix + (hasKnownQuota
+                ? L10n.t("menu_panel.quota.unknown_time", fallback: "采样时间未知")
+                : L10n.t("menu_panel.quota.no_record", fallback: "尚未取得配额记录"))
+            quotaFooterLabel.textColor = offlineStopped ? accessibleWarningColor() : .secondaryLabelColor
             quotaFooterLabel.toolTip = nil
             quotaFooterLabel.setAccessibilityHelp(standbyMode == "snapshot_cooling" ? L10n.t("accounts.standby.multi_device_hint") : nil)
         }

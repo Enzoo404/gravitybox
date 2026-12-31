@@ -799,6 +799,40 @@ extension FixtureContext {
             check(enGeneric == "• Generic English fallback bullet" && !enGeneric.contains("<table") && !enGeneric.contains("Should never leak") && !enGeneric.contains("折叠区中文"), "v1.3.2: Generic English fallback must strip HTML/install sub-headings and Chinese details (got: \(enGeneric))")
             let zhGeneric = AppUpdateManager.formatReleaseNotes(rawNoComment, isEnglish: false)
             check(zhGeneric == "• 折叠区中文回退要点" && !zhGeneric.contains("不应出现在弹窗"), "v1.3.2: Generic Chinese fallback must read Chinese details and strip install boilerplate (got: \(zhGeneric))")
+            // CH-2: Self-closing tags and unclosed HTML blocks must match Windows parser
+            let malformedSelfClosing = """
+            <div />
+            ## Highlights
+            - Kept after self-closing div
+            <details/>
+            <details>
+            <summary>简体中文版本说明</summary>
+            - 不应泄漏到英文弹窗
+            </details>
+            """
+            let enSelfClosing = AppUpdateManager.formatReleaseNotes(malformedSelfClosing, isEnglish: true)
+            check(
+                enSelfClosing == "• Kept after self-closing div" && !enSelfClosing.contains("不应泄漏到英文弹窗"),
+                "CH-2: Self-closing HTML tags must not break stripping of subsequent details blocks (got: \(enSelfClosing))"
+            )
+            let unclosedDetails = """
+            ## Highlights
+            - Safe English note
+
+            <details>
+            <summary>简体中文版本说明</summary>
+            - 未闭合中文亮点
+            """
+            let enUnclosed = AppUpdateManager.formatReleaseNotes(unclosedDetails, isEnglish: true)
+            check(
+                enUnclosed == "• Safe English note" && !enUnclosed.contains("未闭合中文亮点"),
+                "CH-2: Unclosed details block must truncate cleanly for English notes (got: \(enUnclosed))"
+            )
+            let zhUnclosed = AppUpdateManager.formatReleaseNotes(unclosedDetails, isEnglish: false)
+            check(
+                zhUnclosed == "• 未闭合中文亮点",
+                "CH-2: Unclosed Chinese details block must still extract Chinese notes (got: \(zhUnclosed))"
+            )
             let wideRefreshBtn = InlineRefreshButton("Check for Updates", width: 124, target: nil, action: #selector(PricingSyncSheetController.closeSheet))
             check(wideRefreshBtn.intrinsicContentSize.width > 124, "P1-27: InlineRefreshButton must expand beyond 124pt for longer English label (got \(wideRefreshBtn.intrinsicContentSize.width))")
 
@@ -2255,6 +2289,195 @@ extension FixtureContext {
 
             regMenuWin.orderOut(nil)
             regDashWin.orderOut(nil)
+        }
+
+        // Loop regressions: UX-8 (Pricing recheck failure), UX-6 (Maintenance offline gating), UX-10 (MenuPanel offline parity)
+        try autoreleasepool {
+            let uxState = state.appendingPathComponent("loop-macos-ux-regressions")
+            try FileManager.default.createDirectory(at: uxState, withIntermediateDirectories: true)
+            let uxHost = Assistant(state: uxState)
+            uxHost.configuration = try ConfigurationStore(state: uxState)
+            uxHost.bridge = BackendBridge(resources: state, state: uxState)
+            uxHost.reachable = true
+            var failPricingRecheck = true
+            var maintenanceRpcCalls: [String] = []
+            uxHost.bridge.fixtureReply = { payload in
+                let cmd = payload["command"] as? String ?? ""
+                if cmd == "pricing_sync_check" {
+                    if failPricingRecheck {
+                        return ["ok": false, "error": "network timeout"]
+                    }
+                    return [
+                        "ok": true,
+                        "synced": true,
+                        "healed": 0,
+                        "version": "2026-12-31",
+                        "status": ["lastCheckAt": Date().timeIntervalSince1970 * 1000.0, "modelCount": 1],
+                        "prices": ["claude-sonnet-4-6": ["input": 3.0, "output": 15.0]],
+                    ]
+                }
+                if cmd.hasPrefix("maintenance_") {
+                    maintenanceRpcCalls.append(cmd)
+                    if cmd == "maintenance_scan" {
+                        return [
+                            "ok": true,
+                            "retentionDays": 7,
+                            "running": false,
+                            "browserBusy": false,
+                            "buckets": [
+                                "runtimeCache": ["clearableBytes": 10_485_760, "fileCount": 12],
+                                "historyLogs": ["clearableBytes": 2_097_152, "fileCount": 4, "subagentCount": 1],
+                            ],
+                            "latestRestorableSnapshot": ["id": "snap-loop-1", "totalBytes": 4_194_304, "timestamp": Int(Date().timeIntervalSince1970)],
+                        ]
+                    }
+                    return ["ok": true]
+                }
+                return ["ok": true]
+            }
+
+            // UX-8: PricingSyncSheetController recheck failure switches header to incomplete while preserving rows
+            let pricingSheet = PricingSyncSheetController(app: uxHost)
+            let pricingWin = makeHeadlessHostWindow(width: 720, height: 540)
+            let initialSyncedPayload: [String: Any] = [
+                "synced": true,
+                "healed": 0,
+                "version": "2026-12-30",
+                "status": ["lastCheckAt": Date().timeIntervalSince1970 * 1000.0, "modelCount": 1],
+                "prices": ["claude-sonnet-4-6": ["input": 3.0, "output": 15.0]],
+            ]
+            pricingSheet.show(in: pricingWin, payload: initialSyncedPayload)
+            pump()
+            check(pricingSheet.titleLabel.stringValue == L10n.t("pricing_sheet.synced"), "UX-8: Initial pricing sheet must show synced header")
+            pricingSheet.recheck()
+            pump()
+            check(
+                pricingSheet.titleLabel.stringValue == L10n.t("pricing_sheet.sync_incomplete")
+                    && !pricingSheet.subtitleLabel.isHidden
+                    && pricingSheet.subtitleLabel.stringValue.contains("network timeout")
+                    && (pricingSheet.lastPayload?["prices"] as? [String: Any])?.isEmpty == false,
+                "UX-8: Failed pricing recheck must switch header to incomplete with error while preserving cached rows (got title='\(pricingSheet.titleLabel.stringValue)', sub='\(pricingSheet.subtitleLabel.stringValue)')"
+            )
+            pricingSheet.syncLocalizedChrome()
+            check(
+                pricingSheet.titleLabel.stringValue == L10n.t("pricing_sheet.sync_incomplete"),
+                "UX-8: Re-localizing after failed recheck must not revert header to synced"
+            )
+            failPricingRecheck = false
+            pricingSheet.recheck()
+            pump()
+            check(
+                pricingSheet.titleLabel.stringValue == L10n.t("pricing_sheet.synced"),
+                "UX-8: Successful pricing recheck must restore synced header"
+            )
+            pricingSheet.closeSheet()
+            pricingWin.orderOut(nil)
+
+            // UX-6: CachePage offline gating after completed scan & reconnect auto-refresh
+            let cachePage = CachePage(app: uxHost)
+            cachePage.fetch(force: true)
+            pump()
+            check(cachePage.hasCompletedScan && cachePage.clearButton.isEnabled && cachePage.runtimeCacheSwitch.isEnabled && cachePage.restoreLatestButton.isEnabled, "UX-6: Online scanned CachePage must enable controls")
+            let rpcCountAfterInitialScan = maintenanceRpcCalls.count
+
+            uxHost.reachable = false
+            cachePage.update(force: false)
+            pump()
+            check(
+                !cachePage.clearButton.isEnabled
+                    && !cachePage.runtimeCacheSwitch.isEnabled
+                    && !cachePage.historyLogsSwitch.isEnabled
+                    && !cachePage.restoreLatestButton.isEnabled
+                    && !cachePage.retentionPopup.isEnabled
+                    && cachePage.heroSubtitleLabel.stringValue == L10n.t("menu_panel.usage.service_offline"),
+                "UX-6: Going offline after scan must disable all write/toggle controls and show offline subtitle (got '\(cachePage.heroSubtitleLabel.stringValue)')"
+            )
+            cachePage.runtimeScopeToggled()
+            cachePage.clearSelectedCaches()
+            cachePage.restoreLatestSnapshot()
+            pump()
+            check(
+                maintenanceRpcCalls.count == rpcCountAfterInitialScan
+                    && !cachePage.clearButton.isEnabled
+                    && cachePage.heroSubtitleLabel.stringValue == L10n.t("menu_panel.usage.service_offline"),
+                "UX-6: Offline toggle/clean/undo must be no-op without erasing offline subtitle or sending RPC"
+            )
+
+            uxHost.reachable = true
+            cachePage.update(force: false)
+            pump()
+            check(
+                maintenanceRpcCalls.count > rpcCountAfterInitialScan && cachePage.clearButton.isEnabled && cachePage.runtimeCacheSwitch.isEnabled,
+                "UX-6: Reconnecting within 60s must bypass cache window and re-enable Maintenance controls"
+            )
+
+            // UX-10: MenuPanelController offline state consistency across Usage, Quota, and Accounts tabs
+            let offlineMenu = MenuPanelController(app: uxHost)
+            let offlineMenuWin = makeHeadlessHostWindow(width: MenuPanelController.panelWidth, height: MenuPanelController.defaultPanelHeight)
+            offlineMenuWin.contentView = offlineMenu.view
+            uxHost.reachable = false
+            uxHost.cachedAccounts = []
+            uxHost.cachedUsageReportsByPeriod = [:]
+            uxHost.usageManualRefreshPeriods.insert("today")
+            offlineMenu.selectTab(0)
+            offlineMenu.syncFromAssistant(updateSize: false)
+            check(
+                offlineMenu.usageScopeLabel.stringValue == L10n.t("menu_panel.usage.service_offline")
+                    && offlineMenu.usageFooterLabel.stringValue == L10n.t("menu_panel.usage.service_offline")
+                    && offlineMenu.headerRefreshButton.isEnabled,
+                "UX-10: Offline empty Usage tab must show service_offline in both scope and footer and keep header refresh enabled"
+            )
+
+            // Cached Usage tab while offline must disclose offline status in footer
+            uxHost.cachedUsageReportsByPeriod["today"] = [
+                "period": "today",
+                "snapshotId": "snap-offline-1",
+                "summary": [
+                    "availability": "complete",
+                    "totalTokens": 1200,
+                    "requestCount": 3,
+                    "estimatedUsd": 0.12,
+                    "lastScannedAt": Date().timeIntervalSince1970,
+                ],
+                "byModel": [],
+            ]
+            offlineMenu.syncUsageTabFromCache()
+            check(
+                offlineMenu.usageFooterLabel.stringValue.contains(L10n.t("menu_panel.usage.service_offline")),
+                "UX-10: Offline cached Usage tab must disclose service_offline in footer (got '\(offlineMenu.usageFooterLabel.stringValue)')"
+            )
+
+            // Offline Quota tab with no saved accounts must hide Add Account button and show service_offline
+            offlineMenu.selectTab(1)
+            offlineMenu.syncQuotaTab()
+            check(
+                offlineMenu.quotaAccountNameLabel.stringValue == L10n.t("menu_panel.usage.service_offline")
+                    && offlineMenu.quotaEmptyButton.isHidden,
+                "UX-10: Offline Quota tab without accounts must show service_offline and hide quotaEmptyButton"
+            )
+
+            // Offline Accounts tab without accounts shows service_offline; with cached accounts shows offline note
+            offlineMenu.selectTab(2)
+            offlineMenu.syncAccountsTab()
+            let emptyAccTexts = allTextValues(offlineMenu.accountsCardsStack)
+            check(
+                emptyAccTexts.contains(L10n.t("menu_panel.usage.service_offline")),
+                "UX-10: Offline empty Accounts tab must show service_offline (got \(emptyAccTexts))"
+            )
+            uxHost.cachedAccounts = [[
+                "id": "acc-offline-1",
+                "email": "offline@example.invalid",
+                "name": "Offline User",
+                "subscription_tier": "PRO",
+            ]]
+            offlineMenu.syncAccountsTab()
+            check(
+                !offlineMenu.accountsLocalOnlyNoteLabel.isHidden
+                    && offlineMenu.accountsLocalOnlyNoteLabel.stringValue.contains(L10n.t("menu_panel.usage.service_offline")),
+                "UX-10: Offline Accounts tab with cached accounts must show offline note in header (got '\(offlineMenu.accountsLocalOnlyNoteLabel.stringValue)')"
+            )
+            offlineMenuWin.orderOut(nil)
+            uxHost.bridge.fixtureReply = nil
         }
 
     }

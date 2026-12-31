@@ -52,6 +52,9 @@ extension UsagePage {
         // 启动阶段后端尚在拉起中：先展示缓存并安静等待连接就绪，避免首屏弹出“后台尚未连接”并锁死 15s 退避。
         if !app.reachable && app.bridge.isOwnedProcessRunning {
             loading = false
+            if !latestReport.isEmpty && !identity.matches(latestReport) {
+                clearDisplayedUsageState(resetIdentity: true)
+            }
             readErrorBannerBox.isHidden = true
             refreshButton.setBusy(true, available: false)
             return
@@ -265,9 +268,11 @@ extension UsagePage {
             customEndExclusiveSec: customEndExclusiveSec
         )
         guard identity.matches(value) else {
+            self.metricsKey = requestKey
             self.rawReadErrorMessage = nil
             self.rawReadErrorFallbackPeriod = nil
             self.rawReadErrorLastOk = nil
+            self.clearDisplayedUsageState(resetIdentity: true)
             self.readErrorBannerLabel.stringValue = L10n.t("usage.error.period_mismatch")
             self.readErrorBannerLabel.textColor = accessibleWarningColor()
             self.readErrorRetryButton.title = L10n.t("usage.error.retry")

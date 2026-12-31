@@ -412,7 +412,23 @@ extension AccountsPage {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty || InterfaceText.isInternalDualWindowError(trimmed) ? nil : trimmed
         }
-        let quotaWarning = QuotaPresentation.warningSummary(quotaContract, excluding: [refreshError].compactMap { $0 })
+        let singleErrRaw = app.singleAccountRefreshErrors[id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let staleGroupsList = (item["quota"] as? [String: Any])?["stale_groups"] as? [[String: Any]] ?? []
+        let hasStaleGroups = !isCollapsed && !staleGroupsList.isEmpty
+        var excludedWarnings: [String] = []
+        if let refreshError {
+            excludedWarnings.append(refreshError)
+            excludedWarnings.append(InterfaceText.quotaMessage(refreshError))
+        }
+        if let singleErrRaw, !singleErrRaw.isEmpty {
+            excludedWarnings.append(singleErrRaw)
+            excludedWarnings.append(InterfaceText.quotaMessage(singleErrRaw))
+        }
+        let quotaWarning = QuotaPresentation.warningSummary(
+            quotaContract,
+            excluding: excludedWarnings,
+            suppressCarriedGroups: hasStaleGroups
+        )
         if !quotaWarning.isEmpty && !isCollapsed {
             card.quotaWarningLabel.stringValue = quotaWarning
             card.quotaWarningLabel.toolTip = nil

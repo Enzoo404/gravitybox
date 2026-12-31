@@ -333,7 +333,7 @@ final class BackendBridge {
             self?.closeStdinLifeline(matching: lifelinePipe)
             DispatchQueue.main.async {
                 guard let self, !self.isRestarting, self.child?.processIdentifier == process.processIdentifier else { return }
-                self.onExit?(L10n.t("backend.error.service_stopped", ["code": process.terminationStatus]))
+                self.onExit?(L10n.t("backend.error.service_stopped"))
             }
         }
         let stillValid: Bool = stateLock.withLock {

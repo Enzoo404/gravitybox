@@ -889,7 +889,7 @@ test('P1-16 & P1-20: 落盘配额告警/错误跨语种动态重翻译并语义�
   assert.equal(overview.quotaWarnings.filter(w => w.startsWith('ARGON_DISABLED:')).length, 1);
   assert.ok(overview.quotaWarnings.some(w => w === 'CARRIED:Claude: Carried over from last record (2026-11-15T00:00:00.000Z)'));
   assert.ok(overview.quotaWarnings.some(w => w.startsWith('REFRESH_BUDGET_TIMEOUT: Quota refresh exceeded overall budget')));
-  assert.ok(overview.quotaWarnings.some(w => w.startsWith('FALLBACK_ENDPOINT: Production endpoint failed')));
+  assert.ok(overview.quotaWarnings.some(w => w.startsWith('FALLBACK_ENDPOINT: Primary quota source unavailable')));
   assert.ok(!overview.quotaWarnings.some(w => /[\u4e00-\u9fff]/.test(w)), `切为英文后不得残留中文告警: ${JSON.stringify(overview.quotaWarnings)}`);
   assert.ok(projected.quota.quota_warnings.some(w => w === 'UNVERIFIED_CLOUD_SCOPE: Official product license verification failed; check this account in the official app'));
   assert.equal(cleanAndLocalizeRefreshError('历史双周期报错'), null);

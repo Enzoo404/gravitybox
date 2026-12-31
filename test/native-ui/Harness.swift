@@ -447,6 +447,37 @@ import Cocoa
         check(rBody.kind == .rateLimited && rBody.message == "GitHub 访问受限，请稍后重试" && rBody.rateLimitedUntil == now.addingTimeInterval(900), "Body-only rate limit with far reset must use later copy and 15-min backoff")
         let r502 = AppUpdateManager.classifyCheckHTTPFailure(statusCode: 502, response: nil, body: nil, now: now)
         check(r502.kind == nil && r502.message.contains("502"), "Other HTTP errors keep the generic message")
+
+        // 8. UX-11: Untrusted redirect returning HTTP 200 must use untrusted_source copy and never leak "HTTP 200"
+        do {
+            var untrustedFinished = false
+            manager.onStateChanged = { [weak manager] in
+                if let manager, case .checking = manager.state { return }
+                untrustedFinished = true
+            }
+            manager.checkTransport = { request, completion in
+                let url = request.url!.absoluteString
+                if url == webURL {
+                    let resp = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)
+                    completion(nil, resp, nil)
+                } else {
+                    let redirected = URL(string: "https://captive.example.invalid/login")!
+                    let resp = HTTPURLResponse(url: redirected, statusCode: 200, httpVersion: nil, headerFields: nil)
+                    completion(Data("{}".utf8), resp, nil)
+                }
+            }
+            defer { manager.onStateChanged = nil; manager.checkTransport = nil }
+            manager.checkForUpdates(silent: false)
+            waitUntil(step: 0.01, description: "untrusted api redirect with 200") { untrustedFinished }
+            if case .failed(let message) = manager.state {
+                check(
+                    !message.contains("HTTP 200") && message == L10n.t("update.error.untrusted_source"),
+                    "UX-11: Untrusted update redirect returning 200 must show untrusted_source copy without HTTP 200 (got \(message))"
+                )
+            } else {
+                check(false, "UX-11: Untrusted update redirect must fail (got \(manager.state))")
+            }
+        }
         print("Update web-first pipeline passed (\(AppUpdateManager.releaseArchSuffix))")
     }
 

@@ -46,12 +46,25 @@ extension MenuPanelController {
         accountsPrivacyEyeButton.isHidden = accounts.isEmpty && hosts.isEmpty
         applyPrivacyEyeButtonState(accountsPrivacyEyeButton, masked: masked, symbolSize: 12.5)
         accountsCountLabel.stringValue = L10n.t("menu_panel.accounts.count", ["count": accounts.count], fallback: "\(accounts.count) 个账号")
-        if hosts.isEmpty {
+        let isOffline = !app.reachable
+        let isConnecting = isOffline && app.bridge.isOwnedProcessRunning
+        if isOffline && !accounts.isEmpty {
+            let offlineLabel = isConnecting
+                ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
+                : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+            let suffix = hosts.isEmpty ? "" : " " + L10n.t("menu_panel.accounts.local_only_note", fallback: "· 切换仅作用于本机")
+            accountsLocalOnlyNoteLabel.stringValue = "· \(offlineLabel)\(suffix)"
+            accountsLocalOnlyNoteLabel.textColor = isConnecting ? Design.secondary : accessibleWarningColor()
+            accountsLocalOnlyNoteLabel.toolTip = nil
+            accountsLocalOnlyNoteLabel.isHidden = false
+        } else if hosts.isEmpty {
             accountsLocalOnlyNoteLabel.isHidden = true
             accountsLocalOnlyNoteLabel.stringValue = ""
+            accountsLocalOnlyNoteLabel.textColor = Design.secondary
             accountsLocalOnlyNoteLabel.toolTip = nil
         } else {
             accountsLocalOnlyNoteLabel.stringValue = L10n.t("menu_panel.accounts.local_only_note", fallback: "· 切换仅作用于本机")
+            accountsLocalOnlyNoteLabel.textColor = Design.secondary
             accountsLocalOnlyNoteLabel.toolTip = nil
             accountsLocalOnlyNoteLabel.isHidden = false
         }
@@ -65,7 +78,19 @@ extension MenuPanelController {
                 accountsCardsStack.removeArrangedSubview($0)
                 $0.removeFromSuperview()
             }
-            let emptyLbl = text(app.reachable ? L10n.t("menu_panel.accounts.empty", fallback: "暂无账号，请前往主界面添加") : L10n.t("menu_panel.accounts.waiting_list", fallback: "正在等待本机服务读取账号列表…"), size: 11.5, color: Design.secondary, wrap: true)
+            let emptyText: String
+            let emptyColor: NSColor
+            if !isOffline {
+                emptyText = L10n.t("menu_panel.accounts.empty", fallback: "暂无账号，请前往主界面添加")
+                emptyColor = Design.secondary
+            } else if isConnecting {
+                emptyText = L10n.t("menu_panel.accounts.waiting_list", fallback: "正在等待本机服务读取账号列表…")
+                emptyColor = Design.secondary
+            } else {
+                emptyText = L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+                emptyColor = accessibleWarningColor()
+            }
+            let emptyLbl = text(emptyText, size: 11.5, color: emptyColor, wrap: true)
             let box = group([emptyLbl], inset: 12)
             accountsCardsStack.addArrangedSubview(box)
             fillWidth(box, in: accountsCardsStack)

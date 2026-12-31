@@ -409,23 +409,59 @@ extension QuotaPresentation {
         }
     }
 
-    static func warningSummary(_ contract: Contract, excluding: [String] = []) -> String {
+    private static let warningPrefixRegex = try? NSRegularExpression(pattern: #"^[A-Z0-9_]+(?::[A-Za-z0-9_.-]+)*:\s*"#)
+
+    static func stripWarningPrefix(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let range = trimmed.range(of: ": ") {
+            return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let regex = warningPrefixRegex,
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let matchRange = Range(match.range, in: trimmed) {
+            return String(trimmed[matchRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    static func warningSummary(_ contract: Contract, excluding: [String] = [], suppressCarriedGroups: Bool = false) -> String {
+        let normalizedExcluding = excluding.map { stripWarningPrefix($0) }.filter { !$0.isEmpty }
+        let excludeSet = Set(normalizedExcluding)
+        let argonMsg = (contract.argon?.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let carbonMsg = (contract.carbon?.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let argonCleaned = stripWarningPrefix(argonMsg)
+        let carbonCleaned = stripWarningPrefix(carbonMsg)
         if !contract.quotaWarnings.isEmpty {
             var seen = Set<String>()
-            let messages = contract.quotaWarnings.filter { warning in
+            var messages: [String] = []
+            for rawWarning in contract.quotaWarnings {
+                let warning = rawWarning.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !warning.isEmpty else { continue }
+                if suppressCarriedGroups && (warning == "CARRIED_GROUPS" || warning.hasPrefix("CARRIED_GROUPS:")) {
+                    continue
+                }
                 // Argon / Carbon already carry this explanation beside their own quota bars.
-                !warning.hasPrefix("ARGON_") && !warning.hasPrefix("CARBON_")
-                    && warning != contract.argon?.message && warning != contract.carbon?.message
-            }.map { warning -> String in
-                if let range = warning.range(of: ": ") { return String(warning[range.upperBound...]) }
-                return warning
-            }.filter { !excluding.contains($0) && seen.insert($0).inserted }
+                if warning.hasPrefix("ARGON_") || warning.hasPrefix("CARBON_")
+                    || (!argonMsg.isEmpty && warning == argonMsg)
+                    || (!carbonMsg.isEmpty && warning == carbonMsg) {
+                    continue
+                }
+                let cleaned = stripWarningPrefix(warning)
+                guard !cleaned.isEmpty else { continue }
+                if (!argonMsg.isEmpty && (cleaned == argonMsg || cleaned == argonCleaned))
+                    || (!carbonMsg.isEmpty && (cleaned == carbonMsg || cleaned == carbonCleaned)) {
+                    continue
+                }
+                if excludeSet.contains(cleaned) || !seen.insert(cleaned).inserted { continue }
+                messages.append(cleaned)
+            }
             if !messages.isEmpty {
                 let sep = L10n.shared.isEnglish ? "; " : "；"
                 let more = messages.count > 2 ? L10n.t("quota.warning.more_suffix", ["count": messages.count - 2], fallback: "；另有 \(messages.count - 2) 项配额提示") : ""
                 return messages.prefix(2).joined(separator: sep) + more
             }
-            if !excluding.isEmpty { return "" }
+            if !normalizedExcluding.isEmpty || suppressCarriedGroups { return "" }
         }
         if contract.refreshComplete == false { return L10n.t("quota.warning.partial_refresh", fallback: "本轮配额刷新部分完成；未返回的窗口等待下次刷新。") }
         return ""

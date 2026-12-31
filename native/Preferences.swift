@@ -623,9 +623,9 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             proxyRelaunchBtn.isHidden = true
         case .unknown:
             proxySubtitleLabel.stringValue = L10n.t(
-                "settings.proxy.status.unknown_running",
+                "settings.proxy.status.unknown_running_manual",
                 ["url": displayUrl],
-                fallback: "目标代理：\(displayUrl) · 暂无法读取 Antigravity 进程代理状态，可点击安全重启确保生效"
+                fallback: "目标代理：\(displayUrl) · 暂无法读取 Antigravity 进程代理状态，如需生效请手动重启 Antigravity。"
             )
             proxySubtitleLabel.textColor = accessibleWarningColor()
             proxyRelaunchBtn.isHidden = true
