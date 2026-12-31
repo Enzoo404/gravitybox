@@ -210,6 +210,136 @@ function addQuarterBucketToHourly(
   entry.bucket.request_count += reqCnt;
 }
 
+function buildPeriodMaskSql(hasCustomRange: boolean): string {
+  return `((CASE WHEN ei.timestamp <= 0 THEN 1 ELSE 0 END) +
+    (CASE WHEN ei.timestamp >= ? AND ei.timestamp < ? THEN 2 ELSE 0 END) +
+    (CASE WHEN ei.timestamp >= ? AND ei.timestamp < ? THEN 4 ELSE 0 END) +
+    (CASE WHEN ei.timestamp >= ? AND ei.timestamp < ? THEN 8 ELSE 0 END) +
+    ${hasCustomRange ? '(CASE WHEN ei.timestamp > 0 AND ei.timestamp >= ? AND ei.timestamp < ? THEN 16 ELSE 0 END)' : '0'})`;
+}
+
+function accumulateEnvStat(
+  envStats: Map<string, EnvAggregateCounters>,
+  evEnv: { kind: 'local' | 'ssh'; id: string; label: string },
+  reqCnt: number,
+  totTok: number,
+  sumUsd: number,
+): void {
+  const prevEnvStat = envStats.get(evEnv.id) ?? {
+    kind: evEnv.kind,
+    hostLabel: evEnv.label,
+    totalTokens: 0,
+    requestCount: 0,
+    estimatedUsd: 0,
+  };
+  if (evEnv.label && (!prevEnvStat.hostLabel || prevEnvStat.hostLabel === evEnv.id)) {
+    prevEnvStat.hostLabel = evEnv.label;
+  }
+  prevEnvStat.totalTokens += totTok;
+  prevEnvStat.requestCount += reqCnt;
+  prevEnvStat.estimatedUsd += sumUsd;
+  envStats.set(evEnv.id, prevEnvStat);
+}
+
+function accumulatePeriodGroupRow(
+  ctx: Pick<
+    StandardSqlPushdownContext,
+    'periods' | 'periodEnvCounters' | 'models' | 'effortModels' | 'periodSpeedTrackers'
+  >,
+  g: Record<string, unknown>,
+  isSsh: boolean,
+  unknownState: { count: number; tokens: number },
+): void {
+  const rawModel = String(g.model ?? '');
+  const rawEffort = typeof g.thinking_effort === 'string' && g.thinking_effort ? g.thinking_effort : undefined;
+  const { resolved: model, effort } = resolveHydratedModelInfo(rawModel, rawEffort);
+  const effortBucketKey = effort ? `${model}\0${effort}` : `${model}\0`;
+  const mask = Number(g.period_mask ?? 0);
+  const isUnkTs = (mask & 1) !== 0;
+  const inToday = (mask & 2) !== 0;
+  const inSeven = (mask & 4) !== 0;
+  const inThirty = (mask & 8) !== 0;
+  const inCustom = (mask & 16) !== 0;
+  const reqCnt = Number(g.req_cnt ?? 0);
+  const inTok = Number(g.in_tok ?? 0);
+  const outTok = Number(g.out_tok ?? 0);
+  const caTok = Number(g.ca_tok ?? 0);
+  const cwTok = Number(g.cw_tok ?? 0);
+  const totTok = Number(g.tot_tok ?? 0);
+  const sumUsd = Number(g.sum_usd ?? 0);
+  const unpricedTok = isUnkTs ? totTok : 0;
+  const spdOut = Number(g.spd_out ?? 0);
+  const spdDur = Number(g.spd_dur ?? 0);
+  const spdCnt = Number(g.spd_cnt ?? 0);
+
+  if (isUnkTs) {
+    unknownState.count += reqCnt;
+    unknownState.tokens += totTok;
+  }
+
+  const periodCount = ctx.periods.length;
+  for (let index = 0; index < periodCount; index++) {
+    const matchesPeriod =
+      index === 3 || (index === 0 ? inToday : index === 1 ? inSeven : index === 2 ? inThirty : inCustom);
+    if (!matchesPeriod) continue;
+    const result = ctx.periods[index]!;
+    result.totals.input_tokens += inTok;
+    result.totals.output_tokens += outTok;
+    result.totals.cached_tokens += caTok;
+    result.totals.cache_write_tokens = (result.totals.cache_write_tokens ?? 0) + cwTok;
+    result.totals.total_tokens += totTok;
+    result.totals.request_count += reqCnt;
+    result.estimated_usd += sumUsd;
+    if (spdCnt > 0 && spdDur > 0 && spdOut > 0) {
+      ctx.periodSpeedTrackers[index]!.addAggregate(spdOut, spdDur, spdCnt);
+    }
+    const envBucket = ctx.periodEnvCounters[index]!;
+    if (isSsh) {
+      envBucket.sshTokens += totTok;
+      envBucket.sshRequests += reqCnt;
+      envBucket.sshUsd += sumUsd;
+    } else {
+      envBucket.localTokens += totTok;
+      envBucket.localRequests += reqCnt;
+      envBucket.localUsd += sumUsd;
+    }
+    mergeSqlModelBucket(
+      ctx.models[index]!,
+      model,
+      model,
+      undefined,
+      reqCnt,
+      inTok,
+      outTok,
+      caTok,
+      cwTok,
+      totTok,
+      sumUsd,
+      unpricedTok,
+      spdOut,
+      spdDur,
+      spdCnt,
+    );
+    mergeSqlModelBucket(
+      ctx.effortModels[index]!,
+      effortBucketKey,
+      model,
+      effort,
+      reqCnt,
+      inTok,
+      outTok,
+      caTok,
+      cwTok,
+      totTok,
+      sumUsd,
+      unpricedTok,
+      spdOut,
+      spdDur,
+      spdCnt,
+    );
+  }
+}
+
 /**
  * Standard 4-period (and optional 5th custom-range) SQL pushdown for `aggregateLedger`.
  * Only executes when columnar index is current, rates have been reconciled for the exact
@@ -239,11 +369,6 @@ export function tryRunStandardSqlPushdown(ctx: StandardSqlPushdownContext): Stan
     sevenStartSeconds,
     thirtyStartSeconds,
     tomorrowStartSeconds,
-    periods,
-    periodEnvCounters,
-    models,
-    effortModels,
-    periodSpeedTrackers,
     daily,
     hourly,
     customDaily,
@@ -344,31 +469,55 @@ export function tryRunStandardSqlPushdown(ctx: StandardSqlPushdownContext): Stan
 
   const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
   const scopedScanHint = src.isV3 && selectedAccountId === 'all' && selectedEnvId === 'all' ? ' NOT INDEXED' : '';
+  const periodMaskSql = buildPeriodMaskSql(Boolean(customRange));
+  const periodBoundParams: Array<string | number> = [
+    todayStartSeconds,
+    tomorrowStartSeconds,
+    sevenStartSeconds,
+    tomorrowStartSeconds,
+    thirtyStartSeconds,
+    tomorrowStartSeconds,
+    ...(customRange ? [customRange.startSec, customRange.endExclusiveSec] : []),
+  ];
 
-  // 1. Account & environment discovery rollup (merged with envStats when accountId === 'all')
+  // 1 & 2. Single-pass `LEFT JOIN rate_locks` rollup using a compact 5-bit `period_mask`:
+  // - `accountId === 'all'`: combines discovery + envStats + multi-period model/effort/speed into 1 scan.
+  // - `accountId !== 'all'`: runs join-free discovery first, then combines account-scoped envStats + periods into 1 join scan.
   let unattributedRequests = 0;
   let unattributedTokens = 0;
-  const includeEnvUsdInDiscovery = selectedAccountId === 'all';
-  const discoverySql = includeEnvUsdInDiscovery
-    ? `SELECT ei.account_id, ei.account_email, ei.account_email_lower,
-                  ei.env_kind, ei.env_id, ei.env_label,
-                  COUNT(*) AS req_cnt,
-                  TOTAL(ei.total_tokens) AS tot_tok,
-                  TOTAL(CASE WHEN ei.timestamp > 0 THEN COALESCE(l.usd, 0) ELSE 0 END) AS sum_usd
-           FROM ${src.table} ei${fullScanHint}
-           LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-           WHERE ${baseWhereSql}
-           GROUP BY ei.account_id, ei.account_email, ei.account_email_lower, ei.env_kind, ei.env_id, ei.env_label`
-    : `SELECT ei.account_id, ei.account_email, ei.account_email_lower,
-                  ei.env_kind, ei.env_id, ei.env_label,
-                  COUNT(*) AS req_cnt,
-                  TOTAL(ei.total_tokens) AS tot_tok
-           FROM ${src.table} ei${fullScanHint}
-           WHERE ${baseWhereSql}
-           GROUP BY ei.account_id, ei.account_email, ei.account_email_lower, ei.env_kind, ei.env_id, ei.env_label`;
-
+  const unknownState = { count: 0, tokens: 0 };
   const allAccountOption = accounts.get('all')!;
-  for (const row of db.prepare(discoverySql).all(...baseParams) as Array<Record<string, unknown>>) {
+  const mergePeriodIntoDiscovery = selectedAccountId === 'all';
+
+  const discoverySql = mergePeriodIntoDiscovery
+    ? `SELECT ei.account_id, ei.account_email, ei.account_email_lower,
+              ei.env_kind, ei.env_id, ei.env_label,
+              ei.model, ei.thinking_effort,
+              ${periodMaskSql} AS period_mask,
+              COUNT(*) AS req_cnt,
+              TOTAL(ei.input_tokens) AS in_tok,
+              TOTAL(ei.output_tokens) AS out_tok,
+              TOTAL(ei.cached_tokens) AS ca_tok,
+              TOTAL(ei.cache_write_tokens) AS cw_tok,
+              TOTAL(ei.total_tokens) AS tot_tok,
+              TOTAL(CASE WHEN ei.timestamp > 0 THEN COALESCE(l.usd, 0) ELSE 0 END) AS sum_usd,
+              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END) AS spd_out,
+              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END) AS spd_dur,
+              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END) AS spd_cnt
+       FROM ${src.table} ei${fullScanHint}
+       LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+       WHERE ${baseWhereSql}
+       GROUP BY ei.account_id, ei.account_email, ei.account_email_lower, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort, period_mask`
+    : `SELECT ei.account_id, ei.account_email, ei.account_email_lower,
+              ei.env_kind, ei.env_id, ei.env_label,
+              COUNT(*) AS req_cnt,
+              TOTAL(ei.total_tokens) AS tot_tok
+       FROM ${src.table} ei${fullScanHint}
+       WHERE ${baseWhereSql}
+       GROUP BY ei.account_id, ei.account_email, ei.account_email_lower, ei.env_kind, ei.env_id, ei.env_label`;
+
+  const discoveryParams = mergePeriodIntoDiscovery ? [...periodBoundParams, ...baseParams] : baseParams;
+  for (const row of db.prepare(discoverySql).all(...discoveryParams) as Array<Record<string, unknown>>) {
     const rawEnvKind = String(row.env_kind ?? 'local');
     const rawEnvId = typeof row.env_id === 'string' ? row.env_id : 'local';
     const rawEnvLabel = typeof row.env_label === 'string' ? row.env_label : '';
@@ -427,185 +576,49 @@ export function tryRunStandardSqlPushdown(ctx: StandardSqlPushdownContext): Stan
       allAccountOption.request_count! += reqCnt;
     }
 
-    if (includeEnvUsdInDiscovery) {
-      const sumUsd = Number(row.sum_usd ?? 0);
-      const prevEnvStat = envStats.get(evEnv.id) ?? {
-        kind: evEnv.kind,
-        hostLabel: evEnv.label,
-        totalTokens: 0,
-        requestCount: 0,
-        estimatedUsd: 0,
-      };
-      if (evEnv.label && (!prevEnvStat.hostLabel || prevEnvStat.hostLabel === evEnv.id)) {
-        prevEnvStat.hostLabel = evEnv.label;
+    if (mergePeriodIntoDiscovery) {
+      accumulateEnvStat(envStats, evEnv, reqCnt, totTok, Number(row.sum_usd ?? 0));
+      if (matchesEnv) {
+        accumulatePeriodGroupRow(ctx, row, evEnv.kind === 'ssh', unknownState);
       }
-      prevEnvStat.totalTokens += totTok;
-      prevEnvStat.requestCount += reqCnt;
-      prevEnvStat.estimatedUsd += sumUsd;
-      envStats.set(evEnv.id, prevEnvStat);
     }
   }
 
-  // 2. Account-scoped environment totals when filtered by a specific account
-  if (!includeEnvUsdInDiscovery) {
-    const envSql = `SELECT ei.env_kind, ei.env_id, ei.env_label,
-                               COUNT(*) AS req_cnt,
-                               TOTAL(ei.total_tokens) AS tot_tok,
-                               TOTAL(CASE WHEN ei.timestamp > 0 THEN COALESCE(l.usd, 0) ELSE 0 END) AS sum_usd
-                        FROM ${src.table} ei
-                        LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                        WHERE ${accWhereSql}
-                        GROUP BY ei.env_kind, ei.env_id, ei.env_label`;
-    for (const row of db.prepare(envSql).all(...accParams) as Array<Record<string, unknown>>) {
+  if (!mergePeriodIntoDiscovery) {
+    const accountEnvPeriodSql = `SELECT ei.env_kind, ei.env_id, ei.env_label,
+                                        ei.model, ei.thinking_effort,
+                                        ${periodMaskSql} AS period_mask,
+                                        COUNT(*) AS req_cnt,
+                                        TOTAL(ei.input_tokens) AS in_tok,
+                                        TOTAL(ei.output_tokens) AS out_tok,
+                                        TOTAL(ei.cached_tokens) AS ca_tok,
+                                        TOTAL(ei.cache_write_tokens) AS cw_tok,
+                                        TOTAL(ei.total_tokens) AS tot_tok,
+                                        TOTAL(CASE WHEN ei.timestamp > 0 THEN COALESCE(l.usd, 0) ELSE 0 END) AS sum_usd,
+                                        TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END) AS spd_out,
+                                        TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END) AS spd_dur,
+                                        TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END) AS spd_cnt
+                                 FROM ${src.table} ei
+                                 LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+                                 WHERE ${accWhereSql}
+                                 GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort, period_mask`;
+    for (const row of db
+      .prepare(accountEnvPeriodSql)
+      .all(...periodBoundParams, ...accParams) as Array<Record<string, unknown>>) {
       const evEnv = normalizeEventEnvironment({
         environment_kind: String(row.env_kind ?? 'local') === 'ssh' ? 'ssh' : 'local',
         environment_id: typeof row.env_id === 'string' ? row.env_id : 'local',
         environment_label: typeof row.env_label === 'string' ? row.env_label : '',
       });
-      const prevEnvStat = envStats.get(evEnv.id) ?? {
-        kind: evEnv.kind,
-        hostLabel: evEnv.label,
-        totalTokens: 0,
-        requestCount: 0,
-        estimatedUsd: 0,
-      };
-      if (evEnv.label && (!prevEnvStat.hostLabel || prevEnvStat.hostLabel === evEnv.id)) {
-        prevEnvStat.hostLabel = evEnv.label;
+      accumulateEnvStat(envStats, evEnv, Number(row.req_cnt ?? 0), Number(row.tot_tok ?? 0), Number(row.sum_usd ?? 0));
+      if (selectedEnvId === 'all' || evEnv.id === selectedEnvId) {
+        accumulatePeriodGroupRow(ctx, row, evEnv.kind === 'ssh', unknownState);
       }
-      prevEnvStat.totalTokens += Number(row.tot_tok ?? 0);
-      prevEnvStat.requestCount += Number(row.req_cnt ?? 0);
-      prevEnvStat.estimatedUsd += Number(row.sum_usd ?? 0);
-      envStats.set(evEnv.id, prevEnvStat);
     }
   }
 
-  // 3. Multi-period + model + effort + environment breakdown in a single SQL pass
-  let unknownCount = 0;
-  let unknownTokens = 0;
-  const customSelectExpr = customRange
-    ? '(ei.timestamp > 0 AND ei.timestamp >= ? AND ei.timestamp < ?) AS in_custom'
-    : '0 AS in_custom';
-  const periodBoundParams: Array<string | number> = [
-    todayStartSeconds,
-    tomorrowStartSeconds,
-    sevenStartSeconds,
-    tomorrowStartSeconds,
-    thirtyStartSeconds,
-    tomorrowStartSeconds,
-    ...(customRange ? [customRange.startSec, customRange.endExclusiveSec] : []),
-  ];
-  const periodSql = `SELECT ei.model, ei.thinking_effort, ei.env_kind,
-                              (ei.timestamp <= 0) AS is_unk_ts,
-                              (ei.timestamp >= ? AND ei.timestamp < ?) AS in_today,
-                              (ei.timestamp >= ? AND ei.timestamp < ?) AS in_seven,
-                              (ei.timestamp >= ? AND ei.timestamp < ?) AS in_thirty,
-                              ${customSelectExpr},
-                              COUNT(*) AS req_cnt,
-                              TOTAL(ei.input_tokens) AS in_tok,
-                              TOTAL(ei.output_tokens) AS out_tok,
-                              TOTAL(ei.cached_tokens) AS ca_tok,
-                              TOTAL(ei.cache_write_tokens) AS cw_tok,
-                              TOTAL(ei.total_tokens) AS tot_tok,
-                              TOTAL(CASE WHEN ei.timestamp > 0 THEN COALESCE(l.usd, 0) ELSE 0 END) AS sum_usd,
-                              TOTAL(CASE WHEN ei.timestamp <= 0 THEN ei.total_tokens ELSE 0 END) AS unpriced_tok,
-                              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END) AS spd_out,
-                              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END) AS spd_dur,
-                              TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END) AS spd_cnt
-                       FROM ${src.table} ei${scopedScanHint}
-                       LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                       WHERE ${scopedWhereSql}
-                       GROUP BY ei.model, ei.thinking_effort, ei.env_kind, is_unk_ts, in_today, in_seven, in_thirty, in_custom`;
-
-  const periodCount = periods.length;
-  for (const g of db.prepare(periodSql).all(...periodBoundParams, ...scopedParams) as Array<Record<string, unknown>>) {
-    const rawModel = String(g.model ?? '');
-    const rawEffort = typeof g.thinking_effort === 'string' && g.thinking_effort ? g.thinking_effort : undefined;
-    const { resolved: model, effort } = resolveHydratedModelInfo(rawModel, rawEffort);
-    const effortBucketKey = effort ? `${model}\0${effort}` : `${model}\0`;
-    const isSsh = String(g.env_kind ?? '') === 'ssh';
-    const isUnkTs = Number(g.is_unk_ts ?? 0) === 1;
-    const inToday = Number(g.in_today ?? 0) === 1;
-    const inSeven = Number(g.in_seven ?? 0) === 1;
-    const inThirty = Number(g.in_thirty ?? 0) === 1;
-    const inCustom = Number(g.in_custom ?? 0) === 1;
-    const reqCnt = Number(g.req_cnt ?? 0);
-    const inTok = Number(g.in_tok ?? 0);
-    const outTok = Number(g.out_tok ?? 0);
-    const caTok = Number(g.ca_tok ?? 0);
-    const cwTok = Number(g.cw_tok ?? 0);
-    const totTok = Number(g.tot_tok ?? 0);
-    const sumUsd = Number(g.sum_usd ?? 0);
-    const unpricedTok = Number(g.unpriced_tok ?? 0);
-    const spdOut = Number(g.spd_out ?? 0);
-    const spdDur = Number(g.spd_dur ?? 0);
-    const spdCnt = Number(g.spd_cnt ?? 0);
-
-    if (isUnkTs) {
-      unknownCount += reqCnt;
-      unknownTokens += totTok;
-    }
-
-    for (let index = 0; index < periodCount; index++) {
-      const matchesPeriod =
-        index === 3 || (index === 0 ? inToday : index === 1 ? inSeven : index === 2 ? inThirty : inCustom);
-      if (!matchesPeriod) continue;
-      const result = periods[index]!;
-      result.totals.input_tokens += inTok;
-      result.totals.output_tokens += outTok;
-      result.totals.cached_tokens += caTok;
-      result.totals.cache_write_tokens = (result.totals.cache_write_tokens ?? 0) + cwTok;
-      result.totals.total_tokens += totTok;
-      result.totals.request_count += reqCnt;
-      result.estimated_usd += sumUsd;
-      if (spdCnt > 0 && spdDur > 0 && spdOut > 0) {
-        periodSpeedTrackers[index]!.addAggregate(spdOut, spdDur, spdCnt);
-      }
-      const envBucket = periodEnvCounters[index]!;
-      if (isSsh) {
-        envBucket.sshTokens += totTok;
-        envBucket.sshRequests += reqCnt;
-        envBucket.sshUsd += sumUsd;
-      } else {
-        envBucket.localTokens += totTok;
-        envBucket.localRequests += reqCnt;
-        envBucket.localUsd += sumUsd;
-      }
-      mergeSqlModelBucket(
-        models[index]!,
-        model,
-        model,
-        undefined,
-        reqCnt,
-        inTok,
-        outTok,
-        caTok,
-        cwTok,
-        totTok,
-        sumUsd,
-        unpricedTok,
-        spdOut,
-        spdDur,
-        spdCnt,
-      );
-      mergeSqlModelBucket(
-        effortModels[index]!,
-        effortBucketKey,
-        model,
-        effort,
-        reqCnt,
-        inTok,
-        outTok,
-        caTok,
-        cwTok,
-        totTok,
-        sumUsd,
-        unpricedTok,
-        spdOut,
-        spdDur,
-        spdCnt,
-      );
-    }
-  }
+  const unknownCount = unknownState.count;
+  const unknownTokens = unknownState.tokens;
 
   // 4. Daily & hourly trend quarter-hour rollup
   let minPositiveTs = Infinity;

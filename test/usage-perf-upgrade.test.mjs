@@ -943,17 +943,36 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
 
   // 先跑一次全量（强制删除 rates_reconciled_rev -> 走 JS 流式基准并重新写出 rates_reconciled_rev）
   const comparePushdownVsBaseline = (scopeOpts) => {
-    dbCheck.prepare("DELETE FROM ledger_meta WHERE key='rates_reconciled_rev'").run();
+    dbCheck.prepare("DELETE FROM ledger_meta WHERE key IN ('rates_reconciled_rev', 'rates_clean_rev')").run();
     invalidateAggregateIndexCache();
     const baseline = aggregateLedger(dbCheck, { prices, accounts, now, ...scopeOpts });
-    // 确保 rates_reconciled_rev 已就绪（非 all/all 作用域由先前的 all/all 写好）
-    if (scopeOpts.accountId !== 'all' || scopeOpts.environmentId !== 'all') {
-      const rev = Number(dbCheck.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
-      const rateRev = Number(dbCheck.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get().n);
-      dbCheck.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_reconciled_rev',?)").run(`${rev}:${rateRev}`);
-    }
+    // 确保 rates_reconciled_rev 与 rates_clean_rev 已就绪（非 all/all 作用域由先前的 all/all 写好）
+    const rev = Number(dbCheck.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
+    const rateRev = Number(dbCheck.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get().n);
+    dbCheck.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_reconciled_rev',?)").run(`${rev}:${rateRev}`);
+    dbCheck.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_clean_rev',?)").run(`${rev}:${rateRev}`);
     invalidateAggregateIndexCache();
-    const pushed = aggregateLedger(dbCheck, { prices, accounts, now, ...scopeOpts });
+
+    // PERF-7: 统计单次 SQL 下推执行的 LEFT JOIN rate_locks 查询次数，确认合并后严格 <= 1 次
+    let rateLocksJoinCount = 0;
+    const origPrepare = dbCheck.prepare.bind(dbCheck);
+    dbCheck.prepare = (sql) => {
+      if (typeof sql === 'string' && /LEFT\s+JOIN\s+rate_locks\b/i.test(sql)) {
+        rateLocksJoinCount += 1;
+      }
+      return origPrepare(sql);
+    };
+    let pushed;
+    try {
+      pushed = aggregateLedger(dbCheck, { prices, accounts, now, ...scopeOpts });
+    } finally {
+      dbCheck.prepare = origPrepare;
+    }
+    assert.equal(
+      rateLocksJoinCount,
+      1,
+      `PERF-7: 标准 SQL 下推 (${scopeOpts.accountId}/${scopeOpts.environmentId}) 应仅执行 1 次 LEFT JOIN rate_locks，实际 ${rateLocksJoinCount}`,
+    );
 
     assert.deepEqual(pushed.today, baseline.today);
     assert.deepEqual(pushed.last_7_days, baseline.last_7_days);
@@ -973,8 +992,22 @@ test('PR9 (P2/P3/P4/P6/P10): 标准 4/5 周期 SQL 下推逐字段对账、会�
     return pushed;
   };
 
+  const dayCustom = {
+    startDate: fmtLocalDay(localCalendarSec(anchorNoon, 3, 12)),
+    endDate: fmtLocalDay(localCalendarSec(anchorNoon, 0, 12)),
+    startSec: localCalendarSec(anchorNoon, 3, 0, 0, 0),
+    endExclusiveSec: localCalendarSec(anchorNoon, -1, 0, 0, 0),
+    isSingleDay: false,
+    dayCount: 4,
+    isExactTimestamp: false,
+    useHourly: false,
+  };
+
   const pushedAll = comparePushdownVsBaseline({ accountId: 'all', environmentId: 'all' });
+  comparePushdownVsBaseline({ accountId: 'all', environmentId: 'ssh:gpu-pr9' });
   comparePushdownVsBaseline({ accountId: 'all', environmentId: 'all', customRange: exactCustom });
+  comparePushdownVsBaseline({ accountId: 'all', environmentId: 'all', customRange: dayCustom });
+  comparePushdownVsBaseline({ accountId: 'acc-a', environmentId: 'all' });
   comparePushdownVsBaseline({ accountId: 'acc-a', environmentId: 'local' });
   comparePushdownVsBaseline({ accountId: 'acc-b', environmentId: 'ssh:gpu-pr9' });
   comparePushdownVsBaseline({ accountId: 'unattributed', environmentId: 'all' });
