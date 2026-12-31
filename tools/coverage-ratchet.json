@@ -99,6 +99,39 @@
         }
       }
     },
+    "gate-engine-cache": {
+      "label": "Gate 调度引擎、缓存、变更范围、产物取证与覆盖率门禁",
+      "minLinePct": 77,
+      "minBranchPct": 83,
+      "minFuncPct": 85,
+      "files": {
+        "tools/gate/artifact-forensics.mjs": {
+          "minLinePct": 72,
+          "minBranchPct": 82,
+          "minFuncPct": 73
+        },
+        "tools/gate/cache.mjs": {
+          "minLinePct": 95,
+          "minBranchPct": 85,
+          "minFuncPct": 98
+        },
+        "tools/gate/coverage-gate.mjs": {
+          "minLinePct": 80,
+          "minBranchPct": 82,
+          "minFuncPct": 80
+        },
+        "tools/gate/engine.mjs": {
+          "minLinePct": 98,
+          "minBranchPct": 90,
+          "minFuncPct": 98
+        },
+        "tools/gate/scope.mjs": {
+          "minLinePct": 70,
+          "minBranchPct": 82,
+          "minFuncPct": 82
+        }
+      }
+    },
     "gate-security": {
       "label": "领域安全红线与门禁内核",
       "minLinePct": 89,
@@ -382,6 +415,29 @@
         }
       }
     },
+    "privacy-gate": {
+      "label": "Zero-PII 隐私扫描与凭据防泄门禁",
+      "minLinePct": 92,
+      "minBranchPct": 87,
+      "minFuncPct": 85,
+      "files": {
+        "tools/check-privacy.mjs": {
+          "minLinePct": 81,
+          "minBranchPct": 83,
+          "minFuncPct": 76
+        },
+        "tools/privacy/rules.mjs": {
+          "minLinePct": 97,
+          "minBranchPct": 82,
+          "minFuncPct": 98
+        },
+        "tools/privacy/scanner.mjs": {
+          "minLinePct": 98,
+          "minBranchPct": 96,
+          "minFuncPct": 98
+        }
+      }
+    },
     "proxy-stream-download": {
       "label": "代理配置决策、URL 校验与流式更新下载",
       "minLinePct": 93,
@@ -535,6 +591,49 @@
           "minLinePct": 89,
           "minBranchPct": 88,
           "minFuncPct": 86
+        }
+      }
+    },
+    "usage-ledger-sql-queries": {
+      "label": "SQLite v3 账本聚合下推、事件检索与磁盘指纹",
+      "minLinePct": 92,
+      "minBranchPct": 85,
+      "minFuncPct": 84,
+      "files": {
+        "dist/usage/aggregate-events-helpers.js": {
+          "minLinePct": 88,
+          "minBranchPct": 84,
+          "minFuncPct": 73
+        },
+        "dist/usage/aggregate-events-page.js": {
+          "minLinePct": 95,
+          "minBranchPct": 90,
+          "minFuncPct": 74
+        },
+        "dist/usage/aggregate-ledger-fastpath.js": {
+          "minLinePct": 96,
+          "minBranchPct": 78,
+          "minFuncPct": 98
+        },
+        "dist/usage/aggregate-ledger-sql-pushdown.js": {
+          "minLinePct": 96,
+          "minBranchPct": 79,
+          "minFuncPct": 98
+        },
+        "dist/usage/aggregate-ledger-stream.js": {
+          "minLinePct": 64,
+          "minBranchPct": 88,
+          "minFuncPct": 98
+        },
+        "dist/usage/aggregate-ledger.js": {
+          "minLinePct": 95,
+          "minBranchPct": 91,
+          "minFuncPct": 98
+        },
+        "dist/usage/summary-disk-fingerprint.js": {
+          "minLinePct": 96,
+          "minBranchPct": 82,
+          "minFuncPct": 78
         }
       }
     },
