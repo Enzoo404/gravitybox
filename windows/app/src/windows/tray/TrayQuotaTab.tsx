@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Server } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, Server } from 'lucide-react';
 import { BrandIcons } from '../../components/ModelIcon';
 import { QuotaMeterRow } from '../../components/QuotaBar';
 import { TierBadge } from '../../components/TierBadge';
@@ -16,7 +16,7 @@ import {
 } from '../../lib/ssh';
 import { showMainWindow } from '../../lib/tauri';
 import type { AccountRecord, DashboardSummaryReply, UiConfig } from '../../lib/types';
-import { collectTrayQuotaAlerts } from './tray-helpers';
+import { collectTrayQuotaAlerts, resolveTrayQuotaOfflineMode } from './tray-helpers';
 
 export interface TrayQuotaTabProps {
   normalizedSshHosts: NormalizedSshEnv[];
@@ -30,6 +30,9 @@ export interface TrayQuotaTabProps {
   quotaUpdatedTs: number;
   hasKnownQuota: boolean;
   activeQuotaFromHost: string | null;
+  reachable: boolean;
+  reconnecting?: boolean;
+  onReconnect?: () => void;
   masked: boolean;
   privacyLabel: string;
   updateConfig: (patch: Partial<UiConfig>) => Promise<void>;
@@ -51,6 +54,9 @@ export function TrayQuotaTab({
   quotaUpdatedTs,
   hasKnownQuota,
   activeQuotaFromHost,
+  reachable,
+  reconnecting,
+  onReconnect,
   masked,
   privacyLabel,
   updateConfig,
@@ -59,6 +65,8 @@ export function TrayQuotaTab({
   t,
   maskText,
 }: TrayQuotaTabProps) {
+  const hasAccountView = Boolean(selectedQuotaSshHost || activeAccount || dashboard?.accounts?.activeEmail);
+  const offlineMode = resolveTrayQuotaOfflineMode({ reachable, hasAccountView });
   return (
           <div className="gb-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             {normalizedSshHosts.length > 0 && (
@@ -113,7 +121,43 @@ export function TrayQuotaTab({
               </div>
             )}
 
-            {selectedQuotaSshHost || activeAccount || dashboard?.accounts?.activeEmail ? (
+            {offlineMode === 'offline_cached' && (
+              <div
+                data-testid="win-tray-quota-offline-banner"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '7px 10px',
+                  borderRadius: 9,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: 'var(--warning)',
+                  background: 'color-mix(in srgb, var(--warning) 10%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--warning) 28%, transparent)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                  <span style={{ lineHeight: 1.35 }}>{t('menu_panel.usage.service_offline')}</span>
+                </div>
+                {onReconnect && (
+                  <button
+                    type="button"
+                    className="gb-btn gb-btn-sm"
+                    data-testid="win-tray-quota-reconnect-btn"
+                    style={{ flexShrink: 0 }}
+                    disabled={Boolean(reconnecting)}
+                    onClick={onReconnect}
+                  >
+                    {t('common.reconnect')}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {hasAccountView ? (
               <>
                 {(() => {
                   const activeIdentity = selectedQuotaSshHost
@@ -268,6 +312,33 @@ export function TrayQuotaTab({
                   </div>
                 )}
               </>
+            ) : offlineMode === 'offline_empty' ? (
+              <div
+                className="gb-tray-card"
+                data-testid="win-tray-quota-offline-empty"
+                style={{
+                  padding: 18,
+                  textAlign: 'center',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <AlertTriangle size={18} style={{ color: 'var(--warning)' }} />
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{t('menu_panel.usage.service_offline')}</div>
+                {onReconnect && (
+                  <button
+                    type="button"
+                    className="gb-btn gb-btn-primary gb-btn-sm"
+                    data-testid="win-tray-quota-reconnect-btn"
+                    disabled={Boolean(reconnecting)}
+                    onClick={onReconnect}
+                  >
+                    {t('common.reconnect')}
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="gb-tray-card" style={{ padding: 18, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                 <div style={{ fontSize: 14, fontWeight: 600 }}>{t('menu_panel.quota.no_saved')}</div>

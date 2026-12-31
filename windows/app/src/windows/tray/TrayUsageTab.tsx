@@ -176,7 +176,7 @@ export function TrayUsageTab({
               </div>
             )}
 
-            {!reachable && !hasUsageReport && (
+            {!reachable && (
               <div
                 data-testid="win-tray-usage-offline-banner"
                 style={{
@@ -195,7 +195,11 @@ export function TrayUsageTab({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                  <span style={{ lineHeight: 1.35 }}>{t('menu_panel.usage.service_offline')}</span>
+                  <span style={{ lineHeight: 1.35 }}>
+                    {hasUsageReport
+                      ? `${t('menu_panel.usage.service_offline')} · ${t('usage.status.cached_record')}`
+                      : t('menu_panel.usage.service_offline')}
+                  </span>
                 </div>
                 {onReconnect && (
                   <button

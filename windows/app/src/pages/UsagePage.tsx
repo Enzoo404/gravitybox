@@ -1,3 +1,4 @@
+import { AlertTriangle } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   useAccountsState,
@@ -36,14 +37,16 @@ import { useUsagePageActions } from './usage/useUsagePageActions';
 import { useUsageScopedReport } from './usage/useUsageScopedReport';
 import { UsageHeaderBar } from './usage/UsageHeaderBar';
 import { UsageMetricsAndModels } from './usage/UsageMetricsAndModels';
+import { resolveUsageOfflineState } from './usage/usage-offline-helpers';
 
 export function UsagePage() {
   const { t, locale, isDark, config, maskText } = useAppShell();
-  const { reachable, dashboard, sshEnvironments, remoteSyncing } = useLiveStatus();
+  const { reachable, reconnecting, dashboard, sshEnvironments, remoteSyncing } = useLiveStatus();
   const { accounts, activeAccountId, quotaRefreshing, refreshingAccountIds } = useAccountsState();
   const { usageByPeriod, usageLoading, usageErrors } = useUsageState();
   const {
     fetchUsage,
+    reconnectBackend,
     refreshRemoteEnvironments,
     refreshSingleAccountQuota,
     refreshAllQuotas,
@@ -218,9 +221,18 @@ export function UsagePage() {
     [environmentId, normalizedSshHosts],
   );
   const summary = report?.summary ?? {};
-  const isInitialLoading = reachable && !report && !readError && loading;
-  const isDbUnavailable = summary.availability === 'unavailable';
-  const isUnavailable = isDbUnavailable || (!report && Boolean(readError));
+  const {
+    isInitialLoading,
+    isDbUnavailable,
+    isUnavailable,
+    offlineBannerKind,
+  } = resolveUsageOfflineState({
+    reachable,
+    hasReport: Boolean(report),
+    hasReadError: Boolean(readError),
+    loading,
+    availability: summary.availability ?? null,
+  });
 
   // VC-P2-43: Align account dropdown with macOS Usage.swift (exclude 'unattributed' option)
   const availableAccountOptions = useMemo<AvailableAccountUsageOption[]>(() => {
@@ -553,6 +565,41 @@ export function UsagePage() {
         t={t}
         maskText={maskText}
       />
+
+      {offlineBannerKind && (
+        <div
+          role="alert"
+          data-testid="win-usage-offline-banner"
+          className="gb-card"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            borderColor: 'var(--warning-border)',
+            background: 'var(--warning-soft)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 12, color: 'var(--warning)' }}>
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {offlineBannerKind === 'offline_cached'
+                ? `${t('menu_panel.usage.service_offline')} · ${t('usage.status.cached_record')}`
+                : t('menu_panel.usage.service_offline')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            data-testid="win-usage-reconnect-btn"
+            disabled={reconnecting}
+            onClick={() => void reconnectBackend()}
+          >
+            {t('common.reconnect')}
+          </button>
+        </div>
+      )}
 
       <UsageMetricsAndModels
         period={period}

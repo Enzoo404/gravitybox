@@ -138,7 +138,8 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     let (digest, _) = compute_file_sha256(&exe_path).unwrap();
     fs::write(&sha_path, format!("{}  {}\n", digest, exe_name)).unwrap();
 
-    let verified = verify_cached_installer(&dir, ver, "1.4.0", 512, true).expect("valid installer must pass");
+    let verified = verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, None)
+        .expect("valid installer must pass");
     assert!(
         verified.starts_with(dir.join("transactions")),
         "must verify and return private transaction copy"
@@ -146,7 +147,7 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     assert_ne!(verified, exe_path);
 
     // Downgrade / same version rejected
-    assert!(verify_cached_installer(&dir, ver, "1.5.0", 512, true).is_err());
+    assert!(verify_cached_installer_with_expected(&dir, ver, "1.5.0", 512, true, None).is_err());
 
     // Mismatched authoritative expected_sha256 rejected (even if sidecar matches file)
     assert!(
@@ -156,7 +157,7 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
 
     // Tampered hash rejected
     fs::write(&sha_path, format!("{}  {}\n", "0".repeat(64), exe_name)).unwrap();
-    assert!(verify_cached_installer(&dir, ver, "1.4.0", 512, true).is_err());
+    assert!(verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, None).is_err());
 
     // B05-02: Missing VS_FIXEDFILEINFO must fail when require_pe = true
     let no_ver_pe = build_minimal_pe_with_version_and_identity(1, 5, 0, false, true);
@@ -181,7 +182,7 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     fs::write(&exe_path, &wrong_pe).unwrap();
     let (wrong_digest, _) = compute_file_sha256(&exe_path).unwrap();
     fs::write(&sha_path, format!("{}  {}\n", wrong_digest, exe_name)).unwrap();
-    assert!(verify_cached_installer(&dir, ver, "1.4.0", 512, true).is_err());
+    assert!(verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, None).is_err());
 
     let _ = fs::remove_dir_all(&dir);
 }

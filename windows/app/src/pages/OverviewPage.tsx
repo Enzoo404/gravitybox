@@ -2,6 +2,7 @@ import { OverviewUsageBentoRow } from './overview/OverviewUsageBentoRow';
 import {
   resolveHeroQuotaRefreshError,
   resolveOverviewQuotaScope,
+  resolveOverviewUsageDisplayState,
   type ScopedQuotaRefreshError,
   shouldApplyScopedQuotaRefreshError,
   shouldClearScopedQuotaRefreshError,
@@ -321,6 +322,17 @@ export function OverviewPage() {
   const totalCost = dashUsage?.allTimeEstimatedUsd ?? 0;
   const todayReqs = dashUsage?.requestCount ?? todayReport?.summary?.requestCount ?? 0;
   const totalReqs = dashUsage?.totalRequestCount ?? 0;
+  const { hideMetrics: hideUsageMetrics, loadingMetrics: loadingUsageMetrics } = resolveOverviewUsageDisplayState({
+    reachable,
+    selectedEnvId,
+    hasEffectiveDashboard: Boolean(effectiveDashboard),
+    hasUsageData: Boolean(dashUsage),
+    hasTodayReport: Boolean(todayReport),
+    usageAvailability: dashUsage?.availability ?? todayReport?.summary?.availability ?? null,
+    hasUsageError: Boolean(effectiveDashboard?.usageError),
+    scopedLoading,
+    scopedError,
+  });
 
   const hudOn = status.hudEnabled !== false;
 
@@ -724,8 +736,8 @@ export function OverviewPage() {
         isDark={isDark}
         t={t}
         setActivePage={setActivePage}
-        hideMetrics={selectedEnvId !== 'all' && !effectiveDashboard && (scopedLoading || scopedError)}
-        loadingMetrics={selectedEnvId !== 'all' && !effectiveDashboard && scopedLoading}
+        hideMetrics={hideUsageMetrics}
+        loadingMetrics={loadingUsageMetrics}
         todayTokens={todayTokens}
         totalTokens={totalTokens}
         todayCost={todayCost}

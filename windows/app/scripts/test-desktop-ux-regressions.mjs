@@ -603,4 +603,253 @@ test('W4, W6, W7 & W8: pricing header error priority, language switch rollback g
     }),
     true,
   );
+
+  // CH-4: Stage-2 partial preview failure must roll back when committed deck exists,
+  // or preserve fixed expected slots on first open without marking ready
+  const partialSlideOnly = posterHelpers.resolveAnnualStage2Deck({
+    pagesReply: { ok: true, pages: [{ width: 1080, height: 1440, svg: '<svg>slide1</svg>' }] },
+    longReply: { ok: false, error: 'long render failed' },
+    totalExpected: 2,
+    targetIdx: 0,
+    firstFrameSvg: '<svg>slide1</svg>',
+    hasCommittedDeck: true,
+    fallbackError: 'render err',
+  });
+  assert.equal(partialSlideOnly.kind, 'rollback');
+  assert.equal(partialSlideOnly.error, 'long render failed');
+
+  const partialFirstOpen = posterHelpers.resolveAnnualStage2Deck({
+    pagesReply: { ok: true, pages: [{ width: 1080, height: 1440, svg: '<svg>slide1</svg>' }] },
+    longReply: { ok: true, svg: '   ' },
+    totalExpected: 3,
+    targetIdx: 0,
+    firstFrameSvg: '<svg>slide1</svg>',
+    hasCommittedDeck: false,
+    fallbackError: 'render err',
+  });
+  assert.equal(partialFirstOpen.kind, 'partial_first_open');
+  assert.equal(partialFirstOpen.pages.length, 3);
+  assert.equal(partialFirstOpen.pages[0].svg, '<svg>slide1</svg>');
+  assert.equal(partialFirstOpen.pages[1].svg, '');
+  assert.equal(partialFirstOpen.pages[2].svg, '');
+  assert.equal(partialFirstOpen.error, 'render err');
+
+  const emptyFirstOpen = posterHelpers.resolveAnnualStage2Deck({
+    pagesReply: { ok: false, error: 'pages err' },
+    longReply: { ok: false, error: 'long err' },
+    totalExpected: 2,
+    targetIdx: 0,
+    firstFrameSvg: '',
+    hasCommittedDeck: false,
+    fallbackError: 'render err',
+  });
+  assert.equal(emptyFirstOpen.kind, 'failed_empty');
+  assert.equal(emptyFirstOpen.error, 'pages err');
+
+  const fullStage2 = posterHelpers.resolveAnnualStage2Deck({
+    pagesReply: { ok: true, pages: [{ width: 1080, height: 1440, svg: '<svg>slide1</svg>' }] },
+    longReply: { ok: true, width: 1080, height: 2400, svg: '<svg>long</svg>' },
+    totalExpected: 2,
+    targetIdx: 0,
+    firstFrameSvg: '<svg>slide1</svg>',
+    hasCommittedDeck: true,
+    fallbackError: 'render err',
+  });
+  assert.equal(fullStage2.kind, 'commit');
+  assert.equal(fullStage2.pages.length, 2);
+
+  // W9 (UX-9): HUD toggle sequence guard preserves initial baseline & handles out-of-order failure
+  const hudGuard = await loadTsModule(join(appRoot, 'src/context/hud-toggle-guard.ts'));
+  let hState = hudGuard.createHudToggleGuardState();
+  const h1 = hudGuard.beginHudToggle(hState, true);
+  hState = h1.next;
+  assert.equal(hState.rollbackHudEnabled, true);
+  const h2 = hudGuard.beginHudToggle(hState, false);
+  hState = h2.next;
+  // Rapid second toggle must keep the first true baseline
+  assert.equal(hState.rollbackHudEnabled, true);
+  const staleFail = hudGuard.settleHudToggleFailure(hState, h1.seq);
+  assert.equal(staleFail.stale, true);
+  assert.equal(staleFail.rollbackTo, null);
+  const latestFail = hudGuard.settleHudToggleFailure(hState, h2.seq);
+  hState = latestFail.next;
+  assert.equal(latestFail.stale, false);
+  assert.equal(latestFail.rollbackTo, true);
+  assert.equal(hState.rollbackHudEnabled, null);
+  const h3 = hudGuard.beginHudToggle(hState, true);
+  hState = h3.next;
+  const okSettle = hudGuard.settleHudToggleSuccess(hState, h3.seq);
+  assert.equal(okSettle.stale, false);
+  assert.equal(okSettle.next.rollbackHudEnabled, null);
+
+  // W10 (UX-7): Overview usage metric hiding covers offline, unavailable, error, and initial loading
+  const overviewState = await loadTsModule(join(appRoot, 'src/pages/overview/overview-state.ts'));
+  assert.deepEqual(
+    overviewState.resolveOverviewUsageDisplayState({
+      reachable: false,
+      selectedEnvId: 'all',
+      hasEffectiveDashboard: false,
+      hasUsageData: false,
+      hasTodayReport: false,
+      usageAvailability: null,
+      hasUsageError: false,
+      scopedLoading: false,
+      scopedError: false,
+    }),
+    { hideMetrics: true, loadingMetrics: false },
+    'global offline without cached data must hide metrics',
+  );
+  assert.deepEqual(
+    overviewState.resolveOverviewUsageDisplayState({
+      reachable: false,
+      selectedEnvId: 'local',
+      hasEffectiveDashboard: false,
+      hasUsageData: false,
+      hasTodayReport: false,
+      usageAvailability: null,
+      hasUsageError: false,
+      scopedLoading: false,
+      scopedError: false,
+    }),
+    { hideMetrics: true, loadingMetrics: false },
+    'scoped offline without cached data must hide metrics',
+  );
+  assert.deepEqual(
+    overviewState.resolveOverviewUsageDisplayState({
+      reachable: true,
+      selectedEnvId: 'all',
+      hasEffectiveDashboard: true,
+      hasUsageData: true,
+      hasTodayReport: false,
+      usageAvailability: 'unavailable',
+      hasUsageError: false,
+      scopedLoading: false,
+      scopedError: false,
+    }),
+    { hideMetrics: true, loadingMetrics: false },
+    'unavailable usage must hide metrics',
+  );
+  assert.deepEqual(
+    overviewState.resolveOverviewUsageDisplayState({
+      reachable: true,
+      selectedEnvId: 'all',
+      hasEffectiveDashboard: true,
+      hasUsageData: true,
+      hasTodayReport: true,
+      usageAvailability: 'complete',
+      hasUsageError: false,
+      scopedLoading: false,
+      scopedError: false,
+    }),
+    { hideMetrics: false, loadingMetrics: false },
+    'online valid usage must render metrics',
+  );
+
+  // W11 (UX-2): Windows Usage offline availability helper
+  const usageOffline = await loadTsModule(join(appRoot, 'src/pages/usage/usage-offline-helpers.ts'));
+  const offlineNoCache = usageOffline.resolveUsageOfflineState({
+    reachable: false,
+    hasReport: false,
+    hasReadError: false,
+    loading: false,
+    availability: null,
+  });
+  assert.equal(offlineNoCache.isUnavailable, true);
+  assert.equal(offlineNoCache.offlineBannerKind, 'offline_no_data');
+  const offlineWithCache = usageOffline.resolveUsageOfflineState({
+    reachable: false,
+    hasReport: true,
+    hasReadError: false,
+    loading: false,
+    availability: 'complete',
+  });
+  assert.equal(offlineWithCache.isUnavailable, false);
+  assert.equal(offlineWithCache.offlineBannerKind, 'offline_cached');
+
+  // W12 (UX-3): Windows tray Quota tab offline mode helper
+  const quotaStubUrl = `data:text/javascript;base64,${Buffer.from('export function formatQuotaWarningSummary() { return ""; }', 'utf8').toString('base64')}`;
+  const sshStubUrlW12 = `data:text/javascript;base64,${Buffer.from('export function toEpochMs(v) { return Number(v) || 0; }', 'utf8').toString('base64')}`;
+  const trayHelpersExtra = await loadTsModule(join(appRoot, 'src/windows/tray/tray-helpers.ts'), (code) =>
+    code
+      .replace(/from ['"]\.\.\/\.\.\/lib\/quota['"]/g, `from '${quotaStubUrl}'`)
+      .replace(/from ['"]\.\.\/\.\.\/lib\/ssh['"]/g, `from '${sshStubUrlW12}'`),
+  );
+  assert.equal(
+    trayHelpersExtra.resolveTrayQuotaOfflineMode({ reachable: false, hasAccountView: false }),
+    'offline_empty',
+  );
+  assert.equal(
+    trayHelpersExtra.resolveTrayQuotaOfflineMode({ reachable: false, hasAccountView: true }),
+    'offline_cached',
+  );
+  assert.equal(
+    trayHelpersExtra.resolveTrayQuotaOfflineMode({ reachable: true, hasAccountView: false }),
+    'none',
+  );
+
+  // W13 (UX-1): UsageLogModal only resets on closed->open edge, not while staying open
+  const usageLogInit = await loadTsModule(join(appRoot, 'src/sheets/usage-log-init.ts'));
+  assert.equal(usageLogInit.resolveUsageLogOpenTransition(false, true), 'open');
+  assert.equal(usageLogInit.resolveUsageLogOpenTransition(true, true), 'noop');
+  assert.equal(usageLogInit.resolveUsageLogOpenTransition(true, false), 'close');
+  assert.equal(usageLogInit.resolveUsageLogOpenTransition(false, false), 'noop');
+
+  // W14 (CH-3 & UX-12): Windows Insights stale-scope, offline banner, missing-report fallback & cache-hit error clear
+  const insightsHelpers = await loadTsModule(join(appRoot, 'src/pages/insights/insights-helpers.ts'));
+  assert.equal(
+    insightsHelpers.isCommittedInsightsScopeStale(
+      { range: '90d', accountId: 'all', environmentId: 'all' },
+      { range: '30d', accountId: 'all', environmentId: 'all' },
+    ),
+    true,
+    'range change must mark committed scope stale',
+  );
+  assert.equal(
+    insightsHelpers.isCommittedInsightsScopeStale(
+      { range: '90d', accountId: 'all', environmentId: 'all' },
+      { range: '90d', accountId: 'all', environmentId: 'all' },
+    ),
+    false,
+  );
+  assert.deepEqual(
+    insightsHelpers.resolveInsightsReplyOutcome({ ok: true }, 'Action incomplete'),
+    { kind: 'error', error: 'Action incomplete' },
+    'ok:true without report must surface fallback error instead of silent drop',
+  );
+  assert.deepEqual(
+    insightsHelpers.resolveInsightsReplyOutcome({ ok: false }, 'Action incomplete'),
+    { kind: 'error', error: 'Action incomplete' },
+  );
+  const offlineStaleErr = insightsHelpers.resolveInsightsOfflineError({
+    reachable: false,
+    hasCommittedReport: true,
+    isStaleScope: true,
+    force: false,
+    existingError: null,
+    offlineErrorText: 'Local service not connected',
+  });
+  assert.equal(offlineStaleErr, 'Local service not connected');
+  const staleBanner = insightsHelpers.resolveInsightsBannerState({
+    reachable: false,
+    hasCommittedReport: true,
+    isStaleScope: true,
+    fetchError: 'alice@example.invalid failed',
+    dataAvailability: 'complete',
+    committedScopeLabel: 'Last 90d',
+    maskText: (s) => String(s ?? '').replace('alice@example.invalid', 'a***@example.invalid'),
+    t: (key, vars) => `${key}:${JSON.stringify(vars ?? {})}`,
+  });
+  assert.equal(staleBanner.kind, 'error');
+  assert.equal(staleBanner.actionKind, 'reconnect');
+  assert.equal(staleBanner.isStaleScope, true);
+  assert.ok(staleBanner.message.includes('insights.ui.error_banner_stale_scope'));
+  assert.ok(staleBanner.message.includes('Last 90d'));
+  assert.ok(!staleBanner.message.includes('alice@example.invalid'));
+
+  const insightsPageSrc = await readFile(join(appRoot, 'src/pages/InsightsPage.tsx'), 'utf8');
+  assert.match(
+    insightsPageSrc,
+    /cached\.key === queryKey[\s\S]{0,160}setFetchError\(null\)/,
+    'InsightsPage cache-hit restoration must clear stale fetchError',
+  );
 });

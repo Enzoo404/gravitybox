@@ -1,21 +1,21 @@
 import {
+  buildAnnualYearOptions,
   canCommitAnnualDeck,
   canReuseAnnualPreviewPage,
   hasCommittedAnnualDeck,
-  normalizePosterPages,
+  resolveAnnualStage2Deck,
   shouldSkipAnnualPreviewFetch,
   shouldSkipAnnualReportFetch,
   type CommittedAnnualGalleryState,
   type ExportKind,
 } from './annual-report/poster-helpers';
 import { useAnnualReportExport } from './annual-report/useAnnualReportExport';
+import { AnnualReportModalFrame } from './annual-report/AnnualReportModalFrame';
 import { AnnualReportTopBar } from './annual-report/AnnualReportTopBar';
 import { AnnualReportStage } from './annual-report/AnnualReportStage';
 export { canReuseAnnualPreviewPage };
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Modal } from '../components/Modal';
 import { useAppShell } from '../context/AppContext';
 import {
   looksLikeEmail,
@@ -77,22 +77,17 @@ export function AnnualReportGallery({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [availableYearsKey]);
 
-  const yearOptions = useMemo(() => {
-    const curYear = new Date().getFullYear();
-    const list = Array.from(
-      new Set([curYear, ...(initialYear ? [initialYear] : []), ...discoveredYears]),
-    ).sort((a, b) => b - a);
-    const knownSet = new Set(discoveredYears);
-    const noDataSuffix = t('annual_report.ui.year_no_data_suffix');
-    return [
-      ...list.map((y) => ({
-        id: String(y),
-        label: knownSet.size > 0 && !knownSet.has(y) ? `${y}${noDataSuffix}` : String(y),
-      })),
-      { id: 'rolling_365', label: t('annual_report.ui.rolling_365') },
-      { id: 'all_time', label: t('annual_report.ui.all_time') },
-    ];
-  }, [discoveredYears, initialYear, t]);
+  const yearOptions = useMemo(
+    () =>
+      buildAnnualYearOptions({
+        discoveredYears,
+        initialYear,
+        noDataSuffix: t('annual_report.ui.year_no_data_suffix'),
+        rolling365Label: t('annual_report.ui.rolling_365'),
+        allTimeLabel: t('annual_report.ui.all_time'),
+      }),
+    [discoveredYears, initialYear, t],
+  );
 
   const [selectedYear, setSelectedYear] = useState<string>(() =>
     String(initialYear ?? availableYears[0] ?? new Date().getFullYear()),
@@ -473,35 +468,19 @@ export function AnnualReportGallery({
         const [pagesReply, longReply] = await Promise.all([pagesPromise, longPromise]);
         if (seq !== previewSeqRef.current) return;
         fullDeckDone = true;
-        if (pagesReply?.ok) {
-          const normalized = normalizePosterPages(
-            pagesReply.pages,
-            pagesReply.svg,
-            pagesReply.width ?? 1080,
-            pagesReply.height ?? 1440,
-          );
-          if (longReply?.ok && typeof longReply.svg === 'string' && longReply.svg.trim()) {
-            normalized.push({
-              width: longReply.width ?? 1080,
-              height: longReply.height ?? 2400,
-              svg: longReply.svg,
-            });
-          }
-          if (normalized.length === 0) {
-            const errMsg = pagesReply?.error || t('insights.ui.export.err_render');
-            if (!restoreCommittedDeck()) {
-              setPreviewFailed(true);
-            }
-            showFloatingToast(errMsg, true, 3200);
-            return;
-          }
-          // Preserve exact SVG reference for already-painted active slide so SafeInlinePosterSvg skips re-parsing/re-animating
-          if (firstFrameSvg && normalized[targetIdx] && normalized[targetIdx].svg === firstFrameSvg) {
-            normalized[targetIdx] = { ...normalized[targetIdx], svg: firstFrameSvg };
-          }
-          setPreviewPages(normalized);
+        const stage2 = resolveAnnualStage2Deck({
+          pagesReply,
+          longReply,
+          totalExpected,
+          targetIdx,
+          firstFrameSvg,
+          hasCommittedDeck: hasCommittedAnnualDeck(committedRef.current),
+          fallbackError: t('insights.ui.export.err_render'),
+        });
+        if (stage2.kind === 'commit') {
+          setPreviewPages(stage2.pages);
           setPreviewReadyKey(reqPreviewKey);
-          if (report && canCommitAnnualDeck(normalized, totalExpected)) {
+          if (report && canCommitAnnualDeck(stage2.pages, totalExpected)) {
             committedRef.current = {
               selectedYear,
               posterLocale,
@@ -511,16 +490,22 @@ export function AnnualReportGallery({
               scopeBaseSignature,
               report,
               reportReadyKey: scopeSignature,
-              previewPages: normalized,
+              previewPages: stage2.pages,
               previewReadyKey: reqPreviewKey,
             };
           }
-        } else {
-          const errMsg = pagesReply?.error || t('insights.ui.export.err_render');
+        } else if (stage2.kind === 'rollback') {
           if (!restoreCommittedDeck()) {
             setPreviewFailed(true);
           }
-          showFloatingToast(errMsg, true, 3200);
+          showFloatingToast(stage2.error, true, 3200);
+        } else if (stage2.kind === 'partial_first_open') {
+          setPreviewPages(stage2.pages);
+          setPreviewReadyKey('');
+          showFloatingToast(stage2.error, true, 3200);
+        } else {
+          setPreviewFailed(true);
+          showFloatingToast(stage2.error, true, 3200);
         }
       } catch (err) {
         if (seq === previewSeqRef.current) {
@@ -744,37 +729,27 @@ export function AnnualReportModal({
     }
     onClose();
   }, [onClose]);
-  if (!open) return null;
-
-  const modalNode = (
-    <Modal
+  return (
+    <AnnualReportModalFrame
       open={open}
+      title={t('annual_report.ui.window_title')}
       onClose={handleModalClose}
-      maxWidth={448}
-      ariaLabelledBy="gb-annual-report-title"
     >
-      <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
-        {t('annual_report.ui.window_title')}
-      </span>
-      <div style={{ width: '100%', height: 'min(680px, calc(100vh - 28px))', overflow: 'hidden' }}>
-        <AnnualReportGallery
-          active={open}
-          initialYear={initialYear}
-          availableYears={availableYears}
-          accountId={accountId}
-          environmentId={environmentId}
-          scopeLabel={scopeLabel}
-          locale={locale}
-          isDark={isDark}
-          t={t}
-          maskText={maskText}
-          standalone={false}
-          dismissSubmenuRef={dismissSubmenuRef}
-          onClose={onClose}
-        />
-      </div>
-    </Modal>
+      <AnnualReportGallery
+        active={open}
+        initialYear={initialYear}
+        availableYears={availableYears}
+        accountId={accountId}
+        environmentId={environmentId}
+        scopeLabel={scopeLabel}
+        locale={locale}
+        isDark={isDark}
+        t={t}
+        maskText={maskText}
+        standalone={false}
+        dismissSubmenuRef={dismissSubmenuRef}
+        onClose={onClose}
+      />
+    </AnnualReportModalFrame>
   );
-
-  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }

@@ -1,6 +1,7 @@
 import { UsageLogConversationList } from './usage-log/UsageLogConversationList';
 import { UsageLogEventList } from './usage-log/UsageLogEventList';
 import { UsageLogToolbar } from './usage-log/UsageLogToolbar';
+import { buildUsageLogInitialState, resolveUsageLogOpenTransition } from './usage-log-init';
 import { useCallback, useEffect, useRef, useState, } from 'react';
 import { createUsageExportMask } from '../lib/csv';
 import { Modal } from '../components/Modal';
@@ -247,7 +248,7 @@ export function UsageLogModal({
           if (res.snapshot_id) snapshotIdRef.current = res.snapshot_id;
           setConvRows(res.rows ?? []);
           setTotal(res.total ?? 0);
-          setScope(res.scope || t('usage_log.scope.default'));
+          setScope(res.scope || tRef.current('usage_log.scope.default'));
           setPageInput(String(Math.floor(opts.offset / pageSize) + 1));
         } else {
           const res = await backendRequest<UsageEventsReply>(payload);
@@ -260,7 +261,7 @@ export function UsageLogModal({
           if (res.snapshot_id) snapshotIdRef.current = res.snapshot_id;
           setRows(res.rows ?? []);
           setTotal(res.total ?? 0);
-          setScope(res.scope || t('usage_log.scope.default'));
+          setScope(res.scope || tRef.current('usage_log.scope.default'));
           setPageInput(String(Math.floor(opts.offset / pageSize) + 1));
         }
       } catch (err) {
@@ -274,66 +275,13 @@ export function UsageLogModal({
         }
       }
     },
-    [cancelPendingDebounce, t],
+    [cancelPendingDebounce],
   );
 
-  useEffect(() => {
-    if (open) {
-      const start = (initialCustomStartDate ?? '').trim();
-      const end = (initialCustomEndDate ?? '').trim();
-      const hasExact =
-        initialPeriod === 'custom' &&
-        typeof initialCustomStartSec === 'number' &&
-        typeof initialCustomEndExclusiveSec === 'number' &&
-        initialCustomEndExclusiveSec > initialCustomStartSec;
-      const hasCustom = hasExact || (initialPeriod === 'custom' && Boolean(start) && Boolean(end));
-      setUsingCustomRange(hasCustom);
-      setCustomRange(
-        hasCustom
-          ? {
-              startDate: start,
-              endDate: end,
-              ...(hasExact
-                ? {
-                    startSec: initialCustomStartSec,
-                    endExclusiveSec: initialCustomEndExclusiveSec,
-                    label: initialCustomRangeLabel,
-                  }
-                : {}),
-            }
-          : null,
-      );
-      setPeriod(initialPeriod === 'custom' ? 'today' : initialPeriod);
-      setEnvironmentId(initialEnvironmentId);
-      setAccountId(safeInitialAccountId);
-      setQuery('');
-      setViewMode('events');
-      setSortBy('cost');
-      setDrillConversation(null);
-      setOffset(0);
-      void fetchRows({
-        period: hasCustom ? 'custom' : initialPeriod === 'custom' ? 'today' : initialPeriod,
-        startDate: hasCustom ? start : undefined,
-        endDate: hasCustom ? end : undefined,
-        startSec: hasExact ? initialCustomStartSec : undefined,
-        endExclusiveSec: hasExact ? initialCustomEndExclusiveSec : undefined,
-        environmentId: initialEnvironmentId,
-        accountId: safeInitialAccountId,
-        query: '',
-        offset: 0,
-        mode: 'events',
-        force: false,
-      });
-    } else {
-      cancelPendingDebounce();
-      reqSeqRef.current += 1;
-      releaseSnapshot();
-    }
-    return () => {
-      cancelPendingDebounce();
-    };
-  }, [
-    open,
+  const tRef = useRef(t);
+  tRef.current = t;
+  const wasOpenRef = useRef(false);
+  const initialPropsRef = useRef({
     initialPeriod,
     initialCustomStartDate,
     initialCustomEndDate,
@@ -342,10 +290,52 @@ export function UsageLogModal({
     initialCustomRangeLabel,
     initialEnvironmentId,
     safeInitialAccountId,
-    cancelPendingDebounce,
-    fetchRows,
-    releaseSnapshot,
-  ]);
+  });
+  initialPropsRef.current = {
+    initialPeriod,
+    initialCustomStartDate,
+    initialCustomEndDate,
+    initialCustomStartSec,
+    initialCustomEndExclusiveSec,
+    initialCustomRangeLabel,
+    initialEnvironmentId,
+    safeInitialAccountId,
+  };
+
+  useEffect(() => {
+    const transition = resolveUsageLogOpenTransition(wasOpenRef.current, open);
+    wasOpenRef.current = open;
+    if (transition === 'open') {
+      const init = buildUsageLogInitialState(initialPropsRef.current);
+      setUsingCustomRange(init.hasCustom);
+      setCustomRange(init.customRange);
+      setPeriod(init.periodState);
+      setEnvironmentId(init.environmentId);
+      setAccountId(init.accountId);
+      setQuery('');
+      setViewMode('events');
+      setSortBy('cost');
+      setDrillConversation(null);
+      setOffset(0);
+      void fetchRows({
+        period: init.requestPeriod,
+        startDate: init.hasCustom ? init.startDate : undefined,
+        endDate: init.hasCustom ? init.endDate : undefined,
+        startSec: init.hasExact ? init.customRange?.startSec : undefined,
+        endExclusiveSec: init.hasExact ? init.customRange?.endExclusiveSec : undefined,
+        environmentId: init.environmentId,
+        accountId: init.accountId,
+        query: '',
+        offset: 0,
+        mode: 'events',
+        force: false,
+      });
+    } else if (transition === 'close') {
+      cancelPendingDebounce();
+      reqSeqRef.current += 1;
+      releaseSnapshot();
+    }
+  }, [open, cancelPendingDebounce, fetchRows, releaseSnapshot]);
 
   const activeCustomRange = usingCustomRange && customRange ? customRange : null;
   const activeRequestPeriod: UsagePeriodKey = activeCustomRange ? 'custom' : period;
