@@ -174,6 +174,93 @@ fn parse_flag_value_span(after: &str) -> Option<(usize, &str, &str, usize)> {
     }
 }
 
+fn is_valid_port(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 5
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+fn is_valid_host_label(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn is_bracketed_ipv6(s: &str) -> bool {
+    if !(s.starts_with('[') && s.ends_with(']') && s.len() > 2) {
+        return false;
+    }
+    let inner = &s[1..s.len() - 1];
+    inner.contains(':')
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+}
+
+fn is_likely_url_host(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if s.eq_ignore_ascii_case("localhost") || s.parse::<std::net::Ipv4Addr>().is_ok() || is_bracketed_ipv6(s)
+    {
+        return true;
+    }
+    if !s.contains('.') {
+        return false;
+    }
+    let mut last_label = "";
+    for label in s.split('.') {
+        if !is_valid_host_label(label) {
+            return false;
+        }
+        last_label = label;
+    }
+    last_label.len() >= 2 && last_label.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn split_host_and_port(s: &str) -> Option<(&str, &str)> {
+    if s.starts_with('[') {
+        let close = s.find(']')?;
+        let host = &s[..=close];
+        let port = s[close + 1..].strip_prefix(':')?;
+        if is_bracketed_ipv6(host) && is_valid_port(port) {
+            return Some((host, port));
+        }
+        return None;
+    }
+    let colon = s.rfind(':')?;
+    let host = &s[..colon];
+    let port = &s[colon + 1..];
+    if host.is_empty() || host.contains(':') || !is_valid_port(port) {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn is_url_host_port(s: &str) -> bool {
+    split_host_and_port(s).is_some_and(|(host, _)| is_likely_url_host(host) || is_valid_host_label(host))
+}
+
+fn is_likely_url_host_port(s: &str) -> bool {
+    split_host_and_port(s).is_some_and(|(host, _)| is_likely_url_host(host))
+}
+
+fn is_single_host_label(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && !s.ends_with('-')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_plausible_candidate_url_host(s: &str) -> bool {
+    is_url_host_port(s) || is_likely_url_host(s) || is_single_host_label(s)
+}
+
 /// Match `scheme://userinfo@` at the start of `s`, returning `(len("scheme://"), len("userinfo@"))`.
 fn match_inline_url_credentials(s: &str) -> Option<(usize, usize)> {
     const SCHEMES: &[&[u8]] = &[
@@ -197,10 +284,57 @@ fn match_inline_url_credentials(s: &str) -> Option<(usize, usize)> {
         .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
         .unwrap_or(rest.len());
     let candidate = &rest[..ws_end];
-    let authority_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
-    let authority = &candidate[..authority_end];
-    let at_pos = authority.rfind('@')?;
-    Some((prefix_len, at_pos + 1))
+    let last_at = candidate.rfind('@')?;
+    if last_at == 0 {
+        return None;
+    }
+
+    let Some(delim_idx) = candidate.find(['/', '?', '#']) else {
+        return Some((prefix_len, last_at + 1));
+    };
+
+    if last_at < delim_idx {
+        return Some((prefix_len, last_at + 1));
+    }
+
+    let before_delim = &candidate[..delim_idx];
+    let at_in_before = before_delim.rfind('@').filter(|&idx| idx > 0);
+    let after_last_at = &candidate[last_at + 1..];
+    let host_end = after_last_at.find(['/', '?', '#']).unwrap_or(after_last_at.len());
+    let candidate_host = &after_last_at[..host_end];
+    let candidate_is_strong_host = is_url_host_port(candidate_host) || is_likely_url_host(candidate_host);
+
+    if let Some(at_b) = at_in_before {
+        let host_in_before = &before_delim[at_b + 1..];
+        if is_url_host_port(host_in_before)
+            || (is_likely_url_host(host_in_before) && !candidate_is_strong_host)
+        {
+            return Some((prefix_len, at_b + 1));
+        }
+    }
+
+    let between = &candidate[delim_idx..last_at];
+    if at_in_before.is_none() {
+        let before_is_portless_host = !before_delim.contains(':') && is_likely_url_host(before_delim);
+        if before_is_portless_host {
+            if between.contains('=')
+                || (between.starts_with('/') && between[1..].contains(['/', '?', '#']))
+                || (between == "/" && !candidate_is_strong_host)
+            {
+                return None;
+            }
+        } else if is_likely_url_host_port(before_delim)
+            && (between.contains('=') || !candidate_is_strong_host)
+        {
+            return None;
+        }
+    }
+
+    if is_plausible_candidate_url_host(candidate_host) || candidate_host.is_empty() {
+        return Some((prefix_len, last_at + 1));
+    }
+
+    at_in_before.map(|at_b| (prefix_len, at_b + 1))
 }
 
 /// Extract `--csrf_token` from a command line string (`--csrf_token=VAL`, `--csrf_token VAL`, quoted or unquoted).
@@ -398,12 +532,6 @@ pub struct CliProxyServerScan {
     pub rejected: bool,
 }
 
-/// Extract and redact `--proxy-server` value from a process command line (if present).
-#[allow(dead_code)]
-pub fn extract_cli_proxy_server(cmd_line: &str) -> Option<String> {
-    scan_cli_proxy_server(cmd_line).value
-}
-
 /// Scan a process command line for `--proxy-server`, reporting both the redacted value and
 /// whether any present value had to be rejected as ambiguous/unsafe.
 pub fn scan_cli_proxy_server(cmd_line: &str) -> CliProxyServerScan {
@@ -463,186 +591,5 @@ pub fn scan_cli_proxy_server(cmd_line: &str) -> CliProxyServerScan {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::process::ProxyProcessInfo;
-
-    #[test]
-    fn parses_csrf_token_from_cmdline() {
-        assert_eq!(
-            extract_csrf_token_from_cmdline(r#""C:\app\ls.exe" --csrf_token=tok_123 --port 8080"#),
-            Some("tok_123".to_string())
-        );
-        assert_eq!(
-            extract_csrf_token_from_cmdline(r#"ls.exe --csrf_token tok_456 --other"#),
-            Some("tok_456".to_string())
-        );
-        assert_eq!(
-            extract_csrf_token_from_cmdline(r#"ls.exe --csrf_token="tok_789""#),
-            Some("tok_789".to_string())
-        );
-        assert_eq!(
-            extract_csrf_token_from_cmdline(r#"ls.exe --csrf_token_other=bad --foo bar"#),
-            None
-        );
-        assert_eq!(
-            extract_csrf_token_from_cmdline(r#"ls.exe --csrf_token --next-flag"#),
-            None
-        );
-    }
-
-    #[test]
-    fn extract_cli_proxy_server_handles_rules_quotes_and_redaction() {
-        assert_eq!(
-            extract_cli_proxy_server(
-                r#"Antigravity.exe --proxy-server="http=u:p@127.0.0.1:7890;https=u:p@127.0.0.1:7891""#
-            )
-            .as_deref(),
-            Some("http=127.0.0.1:7890;https=127.0.0.1:7891")
-        );
-        assert_eq!(
-            extract_cli_proxy_server("Antigravity.exe --remote-debugging-port=0"),
-            None
-        );
-    }
-
-    #[test]
-    fn redact_proxy_url_ignores_nested_scheme_inside_query_of_bare_authority() {
-        // Scheme-less authority with userinfo whose query embeds another URL.
-        for raw in [
-            "synthuser:SYNTH_SECRET@127.0.0.1:7890/?next=http://example.invalid/",
-            "synthuser:SYNTH_SECRET@127.0.0.1:7890?next=https://example.invalid",
-            "synthuser:SYNTH_SECRET@127.0.0.1:7890#frag://x",
-        ] {
-            let out = redact_proxy_url_credentials(raw).unwrap();
-            assert_eq!(out, "127.0.0.1:7890", "{raw}");
-        }
-        // Valid schemes keep working.
-        assert_eq!(
-            redact_proxy_url_credentials("socks5h://u:SYNTH_SECRET@127.0.0.1:1080/?n=http://x").as_deref(),
-            Some("socks5h://127.0.0.1:1080")
-        );
-        // Rule-list target with nested `://` in its query is still ambiguous -> rejected.
-        let scan = scan_cli_proxy_server(
-            r#"Antigravity.exe --proxy-server="http=synthuser:SYNTH_SECRET@127.0.0.1:7890/?n=http://x;https=http://127.0.0.1:7891""#,
-        );
-        assert_eq!(scan.value, None);
-        assert!(scan.rejected);
-        // Serialized helper payload carries no identity markers.
-        let cmd = "Antigravity.exe --proxy-server=synthuser:SYNTH_SECRET@127.0.0.1:7890/?next=http://example.invalid/";
-        let scan = scan_cli_proxy_server(cmd);
-        assert_eq!(scan.value.as_deref(), Some("127.0.0.1:7890"));
-        let serialized = serde_json::to_string(&ProxyProcessInfo {
-            pid: 1,
-            ppid: 0,
-            kind: "main".to_string(),
-            exe_path: r"C:\Antigravity\Antigravity.exe".to_string(),
-            env_readable: true,
-            https_proxy: redact_proxy_url_credentials(
-                "synthuser:SYNTH_SECRET@127.0.0.1:7890/?next=http://example.invalid/",
-            ),
-            http_proxy: None,
-            all_proxy: None,
-            no_proxy: None,
-            node_use_env_proxy: None,
-            cli_proxy_server: scan.value,
-            cli_proxy_server_rejected: scan.rejected,
-        })
-        .unwrap();
-        assert!(!serialized.contains("SYNTH_SECRET"));
-        assert!(!serialized.contains("synthuser"));
-    }
-
-    #[test]
-    fn scan_cli_proxy_server_flags_ambiguous_rules_as_rejected() {
-        // No flag at all: not rejected.
-        assert_eq!(
-            scan_cli_proxy_server("Antigravity.exe --remote-debugging-port=0"),
-            CliProxyServerScan::default()
-        );
-        // Trailing `/` rule list stays a two-rule list and is not rejected.
-        let trailing = scan_cli_proxy_server(
-            r#"Antigravity.exe --proxy-server="http=http://127.0.0.1:7890/;https=http://127.0.0.1:7891/""#,
-        );
-        assert!(!trailing.rejected);
-        assert_eq!(
-            trailing.value.as_deref(),
-            Some("http=http://127.0.0.1:7890;https=http://127.0.0.1:7891")
-        );
-        // Path / query ambiguity: value withheld AND rejected flagged.
-        for cmd in [
-            r#"Antigravity.exe --proxy-server="http=http://127.0.0.1:7890/p;https=http://u:secret@127.0.0.1:7891""#,
-            r#"Antigravity.exe --proxy-server="http=http://127.0.0.1:7890?a=1;https=http://u:secret@127.0.0.1:7891""#,
-        ] {
-            let scan = scan_cli_proxy_server(cmd);
-            assert_eq!(scan.value, None, "{cmd}");
-            assert!(scan.rejected, "{cmd}");
-        }
-        let serialized = serde_json::to_string(&ProxyProcessInfo {
-            pid: 1,
-            ppid: 0,
-            kind: "main".to_string(),
-            exe_path: r"C:\Antigravity\Antigravity.exe".to_string(),
-            env_readable: true,
-            https_proxy: None,
-            http_proxy: None,
-            all_proxy: None,
-            no_proxy: None,
-            node_use_env_proxy: None,
-            cli_proxy_server: None,
-            cli_proxy_server_rejected: true,
-        })
-        .unwrap();
-        assert!(serialized.contains(r#""cliProxyServerRejected":true"#));
-        assert!(!serialized.contains("secret"));
-    }
-
-    #[test]
-    fn redact_proxy_entry_or_rules_rejects_rule_list_with_invalid_segment() {
-        assert_eq!(
-            redact_proxy_entry_or_rules("http=http://127.0.0.1:7890;https=http://user:SYNTH_SECRET@"),
-            None
-        );
-        assert_eq!(
-            redact_proxy_entry_or_rules("http=http://;https=http://127.0.0.1:7891"),
-            None
-        );
-        let scan = scan_cli_proxy_server(
-            r#"Antigravity.exe --proxy-server="http=http://127.0.0.1:7890;https=http://user:SYNTH_SECRET@""#,
-        );
-        assert_eq!(scan.value, None);
-        assert!(scan.rejected);
-    }
-
-    #[test]
-    fn redact_sensitive_cmd_line_strips_tokens_and_proxy_credentials() {
-        let raw = r#"language_server.exe --app_data_dir antigravity --csrf_token=tok_secret_123 --csrf-token "tok_quoted_456" --proxy-server="http://alice:hunter2@127.0.0.1:7890" --token tok_plain_789 https://bob:pw99@example.invalid:8443/path"#;
-        let clean = redact_sensitive_cmd_line(raw);
-        assert!(clean.contains("--app_data_dir antigravity"));
-        assert!(!clean.contains("tok_secret_123"));
-        assert!(!clean.contains("tok_quoted_456"));
-        assert!(!clean.contains("tok_plain_789"));
-        assert!(!clean.contains("hunter2"));
-        assert!(!clean.contains("pw99"));
-        assert!(clean.contains("--csrf_token=[REDACTED]"));
-        assert!(clean.contains("--csrf-token \"[REDACTED]\""));
-        assert!(clean.contains("127.0.0.1:7890"));
-        assert!(clean.contains("https://[REDACTED]@example.invalid:8443/path"));
-
-        // R2-P1-02: Non-ASCII / Chinese path and escaped quotes must never panic and must still redact
-        let unicode_cmd = r#""C:\Users\中文用户\桌面\Antigravity.exe" --flag-中文值 --csrf_token="ab\"cd_secret" --token --next-flag"#;
-        let unicode_clean = redact_sensitive_cmd_line(unicode_cmd);
-        assert!(unicode_clean.contains("中文用户"));
-        assert!(!unicode_clean.contains("cd_secret"));
-        assert!(unicode_clean.contains("--csrf_token=\"[REDACTED]\""));
-        assert!(unicode_clean.contains("--next-flag"));
-
-        // WIN-07: `@` inside URL path/query/fragment must NOT trigger over-redaction; only authority userinfo is redacted
-        let path_at_cmd = r#"node.exe https://example.invalid/@scope/pkg https://example.invalid/users/@alice?ref=v1@2 https://bob:pw99@example.invalid/@scope/pkg"#;
-        let path_at_clean = redact_sensitive_cmd_line(path_at_cmd);
-        assert!(path_at_clean.contains("https://example.invalid/@scope/pkg"));
-        assert!(path_at_clean.contains("https://example.invalid/users/@alice?ref=v1@2"));
-        assert!(path_at_clean.contains("https://[REDACTED]@example.invalid/@scope/pkg"));
-        assert!(!path_at_clean.contains("pw99"));
-    }
-}
+#[path = "redact_tests.rs"]
+mod tests;

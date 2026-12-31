@@ -213,3 +213,13 @@ export function resolveQuotaUpdatedTs(
   }
   return 0;
 }
+
+export type TrayQuotaOfflineMode = 'none' | 'offline_empty' | 'offline_cached';
+
+export function resolveTrayQuotaOfflineMode(params: {
+  reachable: boolean;
+  hasAccountView: boolean;
+}): TrayQuotaOfflineMode {
+  if (params.reachable) return 'none';
+  return params.hasAccountView ? 'offline_cached' : 'offline_empty';
+}

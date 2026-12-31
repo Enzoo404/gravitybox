@@ -471,17 +471,6 @@ pub fn verify_cached_installer_with_expected(
     Ok(staged_exe)
 }
 
-#[allow(dead_code)]
-pub fn verify_cached_installer(
-    cache_dir: &Path,
-    version: &str,
-    current_version: &str,
-    min_bytes: u64,
-    require_pe: bool,
-) -> Result<PathBuf, String> {
-    verify_cached_installer_with_expected(cache_dir, version, current_version, min_bytes, require_pe, None)
-}
-
 pub fn write_pending_receipt(
     state_dir: &Path,
     from_version: &str,

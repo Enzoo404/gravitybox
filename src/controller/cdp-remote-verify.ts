@@ -195,7 +195,8 @@ export async function reverifyRemoteOriginChange(
     host,
     rawVerification,
     session.cdp,
-    endpoint?.appVersion ?? ''
+    endpoint?.appVersion ?? '',
+    nextOrigin,
   );
   if (session.detaching || host.stopped || host.pages.get(session.targetId) !== session) {
     return false;

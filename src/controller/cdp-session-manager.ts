@@ -177,16 +177,6 @@ export class CdpSessionManager {
     }
   }
 
-  public resetRetryState(): void {
-    this.reconnectionDelay = 1000;
-    this.unverifiedLocalRetries.clear();
-    this.pendingRemoteTargets.clear();
-  }
-
-  public clearReconnectionTimer(): void {
-    clearTimeout(this.reconnection);
-  }
-
   public closeBrowser(): void {
     this.browser?.close();
     this.browser = undefined;

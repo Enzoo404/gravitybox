@@ -243,11 +243,17 @@ export function OverviewUsageBentoRow({
                 }}
               >
                 <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
-                  {t('overview.bento.empty_title')}
+                  {hideMetrics
+                    ? loadingMetrics
+                      ? t('usage_log.loading')
+                      : t('overview.usage.stats_unavailable')
+                    : t('overview.bento.empty_title')}
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--text-secondary)', opacity: 0.85 }}>
-                  {t('overview.bento.empty_sub')}
-                </span>
+                {!hideMetrics && (
+                  <span style={{ fontSize: 11, color: 'var(--text-secondary)', opacity: 0.85 }}>
+                    {t('overview.bento.empty_sub')}
+                  </span>
+                )}
               </div>
             ) : (
               activeModels.slice(0, 2).map((item, idx) => {

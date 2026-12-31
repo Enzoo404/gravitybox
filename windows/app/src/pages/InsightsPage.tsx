@@ -9,12 +9,16 @@ import {
 } from './insights/InsightsMicroVisuals';
 import { InsightBentoCard, InsightYearEndCard } from './insights/InsightBentoCard';
 import { InsightsHeaderBar } from './insights/InsightsHeaderBar';
+import { InsightsEmptyState, InsightsStatusBanner } from './insights/InsightsStatusBanner';
+import {
+  isCommittedInsightsScopeStale,
+  resolveInsightsBannerState,
+  resolveInsightsOfflineError,
+  resolveInsightsReplyOutcome,
+} from './insights/insights-helpers';
 export { CARD_META };
 
-import { useCallback, useEffect, useMemo, useRef, useState, } from 'react';
-import {
-  AlertTriangle,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccountsState, useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
 import {
@@ -132,6 +136,8 @@ export function InsightsPage({
   const scopeMenuRef = useRef<HTMLDivElement | null>(null);
   const cachedSessionRef = useRef(cachedSession);
   cachedSessionRef.current = cachedSession;
+  const committedReportRef = useRef(committedReport);
+  committedReportRef.current = committedReport;
 
   // Sticky frosted header scroll listener (identical to UsagePage)
   useEffect(() => {
@@ -169,6 +175,20 @@ export function InsightsPage({
     async (force = false) => {
       if (!reachable) {
         setLoading(false);
+        const committedScope = committedReportRef.current?.scope ?? null;
+        const nextOfflineErr = resolveInsightsOfflineError({
+          reachable: false,
+          hasCommittedReport: Boolean(committedReportRef.current),
+          isStaleScope: isCommittedInsightsScopeStale(committedScope, {
+            range,
+            accountId,
+            environmentId,
+          }),
+          force,
+          existingError: null,
+          offlineErrorText: t('backend.error.not_connected'),
+        });
+        if (nextOfflineErr) setFetchError(nextOfflineErr);
         return;
       }
       const seq = ++fetchSeqRef.current;
@@ -183,14 +203,15 @@ export function InsightsPage({
           force,
         });
         if (seq !== fetchSeqRef.current) return;
-        if (reply?.ok && reply.report) {
+        const outcome = resolveInsightsReplyOutcome(reply, t('common.action_incomplete'));
+        if (outcome.kind === 'ok' && reply?.report) {
           setCommittedReport({
             report: reply.report,
             scope: { range, accountId, environmentId, locale },
           });
-          onCacheReport?.({ key: queryKey, report: reply.report, fetchedAt: Date.now() });
-        } else if (reply?.error) {
-          setFetchError(reply.error);
+          onCacheReport?.({ key: queryKey, report: outcome.report, fetchedAt: Date.now() });
+        } else {
+          setFetchError(outcome.kind === 'error' ? outcome.error : t('common.action_incomplete'));
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
@@ -201,18 +222,33 @@ export function InsightsPage({
         }
       }
     },
-    [reachable, range, accountId, environmentId, locale, queryKey, onCacheReport],
+    [reachable, range, accountId, environmentId, locale, queryKey, onCacheReport, t],
   );
 
   useEffect(() => {
     if (!reachable) {
       fetchSeqRef.current += 1;
       setLoading(false);
+      const committedScope = committedReportRef.current?.scope ?? null;
+      const nextOfflineErr = resolveInsightsOfflineError({
+        reachable: false,
+        hasCommittedReport: Boolean(committedReportRef.current),
+        isStaleScope: isCommittedInsightsScopeStale(committedScope, {
+          range,
+          accountId,
+          environmentId,
+        }),
+        force: false,
+        existingError: null,
+        offlineErrorText: t('backend.error.not_connected'),
+      });
+      if (nextOfflineErr) setFetchError(nextOfflineErr);
       return;
     }
     const cached = cachedSessionRef.current;
     if (cached && cached.key === queryKey && Date.now() - cached.fetchedAt < SESSION_FRESH_TTL_MS) {
       fetchSeqRef.current += 1;
+      setFetchError(null);
       setCommittedReport({
         report: cached.report,
         scope: { range, accountId, environmentId, locale },
@@ -224,7 +260,7 @@ export function InsightsPage({
     return () => {
       fetchSeqRef.current += 1;
     };
-  }, [reachable, range, accountId, environmentId, locale, queryKey, fetchInsights]);
+  }, [reachable, range, accountId, environmentId, locale, queryKey, fetchInsights, t]);
 
   // Align account options with UsagePage (exclude 'unattributed', keep consistent label formatting)
   const mergedAccountOptions = useMemo(() => {
@@ -569,68 +605,27 @@ export function InsightsPage({
         t={t}
       />
 
-      {/* Inline Error Banner with Retry */}
-      {fetchError && (
-        <div
-          role="alert"
-          data-testid="insights-error-banner"
-          className="gb-card"
-          style={{
-            padding: '10px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            borderColor: 'var(--danger-border)',
-            background: 'var(--danger-soft)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 12, color: 'var(--danger)' }}>
-            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.error_banner', { error: maskText(fetchError) })}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="gb-btn gb-btn-sm"
-            onClick={() => void fetchInsights(true)}
-          >
-            {t('insights.ui.retry')}
-          </button>
-        </div>
-      )}
-
-      {!fetchError && report?.data_availability === 'historical_only' && (
-        <div
-          role="status"
-          data-testid="insights-historical-only-banner"
-          className="gb-card"
-          style={{
-            padding: '10px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            borderColor: 'var(--warning-border)',
-            background: 'var(--warning-soft)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 12, color: 'var(--warning)' }}>
-            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.historical_only_notice')}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="gb-btn gb-btn-sm"
-            onClick={() => void fetchInsights(true)}
-          >
-            {t('insights.ui.retry')}
-          </button>
-        </div>
-      )}
+      {/* Inline Error / Offline / Historical-Only Banner */}
+      <InsightsStatusBanner
+        banner={resolveInsightsBannerState({
+          reachable,
+          hasCommittedReport: Boolean(committedReport),
+          isStaleScope: isCommittedInsightsScopeStale(committedReport?.scope, {
+            range,
+            accountId,
+            environmentId,
+          }),
+          fetchError,
+          dataAvailability: report?.data_availability ?? null,
+          committedScopeLabel,
+          maskText,
+          t,
+        })}
+        reconnecting={reconnecting}
+        onRetry={() => void fetchInsights(true)}
+        onReconnect={() => void reconnectBackend()}
+        t={t}
+      />
 
       {showYearEndCard && (
         <InsightYearEndCard
@@ -649,46 +644,15 @@ export function InsightsPage({
           ))}
         </div>
       ) : report === null ? (
-        <div
-          className="gb-card"
-          data-testid="insights-empty-offline"
-          style={{
-            padding: '28px 20px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            textAlign: 'center',
-            gap: 10,
-          }}
-        >
-          <AlertTriangle size={18} style={{ color: 'var(--warning)' }} />
-          <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-            {!reachable
-              ? t('menu_panel.usage.service_offline')
-              : fetchError
-                ? maskText(fetchError)
-                : t('overview.usage.stats_unavailable')}
-          </div>
-          {!reachable ? (
-            <button
-              type="button"
-              className="gb-btn gb-btn-primary gb-btn-sm"
-              disabled={reconnecting}
-              onClick={() => void reconnectBackend()}
-            >
-              {t('common.reconnect')}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              onClick={() => void fetchInsights(true)}
-            >
-              {t('insights.ui.retry')}
-            </button>
-          )}
-        </div>
+        <InsightsEmptyState
+          reachable={reachable}
+          reconnecting={reconnecting}
+          fetchError={fetchError}
+          maskText={maskText}
+          onRetry={() => void fetchInsights(true)}
+          onReconnect={() => void reconnectBackend()}
+          t={t}
+        />
       ) : (
         <div
           data-testid="insights-bento-root"

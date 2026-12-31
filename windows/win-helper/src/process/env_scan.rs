@@ -217,7 +217,7 @@ pub fn scan_env_utf16_for_proxy(words: &[u16]) -> EnvProxyScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{extract_cli_proxy_server, ProxyProcessInfo};
+    use crate::process::{scan_cli_proxy_server, ProxyProcessInfo};
 
     #[test]
     fn parses_csrf_token_from_utf16_env_block() {
@@ -266,6 +266,10 @@ mod tests {
         assert_eq!(scan.all_proxy.as_deref(), Some("socks5://127.0.0.1:10808"));
         assert_eq!(scan.no_proxy.as_deref(), Some("127.0.0.1,localhost,::1"));
         assert_eq!(scan.node_use_env_proxy.as_deref(), Some("1"));
+        let cli_scan = scan_cli_proxy_server(
+            r#""C:\Antigravity.exe" --remote-debugging-port=0 --proxy-server=http://alice:s3cr3t@127.0.0.1:7890"#,
+        );
+        assert!(!cli_scan.rejected);
         let serialized = serde_json::to_string(&ProxyProcessInfo {
             pid: 42,
             ppid: 1,
@@ -277,10 +281,8 @@ mod tests {
             all_proxy: scan.all_proxy,
             no_proxy: scan.no_proxy,
             node_use_env_proxy: scan.node_use_env_proxy,
-            cli_proxy_server: extract_cli_proxy_server(
-                r#""C:\Antigravity.exe" --remote-debugging-port=0 --proxy-server=http://alice:s3cr3t@127.0.0.1:7890"#,
-            ),
-            cli_proxy_server_rejected: false,
+            cli_proxy_server: cli_scan.value,
+            cli_proxy_server_rejected: cli_scan.rejected,
         })
         .unwrap();
         assert!(!serialized.contains("s3cr3t"));

@@ -274,7 +274,7 @@ export function buildLiveProbeResultFromRpc(
         ...(options?.quotaSummaryError ? { error: options.quotaSummaryError } : {}),
         ...(typeof options?.projectId === 'string' && options.projectId.trim() ? { projectId: options.projectId.trim() } : {}),
       },
-      quota_warnings: models.length === 0 ? [`NO_MODEL_RECORDS:${bt('account_probe.warn.no_model_records')}`] : undefined,
+      quota_warnings: models.length === 0 ? [bt('account_probe.warn.no_model_records')] : undefined,
     };
 
     return {
