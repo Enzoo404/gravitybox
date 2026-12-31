@@ -11,6 +11,7 @@ import { matchPricingKeys, DEFAULT_API_PRICES, calculateEstimatedUsd } from "../
 import { SqliteReadSnapshot } from "../dist/sqlite-read.js";
 import { resolveScopedSessionKey } from "../dist/usage-insights.js";
 import { resolveCanonicalScopedSessionKey } from "../dist/usage-aggregate.js";
+import { withFixedLocalNoon } from "./helpers/clock.mjs";
 import {
   areAccountIdentitiesCompatible,
   computeEmptyExecutionCandidateKeys,
@@ -261,7 +262,8 @@ test('A05: 缺失时间戳保持为 0，不污染今日消耗与每小时分布'
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("用量与历史 · phase1-r-credibility", { concurrency: false }, async () => {
 
-test('R08: by_model 返回显式 priced: boolean 并区分近零计价与未计价', async () => {
+test('R08: by_model 返回显式 priced: boolean 并区分近零计价与未计价', async (t) => {
+  const { nowSec } = withFixedLocalNoon(t);
   const sandbox = await mkdtemp(join(tmpdir(), 'gb-r08-test-'));
   try {
     const geminiDir = join(sandbox, '.gemini');
@@ -275,7 +277,6 @@ test('R08: by_model 返回显式 priced: boolean 并区分近零计价与未计�
        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);`,
     );
 
-    const nowSec = Math.floor(Date.now() / 1000);
     const innerTiming = ProtobufWriter.encodeField(1, 0, ProtobufWriter.encodeVarint(nowSec));
     const timingBuf = ProtobufWriter.encodeField(4, 2, innerTiming);
 
@@ -483,7 +484,8 @@ describeContractGroup("用量与历史 · v090-engines", { concurrency: false },
 // -------------------------------------------------------------
 // 2. UsageStatsManager 单元测试
 // -------------------------------------------------------------
-test('UsageStatsManager: Protobuf 解码、SQLite 扫描与 API 价格估算', async () => {
+test('UsageStatsManager: Protobuf 解码、SQLite 扫描与 API 价格估算', async (t) => {
+  const { nowSec } = withFixedLocalNoon(t);
   const sandbox = await mkdtemp(join(tmpdir(), 'gb-test-usage-'));
   try {
     // 0. 验证模型价格匹配归一化 (兼容带空格、Thinking 后缀与大写变体)
@@ -510,7 +512,6 @@ test('UsageStatsManager: Protobuf 解码、SQLite 扫描与 API 价格估算', a
     //   Field 3 (output) = 1000
     //   Field 5 (cached) = 4000
     // Field 9 (timing) -> Field 4 (timingInfo) -> Field 1 (timestamp) = now
-    const nowSec = Math.floor(Date.now() / 1000);
     const field19 = ProtobufWriter.encodeString(19, 'gemini-3.8-flash');
     const usageMsg = Buffer.concat([
       ProtobufWriter.encodeVarintField(1, 1318),

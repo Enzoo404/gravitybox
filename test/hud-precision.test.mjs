@@ -242,7 +242,7 @@ function databaseFixture(t) {
   const databases = [];
   t.after(() => {
     for (const db of databases) db.close();
-    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   function create(id, { parentBlob, legacy = false } = {}) {
     const db = new DatabaseSync(path.join(directory, `${id}.db`));
@@ -607,7 +607,7 @@ test('本轮用时常驻栏与展开卡片格式规则（s/m/h 与汉字时分�
 
 test('长耗时工具运行超5分钟且带占位end时间戳、即使DOM进入空闲也不得回退冻结本轮用时', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-hud-long-tool-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const convId = 'long-running-tool';
   const dbPath = path.join(tmp, `${convId}.db`);
   const nowSec = Date.now() / 1000;
@@ -1479,7 +1479,7 @@ test('P1-06 & P1-07: 多子代理步骤间空档防抖不掉数 + 历史多代�
 
   // P1-07: 全新引擎实例冷启动打开 2 小时前已完成的历史多代理会话（主库含 invoke_subagent 工具步但无内联子 UUID）
   const histDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-hud-cold-sniff-'));
-  t.after(() => fs.rmSync(histDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(histDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const histMainId = '77777777-7777-4777-8777-777777777777';
   const histChildId = '88888888-8888-4888-8888-888888888888';
   const twoHoursAgoSec = Math.floor(Date.now() / 1000) - 7200;
@@ -2152,7 +2152,7 @@ test('OPT-02：尾部透明交接步 (stepType=101/98) 不破坏轮次闭合、�
   const dbs = [];
   t.after(() => {
     for (const db of dbs) db.close();
-    fs.rmSync(subDir, { recursive: true, force: true });
+    fs.rmSync(subDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const mainId = '77777777-7777-4777-8777-777777777777';
   const subId = '88888888-8888-4888-8888-888888888888';
@@ -3343,7 +3343,7 @@ test('P0-3 回归：主会话派发步 childConversationIds 混入主会话自�
   t.after(async () => {
     try { mainDb?.close(); } catch {}
     try { childDb?.close(); } catch {}
-    await fs.promises.rm(baseDir, { recursive: true, force: true });
+    await fs.promises.rm(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const mainId = 'c1111111-1111-4111-8111-111111111111';
@@ -3409,7 +3409,7 @@ test('P1-5 回归：本机第 2 遍回填缺失内联 usage 的模型步时，�
   let db = null;
   t.after(async () => {
     try { db?.close(); } catch {}
-    await fs.promises.rm(baseDir, { recursive: true, force: true });
+    await fs.promises.rm(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const mainId = 'f1111111-1111-4111-8111-111111111111';
@@ -3467,7 +3467,7 @@ test('P1-7 回归：超过 128 个终态历史子库时自动降级轻量缓存�
   const convDir = path.join(baseDir, 'antigravity', 'conversations');
   await fs.promises.mkdir(convDir, { recursive: true });
   t.after(async () => {
-    await fs.promises.rm(baseDir, { recursive: true, force: true });
+    await fs.promises.rm(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const mainId = '10000000-0000-4000-8000-000000000000';
@@ -3570,6 +3570,7 @@ test('HUD 流式期 DB 未变化时复用静态缓存仅刷新走表，新 step 
   db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (2, 15, 2, ?)').run(metaRunning);
 
   const engine = new ConversationMetricsEngine({ geminiDir: baseDir });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const m1 = await engine.getConversationMetrics({
     conversationId: convId,
     paneSlotId: 'main',
@@ -3583,7 +3584,7 @@ test('HUD 流式期 DB 未变化时复用静态缓存仅刷新走表，新 step 
   assert.equal(m1.tokens.outputTokens, 250);
   assert.ok(m1.session.inFlightModelDurationSeconds > 0);
 
-  await new Promise((r) => setTimeout(r, 80));
+  t.mock.timers.tick(200);
   const m2 = await engine.getConversationMetrics({
     conversationId: convId,
     paneSlotId: 'main',

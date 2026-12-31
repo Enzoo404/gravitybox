@@ -22,13 +22,13 @@ test('缓存清理只操作三个白名单目录，应用运行时拒绝，登�
   const first=await m.scan();await assert.rejects(m.clear(first.token),/退出/);running=false;
   const second=await m.scan();await writeFile(join(profile,'Cache','extra'),'changed');await assert.rejects(m.clear(second.token),/变化/);
   const third=await m.scan();const result=await m.clear(third.token);assert.equal(result.moved,3);assert.equal(await readFile(join(profile,'Cookies'),'utf8'),'session');assert.equal(await readFile(join(profile,'Local Storage/data'),'utf8'),'preserve-Local Storage');assert.equal(await readFile(join(profile,'User/data'),'utf8'),'preserve-User');assert.match(await readFile(join(result.restorePath,'恢复清单.json'),'utf8'),/GPUCache/);
- }finally{await rm(temp,{recursive:true,force:true});}
+ }finally{await rm(temp,{ recursive: true, force: true, maxRetries: 10, retryDelay: 50 });}
 });
 test('缓存目录符号链接不会被跟随或清理',async()=>{
  const temp=await realpath(await mkdtemp(join(tmpdir(),'gravity-maint-link-')));try{
   const profile=join(temp,'profile'),outside=join(temp,'outside');await mkdir(profile);await mkdir(outside);await writeFile(join(outside,'important'),'keep');await symlink(outside,join(profile,'Cache'),process.platform==='win32'?'junction':undefined);
   const m=new CacheMaintenance(profile,join(temp,'trash'),async()=>false);const scan=await m.scan();assert.equal(scan.entries[0].clearable,false);await assert.rejects(m.clear(scan.token));assert.equal(await readFile(join(outside,'important'),'utf8'),'keep');
- }finally{await rm(temp,{recursive:true,force:true});}
+ }finally{await rm(temp,{ recursive: true, force: true, maxRetries: 10, retryDelay: 50 });}
 });
 
 test('清理中重开应用保留恢复计划，退出后才撤回移动', async () => {
@@ -40,7 +40,7 @@ test('清理中重开应用保留恢复计划，退出后才撤回移动', async
   const scan=await m.scan();await assert.rejects(m.clear(scan.token),/恢复待处理/);
   const stopped=new CacheMaintenance(profile,trash,async()=>false);await stopped.history();
   for(const name of ['Cache','Code Cache','GPUCache']) assert.equal(await readFile(join(profile,name,'data'),'utf8'),name);
- } finally {await rm(temp,{recursive:true,force:true});}
+ } finally {await rm(temp,{ recursive: true, force: true, maxRetries: 10, retryDelay: 50 });}
 });
 
 test('缓存支持分项勾选清理、状态型缓存按需选择、受保护数据只读统计及废纸篓快照一键原位恢复',async()=>{
@@ -64,7 +64,7 @@ test('缓存支持分项勾选清理、状态型缓存按需选择、受保护�
   assert.equal(restored.restored,2);
   assert.equal(await readFile(join(profile,'Cache/file.bin'),'utf8'),'content-Cache');
   assert.equal(await readFile(join(profile,'GPUCache/file.bin'),'utf8'),'content-GPUCache');
- }finally{await rm(temp,{recursive:true,force:true});}
+ }finally{await rm(temp,{ recursive: true, force: true, maxRetries: 10, retryDelay: 50 });}
 });
 
 test('Phase 1 安全性: 状态型存储（Cookies / Local Storage）严格受保护拒绝清理，无状态缓存伴随 WAL/journal 整体移动绝无硬删除', async () => {
@@ -90,7 +90,7 @@ test('Phase 1 安全性: 状态型存储（Cookies / Local Storage）严格受�
     assert.equal(await readFile(join(result.restorePath, 'CachedData-wal'), 'utf8'), 'cache-wal-log');
     assert.equal(await readFile(join(result.restorePath, 'CachedData-shm'), 'utf8'), 'cache-shm-log');
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -135,7 +135,7 @@ test('Phase 1 安全性: restore 四阶段原子恢复引擎、冲突移位至 d
     assert.equal(manifest.displacedCount, 1);
     assert.equal(manifest.displaced.length, 1);
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -170,7 +170,7 @@ test('Phase 1 安全性: clear 清理过程中断时，主缓存文件与 WAL/jo
     assert.ok(!trashFiles.includes('CachedData-wal'));
     assert.ok(!trashFiles.includes('CachedData-shm'));
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -208,7 +208,7 @@ test('Phase 1 安全性: restore 预检阶段拦截目标路径符号链接及�
 
     await assert.rejects(m.restore(basename(cleared.restorePath)), /包含重复的缓存项/);
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -231,7 +231,7 @@ test('Antigravity 2.36.0 新增无损缓存 GPUPersistentCache 支持安全扫�
     assert.equal(restored.restored, 1);
     assert.equal(await readFile(join(profile, 'GPUPersistentCache', 'GPUCache', 'shader.bin'), 'utf8'), 'gpu-persist-data');
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 });

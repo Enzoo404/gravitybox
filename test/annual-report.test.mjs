@@ -389,6 +389,7 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(prettifyModelSlug('unknown'), 'unknown');
   assert.equal(prettifyModelSlug('MODEL_PLACEHOLDER_M26'), 'MODEL_PLACEHOLDER_M26');
   assert.equal(JSON.stringify(report.slides).includes('gemini-3-pro"'), true, 'raw id stays in data keys');
+  assert.ok(report.monthly_top_models.length > 0, 'monthly_top_models must be non-empty');
   for (const m of report.monthly_top_models) {
     assert.equal(/^[a-z]+-/.test(m.display_name), false, `display name must not be a raw slug: ${m.display_name}`);
   }

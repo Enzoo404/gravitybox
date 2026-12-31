@@ -789,7 +789,8 @@ test('1A-17: withProcessLease 规范化路径键，等价路径嵌套重入不�
   assert.equal(innerRan, true);
 });
 
-test('1A-20: IdempotencyStore 支持 fail() 解除瞬态失败阻塞，且定时主动唤醒超时等待者', async () => {
+test('1A-20: IdempotencyStore 支持 fail() 解除瞬态失败阻塞，且定时主动唤醒超时等待者', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const store = new IdempotencyStore({ inFlightTimeoutMs: 60, resultTtlMs: 60_000 });
 
   // 1) fail() 唤醒并发 waiter 后立即可重试
@@ -810,7 +811,7 @@ test('1A-20: IdempotencyStore 支持 fail() 解除瞬态失败阻塞，且定时
   const timedOut = [];
   assert.equal(store.reserve('k-timeout', 'fp2', () => {}, { ok: false, error: 'active-timeout' }), 'owner');
   assert.equal(store.reserve('k-timeout', 'fp2', r => timedOut.push(r)), 'waiting');
-  await new Promise(r => setTimeout(r, 120));
+  t.mock.timers.tick(80);
   assert.deepEqual(timedOut, [{ ok: false, error: 'active-timeout' }]);
 });
 

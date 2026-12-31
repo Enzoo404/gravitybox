@@ -114,6 +114,7 @@ test('v1.3.2 Windows formatReleaseNoteLines: 优先按语言读取隐藏注释�
   assert.ok(truncatedZhOnly.length <= MAX_RELEASE_CHANGELOG_CHARS);
   assert.ok(truncatedZhOnly.includes('app-update-zh'));
   const enOversizedFallback = formatReleaseNoteLines(truncatedZhOnly, '• fallback', 'en');
+  assert.ok(enOversizedFallback.length > 0);
   assert.ok(enOversizedFallback.every((item) => !/[\u4e00-\u9fff]/.test(item.text)));
 
   // P2 Unicode 代理对边界：🚀 落在截断边界前、中、后三个位置均不得产出孤立代理项

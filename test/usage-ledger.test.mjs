@@ -12,6 +12,7 @@ import { projectProtobuf, GENERATION_PROJECTION } from '../dist/protobuf-project
 import { SqliteReadSnapshot } from '../dist/sqlite-read.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { normalizeModelId } from '../dist/model-identity.js';
+import { withFixedLocalNoon } from './helpers/clock.mjs';
 
 test('Vertex AI 模型路径清洗与价格归一化', () => {
   // 1. 规范化函数剥离 Vertex AI / GCP 前缀与 RPC 后缀
@@ -392,7 +393,8 @@ test('官方ModelUsageStats的模型枚举不计入Token；空用量记录不计
   }
 }));
 
-test('缓存写入独立统计，未配置写入费率时不虚构费用；模型ID优先于可能重名的展示名', () => withUsageFixture(async d => {
+test('缓存写入独立统计，未配置写入费率时不虚构费用；模型ID优先于可能重名的展示名', (t) => withUsageFixture(async d => {
+  const { nowSec } = withFixedLocalNoon(t);
   const dir = join(d, 'antigravity', 'conversations');
   await mkdir(dir, { recursive: true });
   const db = new DatabaseSync(join(dir, 'usage.db'));
@@ -409,7 +411,7 @@ test('缓存写入独立统计，未配置写入费率时不虚构费用；模�
       W.encodeString(19, 'gemini-2.5-flash-high'),
       W.encodeString(21, 'Gemini Flash'),
       W.encodeLengthDelimited(4, usage),
-      protoTime(),
+      protoTime(nowSec),
     ]))
   );
   db.close();
@@ -565,10 +567,10 @@ test('已关闭的WAL数据库可只读读取，数据库内容保持不变', ()
   assert.equal(createHash('sha256').update(await readFile(path)).digest('hex'), before);
 }));
 
-test('默认统计全部会话库，超过30库也不会截断今日和累计用量', () => withUsageFixture(async d => {
+test('默认统计全部会话库，超过30库也不会截断今日和累计用量', (t) => withUsageFixture(async d => {
+  const { nowSec: ts } = withFixedLocalNoon(t);
   const conv = join(d, 'gemini', 'antigravity', 'conversations');
   await mkdir(conv, { recursive: true });
-  const ts = Math.floor(Date.now() / 1000);
   for (let i = 1; i <= 40; i++) {
     const db = new DatabaseSync(join(conv, `${i}.db`));
     if (i < 5) db.exec('PRAGMA journal_mode=WAL;');
@@ -595,7 +597,8 @@ test('默认统计全部会话库，超过30库也不会截断今日和累计用
   }
 }));
 
-test('新建未初始化空库与已移除临时库不计入失败，且故障库恢复后自动绕过错误缓存自愈', () => withUsageFixture(async d => {
+test('新建未初始化空库与已移除临时库不计入失败，且故障库恢复后自动绕过错误缓存自愈', (t) => withUsageFixture(async d => {
+  const { nowSec: ts } = withFixedLocalNoon(t);
   const conv = join(d, 'gemini', 'antigravity', 'conversations');
   await mkdir(conv, { recursive: true });
   const emptyInitPath = join(conv, 'initializing.db');
@@ -618,7 +621,6 @@ test('新建未初始化空库与已移除临时库不计入失败，且故障�
     assert.equal(firstSummary.failed_databases_count, 1);
 
     await rm(recoverablePath, { force: true });
-    const ts = Math.floor(Date.now() / 1000);
     const repairedDb = new DatabaseSync(recoverablePath);
     repairedDb.exec('CREATE TABLE gen_metadata(idx INTEGER,data BLOB);');
     const body = Buffer.concat([

@@ -396,12 +396,13 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
     assert.equal(Object.values(persisted).some(entry => Boolean(entry?.response?.authUrl)), false);
   });
 
-  test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', async () => {
+  test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
     const store = new IdempotencyStore({ inFlightTimeoutMs: 40, maxInFlightHoldMs: 60, resultTtlMs: 60_000, allowStaleOwnerEviction: true });
     const first = store.reserveWithToken('op-1', 'fp-1', () => {}, { ok: false, error: 'timeout' });
     assert.equal(first.state, 'owner');
 
-    await new Promise(r => setTimeout(r, 70));
+    t.mock.timers.tick(80);
 
     const second = store.reserveWithToken('op-1', 'fp-1', () => {}, { ok: false, error: 'timeout' });
     assert.equal(second.state, 'owner');

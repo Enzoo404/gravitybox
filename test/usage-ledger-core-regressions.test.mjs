@@ -54,10 +54,22 @@ import { ensureLedgerSchemaInitialized, readLedgerMeta } from '../dist/usage/wor
 
 async function withTmpDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'gb-fix-usage-'));
+  const closers = [];
+  const addCloser = (closer) => {
+    if (typeof closer === 'function') closers.push(closer);
+  };
   try {
-    return await fn(dir);
+    return await fn(dir, addCloser);
   } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    while (closers.length > 0) {
+      const closer = closers.pop();
+      try {
+        await closer();
+      } catch {
+        // Best-effort resource release before recursive dir removal
+      }
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 
@@ -94,8 +106,9 @@ function encodeUsageProto(input, output, cw = 0, cached = 0) {
 }
 
 // ==================== 1B-01 ====================
-test('1B-01: version 无库早退不建空文件，0B 空库安全兼容且损坏库仍严格报错', () => withTmpDir(async dir => {
+test('1B-01: version 无库早退不建空文件，0B 空库安全兼容且损坏库仍严格报错', () => withTmpDir(async (dir, addCloser) => {
   const ledger = new UsageLedger(dir);
+  addCloser(() => ledger.close(2000));
   assert.equal(await ledger.version(), '[0,0]');
   assert.equal(existsSync(ledger.path), false, '只读 version 不应创建空数据库文件');
 
@@ -116,6 +129,7 @@ test('1B-01: version 无库早退不建空文件，0B 空库安全兼容且损�
   const corruptDir = join(dir, 'corrupt');
   await mkdir(corruptDir, { recursive: true });
   const corruptLedger = new UsageLedger(corruptDir);
+  addCloser(() => corruptLedger.close(2000));
   await writeFile(corruptLedger.path, Buffer.from('NOT_A_VALID_SQLITE_HEADER_1234567890'));
   await assert.rejects(() => corruptLedger.load());
   await assert.rejects(() => corruptLedger.locks());
@@ -124,6 +138,7 @@ test('1B-01: version 无库早退不建空文件，0B 空库安全兼容且损�
   const badVerDir = join(dir, 'badver');
   await mkdir(badVerDir, { recursive: true });
   const badVerLedger = new UsageLedger(badVerDir);
+  addCloser(() => badVerLedger.close(2000));
   const badDb = new DatabaseSync(badVerLedger.path);
   badDb.exec('PRAGMA user_version = 99;');
   badDb.close();
@@ -133,8 +148,9 @@ test('1B-01: version 无库早退不建空文件，0B 空库安全兼容且损�
 }));
 
 // ==================== 1B-02 + CE-04 ====================
-test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-locks 默认仅 upsert 并支持显式 removeKeys 删 0 哨兵锁', () => withTmpDir(async dir => {
+test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-locks 默认仅 upsert 并支持显式 removeKeys 删 0 哨兵锁', () => withTmpDir(async (dir, addCloser) => {
   const ledger = new UsageLedger(dir);
+  addCloser(() => ledger.close(2000));
   const k1 = makeHashKey('lock-k1');
   const k2 = makeHashKey('lock-k2');
   const k3 = makeHashKey('lock-k3');
@@ -164,6 +180,7 @@ test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-loc
   const healGeminiDir = join(healDir, 'gemini');
   await mkdir(join(healGeminiDir, 'antigravity', 'conversations'), { recursive: true });
   const healLedger = new UsageLedger(healDir);
+  addCloser(() => healLedger.close(2000));
   const sentinelKey = makeHashKey('zero-sentinel-ev');
   const unpricedModel = 'custom-unpriced-ce04-model';
   await healLedger.save([
@@ -180,6 +197,7 @@ test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-loc
     [sentinelKey]: { usd: 0, price: { input: 0, output: 0, cached: 0 } },
   });
   const mgrHeal = new UsageStatsManager({ stateDir: healDir, geminiDir: healGeminiDir });
+  addCloser(() => mgrHeal.shutdown(2000));
   await mgrHeal.autoHealUnpricedHistory();
   const remainingHealLocks = await healLedger.locks();
   assert.equal(remainingHealLocks[sentinelKey], undefined, '无新价的 0 哨兵锁必须通过 removeKeys 从 SQLite 清除');
@@ -190,6 +208,7 @@ test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-loc
   const convDir = join(bigGeminiDir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
   const bigLedger = new UsageLedger(bigLocksDir);
+  addCloser(() => bigLedger.close(2000));
   await bigLedger.save([makeSimpleEvent({ seed: 'seed-big-lock-init' })]);
 
   const rawDb = new DatabaseSync(bigLedger.path);
@@ -222,6 +241,7 @@ test('1B-02 + CE-04: rate_locks 超 50000 自动切大账本零丢锁，save-loc
   convDb.close();
 
   const mgrBig = new UsageStatsManager({ stateDir: bigLocksDir, geminiDir: bigGeminiDir });
+  addCloser(() => mgrBig.shutdown(2000));
   // 先走 autoHealUnpricedHistory（触发 loadRateLocks 切入大账本），再走 getUsageSummary（内部 loadUsageLedger）不得把 largeLedger 冲回 false
   await mgrBig.autoHealUnpricedHistory();
   const summary = await mgrBig.getUsageSummary(true);
@@ -426,7 +446,7 @@ test('1A-05: usage-types 思考档位剥离支持 x-high/xlow/x-low/extrahigh/ex
 });
 
 // ==================== 1B-09 ====================
-test('1B-09: 连续查询 6 个自定义区间后不传 snapshotId 查第 1 个区间明细不误抛 snapshot_expired', () => withTmpDir(async dir => {
+test('1B-09: 连续查询 6 个自定义区间后不传 snapshotId 查第 1 个区间明细不误抛 snapshot_expired', () => withTmpDir(async (dir, addCloser) => {
   const geminiDir = join(dir, 'gemini');
   const convDir = join(geminiDir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
@@ -450,6 +470,7 @@ test('1B-09: 连续查询 6 个自定义区间后不传 snapshotId 查第 1 个�
   db.close();
 
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
+  addCloser(() => mgr.shutdown(2000));
   const makeRange = daysAgo => {
     const d = new Date(baseDate);
     d.setDate(d.getDate() - daysAgo);
@@ -653,8 +674,9 @@ test('1B-13: SqliteReadSnapshot 对已取消 AbortSignal 立即早退且安全�
 });
 
 // ==================== 1B-14 ====================
-test('1B-14: save-locks 改写 usd 即时刷新 rateRevision、snapshot_id 与 Worker 索引缓存', () => withTmpDir(async dir => {
+test('1B-14: save-locks 改写 usd 即时刷新 rateRevision、snapshot_id 与 Worker 索引缓存', () => withTmpDir(async (dir, addCloser) => {
   const ledger = new UsageLedger(dir);
+  addCloser(() => ledger.close(2000));
   const key = makeHashKey('cache-inval-1b14');
   const ev = makeSimpleEvent({
     event_key: key,
@@ -724,8 +746,9 @@ test('1B-16 + CE-13: Protobuf 10 字节溢出 varint、非法 tag=0/回绕、负
 });
 
 // ==================== 1B-17 ====================
-test('1B-17: 较旧 observed_at 允许无损补全 1.3.0 流速字段且远端观测时间线抗时钟回拨', () => withTmpDir(async dir => {
+test('1B-17: 较旧 observed_at 允许无损补全 1.3.0 流速字段且远端观测时间线抗时钟回拨', () => withTmpDir(async (dir, addCloser) => {
   const ledger = new UsageLedger(dir);
+  addCloser(() => ledger.close(2000));
   const key = makeHashKey('enrich-1b17');
   const tBase = 1_760_000_000_000;
 
@@ -771,7 +794,7 @@ test('1B-17: 较旧 observed_at 允许无损补全 1.3.0 流速字段且远端�
 }));
 
 // ==================== 1B-18, 1B-19, 1B-20, 1B-21, 1B-22 ====================
-test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细旧键锁、目标择优与重估回执优先写盘', () => withTmpDir(async dir => {
+test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细旧键锁、目标择优与重估回执优先写盘', () => withTmpDir(async (dir, addCloser) => {
   // 1B-18: executor_metadata 历史 2 条正常 + 1 条损坏 -> 保留 2 条
   const hudDbPath = join(dir, 'hud-exec.db');
   const hudDb = new DatabaseSync(hudDbPath);
@@ -793,6 +816,7 @@ test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细
   );
   await writeFile(join(countDir, 'usage-ledger.json'), JSON.stringify({ version: 2, events: legacyEvs }));
   const countLedger = new UsageLedger(countDir);
+  addCloser(() => countLedger.close(2000));
   await countLedger.save(legacyEvs);
   assert.equal(await countLedger.count(), 10, '已导入 SQLite 的 legacyEvents 不得被双倍计数');
 
@@ -800,6 +824,7 @@ test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细
   const pageDir = join(dir, 'page-legacy');
   await mkdir(pageDir, { recursive: true });
   const pageLedger = new UsageLedger(pageDir);
+  addCloser(() => pageLedger.close(2000));
   const legKey = makeHashKey('page-leg-lock');
   const evKey = makeHashKey('page-ev-lock');
   await pageLedger.save([
@@ -927,7 +952,7 @@ test('1B-18~1B-22: 历史 executor_metadata 单行容错、count 去重、明细
 }));
 
 // ==================== 1B-11 ====================
-test('1B-11: largeLedger 分批落盘中途失败时回灌 pendingLedgerEvents 且不将半截数据标为 complete', () => withTmpDir(async dir => {
+test('1B-11: largeLedger 分批落盘中途失败时回灌 pendingLedgerEvents 且不将半截数据标为 complete', () => withTmpDir(async (dir, addCloser) => {
   const geminiDir = join(dir, 'gemini');
   const convDir = join(geminiDir, 'antigravity', 'conversations');
   await mkdir(convDir, { recursive: true });
@@ -959,6 +984,7 @@ test('1B-11: largeLedger 分批落盘中途失败时回灌 pendingLedgerEvents �
   }
 
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
+  addCloser(() => mgr.shutdown(2000));
   // 模拟已处于 largeLedger 模式，并在落盘时注入失败
   mgr.largeLedger = true;
   mgr.usageLedgerLoaded = true;
@@ -1863,9 +1889,7 @@ test('UsageManagerState: sourceGenIndex tracks inserts, slot moves, deletes, and
     stateDir: sandbox.dir,
     geminiDir: join(sandbox.dir, 'gemini'),
   });
-  t.after(async () => {
-    await mgr.shutdown();
-  });
+  sandbox.register(() => mgr.shutdown(2000));
 
   const ev1 = makeSimpleEvent({ event_key: 'k1', source_id: 'src-a', generation_index: 3 });
   const ev2 = makeSimpleEvent({ event_key: 'k2', source_id: 'src-a', generation_index: 3, execution: 'exec-1' });
@@ -2000,7 +2024,7 @@ test('P-R2-1 & P-R2-4: batched computeUsageEventsDigest parity, unified cold/war
     stateDir: sandbox.dir,
     geminiDir: join(sandbox.dir, 'gemini'),
   });
-  sandbox.register(() => mgr.close?.());
+  sandbox.register(() => mgr.shutdown(2000));
   mgr.rateLocks = { ...rateLocks };
   mgr.rateLocksFullSyncNeeded = true;
   await saveRateLocks(mgr);

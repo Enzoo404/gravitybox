@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -25,10 +24,11 @@ import {
   writeIpcSession,
 } from '../dist/platform/ipc.js';
 
+import { createSandbox } from './helpers/sandbox.mjs';
+
 async function makeSandbox(t, prefix = 'gb-ipc-') {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return dir;
+  const sb = await createSandbox(t, prefix);
+  return sb.dir;
 }
 
 test('platform/ipc: Windows state hashing, pipe predicates, and constant-time auth token validation', () => {
@@ -265,7 +265,8 @@ test('platform/ipc: POSIX Unix socket prepare, live rejection, stale cleanup, ch
   }
 
   // Keep socket path short to stay well under the 104-byte macOS sun_path limit
-  const dir = await makeSandbox(t, 'gb-u-');
+  const sandbox = await createSandbox(t, 'gb-u-');
+  const dir = sandbox.dir;
   const sockPath = join(dir, 'c.sock');
 
   // Non-existent socket: prepare succeeds, client validation throws not_running
@@ -289,7 +290,7 @@ test('platform/ipc: POSIX Unix socket prepare, live rejection, stale cleanup, ch
   // Live Unix socket: finalize sets 0600, validate succeeds, second prepare rejects as already_running
   const server = createServer();
   let serverClosed = false;
-  t.after(async () => {
+  sandbox.register(async () => {
     if (!serverClosed) {
       await new Promise((resolve) => server.close(() => resolve()));
     }

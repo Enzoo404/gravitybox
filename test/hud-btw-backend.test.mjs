@@ -203,7 +203,7 @@ test('(a) 主对话完全隔离 BTW：即使 BTW 出现在 conversation_parents 
   const trackDb = (p) => { const d = new DatabaseSync(p); openDbs.push(d); return d; };
   t.after(() => {
     for (const d of openDbs) { try { d.close(); } catch {} }
-    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const convDir = path.join(baseDir, 'conversations');
   fs.mkdirSync(convDir, { recursive: true });
@@ -353,7 +353,7 @@ test('(b) & (c) & (d) BTW 精确切片 idx > forkStepIndex、零新步回退上�
   const trackDb = (p) => { const d = new DatabaseSync(p); openDbs.push(d); return d; };
   t.after(() => {
     for (const d of openDbs) { try { d.close(); } catch {} }
-    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const convDir = path.join(baseDir, 'conversations');
   fs.mkdirSync(convDir, { recursive: true });
@@ -649,7 +649,7 @@ test('(e) 普通 trajectory_type=4 自引用及 uint64 -1 forkStepIndex 不得�
   const trackDb = (p) => { const d = new DatabaseSync(p); openDbs.push(d); return d; };
   t.after(() => {
     for (const d of openDbs) { try { d.close(); } catch {} }
-    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const convDir = path.join(baseDir, 'conversations');
   fs.mkdirSync(convDir, { recursive: true });
@@ -748,7 +748,7 @@ test('(f) CdpHudBridge 独立管理 paneKind: "btw" 生命周期与指标隔离 
   t.after(() => {
     try { bridge?.dispose(); } catch {}
     for (const d of openDbs) { try { d.close(); } catch {} }
-    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const convDir = path.join(baseDir, 'conversations');
   fs.mkdirSync(convDir, { recursive: true });

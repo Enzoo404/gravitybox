@@ -326,7 +326,7 @@ test('D03: private relative model path and concrete SSH host ID never leak into 
 test('D04 & D20: cache keys with "|" never collide across scopes and same-day clock rollback invalidates future cache', async t => {
   const dir = makeTempDir(t, 'gb-d04-d20-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
-  registerCloser(t, () => mgr.close?.());
+  registerCloser(t, () => mgr.shutdown(2000));
   // Stub ledger queries and getUsageSummary to isolate cache behavior
   let queryCalls = 0;
   mgr.getUsageSummary = async () => ({ available_accounts: [], available_environments: [] });

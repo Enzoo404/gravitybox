@@ -369,7 +369,11 @@ test('(e) UsageStatsManager purges pre-existing cloned BTW events from ledger + 
     };
 
     // Pre-populate ledger with the pre-fix duplicated state
-    await ledger.save([mainEv, btwCloneEv, btwPostEv]);
+    try {
+      await ledger.save([mainEv, btwCloneEv, btwPostEv]);
+    } finally {
+      await ledger.close(2000);
+    }
 
     const manager = new UsageStatsManager({ stateDir, geminiDir });
     manager.discoverDatabaseFiles = async () => [mainDbPath, btwDbPath];
@@ -389,12 +393,22 @@ test('(e) UsageStatsManager purges pre-existing cloned BTW events from ledger + 
       };
     };
 
-    const summary = await manager.getUsageSummary(true);
-    assert.equal(summary.all_time.totals.total_tokens, 1_250_000);
-    assert.equal(summary.all_time.totals.request_count, 2);
+    try {
+      const summary = await manager.getUsageSummary(true);
+      assert.equal(summary.all_time.totals.total_tokens, 1_250_000);
+      assert.equal(summary.all_time.totals.request_count, 2);
+    } finally {
+      await manager.shutdown(2000);
+    }
 
     // Verify ledger on disk no longer contains btwCloneEv
-    const reloaded = await new UsageLedger(stateDir).load();
+    const verifyLedger = new UsageLedger(stateDir);
+    let reloaded;
+    try {
+      reloaded = await verifyLedger.load();
+    } finally {
+      await verifyLedger.close(2000);
+    }
     assert.deepEqual(
       reloaded.map(e => e.event_key).sort(),
       [mainEv.event_key, btwPostEv.event_key].sort()

@@ -118,13 +118,19 @@ test('event prices survive manager restart and price-table replacement; unknown-
     W.encodeString(19,'audit-model'), W.encodeLengthDelimited(4,u(1000000,0)), W.encodeLengthDelimited(9,timestamp(4,now)),
   ])); db.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(blob);db.close();
   const manager = new UsageStatsManager({geminiDir:dir,stateDir:dir});
-  const prices = input => ({'audit-model':{model:'audit-model',input,output:1,cached:0}});
-  await manager.savePricingTable(prices(2)); assert.equal((await manager.getUsageSummary(true)).all_time.estimated_usd,2);
-  await manager.savePricingTable(prices(4)); assert.equal((await manager.getUsageSummary(true)).all_time.estimated_usd,2);
-  const restarted = new UsageStatsManager({geminiDir:dir,stateDir:dir}); assert.equal((await restarted.getUsageSummary(true)).all_time.estimated_usd,2);
-  assert.equal(Object.keys(JSON.parse(await readFile(join(dir,'usage-rate-locks.json'),'utf8')).entries).length,1);
-  assert.equal(resolvePricingForTimestamp(prices(2)['audit-model'],0),null);
-  assert.equal(resolvePricingForTimestamp([{input:1,output:1,cached:0,validUntil:'2026-01-01T00:00:00Z'}],now),null);
+  let restarted;
+  try {
+    const prices = input => ({'audit-model':{model:'audit-model',input,output:1,cached:0}});
+    await manager.savePricingTable(prices(2)); assert.equal((await manager.getUsageSummary(true)).all_time.estimated_usd,2);
+    await manager.savePricingTable(prices(4)); assert.equal((await manager.getUsageSummary(true)).all_time.estimated_usd,2);
+    restarted = new UsageStatsManager({geminiDir:dir,stateDir:dir}); assert.equal((await restarted.getUsageSummary(true)).all_time.estimated_usd,2);
+    assert.equal(Object.keys(JSON.parse(await readFile(join(dir,'usage-rate-locks.json'),'utf8')).entries).length,1);
+    assert.equal(resolvePricingForTimestamp(prices(2)['audit-model'],0),null);
+    assert.equal(resolvePricingForTimestamp([{input:1,output:1,cached:0,validUntil:'2026-01-01T00:00:00Z'}],now),null);
+  } finally {
+    await restarted?.shutdown(2000);
+    await manager.shutdown(2000);
+  }
 });
 
 test('legacy rate-locks format is automatically and losslessly migrated to slim profiles format', async t => {
@@ -142,9 +148,13 @@ test('legacy rate-locks format is automatically and losslessly migrated to slim 
   await writeFile(join(dir, 'usage-rate-locks.json'), JSON.stringify(legacyPayload, null, 2));
 
   const manager = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
-  // Trigger read and summary generation
-  const summary = await manager.getUsageSummary(true);
-  assert.ok(summary);
+  try {
+    // Trigger read and summary generation
+    const summary = await manager.getUsageSummary(true);
+    assert.ok(summary);
+  } finally {
+    await manager.shutdown(2000);
+  }
 
   const rawSaved = await readFile(join(dir, 'usage-rate-locks.json'), 'utf8');
   const migrated = JSON.parse(rawSaved);

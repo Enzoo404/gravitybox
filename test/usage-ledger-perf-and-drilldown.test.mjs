@@ -136,6 +136,7 @@ test('C3: 非 UUID db_file 与纯空白 source_id/trajectory_id 匿名行下钻�
     limit: 50,
   });
   assert.equal(convs.total, 3, '应聚合出 1 个 UUID 会话与 2 个独立匿名事件会话');
+  assert.equal(convs.rows.length, 3, '返回页行必须非空且数量匹配');
 
   // 1. 在会话作用域缓存已预热的情况下逐个下钻（缓存须识别 hasAnonymousRows 并安全回退 gb_conv_id）
   for (const row of convs.rows) {
@@ -756,7 +757,13 @@ test('P2: 多 DB 并发扫盘受限于 MAX_ACTIVE_SCAN_WORKERS=3 复用活跃 Wo
   await closeSqliteReadPool();
   setIdleWorkerTtlForTest(120);
   resetSqliteScanPoolTestCounters();
+  let ledger;
   t.after(async () => {
+    try {
+      await ledger?.close(2000);
+    } catch {
+      // ignore
+    }
     setIdleWorkerTtlForTest();
     await closeSqliteReadPool();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -788,10 +795,7 @@ test('P2: 多 DB 并发扫盘受限于 MAX_ACTIVE_SCAN_WORKERS=3 复用活跃 Wo
   assert.equal(drained, true, '超过 idle TTL 后空闲 Worker 必须彻底回收至 0');
 
   // 顺带验证 UsageLedger 端到端写入 + 下钻无回归
-  const ledger = new UsageLedger(dir);
-  t.after(async () => {
-    await ledger.close();
-  });
+  ledger = new UsageLedger(dir);
   const nowSec = Math.floor(Date.now() / 1000);
   await ledger.save(
     [

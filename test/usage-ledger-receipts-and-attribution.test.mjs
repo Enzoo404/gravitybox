@@ -852,6 +852,7 @@ test('M2-6: 正交 environmentId × accountId 聚合（大/小账本对齐）与
       environmentId: 'ssh:online01',
     });
     assert.equal(pageSsh1.total, 2);
+    assert.equal(pageSsh1.rows.length, 2);
     for (const row of pageSsh1.rows) {
       assert.equal('event_key' in row, false, '必须剥离 event_key');
       assert.equal('source_id' in row, false, '必须剥离 source_id');
@@ -875,6 +876,7 @@ test('M2-6: 正交 environmentId × accountId 聚合（大/小账本对齐）与
       environmentId: 'local',
     });
     assert.equal(pageLocal.total, 2);
+    assert.equal(pageLocal.rows.length, 2);
     for (const row of pageLocal.rows) {
       assert.equal(row.environment_kind, 'local');
       assert.equal(row.environment_id, 'local');

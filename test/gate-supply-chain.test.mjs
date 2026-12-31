@@ -687,6 +687,7 @@ test('10: runDependencyAudit cargo-deny dispatch covers pass, findings, tool/db 
   assert.equal(findingsRes.ok, false);
   assert.equal(findingsRes.rustReports.length, 2);
   assert.ok(findingsRes.rustReports.every((r) => r.status === 'findings_detected'));
+  assert.ok(findingsRes.findings.length > 0);
   assert.ok(findingsRes.findings.every((f) => f.ruleId === 'dep-audit/cargo-deny'));
 
   // 3) Tool/database error vs signal error
@@ -711,7 +712,9 @@ test('10: runDependencyAudit cargo-deny dispatch covers pass, findings, tool/db 
     },
   });
   assert.equal(toolErrRes.ok, false);
+  assert.equal(toolErrRes.rustReports.length, 2);
   assert.ok(toolErrRes.rustReports.every((r) => r.status === 'tool_error'));
+  assert.equal(toolErrRes.findings.length, 2);
   assert.ok(toolErrRes.findings.every((f) => f.ruleId === 'dep-audit/cargo-deny-tool-error'));
   assert.ok(toolErrRes.findings[1].message.includes('signal SIGTERM'));
 
@@ -808,6 +811,7 @@ test('11: auditWorkflows covers inline with mappings, quoted scalars, run-block 
   });
   assert.equal(extPass.ok, true);
   assert.deepEqual(extPass.externalRan, ['actionlint', 'zizmor']);
+  assert.equal(extPass.externalDetails.length, 2);
   assert.ok(extPass.externalDetails.every((d) => d.status === 'passed' && d.version === 'unknown'));
 
   // 2) actionlint parsed findings + unstructured line; zizmor exit 14 -> zizmor/high-severity

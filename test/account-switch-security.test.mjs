@@ -44,9 +44,10 @@ async function setupSandbox() {
   return { root, stateDir, profile, db, manager, keychain };
 }
 
-test('S3 凭据安全: 切换历史归档自动脱敏，且最多保留最近 3 份历史快照', async () => {
+test('S3 凭据安全: 切换历史归档自动脱敏，且最多保留最近 3 份历史快照', async (t) => {
   const env = await setupSandbox();
   try {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const acc1 = await env.manager.upsertAccount(makeAccount('acc1', 'user1@test.com'));
     const acc2 = await env.manager.upsertAccount(makeAccount('acc2', 'user2@test.com'));
     const acc3 = await env.manager.upsertAccount(makeAccount('acc3', 'user3@test.com'));
@@ -59,13 +60,13 @@ test('S3 凭据安全: 切换历史归档自动脱敏，且最多保留最近 3 
       isRunning: async () => false,
     });
 
-    // 连续执行 4 次账号切换，每次切换都会把上一份 journal 归档入 account-switch-backups（保留微小间隔确保时间戳不同）
+    // 连续执行 4 次账号切换，推进虚拟时钟确保归档时间戳严格递增且不依赖真实休眠
     await service.switchAccount(acc1.id);
-    await new Promise(r => setTimeout(r, 5));
+    t.mock.timers.tick(1000);
     await service.switchAccount(acc2.id);
-    await new Promise(r => setTimeout(r, 5));
+    t.mock.timers.tick(1000);
     await service.switchAccount(acc3.id);
-    await new Promise(r => setTimeout(r, 5));
+    t.mock.timers.tick(1000);
     await service.switchAccount(acc4.id);
 
     const backupsDir = join(env.stateDir, 'account-switch-backups');
@@ -424,6 +425,7 @@ test('v1.1.3 Issue #19 & 合规切号: 同源 agy CLI 凭据非侵入同步、�
     await service.switchAccount(accB.id);
     const backupsDir = join(env.stateDir, 'account-switch-backups');
     const backups = (await readdir(backupsDir)).filter(f => f.endsWith('.json'));
+    assert.ok(backups.length > 0, '切号后必须至少生成一个归档快照文件');
     for (const b of backups) {
       const content = await readFile(join(backupsDir, b), 'utf8');
       assert.ok(!content.includes('1//refresh-cli-'), '归档快照严禁残留明文 refresh_token');

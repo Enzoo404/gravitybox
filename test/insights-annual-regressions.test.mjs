@@ -453,7 +453,7 @@ test('B04-04: report cache key differentiates timezones sharing the same winter 
       console.log(JSON.stringify({ tz, offsetMin, ctxKey }));
     } finally {
       Date.now = origNow;
-      await mgr.ledger.close(1000);
+      await mgr.shutdown(2000);
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   `;
@@ -589,7 +589,7 @@ test('B04-05: resolveAnnualPrevYearBounds handles 2h (Antarctica/Troll) and 30m 
 test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly across reports, posters, and UIs', async (t) => {
   await withManagedSandbox(t, 'gb-b04-06-', async (dir, addCloser) => {
     const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
-    addCloser(() => mgr.ledger.close(1000));
+    addCloser(() => mgr.shutdown(2000));
 
     mgr.getUsageSummary = async () => {
       throw new Error('simulated live scan failure');

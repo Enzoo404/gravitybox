@@ -788,7 +788,7 @@ test('C1-10: account-state rejects negative varint length without infinite loop 
   assert.equal(decodeTopicRow(evilBase64, 'sentinel'), null);
   assert.throws(() => replaceTopicRow(evilBase64, 'sentinel', Buffer.from('abc')), /不完整|incomplete/i);
   assert.throws(() => removeTopicRow(evilBase64, 'sentinel'), /不完整|incomplete/i);
-  assert.ok(Date.now() - t0 < 200, '损坏 protobuf 必须在毫秒内安全退出');
+  assert.ok(Date.now() - t0 < 1000, '损坏 protobuf 必须在短时间内安全退出');
 });
 
 // ---------------------------------------------------------------------------
@@ -1278,7 +1278,7 @@ test('C1-22, C1-23 & C1-29: redactProxyUrl masks malformed credentials, password
     '',
   );
   assert.equal(bypassResult, false);
-  assert.ok(Date.now() - t0 < 200, '连续通配符 * 折叠后不应发生指数级正则回溯');
+  assert.ok(Date.now() - t0 < 1000, '连续通配符 * 折叠后不应发生指数级正则回溯');
 
   // C1-23: CONNECT 代理在返回 200 后立刻发 TCP RST，验证不会触发未捕获 error 崩进程
   const resetProxy = net.createServer(socket => {

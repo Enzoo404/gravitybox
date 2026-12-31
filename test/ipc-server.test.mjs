@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createIpcServer, prepareIpcTransport } from '../dist/bootstrap/ipc-server.js';
 import { createWindowsIpcSession, ipcSessionPath, resolveIpcEndpoint } from '../dist/platform/ipc.js';
+import { waitFor } from './helpers/async.mjs';
 
 function createDeferred() {
   let resolve;
@@ -129,7 +130,10 @@ async function startTestIpcServer(
     stateDir,
     transport,
     ipcCtx: mock.ctx,
-    isStopping: () => isStoppingRef.value,
+    isStopping: () => {
+      isStoppingRef.checks = (isStoppingRef.checks ?? 0) + 1;
+      return isStoppingRef.value;
+    },
   });
 
   // FIFO t.after: close server first, then remove stateDir
@@ -247,10 +251,13 @@ test('bootstrap/ipc-server: idempotencyKey validation, replay, conflict, and per
   const slowWritePromise = sendJsonIpc(endpoint, { command: 'language_set', language: 'zh-Hans' });
   await langEntered.promise;
 
-  // Queue another write behind it, then flip isStopping before first completes
+  // Queue another write behind it, then wait deterministically until the server checks isStopping() and enqueues it into commandChain
+  const checksBeforeQueued = isStoppingRef.checks ?? 0;
   const queuedSecond = sendJsonIpc(endpoint, { command: 'language_set', language: 'en' });
-  // Small tick so queuedSecond enters commandChain while isStopping is still false
-  await new Promise((r) => setTimeout(r, 30));
+  await waitFor(
+    () => (isStoppingRef.checks ?? 0) > checksBeforeQueued,
+    { timeoutMs: 2000, intervalMs: 5, label: 'queued write entering commandChain' },
+  );
   isStoppingRef.value = true;
 
   // Immediate rejection when isStopping is already true for non-stop commands
@@ -341,9 +348,10 @@ test('bootstrap/ipc-server: 16-concurrent-read backpressure, error sanitization,
     });
   });
   await readStarted.promise;
+  const closed = new Promise((resolve) => abruptClient.once('close', resolve));
   abruptClient.destroy();
   slowGate.resolve();
-  await new Promise((r) => setTimeout(r, 30));
+  await closed;
 
   // Server still healthy after abrupt client disconnect
   const afterRes = await sendJsonIpc(endpoint, { command: 'ping' });

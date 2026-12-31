@@ -25,6 +25,8 @@ import { UsageStatsManager } from '../dist/usage.js';
 import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
 import { AccountSwitchService } from '../dist/account-switch.js';
 import { sendBackendRpc, stopBackendChild, waitForBackendReady } from './test-ipc.mjs';
+import { withFixedLocalNoon } from './helpers/clock.mjs';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 const temporary = async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-channel-'));
@@ -71,7 +73,7 @@ test('只发现正式版，不向仅安装的 Insiders 回落；保留正式版 
   assert.deepEqual(both.channels, ['stable']);
   assert.equal(both.effectiveChannel, 'stable');
 
-  await rm(join(appsDir, 'Antigravity.app'), { recursive: true, force: true });
+  await rm(join(appsDir, 'Antigravity.app'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   const onlyInsiders = detectInstalledChannels('stable', appsDir);
   assert.equal(onlyInsiders.bothInstalled, false);
   assert.deepEqual(onlyInsiders.channels, []);
@@ -108,7 +110,8 @@ test('仅统计正式版与同源 agy CLI 会话库，排除 Insiders、备份�
   assert.deepEqual([...ALLOWED_DATA_DIRECTORY_NAMES], ['antigravity']);
   assert.deepEqual([...USAGE_DATA_DIRECTORY_NAMES], ['antigravity', 'antigravity-cli']);
 
-  const root = await temporary(t);
+  const sandbox = await createSandbox(t, 'gb-channel-');
+  const root = sandbox.dir;
   for (const name of ['antigravity', 'antigravity-cli', 'antigravity-insiders', 'antigravity-backup', 'antigravity-ide', 'antigravity-acp']) {
     await mkdir(join(root, name, 'conversations'), { recursive: true });
     await writeFile(join(root, name, 'conversations', 'same.db'), 'synthetic');
@@ -124,6 +127,7 @@ test('仅统计正式版与同源 agy CLI 会话库，排除 Insiders、备份�
   // Default discovery includes Desktop (`antigravity`) and same-origin `agy` CLI (`antigravity-cli`),
   // while strictly excluding Insiders, backups, legacy IDE, other dirs, and symlinks.
   const unifiedManager = new UsageStatsManager({ geminiDir: root, stateDir: root });
+  sandbox.register(() => unifiedManager.shutdown(2000));
   const unifiedPaths = await unifiedManager.discoverDatabaseFiles();
   assert.deepEqual(
     unifiedPaths.sort(),
@@ -138,6 +142,7 @@ test('仅统计正式版与同源 agy CLI 会话库，排除 Insiders、备份�
   // Explicit single-directory filter works for both official Desktop and same-origin CLI directories
   for (const name of ['antigravity', 'antigravity-cli']) {
     const manager = new UsageStatsManager({ geminiDir: root, stateDir: root, dataDirectoryName: name });
+    sandbox.register(() => manager.shutdown(2000));
     const paths = await manager.discoverDatabaseFiles();
     assert.deepEqual(paths.sort(), [join(root, name, 'conversations', 'same.db'), join(root, name, 'token_usage_archive.db')].sort());
   }
@@ -160,7 +165,8 @@ test('默认汇总桌面端与同源 agy CLI SQLite 用量（含 step 时间戳�
   await mkdir(cliConvDir, { recursive: true });
   await mkdir(stateDir, { recursive: true });
 
-  const nowSec = Math.floor(Date.now() / 1000) - 60;
+  const { nowSec: fixedMiddaySec } = withFixedLocalNoon(t);
+  const nowSec = fixedMiddaySec - 60;
   const makeUsageBuf = ({ input, output, cached = 0 }) => Buffer.concat([
     W.encodeField(1, 0, W.encodeVarint(0)),
     W.encodeField(2, 0, W.encodeVarint(input)),
@@ -324,10 +330,12 @@ test('语言服务只匹配正式版，拒绝 Insiders 进程', () => {
 });
 
 test('用量统计仅支持正式版目录，拒绝 Insiders 与非正式目录', async t => {
-  const state = await temporary(t);
+  const sandbox = await createSandbox(t, 'gb-channel-');
+  const state = sandbox.dir;
   assert.throws(() => new UsageStatsManager({ stateDir: state, dataDirectoryName: 'antigravity-insiders' }), /仅统计/);
   assert.throws(() => new UsageStatsManager({ stateDir: state, dataDirectoryName: 'antigravity-ide' }), /仅统计/);
   const usage = new UsageStatsManager({ stateDir: state });
+  sandbox.register(() => usage.shutdown(2000));
   assert.throws(() => usage.setDataDirectoryName('antigravity-insiders'), /仅统计/);
   assert.throws(() => usage.setDataDirectoryName('antigravity-ide'), /仅统计/);
 });
