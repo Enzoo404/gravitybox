@@ -404,3 +404,129 @@ test('reverifyRemoteOriginChange: handles concurrent abort, pending/rejected sta
   assert.equal(rpcUnbound.ok, false);
   assert.equal(rpcUnbound.reason, 'context_unavailable');
 });
+
+test('enforceRemoteBundleCorroboration: rejects mismatched, null, or malformed frame origins and forwards expectedOrigin on match', async () => {
+  const processOnly = makeProcessVerification({ verifiedBy: 'process' });
+  const expectedOrigin = 'http://127.0.0.1:41002';
+
+  for (const frameUrl of ['http://127.0.0.1:49999/hijack', 'data:text/html,hi', 'not-a-url']) {
+    let isolatedWorldCalled = false;
+    let bundleCalled = false;
+    const cdp = {
+      send: async (method) => {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1', url: frameUrl } } };
+        if (method === 'Page.createIsolatedWorld') {
+          isolatedWorldCalled = true;
+          return { executionContextId: 77 };
+        }
+        return {};
+      },
+      evaluate: async () => null,
+    };
+    const session = createRemoteSession({ cdp });
+    const { host } = createHost(session, {
+      verifyRemoteBundle: async () => {
+        bundleCalled = true;
+        return true;
+      },
+    });
+    const res = await enforceRemoteBundleCorroboration(host, processOnly, cdp, '2.41.1', expectedOrigin);
+    assert.deepEqual(res, { status: 'pending', reason: 'bridge_not_ready' }, frameUrl);
+    assert.equal(isolatedWorldCalled, false, `must not create isolated world for ${frameUrl}`);
+    assert.equal(bundleCalled, false, `must not verify bundle for ${frameUrl}`);
+  }
+
+  let observedExpectedOrigin;
+  const cdpMatch = {
+    send: async (method) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'f1', url: 'http://127.0.0.1:41002/workspace' } } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 79 };
+      return {};
+    },
+    evaluate: async () => null,
+  };
+  const matchSession = createRemoteSession({ cdp: cdpMatch });
+  const { host: matchHost } = createHost(matchSession, {
+    verifyRemoteBundle: async (_cdp, _ctxId, _appVer, origin) => {
+      observedExpectedOrigin = origin;
+      return true;
+    },
+  });
+  const ok = await enforceRemoteBundleCorroboration(matchHost, processOnly, cdpMatch, '2.41.1', expectedOrigin);
+  assert.equal(ok, processOnly);
+  assert.equal(observedExpectedOrigin, expectedOrigin);
+});
+
+test('reverifyRemoteOriginChange: rejects frame-tree origin drift (TOCTOU) and forwards nextOrigin to bundle corroboration', async () => {
+  const createCorroboratingHost = (session, verifyRemoteBundle) => {
+    const base = createHost(session, { verifyRemoteBundle });
+    let invoked = false;
+    Object.defineProperty(base.host, 'verifyRemoteWindow', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (invoked) return undefined;
+        return async () => {
+          invoked = true;
+          return makeProcessVerification();
+        };
+      },
+    });
+    return base;
+  };
+
+  let driftedBundleCalled = false;
+  const driftedSession = createRemoteSession({
+    cdp: {
+      send: async (method) => {
+        if (method === 'Page.getFrameTree') {
+          return { frameTree: { frame: { id: 'frame-drift', url: 'http://127.0.0.1:49999/other-remote' } } };
+        }
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 91 };
+        return {};
+      },
+      evaluate: async () => null,
+    },
+  });
+  const { host: driftedHost, calls: driftedCalls } = createCorroboratingHost(driftedSession, async () => {
+    driftedBundleCalled = true;
+    return true;
+  });
+
+  const driftedOk = await reverifyRemoteOriginChange(driftedHost, driftedSession, 'http://127.0.0.1:41005/feeds');
+  assert.equal(driftedOk, false);
+  assert.equal(driftedBundleCalled, false);
+  assert.equal(driftedSession.verifiedOrigin, undefined);
+  assert.deepEqual(driftedCalls.detached, ['target-remote-1']);
+  assert.deepEqual(driftedCalls.scheduledSync, [500]);
+  assert.equal(driftedHost.pages.has('target-remote-1'), false);
+
+  let corroboratedOrigin;
+  const alignedSession = createRemoteSession({
+    cdp: {
+      send: async (method) => {
+        if (method === 'Page.getFrameTree') {
+          return { frameTree: { frame: { id: 'frame-ok', url: 'http://127.0.0.1:41006/feeds' } } };
+        }
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 92 };
+        return {};
+      },
+      evaluate: async () => null,
+    },
+  });
+  const { host: alignedHost, calls: alignedCalls } = createCorroboratingHost(
+    alignedSession,
+    async (_cdp, _ctxId, _appVer, origin) => {
+      corroboratedOrigin = origin;
+      return true;
+    },
+  );
+
+  const alignedOk = await reverifyRemoteOriginChange(alignedHost, alignedSession, 'http://127.0.0.1:41006/feeds');
+  assert.equal(alignedOk, true);
+  assert.equal(corroboratedOrigin, 'http://127.0.0.1:41006');
+  assert.equal(alignedSession.verifiedOrigin, 'http://127.0.0.1:41006');
+  assert.deepEqual(alignedCalls.docRegistered, ['target-remote-1']);
+});
