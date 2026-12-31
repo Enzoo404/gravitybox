@@ -2292,7 +2292,7 @@ extension FixtureContext {
         }
 
         // Loop regressions: UX-8 (Pricing recheck failure), UX-6 (Maintenance offline gating), UX-10 (MenuPanel offline parity)
-        autoreleasepool {
+        try autoreleasepool {
             let uxState = state.appendingPathComponent("loop-macos-ux-regressions")
             try FileManager.default.createDirectory(at: uxState, withIntermediateDirectories: true)
             let uxHost = Assistant(state: uxState)
