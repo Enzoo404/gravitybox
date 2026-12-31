@@ -73,7 +73,7 @@ fn load_config_backward_compatible_when_privacy_mask_accounts_omitted() {
     assert!(!loaded.hud_enabled);
 
     loaded.privacy_mask_accounts = true;
-    save_config(&dir, &loaded).unwrap();
+    save_config_patch(&dir, serde_json::to_value(&loaded).unwrap()).unwrap();
 
     let reloaded = load_config(&dir);
     assert!(reloaded.privacy_mask_accounts);

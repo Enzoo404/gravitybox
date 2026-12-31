@@ -43,6 +43,12 @@ import type {
 } from '../lib/types';
 import type { AppContextValue, ConfirmDialogState } from './app-context-types';
 import {
+  beginHudToggle,
+  createHudToggleGuardState,
+  settleHudToggleFailure,
+  settleHudToggleSuccess,
+} from './hud-toggle-guard';
+import {
   beginLanguageSwitch,
   createLanguageSwitchGuardState,
   settleLanguageSwitchFailure,
@@ -83,7 +89,6 @@ export interface UseAccountAndSystemActionsParams {
 export function useAccountAndSystemActions({
   windowRole,
   locale,
-  config,
   reachable,
   status,
   dashboard,
@@ -97,7 +102,6 @@ export function useAccountAndSystemActions({
   askConfirm,
   scheduleTimer,
   updateConfig,
-  setStatus,
   setAppInfo,
   mergePartialStatus,
   setProxyInfo,
@@ -118,6 +122,9 @@ export function useAccountAndSystemActions({
   const remoteSyncingRef = useRef(false);
   const relaunchingRef = useRef(false);
   const switchingAccountRef = useRef(false);
+  const hudGuardRef = useRef(createHudToggleGuardState());
+  const statusRef = useRef(status);
+  statusRef.current = status;
 
   const applyProxy = useCallback(
     async (mode: ProxyMode, manualUrl?: string): Promise<ProxyInfo> => {
@@ -256,24 +263,33 @@ export function useAccountAndSystemActions({
 
   const toggleHud = useCallback(
     async (enable: boolean) => {
-      const prevHudEnabled = config.hudEnabled;
-      statusFingerprintRef.current = '';
-      setStatus((prev) => ({ ...prev, hudEnabled: enable }));
+      const currentHud = statusRef.current.hudEnabled ?? configRef.current.hudEnabled;
+      const { seq, next } = beginHudToggle(hudGuardRef.current, currentHud);
+      hudGuardRef.current = next;
+      mergePartialStatus({ hudEnabled: enable });
       await updateConfig({ hudEnabled: enable });
       try {
         const res = await backendRequest<{ status?: LiveStatus }>({
           command: 'hud_set',
           enabled: enable,
         });
+        const settled = settleHudToggleSuccess(hudGuardRef.current, seq);
+        hudGuardRef.current = settled.next;
+        if (settled.stale || !mountedRef.current) return;
         if (res?.status) mergePartialStatus(res.status);
       } catch (err) {
-        statusFingerprintRef.current = '';
-        void updateConfig({ hudEnabled: prevHudEnabled });
+        const settled = settleHudToggleFailure(hudGuardRef.current, seq);
+        hudGuardRef.current = settled.next;
+        if (settled.stale || !mountedRef.current) return;
+        if (settled.rollbackTo !== null) {
+          mergePartialStatus({ hudEnabled: settled.rollbackTo });
+          void updateConfig({ hudEnabled: settled.rollbackTo });
+        }
         showToast(err instanceof Error ? err.message : String(err), true);
         void fetchStatus({ includeAccounts: true });
       }
     },
-    [config.hudEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
+    [configRef, fetchStatus, mergePartialStatus, mountedRef, showToast, updateConfig],
   );
 
   const sshWindowsCount = dashboard?.sshWindowsCount ?? status.sshWindowsCount ?? 0;

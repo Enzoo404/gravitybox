@@ -72,3 +72,35 @@ export function shouldClearScopedQuotaRefreshError(params: {
       : 0;
   return Number.isFinite(params.quotaUpdatedTs) && params.quotaUpdatedTs > 0 && params.quotaUpdatedTs > baselineTs;
 }
+
+export interface OverviewUsageDisplayInput {
+  reachable: boolean;
+  selectedEnvId: string;
+  hasEffectiveDashboard: boolean;
+  hasUsageData: boolean;
+  hasTodayReport: boolean;
+  usageAvailability?: string | null;
+  hasUsageError: boolean;
+  scopedLoading: boolean;
+  scopedError: boolean;
+}
+
+export function resolveOverviewUsageDisplayState(input: OverviewUsageDisplayInput): {
+  hideMetrics: boolean;
+  loadingMetrics: boolean;
+} {
+  const isScoped = input.selectedEnvId !== 'all';
+  const offlineNoData = !input.reachable && !input.hasUsageData && !input.hasTodayReport;
+  const loadingMetrics =
+    input.reachable &&
+    ((isScoped && !input.hasEffectiveDashboard && input.scopedLoading) ||
+      (!isScoped && !input.hasEffectiveDashboard && !input.hasTodayReport));
+  const unavailable =
+    input.usageAvailability === 'unavailable' ||
+    input.hasUsageError ||
+    (isScoped && !input.hasEffectiveDashboard && input.scopedError);
+  return {
+    hideMetrics: offlineNoData || loadingMetrics || unavailable,
+    loadingMetrics,
+  };
+}

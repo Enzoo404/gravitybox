@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { AnnualReportPayload, PosterSvgPage } from '../../lib/types';
+import type { AnnualReportPayload, PosterSvgPage, PosterSvgReply } from '../../lib/types';
 
 export type ExportKind = 'slide' | 'batch' | 'long' | 'copy';
 
@@ -90,6 +90,113 @@ export function normalizePosterPages(
     return [{ width: defaultWidth, height: defaultHeight, svg: fallbackSvg }];
   }
   return [];
+}
+
+export function buildAnnualYearOptions(params: {
+  discoveredYears: ReadonlyArray<number>;
+  initialYear?: number;
+  currentYear?: number;
+  noDataSuffix: string;
+  rolling365Label: string;
+  allTimeLabel: string;
+}): Array<{ id: string; label: string }> {
+  const curYear = params.currentYear ?? new Date().getFullYear();
+  const list = Array.from(
+    new Set([curYear, ...(params.initialYear ? [params.initialYear] : []), ...params.discoveredYears]),
+  ).sort((a, b) => b - a);
+  const knownSet = new Set(params.discoveredYears);
+  return [
+    ...list.map((y) => ({
+      id: String(y),
+      label: knownSet.size > 0 && !knownSet.has(y) ? `${y}${params.noDataSuffix}` : String(y),
+    })),
+    { id: 'rolling_365', label: params.rolling365Label },
+    { id: 'all_time', label: params.allTimeLabel },
+  ];
+}
+
+export type AnnualStage2Resolution =
+  | { kind: 'commit'; pages: PosterSvgPage[] }
+  | { kind: 'rollback'; error: string }
+  | { kind: 'partial_first_open'; pages: PosterSvgPage[]; error: string }
+  | { kind: 'failed_empty'; error: string };
+
+export function resolveAnnualStage2Deck(params: {
+  pagesReply: PosterSvgReply | null | undefined;
+  longReply: PosterSvgReply | null | undefined;
+  totalExpected: number;
+  targetIdx: number;
+  firstFrameSvg: string | null;
+  hasCommittedDeck: boolean;
+  fallbackError: string;
+}): AnnualStage2Resolution {
+  const slideExpected = Math.max(0, params.totalExpected - 1);
+  const slidePages = params.pagesReply?.ok
+    ? normalizePosterPages(
+        params.pagesReply.pages,
+        params.pagesReply.svg,
+        params.pagesReply.width ?? 1080,
+        params.pagesReply.height ?? 1440,
+      )
+    : [];
+  const longPage: PosterSvgPage | null =
+    params.longReply?.ok && typeof params.longReply.svg === 'string' && params.longReply.svg.trim()
+      ? {
+          width: params.longReply.width ?? 1080,
+          height: params.longReply.height ?? 2400,
+          svg: params.longReply.svg,
+        }
+      : null;
+
+  const combined: PosterSvgPage[] = [...slidePages];
+  if (longPage) combined.push(longPage);
+
+  if (canCommitAnnualDeck(combined, params.totalExpected)) {
+    if (
+      params.firstFrameSvg &&
+      combined[params.targetIdx] &&
+      combined[params.targetIdx].svg === params.firstFrameSvg
+    ) {
+      combined[params.targetIdx] = { ...combined[params.targetIdx], svg: params.firstFrameSvg };
+    }
+    return { kind: 'commit', pages: combined };
+  }
+
+  const errMsg =
+    (!params.pagesReply?.ok && params.pagesReply?.error) ||
+    (!params.longReply?.ok && params.longReply?.error) ||
+    params.pagesReply?.error ||
+    params.longReply?.error ||
+    params.fallbackError;
+
+  if (params.hasCommittedDeck) {
+    return { kind: 'rollback', error: errMsg };
+  }
+
+  if (slidePages.length === 0 && !longPage) {
+    return { kind: 'failed_empty', error: errMsg };
+  }
+
+  // First-open partial render: preserve fixed expected slot alignment so slide/long indices stay accurate
+  const slotted: PosterSvgPage[] = Array.from({ length: Math.max(params.totalExpected, combined.length) }, (_, idx) => ({
+    width: 1080,
+    height: idx === params.totalExpected - 1 ? 2400 : 1440,
+    svg: '',
+  }));
+  for (let i = 0; i < Math.min(slidePages.length, slideExpected); i += 1) {
+    slotted[i] = slidePages[i];
+  }
+  if (longPage && params.totalExpected > 0) {
+    slotted[params.totalExpected - 1] = longPage;
+  }
+  if (
+    params.firstFrameSvg &&
+    slotted[params.targetIdx] &&
+    slotted[params.targetIdx].svg === params.firstFrameSvg
+  ) {
+    slotted[params.targetIdx] = { ...slotted[params.targetIdx], svg: params.firstFrameSvg };
+  }
+  return { kind: 'partial_first_open', pages: slotted, error: errMsg };
 }
 
 export function canReuseAnnualPreviewPage(options: {

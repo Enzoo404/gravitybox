@@ -642,20 +642,5 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
     write_config_locked(state_dir, &config_path, disk_map, clean)
 }
 
-/// Atomically save `UiConfig` while preserving any external fields in `config.json`
-/// (matching macOS `ConfigurationStore.save()`).
-#[allow(dead_code)]
-pub fn save_config(state_dir: &Path, cfg: &UiConfig) -> Result<(), String> {
-    let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(state_dir)
-        .map_err(|e| crate::i18n::tr_err("无法创建数据目录", "Unable to create data directory", e))?;
-    let _file_lock = ConfigFileLockGuard::acquire(state_dir)?;
-    let config_path = state_dir.join("config.json");
-    let disk_map = read_disk_config_map(&config_path)?;
-    let clean = normalize_ui_config(cfg.clone());
-    let _ = write_config_locked(state_dir, &config_path, disk_map, clean)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests;

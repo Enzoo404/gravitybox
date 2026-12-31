@@ -35,8 +35,8 @@ pub use inspect::{
 pub use peb::{read_peb_cmdline_and_csrf, resolve_descendant_csrf_token, ZeroizingString};
 #[allow(unused_imports)]
 pub use redact::{
-    extract_cli_proxy_server, extract_csrf_token_from_cmdline, redact_proxy_url_credentials,
-    redact_sensitive_cmd_line, scan_cli_proxy_server, CliProxyServerScan,
+    extract_csrf_token_from_cmdline, redact_proxy_url_credentials, redact_sensitive_cmd_line,
+    scan_cli_proxy_server, CliProxyServerScan,
 };
 
 #[derive(Debug, Clone)]
