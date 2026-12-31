@@ -43,9 +43,12 @@ import {
 import { resolvePinnedPageContext } from './pinned-snapshot.js';
 import {
     V3_EVENTS_SELECT_EVENT_COLS,
+    hasSqliteIndex,
     v3RowToLedgerEvent,
 } from './ledger-schema-v3.js';
 import {
+    buildColumnarModelSearchPredicate,
+    buildConvTuplePushdownPredicate,
     collectSinglePassEventPage,
     decodeEventPageCursor,
     encodeEventPageCursor,
@@ -53,6 +56,7 @@ import {
     resolveCursorHmacKey,
     resolveNonAnonymousTupleConversationId,
     signEventPageCursor,
+    type DistinctModelEffortPair,
 } from './aggregate-events-helpers.js';
 import {
     buildConversationScopeCacheKey,
@@ -112,6 +116,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     const exactModelEffortPairs: Array<{ modelLower: string; effortLower: string }> = [];
     const exactPairSeen = new Set<string>();
     const requiresExactEffortPairs = Boolean(explicitEffort || standaloneEffort);
+    let distinctModelRows: DistinctModelEffortPair[] = [];
     if (qLower) {
         if (!requiresExactEffortPairs) {
             for (const candidate of [...getEffectiveModelAliasKeys(), ...Object.keys(DEFAULT_API_PRICES)]) {
@@ -127,7 +132,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 aliasMatchSet.add('unknown model');
             }
         }
-        const distinctModelRows = getCachedDistinctModelEffortRows(db, {
+        distinctModelRows = getCachedDistinctModelEffortRows(db, {
             dbCacheKey: options.dbCacheKey,
             revision: snapshot.revision,
             useColumnarIndex,
@@ -243,31 +248,19 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     let hasMore = false;
 
     if (useColumnarIndex) {
-        const modelClauseParams: Array<string | number> = [];
-        let modelClause = '1=1';
-        if (qLower) {
-            if (requiresExactEffortPairs) {
-                if (exactModelEffortPairs.length === 0) {
-                    modelClause = '1=0';
-                } else {
-                    modelClause = `(${exactModelEffortPairs.map(() => '(lower(ei.model)=? AND lower(ei.thinking_effort)=?)').join(' OR ')})`;
-                    for (const pair of exactModelEffortPairs) {
-                        modelClauseParams.push(pair.modelLower, pair.effortLower);
-                    }
-                }
-            } else {
-                const likeClauses = likePatterns.map(() => "ei.model LIKE ? ESCAPE '\\'").join(' OR ');
-                const parts = [likeClauses];
-                modelClauseParams.push(...likePatterns);
-                if (aliasMatches.length > 0) {
-                    parts.push(`lower(ei.model) IN (${aliasMatches.map(() => '?').join(',')})`);
-                    modelClauseParams.push(...aliasMatches);
-                }
-                modelClause = `(${parts.join(' OR ')})`;
-            }
-        }
-        const conditions = [colSrc.nonSyntheticActiveCond('ei'), modelClause];
-        const params: Array<string | number> = [...modelClauseParams];
+        const modelPred = buildColumnarModelSearchPredicate({
+            distinctModelRows,
+            rawQuery,
+            qLower,
+            qCleanNorm,
+            requiresExactEffortPairs,
+            modelMatchesQuery,
+            aliasMatchSet,
+            exactModelEffortPairs,
+            likePatterns,
+        });
+        const conditions = [colSrc.nonSyntheticActiveCond('ei'), modelPred.clause];
+        const params: Array<string | number> = [...modelPred.clauseParams];
         if (pinnedMaxSeq !== null) {
             conditions.push('ei.updated_seq <= ?');
             params.push(pinnedMaxSeq);
@@ -340,9 +333,12 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                     )
                     : ({ hit: false } as const);
                 let matchedTuples: readonly ConversationRawTuple[] | null = null;
+                let matchedAnonEventKeys: readonly string[] | null = null;
                 if (cachedLookup.hit) {
                     if (cachedLookup.tuples !== null) {
                         matchedTuples = cachedLookup.tuples;
+                    } else if (cachedLookup.anonEventKeys && cachedLookup.anonEventKeys.length > 0) {
+                        matchedAnonEventKeys = cachedLookup.anonEventKeys;
                     }
                 } else {
                     const preConvWhere = conditions.join(' AND ');
@@ -381,16 +377,13 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 }
                 if (matchedTuples !== null) {
                     usedSqlConvTuplePushdown = true;
-                    if (matchedTuples.length === 0) {
-                        conditions.push('1=0');
-                    } else {
-                        conditions.push(
-                            `(${matchedTuples.map(() => '(ei.env_kind=? AND ei.env_id=? AND ei.env_label=? AND ei.trajectory_id=? AND ei.source_id=? AND ei.db_file=?)').join(' OR ')})`
-                        );
-                        for (const tuple of matchedTuples) {
-                            params.push(...tuple);
-                        }
-                    }
+                    const tuplePred = buildConvTuplePushdownPredicate(matchedTuples);
+                    conditions.push(tuplePred.clause);
+                    params.push(...tuplePred.clauseParams);
+                } else if (matchedAnonEventKeys !== null) {
+                    usedSqlConvTuplePushdown = true;
+                    conditions.push(`ei.event_key IN (${matchedAnonEventKeys.map(() => '?').join(',')})`);
+                    params.push(...matchedAnonEventKeys);
                 }
                 if (!usedSqlConvTuplePushdown) {
                     conditions.push('gb_conv_id(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file, ei.event_key, ei.timestamp, ei.model, ei.total_tokens)=?');
@@ -433,7 +426,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                         : db.prepare(`SELECT COUNT(*) AS count FROM event_index ei JOIN events e ON e.event_key=ei.event_key WHERE ${where}`).get(...params)
                     )?.count ?? 0
                 );
-            if (total === 0 && !decodedCursor) {
+            if ((total === 0 || options.offset >= total) && !decodedCursor) {
                 hasMore = false;
                 rawPageRows = [];
             } else if (decodedCursor) {
@@ -456,6 +449,38 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 ).all(...cursorBaseParams, decodedCursor.ts, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
                 hasMore = fetched.length > options.limit;
                 rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
+            } else if (
+                colSrc.isV3 &&
+                modelPred.usedExactIndexableClause &&
+                !effectiveConversationId &&
+                options.period === 'all' &&
+                effectiveAccountId === 'all' &&
+                effectiveEnvId === 'all' &&
+                pinnedMaxSeq === null &&
+                effectiveLiveFiles.length === 0 &&
+                hasSqliteIndex(db, 'events_active_model_effort_order')
+            ) {
+                // PERF-4 late materialization: sort & paginate strictly inside covering index, then PK-hydrate <= limit+1 rows.
+                const pageKeys = (
+                    db.prepare(
+                        `SELECT ei.event_key
+                         FROM events ei
+                         WHERE ${where}
+                         ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
+                         LIMIT ? OFFSET ?`,
+                    ).all(...params, options.limit + 1, options.offset) as Array<{ event_key?: unknown }>
+                )
+                    .map((r) => (typeof r.event_key === 'string' ? r.event_key : ''))
+                    .filter(Boolean);
+                hasMore = pageKeys.length > options.limit;
+                const targetKeys = hasMore ? pageKeys.slice(0, options.limit) : pageKeys;
+                rawPageRows = targetKeys.length > 0
+                    ? (db.prepare(
+                        `${pageSelectSql}
+                         WHERE ei.event_key IN (${targetKeys.map(() => '?').join(',')})
+                         ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC`,
+                    ).all(...targetKeys) as Array<Record<string, unknown>>)
+                    : [];
             } else {
                 const fetched = db.prepare(
                     `${pageSelectSql}

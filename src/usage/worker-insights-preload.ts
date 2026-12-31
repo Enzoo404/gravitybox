@@ -22,54 +22,13 @@ import {
     type resolveAnnualReportBounds,
 } from '../annual-report.js';
 import { hasV3EventsTable, resolveActiveEventsSource } from './ledger-schema-v3.js';
+import {
+    getOrLoadGlobalInsightsFacets,
+    type GlobalInsightsFacetRow,
+} from './worker-insights-facet-cache.js';
 import { probePreWindowPromptSessionKeys } from './worker-insights-prewindow.js';
 
 const ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD = 90_000;
-
-/**
- * Build an integer `CASE WHEN timestamp >= ? THEN <year> ... END` expression covering the ledger's
- * local calendar years `[minYear..maxYear]`, eliminating per-row SQLite `strftime(..., 'localtime')` syscalls.
- */
-function buildLocalYearCaseSql(
-    conn: DatabaseSync,
-    table: string,
-    activeNonSynth: string,
-    asOfExclusiveSec: number,
-): { expr: string; params: number[]; hasRows: boolean } {
-    const boundsRow = conn.prepare(
-        `SELECT MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM ${table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?`
-    ).get(asOfExclusiveSec) as { min_ts?: unknown; max_ts?: unknown } | undefined;
-    const minTs = Number(boundsRow?.min_ts ?? 0);
-    const maxTs = Number(boundsRow?.max_ts ?? 0);
-    if (!Number.isFinite(minTs) || !Number.isFinite(maxTs) || minTs <= 0 || maxTs <= 0 || maxTs < minTs) {
-        return { expr: '0', params: [], hasRows: false };
-    }
-    const minYear = Math.max(2020, Math.min(2100, new Date(minTs * 1000).getFullYear()));
-    const maxYear = Math.max(minYear, Math.min(2100, new Date(maxTs * 1000).getFullYear()));
-    if (maxYear - minYear > 80) {
-        return {
-            expr: "CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER)",
-            params: [],
-            hasRows: true,
-        };
-    }
-    const clauses: string[] = [];
-    const params: number[] = [];
-    // Evaluate descending so each branch is a single `timestamp >= yearStartSec` integer comparison.
-    const nextYearAfterMaxStart = Math.floor(new Date(maxYear + 1, 0, 1, 0, 0, 0, 0).getTime() / 1000);
-    clauses.push('WHEN timestamp >= ? THEN 0');
-    params.push(nextYearAfterMaxStart);
-    for (let y = maxYear; y >= minYear; y--) {
-        const yearStartSec = Math.floor(new Date(y, 0, 1, 0, 0, 0, 0).getTime() / 1000);
-        clauses.push(`WHEN timestamp >= ? THEN ${y}`);
-        params.push(yearStartSec);
-    }
-    return {
-        expr: `CASE ${clauses.join(' ')} ELSE 0 END`,
-        params,
-        hasRows: true,
-    };
-}
 
 export function isEventIndexReadyForInsights(conn: DatabaseSync): boolean {
     if (hasV3EventsTable(conn)) return true;
@@ -81,7 +40,7 @@ export function isEventIndexReadyForInsights(conn: DatabaseSync): boolean {
 }
 
 export function mergeScopeRollupRows(
-    rows: Array<{
+    rows: ReadonlyArray<{
         account_id?: unknown;
         account_email_lower?: unknown;
         env_kind?: unknown;
@@ -141,45 +100,17 @@ function appendAccountIdentityPair(
     }
 }
 
-function preloadGlobalScopeAndIdentityPairs(
-    conn: DatabaseSync,
-    table: string,
-    isV3: boolean,
-    activeNonSynth: string,
-    asOfExclusiveSec: number,
+function extractGlobalScopeAndIdentityPairs(
+    globalFacets: readonly GlobalInsightsFacetRow[],
     includeScopeRollup: boolean,
     pairKeySet: Set<string>,
     accountIdentityPairs: Array<readonly [string, string]>,
 ): LedgerScopeRollup | undefined {
-    const tableScanHint = isV3 ? ' NOT INDEXED' : '';
-    if (includeScopeRollup) {
-        const globalRows = conn.prepare(
-            `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
-                    COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-             FROM ${table}${tableScanHint}
-             WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
-             GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
-        ).all(asOfExclusiveSec) as Array<{
-            account_id?: unknown;
-            account_email_lower?: unknown;
-            env_kind?: unknown;
-            env_id?: unknown;
-            env_label?: unknown;
-            tok?: unknown;
-            req?: unknown;
-        }>;
-        const scopeRollup = mergeScopeRollupRows(globalRows);
-        for (const row of globalRows) {
-            appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
-        }
-        return scopeRollup;
+    for (const row of globalFacets) {
+        appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
     }
-    for (const row of conn.prepare(
-        `SELECT DISTINCT account_id, account_email_lower FROM ${table}${tableScanHint} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
-    ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
-        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-        if (aid && aem) accountIdentityPairs.push([aid, aem]);
+    if (includeScopeRollup) {
+        return mergeScopeRollupRows(globalFacets);
     }
     return undefined;
 }
@@ -189,6 +120,7 @@ export function preloadInsightsMetaFromIndex(
     queryOpts: InsightsQueryOptions,
     windowStartSec: number | null,
     asOfExclusiveSec: number,
+    dbPath?: string,
 ): { meta: InsightsPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } {
     const src = resolveActiveEventsSource(conn);
     const activeNonSynth = src.nonSyntheticActiveCond();
@@ -217,53 +149,52 @@ export function preloadInsightsMetaFromIndex(
         }
     };
 
-    const yearCase = buildLocalYearCaseSql(conn, src.table, activeNonSynth, asOfExclusiveSec);
+    const { rows: globalFacets, yearCase } = getOrLoadGlobalInsightsFacets(
+        conn,
+        src,
+        activeNonSynth,
+        asOfExclusiveSec,
+        dbPath,
+    );
 
     if (accOnlyFilt.clauses.length === 0) {
-        // Single-pass merged rollup: computes years, hasSsh, envTotals, accountIdentityPairs, windowRowCount, and scopeRollup in ONE scan.
-        const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
-        const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
-        const sql = `SELECT env_kind, env_id, env_label, account_id, account_email_lower,
-                            ${yearCase.expr} AS y,
-                            ${inWinExpr} AS in_win,
-                            COALESCE(SUM(total_tokens), 0) AS tok,
-                            COUNT(*) AS req
-                     FROM ${src.table}${fullScanHint}
-                     WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
-                     GROUP BY env_kind, env_id, env_label, account_id, account_email_lower, y, in_win`;
-        const rows = (windowStartSec !== null
-            ? conn.prepare(sql).all(...yearCase.params, windowStartSec, asOfExclusiveSec)
-            : conn.prepare(sql).all(...yearCase.params, asOfExclusiveSec)) as Array<{
-                env_kind?: unknown;
-                env_id?: unknown;
-                env_label?: unknown;
-                account_id?: unknown;
-                account_email_lower?: unknown;
-                y?: unknown;
-                in_win?: unknown;
-                tok?: unknown;
-                req?: unknown;
-            }>;
-        for (const row of rows) {
-            const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
-            const eid = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
-            const tok = Math.max(0, Number(row.tok ?? 0));
-            const req = Math.max(0, Number(row.req ?? 0));
-            const inWin = Number(row.in_win ?? 0) === 1;
-            if (kind === 'ssh') hasSsh = true;
-            const envMatches = matchesInsightEnvironmentFilter(kind, eid, filterEnvId);
+        for (const row of globalFacets) {
+            if (row.env_kind === 'ssh') hasSsh = true;
+            const envMatches = matchesInsightEnvironmentFilter(row.env_kind, row.env_id, filterEnvId);
             if (envMatches) {
-                const y = Number(row.y);
-                if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
-                if (inWin) windowRowCount += req;
+                if (row.y >= 2020 && row.y <= 2100) years.add(row.y);
+                if (windowStartSec === null) windowRowCount += row.req;
             }
-            if (inWin && eid) {
-                addEnvTotal(kind, eid, tok, req);
+            if (windowStartSec === null && row.env_id) {
+                addEnvTotal(row.env_kind, row.env_id, row.tok, row.req);
             }
             appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
         }
         if (queryOpts.includeScopeRollup) {
-            scopeRollup = mergeScopeRollupRows(rows);
+            scopeRollup = mergeScopeRollupRows(globalFacets);
+        }
+        if (windowStartSec !== null && globalFacets.length > 0) {
+            const winSql = `SELECT env_kind, env_id, COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
+                            FROM ${src.table}
+                            WHERE ${activeNonSynth} AND timestamp >= ? AND timestamp < ?
+                            GROUP BY env_kind, env_id`;
+            for (const row of conn.prepare(winSql).all(windowStartSec, asOfExclusiveSec) as Array<{
+                env_kind?: unknown;
+                env_id?: unknown;
+                tok?: unknown;
+                req?: unknown;
+            }>) {
+                const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
+                const eid = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
+                const tok = Math.max(0, Number(row.tok ?? 0));
+                const req = Math.max(0, Number(row.req ?? 0));
+                if (matchesInsightEnvironmentFilter(kind, eid, filterEnvId)) {
+                    windowRowCount += req;
+                }
+                if (eid) {
+                    addEnvTotal(kind, eid, tok, req);
+                }
+            }
         }
     } else {
         const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
@@ -302,12 +233,8 @@ export function preloadInsightsMetaFromIndex(
                 addEnvTotal(kind, eid, tok, req);
             }
         }
-        scopeRollup = preloadGlobalScopeAndIdentityPairs(
-            conn,
-            src.table,
-            src.isV3,
-            activeNonSynth,
-            asOfExclusiveSec,
+        scopeRollup = extractGlobalScopeAndIdentityPairs(
+            globalFacets,
             Boolean(queryOpts.includeScopeRollup),
             pairKeySet,
             accountIdentityPairs,
@@ -365,6 +292,7 @@ export function preloadAnnualMetaFromIndex(
     queryOpts: AnnualReportQueryOptions,
     bounds: ReturnType<typeof resolveAnnualReportBounds>,
     nowMs: number,
+    dbPath?: string,
 ): { meta: AnnualReportPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } {
     const src = resolveActiveEventsSource(conn);
     const activeNonSynth = src.nonSyntheticActiveCond();
@@ -388,40 +316,33 @@ export function preloadAnnualMetaFromIndex(
         ? [bounds.startSec, effectiveEndExclusiveSec]
         : [effectiveEndExclusiveSec];
 
-    const yearCase = buildLocalYearCaseSql(conn, src.table, activeNonSynth, asOfExclusiveSec);
+    const { rows: globalFacets, yearCase } = getOrLoadGlobalInsightsFacets(
+        conn,
+        src,
+        activeNonSynth,
+        asOfExclusiveSec,
+        dbPath,
+    );
     if (filt.clauses.length === 0) {
-        const fullScanHint = src.isV3 ? ' NOT INDEXED' : '';
-        const sql = `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
-                            ${yearCase.expr} AS y,
-                            ${inWinExpr} AS in_win,
-                            MIN(timestamp) AS min_ts,
-                            COALESCE(SUM(total_tokens), 0) AS tok,
-                            COUNT(*) AS req
-                     FROM ${src.table}${fullScanHint}
-                     WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
-                     GROUP BY account_id, account_email_lower, env_kind, env_id, env_label, y, in_win`;
-        const rows = conn.prepare(sql).all(...yearCase.params, ...inWinParams, asOfExclusiveSec) as Array<{
-            account_id?: unknown;
-            account_email_lower?: unknown;
-            env_kind?: unknown;
-            env_id?: unknown;
-            env_label?: unknown;
-            y?: unknown;
-            in_win?: unknown;
-            min_ts?: unknown;
-            tok?: unknown;
-            req?: unknown;
-        }>;
-        for (const row of rows) {
-            const y = Number(row.y);
-            if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
-            const mts = row.min_ts !== null && row.min_ts !== undefined ? Number(row.min_ts) : NaN;
-            if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
-            if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
+        for (const row of globalFacets) {
+            if (row.y >= 2020 && row.y <= 2100) years.add(row.y);
+            if (row.min_ts > 0 && (minTs === null || row.min_ts < minTs)) minTs = row.min_ts;
+            if (bounds.startSec <= 0 && effectiveEndExclusiveSec >= asOfExclusiveSec) {
+                windowRowCount += row.req;
+            }
             appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
         }
         if (queryOpts.includeScopeRollup) {
-            scopeRollup = mergeScopeRollupRows(rows);
+            scopeRollup = mergeScopeRollupRows(globalFacets);
+        }
+        if (globalFacets.length > 0 && (bounds.startSec > 0 || effectiveEndExclusiveSec < asOfExclusiveSec)) {
+            const winCountSql = bounds.startSec > 0
+                ? `SELECT COUNT(*) AS req FROM ${src.table} WHERE ${activeNonSynth} AND timestamp >= ? AND timestamp < ?`
+                : `SELECT COUNT(*) AS req FROM ${src.table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?`;
+            const winRow = (bounds.startSec > 0
+                ? conn.prepare(winCountSql).get(bounds.startSec, effectiveEndExclusiveSec)
+                : conn.prepare(winCountSql).get(effectiveEndExclusiveSec)) as { req?: unknown } | undefined;
+            windowRowCount = Math.max(0, Number(winRow?.req ?? 0));
         }
     } else {
         const sql = `SELECT ${yearCase.expr} AS y,
@@ -443,12 +364,8 @@ export function preloadAnnualMetaFromIndex(
             if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
             if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
         }
-        scopeRollup = preloadGlobalScopeAndIdentityPairs(
-            conn,
-            src.table,
-            src.isV3,
-            activeNonSynth,
-            asOfExclusiveSec,
+        scopeRollup = extractGlobalScopeAndIdentityPairs(
+            globalFacets,
             Boolean(queryOpts.includeScopeRollup),
             pairKeySet,
             accountIdentityPairs,

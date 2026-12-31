@@ -1282,7 +1282,7 @@ test('P-Drilldown & P-EventsSearch: 匿名行不误伤非匿名会话 SQL 下推
     false,
   );
 
-  // 缓存命中下钻取各匿名会话：仍安全回退 gb_conv_id 并精确返回 1 条
+  // 缓存命中下钻取各匿名会话：PERF-5 直接命中缓存的 event_key 主键 IN 下推，免 gb_conv_id 全表扫描
   for (const anonConv of anonConvs) {
     executedSqls.length = 0;
     const drill = ledgerEventPage(db, {
@@ -1298,11 +1298,18 @@ test('P-Drilldown & P-EventsSearch: 匿名行不误伤非匿名会话 SQL 下推
     assert.equal(drill.rows[0]?.total_tokens, anonConv.total_tokens);
     assert.equal(
       executedSqls.some((s) => s.includes('gb_conv_id(')),
+      false,
+      'PERF-5: 缓存命中匿名会话下钻应走 event_key IN 主键下推，不得回退 gb_conv_id 全表扫描',
+    );
+    assert.equal(
+      executedSqls.some((s) => s.includes('ei.event_key IN (')),
       true,
+      'PERF-5: 缓存命中匿名会话下钻应使用 ei.event_key IN (...)',
     );
   }
 
-  // 缓存命中下钻取不存在会话 ID（含匿名行场景）返回 0 条
+  // 缓存命中下钻取不存在会话 ID（含匿名行场景）应直接 1=0 早退且不触发 gb_conv_id 全表扫描
+  executedSqls.length = 0;
   const missingWithAnon = ledgerEventPage(db, {
     snapshot,
     period: 'all',
@@ -1315,6 +1322,11 @@ test('P-Drilldown & P-EventsSearch: 匿名行不误伤非匿名会话 SQL 下推
   assert.equal(missingWithAnon.total, 0);
   assert.equal(missingWithAnon.rows.length, 0);
   assert.equal(missingWithAnon.has_more, false);
+  assert.equal(
+    executedSqls.some((s) => s.includes('gb_conv_id(')),
+    false,
+    'PERF-5: 缓存完备时零匹配会话下钻应直接早退，不得触发 gb_conv_id 全表扫描',
+  );
 
   // 2. 无缓存路径（SELECT DISTINCT）：存在匿名行时，非匿名会话仍走 SQL tuple pushdown，匿名会话仍回退 gb_conv_id
   clearLedgerConversationsCacheForTests();
@@ -2007,4 +2019,543 @@ test('PERF-2: ledgerConversationsPage v3 SQL GROUP BY pushdown matches JS stream
   } finally {
     db.prepare = origPrepare;
   }
+});
+
+test('PERF-3: two-stage json_each pre-window probe (>512 trajectories + read-only fallback) and Q1 global facet cache parity', async (t) => {
+  const { probePreWindowPromptSessionKeys } = await import('../dist/usage/worker-insights-prewindow.js');
+  const { preloadAnnualMetaFromIndex, preloadInsightsMetaFromIndex } = await import(
+    '../dist/usage/worker-insights-preload.js'
+  );
+  const { clearInsightsFacetCacheForTests } = await import('../dist/usage/worker-insights-facet-cache.js');
+  const { resolveAnnualReportBounds } = await import('../dist/annual-report.js');
+  const { resolveCanonicalScopedSessionKey } = await import('../dist/usage-aggregate.js');
+
+  const db = createV3SeqPerfDb();
+  t.after(() => db.close());
+
+  const nowSec = Math.floor(new Date(2026, 6, 15, 12, 0, 0).getTime() / 1000);
+  const cutoff = nowSec - 30 * 86400;
+  const asOfExclusiveSec = nowSec + 1;
+
+  // Seed 600 distinct trajectory_id sessions (>512 old cliff); 12 of them also have pre-window prompts
+  const ins = db.prepare(
+    `INSERT INTO events(
+      event_key, timestamp, account_id, account_email, account_email_lower, account_confidence,
+      env_kind, env_id, env_label, trajectory_id, source_id, db_file, model,
+      input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens,
+      created_seq, updated_seq, is_synthetic, is_superseded
+    ) VALUES (?, ?, ?, ?, ?, 'observed', ?, ?, ?, ?, ?, ?, 'gemini-3-flash', 100, 50, 0, 0, 150, ?, ?, 0, 0)`,
+  );
+  db.exec('BEGIN');
+  let seq = 1;
+  for (let i = 0; i < 600; i++) {
+    const tid = `Traj-${String(i).padStart(4, '0')}`;
+    const envKind = i % 10 === 0 ? 'ssh' : 'local';
+    const envId = envKind === 'ssh' ? 'ssh:gpu-1' : 'local';
+    const accId = i % 2 === 0 ? 'acc-1' : 'acc-2';
+    ins.run(
+      `win-traj-${i}`,
+      cutoff + 1000 + i,
+      accId,
+      `${accId}@example.invalid`,
+      `${accId}@example.invalid`,
+      envKind,
+      envId,
+      envKind === 'ssh' ? 'gpu-1' : '',
+      tid,
+      '',
+      '',
+      seq,
+      seq,
+    );
+    seq += 1;
+    if (i < 12) {
+      ins.run(
+        `pre-traj-${i}`,
+        cutoff - 5000 - i,
+        accId,
+        `${accId}@example.invalid`,
+        `${accId}@example.invalid`,
+        envKind,
+        envId,
+        envKind === 'ssh' ? 'gpu-1' : '',
+        tid.toLowerCase(),
+        '',
+        '',
+        seq,
+        seq,
+      );
+      seq += 1;
+    }
+  }
+  db.exec('COMMIT');
+
+  // Compute exact baseline via full pre-window SELECT DISTINCT intersection
+  const inWinKeys = new Set();
+  for (const r of db
+    .prepare(
+      'SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file FROM events WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp >= ? AND timestamp < ?',
+    )
+    .all(cutoff, asOfExclusiveSec)) {
+    const k = resolveCanonicalScopedSessionKey(r);
+    if (k) inWinKeys.add(k);
+  }
+  const expectedPreKeys = new Set();
+  for (const r of db
+    .prepare(
+      'SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file FROM events WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND (input_tokens + cached_tokens + cache_write_tokens) > 0',
+    )
+    .all(cutoff)) {
+    const k = resolveCanonicalScopedSessionKey(r);
+    if (k && inWinKeys.has(k)) expectedPreKeys.add(k);
+  }
+  assert.equal(expectedPreKeys.size, 12);
+
+  // 1. With events_active_traj_time: must use json_each EXISTS (no 512 fallback scan) and match baseline 100%
+  const executedSqls = [];
+  const origPrepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    executedSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  const actualPreKeys = new Set();
+  try {
+    probePreWindowPromptSessionKeys({
+      conn: db,
+      srcTable: 'events',
+      isV3: true,
+      activeNonSynth: 'is_superseded = 0 AND is_synthetic = 0',
+      cutoff,
+      asOfExclusiveSec,
+      fullFiltClauses: [],
+      fullFiltParams: [],
+      preWindowPromptSessionKeys: actualPreKeys,
+    });
+  } finally {
+    db.prepare = origPrepare;
+  }
+  assert.deepEqual([...actualPreKeys].sort(), [...expectedPreKeys].sort());
+  assert.equal(
+    executedSqls.some((s) => s.includes('json_each(?)')),
+    true,
+    'PERF-3: >512 trajectory probe must use json_each EXISTS semi-join instead of full scan',
+  );
+
+  // 2. Q1 global facet cache: switching range / account / annual report reuses cached facets without repeated NOT INDEXED scans
+  clearInsightsFacetCacheForTests();
+  const facetSqls = [];
+  db.prepare = (sql) => {
+    facetSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  try {
+    const r30 = preloadInsightsMetaFromIndex(db, { range: '30d', includeScopeRollup: true }, cutoff, asOfExclusiveSec);
+    const notIndexedAfterFirst = facetSqls.filter((s) => s.includes('NOT INDEXED')).length;
+    assert.equal(notIndexedAfterFirst, 1, 'cold Q1 global facet load should run exactly 1 NOT INDEXED scan');
+
+    const rAll = preloadInsightsMetaFromIndex(db, { range: 'all', includeScopeRollup: true }, null, asOfExclusiveSec);
+    const rAcc = preloadInsightsMetaFromIndex(
+      db,
+      { range: '30d', accountId: 'acc-1', includeScopeRollup: true },
+      cutoff,
+      asOfExclusiveSec,
+    );
+    const bounds = resolveAnnualReportBounds(2026, nowSec * 1000);
+    const rAnn = preloadAnnualMetaFromIndex(db, { year: 2026, includeScopeRollup: true }, bounds, nowSec * 1000);
+
+    const notIndexedAfterAll = facetSqls.filter((s) => s.includes('NOT INDEXED')).length;
+    assert.equal(
+      notIndexedAfterAll,
+      1,
+      'PERF-3: range switch, account filter, and Annual Report preload must reuse cached Q1 facets with 0 extra NOT INDEXED scans',
+    );
+    assert.equal(r30.windowRowCount, 600);
+    assert.equal(rAll.windowRowCount, 612);
+    assert.equal(rAcc.windowRowCount, 300);
+    assert.equal(rAnn.windowRowCount, 612);
+    assert.equal(r30.meta.hasAnySshData, true);
+    assert.equal(rAnn.scopeRollup?.accounts.length, r30.scopeRollup?.accounts.length);
+  } finally {
+    db.prepare = origPrepare;
+  }
+
+  // Direct SQL write bumps total_changes() and immediately invalidates Q1 facet cache
+  ins.run(
+    'post-write-row',
+    nowSec - 10,
+    'acc-1',
+    'acc-1@example.invalid',
+    'acc-1@example.invalid',
+    'local',
+    'local',
+    '',
+    'traj-new',
+    '',
+    '',
+    seq,
+    seq,
+  );
+  const rAfterWrite = preloadInsightsMetaFromIndex(db, { range: 'all', includeScopeRollup: true }, null, asOfExclusiveSec);
+  assert.equal(rAfterWrite.windowRowCount, 613, 'Q1 facet cache must invalidate immediately after ledger writes');
+
+  // 3. Dropping events_active_traj_time simulates a frozen older v3 read-only DB: graceful fallback preserves 100% parity
+  db.exec('DROP INDEX events_active_traj_time');
+  const legacyPreKeys = new Set();
+  probePreWindowPromptSessionKeys({
+    conn: db,
+    srcTable: 'events',
+    isV3: true,
+    activeNonSynth: 'is_superseded = 0 AND is_synthetic = 0',
+    cutoff,
+    asOfExclusiveSec,
+    fullFiltClauses: [],
+    fullFiltParams: [],
+    preWindowPromptSessionKeys: legacyPreKeys,
+  });
+  assert.deepEqual([...legacyPreKeys].sort(), [...expectedPreKeys].sort());
+});
+
+test('PERF-4 & PERF-5: loose index skip-scan, exact model IN late materialization, +source_id & multi-tuple IN EQP guards, and zero env_kind regression', async (t) => {
+  const { getCachedDistinctModelEffortRows, clearDistinctModelEffortCacheForTests } = await import(
+    '../dist/usage/aggregate-events-helpers.js'
+  );
+  const { derivePublicConversationId } = await import('../dist/usage/conversation-id.js');
+
+  const db = createV3SeqPerfDb();
+  t.after(() => db.close());
+
+  const nowSec = Math.floor(new Date(2026, 6, 15, 12, 0, 0).getTime() / 1000);
+  const uuidParent = '11111111-2222-3333-4444-555555555555';
+  const uuidChild = '22222222-3333-4444-5555-666666666666';
+  const ins = db.prepare(
+    `INSERT INTO events(
+      event_key, timestamp, account_id, account_email, account_email_lower, account_confidence,
+      env_kind, env_id, env_label, trajectory_id, source_id, db_file, model, thinking_effort,
+      input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens,
+      created_seq, updated_seq, is_synthetic, is_superseded
+    ) VALUES (?, ?, 'acc-1', 'a@example.invalid', 'a@example.invalid', 'observed', ?, ?, '', ?, ?, ?, ?, ?, 100, 50, 0, 0, 150, ?, ?, 0, 0)`,
+  );
+  db.exec('BEGIN');
+  let seq = 1;
+  for (let i = 0; i < 60; i++) {
+    const model = i % 3 === 0 ? 'claude-sonnet-4-5' : i % 3 === 1 ? 'gemini-3-flash' : 'gpt-5-codex';
+    const eff = i % 3 === 0 ? 'high' : i % 2 === 0 ? 'low' : '';
+    const dbFile = i < 3 ? `${uuidParent}.db` : i < 5 ? `${uuidChild}.db` : `00000000-0000-0000-0000-${String(i).padStart(12, '0')}.db`;
+    ins.run(`ev-${i}`, nowSec - i * 60, 'local', 'local', '', '', dbFile, model, eff, seq, seq);
+    db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES (?, ?, ?, ?)').run(
+      seq,
+      `ev-${i}`,
+      nowSec - i * 60,
+      JSON.stringify({ event_key: `ev-${i}`, timestamp_seconds: nowSec - i * 60, model, thinking_effort: eff || undefined, total_tokens: 150 }),
+    );
+    seq += 1;
+  }
+  db.exec('COMMIT');
+  db.exec('ANALYZE');
+
+  const prices = {
+    'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3 },
+    'gemini-3-flash': { model: 'gemini-3-flash', input: 0.5, output: 3, cached: 0.05 },
+    'gpt-5-codex': { model: 'gpt-5-codex', input: 2, output: 8, cached: 0.2 },
+  };
+  const agg = aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: nowSec });
+  const snapshot = agg.ledger_snapshot;
+
+  // 1. PERF-4: Loose index skip-scan hits events_active_model_effort_order
+  clearDistinctModelEffortCacheForTests();
+  const capturedSqls = [];
+  const origPrepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    capturedSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  let pairs;
+  try {
+    pairs = getCachedDistinctModelEffortRows(db, {
+      revision: snapshot.revision,
+      useColumnarIndex: true,
+      pinnedMaxSeq: null,
+      colSrc: {
+        isV3: true,
+        table: 'events',
+        activeCond: () => 'is_superseded = 0',
+        nonSyntheticActiveCond: () => 'is_superseded = 0 AND is_synthetic = 0',
+        seqCol: 'updated_seq',
+      },
+      pinnedCte: null,
+    });
+  } finally {
+    db.prepare = origPrepare;
+  }
+  assert.ok(pairs.length >= 4);
+  const cteSql = capturedSqls.find((s) => s.includes('WITH RECURSIVE models'));
+  assert.ok(cteSql, 'PERF-4: cold distinct model-effort query must use recursive CTE loose index skip-scan');
+  const ctePlan = db
+    .prepare(`EXPLAIN QUERY PLAN ${cteSql}`)
+    .all()
+    .map((r) => String(r.detail ?? ''))
+    .join(' | ');
+  assert.match(ctePlan, /USING COVERING INDEX events_active_model_effort_order/);
+
+  // 2. PERF-4: Events search pushes exact ei.model without LIKE/lower() and late-materializes page keys
+  capturedSqls.length = 0;
+  db.prepare = (sql) => {
+    capturedSqls.push(String(sql));
+    return origPrepare(sql);
+  };
+  let searchPage;
+  let emptyOffsetPage;
+  try {
+    searchPage = ledgerEventPage(db, {
+      snapshot,
+      period: 'all',
+      query: 'claude high',
+      offset: 0,
+      limit: 5,
+    });
+    emptyOffsetPage = ledgerEventPage(db, {
+      snapshot,
+      period: 'all',
+      query: 'claude high',
+      offset: 999,
+      limit: 5,
+    });
+  } finally {
+    db.prepare = origPrepare;
+  }
+  assert.equal(searchPage.total, 20);
+  assert.equal(searchPage.rows.length, 5);
+  assert.equal(emptyOffsetPage.total, 20);
+  assert.equal(emptyOffsetPage.rows.length, 0);
+  assert.equal(
+    capturedSqls.some((s) => s.includes('LIKE ?') || s.includes('lower(ei.model)')),
+    false,
+    'PERF-4: v3 model/effort search must use exact indexable predicates without LIKE or lower()',
+  );
+  assert.equal(
+    capturedSqls.some((s) => s.includes('SELECT ei.event_key') && s.includes('LIMIT ? OFFSET ?')),
+    true,
+    'PERF-4: all-history model search must late-materialize event_key inside covering index',
+  );
+
+  // 3. PERF-5: Single-tuple empty source_id drill-down uses +ei.source_id=? and never picks events_source_gen
+  const parentConvId = derivePublicConversationId({
+    env_kind: 'local',
+    env_id: 'local',
+    db_file: `${uuidParent}.db`,
+  });
+  const drillPlans = [];
+  db.prepare = (sql) => {
+    const stmt = origPrepare(sql);
+    if (typeof sql === 'string' && sql.includes('+ei.source_id=?')) {
+      const origGet = stmt.get.bind(stmt);
+      stmt.get = (...args) => {
+        const plan = origPrepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...args)
+          .map((r) => String(r.detail ?? ''))
+          .join(' | ');
+        drillPlans.push(plan);
+        return origGet(...args);
+      };
+    }
+    return stmt;
+  };
+  let drillRes;
+  try {
+    drillRes = ledgerEventPage(db, {
+      snapshot,
+      period: 'all',
+      query: '',
+      offset: 0,
+      limit: 10,
+      conversationId: parentConvId,
+    });
+  } finally {
+    db.prepare = origPrepare;
+  }
+  assert.equal(drillRes.total, 3);
+  assert.ok(drillPlans.length >= 1, 'PERF-5: empty source_id drill-down must emit unary +ei.source_id=? guard');
+  for (const plan of drillPlans) {
+    assert.doesNotMatch(plan, /events_source_gen/, `PERF-5: empty source_id drill-down must never use events_source_gen: ${plan}`);
+  }
+
+  // 4. PERF-5: Verify events_active_conv_identity causes ZERO regression on env_kind='local' + timestamp queries
+  const localRecentPlan = db
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT event_key FROM events ei WHERE ei.is_superseded = 0 AND ei.is_synthetic = 0 AND ei.env_kind = 'local' AND ei.timestamp >= ? ORDER BY ei.timestamp DESC, ei.updated_seq DESC, ei.event_key DESC LIMIT 20",
+    )
+    .all(nowSec - 1800)
+    .map((r) => String(r.detail ?? ''))
+    .join(' | ');
+  assert.match(localRecentPlan, /events_active_order/, `events_active_conv_identity must not hijack local time-ordered scans: ${localRecentPlan}`);
+});
+
+test('PERF-6: pure-SQL session grouping, preloaded rate_profiles, setReturnArrays streaming, and reusable sample parity', async (t) => {
+  const { streamInsightEventSamples } = await import('../dist/usage/worker-insights-stream.js');
+  const { resolveCanonicalSessionGroupKey } = await import('../dist/usage-aggregate.js');
+  const { handleQueryInsightsOp, handleQueryAnnualReportOp } = await import('../dist/usage/worker-insights-query.js');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-perf6-stream-'));
+  let db;
+  t.after(async () => {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+  db = new DatabaseSync(dbPath);
+  db.exec(V3_EVENTS_TABLE_SQL);
+  for (const sql of V3_SECONDARY_TABLES_SQL) db.exec(sql);
+  for (const sql of V3_INDEXES_AND_TRIGGERS_SQL) db.exec(sql);
+  db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA_VERSION_V3};`);
+
+  const nowSec = Math.floor(new Date(2026, 6, 15, 12, 0, 0).getTime() / 1000);
+  const u1 = '11111111-1111-1111-1111-111111111111';
+  const u2 = '22222222-2222-2222-2222-222222222222';
+  const events = [
+    {
+      event_key: 'p6-a',
+      source_id: 's-1',
+      generation_index: 1,
+      db_file: `${u1}.db`,
+      trajectory_id: 'Traj-Alpha',
+      model: 'claude-sonnet-4-5',
+      thinking_effort: 'high',
+      input_tokens: 1000,
+      output_tokens: 400,
+      cached_tokens: 500,
+      cache_write_tokens: 100,
+      total_tokens: 2000,
+      timestamp_seconds: nowSec - 600,
+      streaming_duration_seconds: 2.5,
+      ttft_seconds: 0.4,
+      turn_index: 1,
+      turn_active_seconds: 5.0,
+      turn_tool_calls: 2,
+      account_id: 'acc-1',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: 'p6-b',
+      source_id: 's-2',
+      generation_index: 1,
+      db_file: `${u2}.db`,
+      model: 'gemini-3-flash',
+      input_tokens: 500,
+      output_tokens: 200,
+      cached_tokens: 100,
+      total_tokens: 800,
+      timestamp_seconds: nowSec - 500,
+      streaming_duration_seconds: 1.2,
+      account_id: 'acc-1',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: 'p6-c',
+      source_id: 's-1',
+      generation_index: 2,
+      db_file: `${u1}.db`,
+      trajectory_id: 'traj-alpha',
+      model: 'claude-sonnet-4-5',
+      input_tokens: 800,
+      output_tokens: 300,
+      cached_tokens: 200,
+      total_tokens: 1300,
+      timestamp_seconds: nowSec - 400,
+      streaming_duration_seconds: 1.8,
+      account_id: 'acc-1',
+      account_email: 'a@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: 'p6-ssh',
+      source_id: 'ssh-src',
+      generation_index: 1,
+      db_file: '',
+      trajectory_id: 'traj-ssh',
+      model: 'gemini-3-flash',
+      input_tokens: 400,
+      output_tokens: 100,
+      cached_tokens: 0,
+      total_tokens: 500,
+      timestamp_seconds: nowSec - 300,
+      environment_kind: 'ssh',
+      environment_id: 'ssh:gpu-host',
+      environment_label: 'gpu-host',
+    },
+  ];
+  const prices = {
+    'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
+    'gemini-3-flash': { model: 'gemini-3-flash', input: 0.5, output: 3, cached: 0.05 },
+  };
+  handleSaveOp(db, dbPath, events, { billingPrices: prices }, () => []);
+  aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: nowSec });
+  const rateProfilesCount = Number(db.prepare('SELECT COUNT(*) AS n FROM rate_profiles').get()?.n ?? 0);
+  assert.ok(rateProfilesCount > 0, 'PERF-6 fixture must exercise rate_profiles ref preloading');
+
+  // Verify SQL omits gb_session_group_key UDF and rate_profiles JOIN when preloading
+  const q = buildInsightEventIndexSelectQuery({
+    hasRateLocks: true,
+    orderBySessionGroup: true,
+    preloadRateProfiles: true,
+    conn: db,
+  });
+  assert.equal(q.sql.includes('gb_session_group_key('), false, 'PERF-6: indexed ORDER BY must use pure SQL expression, not JS UDF');
+  assert.equal(q.sql.includes('rate_profiles'), false, 'PERF-6: preloadRateProfiles must omit per-row rate_profiles LEFT JOIN');
+
+  // Verify reuseSampleObject=true + orderBySessionGroup=true produces identical per-row values and contiguous session groups
+  const freshByTs = new Map();
+  streamInsightEventSamples(
+    db,
+    (s) => freshByTs.set(s.timestamp, { ...s }),
+    { useIndex: true, orderBySessionGroup: false, reuseSampleObject: false },
+  );
+  const reusedOrdered = [];
+  streamInsightEventSamples(
+    db,
+    (s) => reusedOrdered.push({ ...s }),
+    { useIndex: true, orderBySessionGroup: true, reuseSampleObject: true },
+  );
+  assert.equal(reusedOrdered.length, freshByTs.size);
+  assert.ok(reusedOrdered.every((s) => s.priced && s.usd > 0), 'PERF-6: all seeded events must resolve priced USD via preloaded rate_profiles');
+  for (const s of reusedOrdered) {
+    assert.deepEqual(s, freshByTs.get(s.timestamp));
+  }
+  // Check contiguity of canonical session groups (p6-a and p6-c have Traj-Alpha vs traj-alpha -> must be adjacent!)
+  const seenFinishedGroups = new Set();
+  let currentGroup = null;
+  for (const s of reusedOrdered) {
+    const g = resolveCanonicalSessionGroupKey({
+      env_kind: s.env_kind,
+      env_id: s.env_id,
+      env_label: '',
+      trajectory_id: s.trajectory_id,
+      source_id: s.source_id,
+      db_file: s.db_file,
+    });
+    if (g !== currentGroup) {
+      assert.equal(seenFinishedGroups.has(g), false, `session group ${g} was split non-contiguously by pure-SQL ORDER BY`);
+      if (currentGroup !== null) seenFinishedGroups.add(currentGroup);
+      currentGroup = g;
+    }
+  }
+
+  // Smoke end-to-end handleQueryInsightsOp & handleQueryAnnualReportOp with reuseSampleObject=true
+  const insights = handleQueryInsightsOp(db, { range: '90d', nowMs: nowSec * 1000 }, dbPath);
+  const annual = handleQueryAnnualReportOp(db, { year: 2026, nowMs: nowSec * 1000 }, dbPath);
+  assert.equal(insights.meta.total_requests, 4);
+  assert.equal(annual.totals.total_tokens, 4600);
+  assert.ok(annual.totals.total_usd > 0);
 });

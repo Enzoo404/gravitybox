@@ -154,9 +154,10 @@ function resolveEffectivePriceForEvent(
 }
 
 /**
- * 计算单条事件的四项美元成本解剖与缓存读取毛省/写入溢价（自动适配 >200K 长上下文阶梯价）。
+ * 将单条事件的四项美元成本解剖与缓存读取毛省/写入溢价写入复用的输出对象（零逐行堆分配，自动适配 >200K 长上下文阶梯价）。
  */
-export function computeEventCacheMetrics(
+export function computeEventCacheMetricsInto(
+  out: EventCacheAndCostMetrics,
   inputTokens: number,
   outputTokens: number,
   cachedTokens: number,
@@ -167,17 +168,17 @@ export function computeEventCacheMetrics(
   const promptTokens = Math.max(0, inputTokens) + Math.max(0, cachedTokens) + Math.max(0, cacheWriteTokens);
   const rates = resolveEffectivePriceForEvent(unitPrice, promptTokens);
   if (!rates || !Number.isFinite(rates.inputRate)) {
-    return {
-      cache_read_saved_usd: 0,
-      cache_read_premium_usd: 0,
-      cache_write_saved_usd: 0,
-      cache_write_premium_usd: 0,
-      cache_saved_usd: 0,
-      input_usd: 0,
-      output_usd: 0,
-      cache_read_usd: 0,
-      cache_write_usd: 0,
-    };
+    out.cache_read_saved_usd = 0;
+    out.cache_read_premium_usd = 0;
+    out.cache_write_saved_usd = 0;
+    out.cache_write_premium_usd = 0;
+    out.cache_saved_usd = 0;
+    out.signed_cache_saved_usd = undefined;
+    out.input_usd = 0;
+    out.output_usd = 0;
+    out.cache_read_usd = 0;
+    out.cache_write_usd = 0;
+    return out;
   }
   const { inputRate, outputRate, cachedRate, writeRate } = rates;
   // D10 + B04-07: Separate signed cache read vs write differentials so read overhead never masquerades as write premium
@@ -189,31 +190,68 @@ export function computeEventCacheMetrics(
     cacheWriteTokens > 0 && Number.isFinite(writeRate)
       ? (cacheWriteTokens * (inputRate - writeRate)) / 1_000_000
       : 0;
-  const rawInputUsd = Math.max(0, inputTokens) * Math.max(0, inputRate) / 1_000_000;
-  const rawOutputUsd = Math.max(0, outputTokens) * Math.max(0, outputRate) / 1_000_000;
-  const rawCacheReadUsd = Number.isFinite(cachedRate) ? Math.max(0, cachedTokens) * Math.max(0, cachedRate) / 1_000_000 : 0;
-  const rawCacheWriteUsd = Number.isFinite(writeRate) ? Math.max(0, cacheWriteTokens) * Math.max(0, writeRate) / 1_000_000 : 0;
+  const rawInputUsd = (Math.max(0, inputTokens) * Math.max(0, inputRate)) / 1_000_000;
+  const rawOutputUsd = (Math.max(0, outputTokens) * Math.max(0, outputRate)) / 1_000_000;
+  const rawCacheReadUsd = Number.isFinite(cachedRate)
+    ? (Math.max(0, cachedTokens) * Math.max(0, cachedRate)) / 1_000_000
+    : 0;
+  const rawCacheWriteUsd = Number.isFinite(writeRate)
+    ? (Math.max(0, cacheWriteTokens) * Math.max(0, writeRate)) / 1_000_000
+    : 0;
   const rawSum = rawInputUsd + rawOutputUsd + rawCacheReadUsd + rawCacheWriteUsd;
-  const scale = typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
-    ? lockedUsd / rawSum
-    : 1;
+  const scale =
+    typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
+      ? lockedUsd / rawSum
+      : 1;
   const scaledReadSaved = Math.max(0, signedReadSaved) * scale;
   const scaledReadPremium = Math.max(0, -signedReadSaved) * scale;
   const scaledWriteSaved = Math.max(0, signedWriteSaved) * scale;
   const scaledWritePremium = Math.max(0, -signedWriteSaved) * scale;
   const signedNetSaved = (signedReadSaved + signedWriteSaved) * scale;
-  return {
-    cache_read_saved_usd: scaledReadSaved,
-    cache_read_premium_usd: scaledReadPremium,
-    cache_write_saved_usd: scaledWriteSaved,
-    cache_write_premium_usd: scaledWritePremium,
-    cache_saved_usd: Math.max(0, signedNetSaved),
-    signed_cache_saved_usd: signedNetSaved,
-    input_usd: rawInputUsd * scale,
-    output_usd: rawOutputUsd * scale,
-    cache_read_usd: rawCacheReadUsd * scale,
-    cache_write_usd: rawCacheWriteUsd * scale,
+  out.cache_read_saved_usd = scaledReadSaved;
+  out.cache_read_premium_usd = scaledReadPremium;
+  out.cache_write_saved_usd = scaledWriteSaved;
+  out.cache_write_premium_usd = scaledWritePremium;
+  out.cache_saved_usd = Math.max(0, signedNetSaved);
+  out.signed_cache_saved_usd = signedNetSaved;
+  out.input_usd = rawInputUsd * scale;
+  out.output_usd = rawOutputUsd * scale;
+  out.cache_read_usd = rawCacheReadUsd * scale;
+  out.cache_write_usd = rawCacheWriteUsd * scale;
+  return out;
+}
+
+/**
+ * 计算单条事件的四项美元成本解剖与缓存读取毛省/写入溢价（自动适配 >200K 长上下文阶梯价）。
+ */
+export function computeEventCacheMetrics(
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens: number,
+  cacheWriteTokens: number,
+  unitPrice: UnitPriceLike | null | undefined,
+  lockedUsd?: number | null,
+): EventCacheAndCostMetrics {
+  const out: EventCacheAndCostMetrics = {
+    cache_read_saved_usd: 0,
+    cache_read_premium_usd: 0,
+    cache_write_saved_usd: 0,
+    cache_write_premium_usd: 0,
+    cache_saved_usd: 0,
+    input_usd: 0,
+    output_usd: 0,
+    cache_read_usd: 0,
+    cache_write_usd: 0,
   };
+  return computeEventCacheMetricsInto(
+    out,
+    inputTokens,
+    outputTokens,
+    cachedTokens,
+    cacheWriteTokens,
+    unitPrice,
+    lockedUsd,
+  );
 }
 
 /**
