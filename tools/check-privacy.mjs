@@ -212,8 +212,9 @@ export async function runPrivacyCheck({ repoRoot = root, staged = false, range =
     files = await walkDirectory(repoRoot, repoRoot);
   }
 
-  const workerCount = isMainThread && files.length >= 120
-    ? Math.max(1, Math.min(6, Math.floor((cpus().length || 2) / 2) || 2))
+  const cpuCount = cpus().length || 2;
+  const workerCount = isMainThread && files.length >= 120 && cpuCount >= 2
+    ? Math.max(2, Math.min(6, Math.floor(cpuCount / 2)))
     : 1;
 
   if (workerCount <= 1) {

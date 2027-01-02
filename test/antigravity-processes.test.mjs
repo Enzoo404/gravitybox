@@ -271,3 +271,107 @@ test('H-06: 普通应用进程命令行携带包含 chrome_crashpad_handler 的�
   ]);
   assert.equal(classified.uiRunning, true);
 });
+
+test('antigravity-processes: 跨平台覆盖 ps 异常行、可执行文件提取、sidecar 判定与守护进程树边界分支', async () => {
+  const { isCrashpadHandlerArgs, isSidecarHostArgs, sampleAntigravityProcesses } = await import(
+    '../dist/antigravity-processes.js'
+  );
+
+  // parsePsPidPpidCpuArgs 覆盖空行、表头、非法 PID/空参数、非数值 CPU 与正常行
+  const parsed = parsePsPidPpidCpuArgs([
+    '',
+    '   ',
+    'PID PPID %CPU ARGS',
+    '0 1 0.0 /Applications/Antigravity.app/Contents/MacOS/Antigravity',
+    '123 1 0.0   ',
+    '200 1 ... /usr/bin/node worker.js',
+    '201 1 2,5 /Applications/Antigravity.app/Contents/MacOS/Antigravity',
+  ].join('\n'));
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].cpu, 0);
+  assert.equal(parsed[1].cpu, 2.5);
+
+  // extractExecutableBasenameLower / isCrashpadHandlerArgs 全路径（空串、未闭合引号、引号无斜杠、裸 exe、无斜杠 POSIX、带斜杠 POSIX）
+  assert.equal(isCrashpadHandlerArgs(''), false);
+  assert.equal(isCrashpadHandlerArgs('   '), false);
+  assert.equal(isCrashpadHandlerArgs('"chrome_crashpad_handler.exe'), true);
+  assert.equal(isCrashpadHandlerArgs('"chrome_crashpad_handler.exe" --flag'), true);
+  assert.equal(isCrashpadHandlerArgs('chrome_crashpad_handler.exe --monitor-self'), true);
+  assert.equal(isCrashpadHandlerArgs('zsh -c echo'), false);
+  assert.equal(isCrashpadHandlerArgs('/usr/bin/chrome_crashpad_handler --flag'), true);
+
+  // isSidecarHostArgs 全路径（非 Frameworks、Chromium helper、crashpad、仅含 sidecar_sdk、普通 Frameworks）
+  const app = '/Applications/Antigravity.app';
+  assert.equal(isSidecarHostArgs('/usr/bin/node sidecar_sdk', app), false);
+  assert.equal(
+    isSidecarHostArgs(`${app}/Contents/Frameworks/Helper --type=renderer sidecar_sdk`, app),
+    false,
+  );
+  assert.equal(
+    isSidecarHostArgs(`${app}/Contents/Frameworks/chrome_crashpad_handler sidecar_sdk`, app),
+    false,
+  );
+  assert.equal(
+    isSidecarHostArgs(`${app}/Contents/Frameworks/CustomHost --module=sidecar_sdk`, app),
+    true,
+  );
+  assert.equal(
+    isSidecarHostArgs(`${app}/Contents/Frameworks/CustomHost --plain`, app),
+    false,
+  );
+
+  // classifyAntigravityProcesses 覆盖 appPaths、checkInsiders:false、custom insidersPrefix、
+  // UI 角色（gpu-process/utility/helper/去重）、重复 daemon PID、BFS 各类过滤及继承 language_server 子进程
+  const customApp = '/Custom/Antigravity.app';
+  const result = classifyAntigravityProcesses(
+    [
+      // 主 UI + GPU + Utility + 两个 generic helper（验证 seenUiRoles 去重）
+      { pid: 10, ppid: 1, cpu: 1.0, args: `${customApp}/Contents/MacOS/Antigravity` },
+      { pid: 11, ppid: 10, cpu: 0.5, args: `${customApp}/Contents/Frameworks/Helper --type=gpu-process` },
+      { pid: 12, ppid: 10, cpu: 0.3, args: `${customApp}/Contents/Frameworks/Helper --type=utility` },
+      { pid: 13, ppid: 10, cpu: 0.1, args: `${customApp}/Contents/Frameworks/Helper --other-a` },
+      { pid: 14, ppid: 10, cpu: 0.1, args: `${customApp}/Contents/Frameworks/Helper --other-b` },
+      // 重复 PID language_server 与 sidecar
+      { pid: 20, ppid: 1, cpu: 4.5, args: `${customApp}/Contents/Resources/bin/language_server --standalone` },
+      { pid: 20, ppid: 1, cpu: 1.0, args: `${customApp}/Contents/Resources/bin/language_server --dup` },
+      { pid: 30, ppid: 1, cpu: 0.2, args: `${customApp}/Contents/Frameworks/Worker --sidecar_sdk` },
+      { pid: 30, ppid: 1, cpu: 0.2, args: `${customApp}/Contents/Frameworks/Worker --sidecar_sdk` },
+      // language_server 下挂各类子进程：已存在 PID、外部进程、主 UI、Chromium helper、crashpad、普通 Resources 子进程（继承 language_server）
+      { pid: 20, ppid: 20, cpu: 0.0, args: `${customApp}/Contents/Resources/bin/self-loop` },
+      { pid: 21, ppid: 20, cpu: 0.0, args: '/usr/bin/sleep 10' },
+      { pid: 22, ppid: 20, cpu: 0.0, args: `${customApp}/Contents/MacOS/Antigravity --child` },
+      { pid: 23, ppid: 20, cpu: 0.0, args: `${customApp}/Contents/Frameworks/Helper --type=renderer` },
+      { pid: 24, ppid: 20, cpu: 0.0, args: `${customApp}/Contents/Frameworks/chrome_crashpad_handler` },
+      { pid: 25, ppid: 20, cpu: 0.1, args: `${customApp}/Contents/Resources/bin/sub_worker` },
+      // Insiders crashpad 不得误标 insidersRunning
+      { pid: 40, ppid: 1, cpu: 0.0, args: '/Alt/Insiders.app/Contents/MacOS/chrome_crashpad_handler' },
+    ],
+    {
+      appPaths: [customApp],
+      insidersPrefix: '/Alt/Insiders.app/Contents/',
+      checkInsiders: true,
+    },
+  );
+  assert.equal(result.uiRunning, true);
+  assert.deepEqual(result.uiRoles, ['main', 'gpu-process', 'utility', 'helper', 'renderer']);
+  assert.equal(result.insidersRunning, false);
+  assert.equal(result.maxLsCpu, 4.5);
+  assert.ok(result.detachedDaemons.some((d) => d.pid === 25 && d.kind === 'language_server'));
+
+  // checkInsiders: false 时即便出现 Insiders 主进程也不置位 insidersRunning
+  const disabledInsiders = classifyAntigravityProcesses(
+    [{ pid: 50, ppid: 1, cpu: 0.5, args: '/Applications/Antigravity - Insiders.app/Contents/MacOS/Antigravity' }],
+    { appPath: customApp, checkInsiders: false },
+  );
+  assert.equal(disabledInsiders.insidersRunning, false);
+  assert.equal(disabledInsiders.uiRunning, false);
+
+  // sampleAntigravityProcesses 跨平台覆盖：Windows 明确拒绝，POSIX 返回结构化分类结果
+  if (process.platform === 'win32') {
+    await assert.rejects(() => sampleAntigravityProcesses(), /POSIX/);
+  } else {
+    const live = await sampleAntigravityProcesses({ checkInsiders: false });
+    assert.equal(typeof live.uiRunning, 'boolean');
+    assert.ok(Array.isArray(live.detachedDaemons));
+  }
+});

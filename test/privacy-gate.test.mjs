@@ -271,6 +271,40 @@ test('隐私门禁 runPrivacyCheck: 非 Git 目录遍历、--range 区间去重�
   assert.equal(rangeRes.issues[0].code, 'DISALLOWED_EMAIL_DOMAIN');
 });
 
+test('隐私门禁扫描器：URL 明文凭据、高熵未知凭据与空/二进制/忽略路径早退分支全覆盖', () => {
+  assert.deepEqual(scanContentForPrivacy('', 'src/empty.ts'), []);
+  assert.deepEqual(scanContentForPrivacy('abc\0def', 'src/binary.ts'), []);
+  assert.deepEqual(scanContentForPrivacy('leak@example.com', 'node_modules/pkg/index.js'), []);
+
+  const safeUrl = ['https://', 'demo', ':', 'placeholder', '@example.invalid/api'].join('');
+  const leakedUrl = ['https://', 'alice', ':', 'Kx9mPq2R7vW8zY1nB3cD6fG4hJ0tL5Q', '@example.invalid:8443/v1'].join('');
+  const safeAssign = ['const client_', 'secret = ', '"placeholder-value-1234567890"'].join('');
+  const leakedAssign = [
+    'const client_',
+    'secret = ',
+    '"',
+    'K9mPq2R7vW8zY1nB',
+    '3cD6fG4hJ0tL5QxM',
+    '"',
+  ].join('');
+  const sshStopword = 'const hostname = "localhost";\n  IdentityFile none\n  IdentityFile ~/.ssh/%r_key\n';
+
+  const safeIssues = scanContentForPrivacy(
+    `${safeUrl}\n${safeAssign}\n${sshStopword}`,
+    'src/safe-net.ts',
+  );
+  assert.deepEqual(safeIssues, []);
+
+  const leakedIssues = scanContentForPrivacy(
+    `${leakedUrl}\n${leakedAssign}\n`,
+    'src/leaked-net.ts',
+  );
+  assert.deepEqual(
+    leakedIssues.map((i) => i.code),
+    ['DISALLOWED_SECRET_LITERAL', 'DISALLOWED_HIGH_ENTROPY_SECRET'],
+  );
+});
+
 test('隐私门禁扫描器：拦截硬编码 SSH CSRF / 长 Bearer 凭据，放行 localStorage 只读键名与测试占位串', () => {
   const safeContent = `
     const csrf = localStorage.getItem('${'agy_session_csrf' + '_token'}');
