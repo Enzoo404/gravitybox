@@ -205,6 +205,13 @@ export interface InsightsAccumulatorState {
   readonly baseModelCache: Map<string, string>;
   readonly thinkingEffortCache: Map<string, ThinkingEffortLevel | null>;
   readonly sessionGroupKeyCache: Map<string, string>;
+  lastSessionHasEntry: boolean;
+  lastSessionEnvKind: string;
+  lastSessionEnvId: string;
+  lastSessionTrajId: string;
+  lastSessionSourceId: string;
+  lastSessionDbFile: string;
+  lastSessionGroupKey: string;
   reportModelLabelResolver: (baseModel: string) => string;
 
   readonly availableYears: Set<number>;
@@ -302,6 +309,7 @@ export interface InsightsAccumulatorState {
 
   readonly sessions: Map<string, InternalSession>;
   readonly preWindowPromptSessionKeys: Set<string>;
+  readonly skipSessionEvents: boolean;
   totalStoredSessionEvents: number;
   readonly streamOrderedBySessionGroup: boolean;
   currentSessionGroupKey: string | null;
@@ -399,7 +407,7 @@ export function createInsightsAccumulatorState(
   let hasAnySshData = false;
   const allFilteredDates = new Set<string>();
   const envWindowTotals = new Map<string, InsightsEnvironmentTotal>();
-  let hasPreloadedEnvTotals = false;
+  let hasPreloadedEnvTotals = preloadedMeta?.skipEnvironmentWindowTotals === true;
 
   if (preloadedMeta?.availableYears) {
     for (const y of preloadedMeta.availableYears) {
@@ -487,6 +495,13 @@ export function createInsightsAccumulatorState(
     baseModelCache: new Map(),
     thinkingEffortCache: new Map(),
     sessionGroupKeyCache: new Map(),
+    lastSessionHasEntry: false,
+    lastSessionEnvKind: '',
+    lastSessionEnvId: '',
+    lastSessionTrajId: '',
+    lastSessionSourceId: '',
+    lastSessionDbFile: '',
+    lastSessionGroupKey: '',
     reportModelLabelResolver: sanitizePublicModelDisplayName,
 
     availableYears,
@@ -581,6 +596,7 @@ export function createInsightsAccumulatorState(
 
     sessions: new Map(),
     preWindowPromptSessionKeys,
+    skipSessionEvents: preloadedMeta?.skipSessionEvents === true,
     totalStoredSessionEvents: 0,
     streamOrderedBySessionGroup: preloadedMeta?.streamOrderedBySessionGroup === true,
     currentSessionGroupKey: null,
@@ -645,13 +661,49 @@ export function createInsightsAccumulatorState(
 }
 
 export function resolveCachedSessionGroupKey(state: InsightsAccumulatorState, ev: InsightEventSample): string {
-  const rawCacheKey = `${ev.env_kind}\0${ev.env_id}\0${ev.trajectory_id ?? ''}\0${ev.source_id}\0${ev.db_file}`;
-  const cached = state.sessionGroupKeyCache.get(rawCacheKey);
-  if (cached !== undefined) return cached;
-  const resolved = resolveCanonicalSessionGroupKey(ev);
-  if (state.sessionGroupKeyCache.size < 4096) {
-    state.sessionGroupKeyCache.set(rawCacheKey, resolved);
+  if (ev.session_group_key !== undefined) {
+    return ev.session_group_key;
   }
+  const envKind = ev.env_kind;
+  const envId = ev.env_id;
+  const trajId = ev.trajectory_id ?? '';
+  const sourceId = ev.source_id;
+  const dbFile = ev.db_file;
+  if (
+    state.lastSessionHasEntry &&
+    state.lastSessionEnvKind === envKind &&
+    state.lastSessionEnvId === envId &&
+    state.lastSessionTrajId === trajId &&
+    state.lastSessionSourceId === sourceId &&
+    state.lastSessionDbFile === dbFile
+  ) {
+    return state.lastSessionGroupKey;
+  }
+  const rawCacheKey = `${envKind}\0${envId}\0${trajId}\0${sourceId}\0${dbFile}`;
+  const cached = state.sessionGroupKeyCache.get(rawCacheKey);
+  if (cached !== undefined) {
+    state.lastSessionHasEntry = true;
+    state.lastSessionEnvKind = envKind;
+    state.lastSessionEnvId = envId;
+    state.lastSessionTrajId = trajId;
+    state.lastSessionSourceId = sourceId;
+    state.lastSessionDbFile = dbFile;
+    state.lastSessionGroupKey = cached;
+    return cached;
+  }
+  const resolved = resolveCanonicalSessionGroupKey(ev);
+  if (state.sessionGroupKeyCache.size >= 4096) {
+    const oldestKey = state.sessionGroupKeyCache.keys().next().value;
+    if (oldestKey !== undefined) state.sessionGroupKeyCache.delete(oldestKey);
+  }
+  state.sessionGroupKeyCache.set(rawCacheKey, resolved);
+  state.lastSessionHasEntry = true;
+  state.lastSessionEnvKind = envKind;
+  state.lastSessionEnvId = envId;
+  state.lastSessionTrajId = trajId;
+  state.lastSessionSourceId = sourceId;
+  state.lastSessionDbFile = dbFile;
+  state.lastSessionGroupKey = resolved;
   return resolved;
 }
 

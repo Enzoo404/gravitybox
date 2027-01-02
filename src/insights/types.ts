@@ -100,6 +100,10 @@ export interface InsightsPreloadedMeta {
   };
   /** When true, input events are streamed grouped by (env_kind, env_id, baseSessionKey) so completed sessions can be reduced and freed immediately (O(1) memory). */
   streamOrderedBySessionGroup?: boolean;
+  /** Internal optimization for AnnualReportAccumulator: skip storing per-session event sequences unused by annual slides. */
+  skipSessionEvents?: boolean;
+  /** Internal optimization for AnnualReportAccumulator: skip populating envWindowTotals unused by annual slides. */
+  skipEnvironmentWindowTotals?: boolean;
 }
 
 export interface InsightEventSample {
@@ -118,6 +122,8 @@ export interface InsightEventSample {
   total_tokens: number;
   streaming_duration_seconds: number | null;
   ttft_seconds: number | null;
+  /** Optional pre-computed canonical session group key (`${envScope}\0${baseKey}` or `''`) projected by SQLite. */
+  session_group_key?: string;
   turn_index?: number | null;
   turn_active_seconds?: number | null;
   turn_tool_calls?: number | null;

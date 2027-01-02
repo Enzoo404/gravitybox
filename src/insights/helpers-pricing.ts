@@ -290,7 +290,7 @@ export class LogTtftHistogram {
   private _count = 0;
   private _sum = 0;
 
-  private static bucketIndexFor(sec: number): number {
+  public static bucketIndexFor(sec: number): number {
     const clamped = Math.max(0, Math.min(MAX_VALID_TTFT_SECONDS, sec));
     if (clamped < 2) return Math.min(39, Math.floor(clamped / 0.05));
     if (clamped < 10) return 40 + Math.min(39, Math.floor((clamped - 2) / 0.2));
@@ -322,6 +322,11 @@ export class LogTtftHistogram {
 
   public add(sec: number): void {
     if (!Number.isFinite(sec) || sec <= 0 || sec > MAX_VALID_TTFT_SECONDS) return;
+    this.addPrecomputed(sec, this.exact !== null && this.exact.length < LogTtftHistogram.EXACT_THRESHOLD ? -1 : LogTtftHistogram.bucketIndexFor(sec));
+  }
+
+  /** Fast path when the caller has already validated `sec` and computed `LogTtftHistogram.bucketIndexFor(sec)` once across multiple histograms. */
+  public addPrecomputed(sec: number, precomputedBucketIndex: number): void {
     this._count += 1;
     this._sum += sec;
     if (this.exact !== null) {
@@ -345,7 +350,7 @@ export class LogTtftHistogram {
       this.bucketMin = mins;
       this.bucketMax = maxs;
     }
-    const bi = LogTtftHistogram.bucketIndexFor(sec);
+    const bi = precomputedBucketIndex >= 0 ? precomputedBucketIndex : LogTtftHistogram.bucketIndexFor(sec);
     this.buckets![bi]! += 1;
     if (sec < this.bucketMin![bi]!) this.bucketMin![bi] = sec;
     if (sec > this.bucketMax![bi]!) this.bucketMax![bi] = sec;

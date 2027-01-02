@@ -2565,3 +2565,284 @@ test('PERF-6: pure-SQL session grouping, preloaded rate_profiles, setReturnArray
   assert.equal(annual.totals.total_tokens, 4600);
   assert.ok(annual.totals.total_usd > 0);
 });
+
+test('PERF-1 / PERF-2 / PERF-6: single-stage json_each EQP, deferred pre-window parity, 4096+ FIFO session cache, precomputed TTFT, and compact projections', async (t) => {
+  const { streamInsightEventSamples } = await import('../dist/usage/worker-insights-stream.js');
+  const { handleQueryInsightsOp, handleQueryAnnualReportOp } = await import('../dist/usage/worker-insights-query.js');
+  const { LogTtftHistogram } = await import('../dist/insights/helpers-pricing.js');
+  const { createInsightsAccumulatorState, resolveCachedSessionGroupKey } = await import(
+    '../dist/insights/accumulator-state.js'
+  );
+  const {
+    createPreWindowCandidateCollector,
+    probePreWindowPromptSessionKeysFromCollector,
+  } = await import('../dist/usage/worker-insights-prewindow.js');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-perf126-'));
+  const dbPath = join(dir, 'usage-ledger.sqlite');
+  const db = new DatabaseSync(dbPath);
+  ensureLedgerSchemaInitialized(db);
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const nowSec = Math.floor(new Date('2026-06-15T12:00:00Z').getTime() / 1000);
+  const cutoff = nowSec - 30 * 86400;
+  const uuid1 = '11111111-2222-3333-4444-555555555555';
+  const prices = {
+    'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
+  };
+  handleSaveOp(
+    db,
+    dbPath,
+    [
+      // Pre-window prompt events for traj, local uuid, and source_id sessions
+      {
+        event_key: 'pw-traj-pre',
+        source_id: 'src-a',
+        generation_index: 1,
+        db_file: 'conv-a.db',
+        trajectory_id: 'Traj-Cont',
+        model: 'claude-sonnet-4-5',
+        input_tokens: 800,
+        output_tokens: 200,
+        cached_tokens: 100,
+        total_tokens: 1100,
+        timestamp_seconds: cutoff - 86400,
+        streaming_duration_seconds: 1.5,
+        ttft_seconds: 0.4,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'pw-uuid-pre',
+        source_id: '',
+        generation_index: 1,
+        db_file: `${uuid1}.db`,
+        trajectory_id: '',
+        model: 'claude-sonnet-4-5',
+        input_tokens: 600,
+        output_tokens: 100,
+        cached_tokens: 50,
+        total_tokens: 750,
+        timestamp_seconds: cutoff - 72000,
+        streaming_duration_seconds: 1.0,
+        ttft_seconds: 0.3,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'pw-src-pre',
+        source_id: 'src-only-1',
+        generation_index: 1,
+        db_file: 'custom.db',
+        trajectory_id: '',
+        model: 'claude-sonnet-4-5',
+        input_tokens: 400,
+        output_tokens: 80,
+        cached_tokens: 20,
+        total_tokens: 500,
+        timestamp_seconds: cutoff - 50000,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      // In-window continuation events (including 1 unpriced model to verify scratch zeroing)
+      {
+        event_key: 'pw-traj-win',
+        source_id: 'src-a',
+        generation_index: 2,
+        db_file: 'conv-a.db',
+        trajectory_id: 'traj-cont',
+        model: 'claude-sonnet-4-5',
+        input_tokens: 200,
+        output_tokens: 150,
+        cached_tokens: 800,
+        total_tokens: 1150,
+        timestamp_seconds: nowSec - 3600,
+        streaming_duration_seconds: 2.0,
+        ttft_seconds: 0.5,
+        turn_index: 1,
+        turn_active_seconds: 12.5,
+        turn_tool_calls: 2,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'pw-uuid-win',
+        source_id: '',
+        generation_index: 2,
+        db_file: `${uuid1}.pb`,
+        trajectory_id: '',
+        model: 'mystery-unpriced-1',
+        input_tokens: 100,
+        output_tokens: 50,
+        cached_tokens: 400,
+        total_tokens: 550,
+        timestamp_seconds: nowSec - 2400,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'pw-src-win',
+        source_id: 'src-only-1',
+        generation_index: 2,
+        db_file: 'custom.db',
+        trajectory_id: '',
+        model: 'mystery-unpriced-2',
+        input_tokens: 100,
+        output_tokens: 50,
+        cached_tokens: 300,
+        total_tokens: 450,
+        timestamp_seconds: nowSec - 1200,
+        account_id: 'acc-1',
+        account_email: 'u@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+    ],
+    { billingPrices: prices },
+    () => [],
+  );
+  aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: nowSec });
+
+  // 1) PERF-1 EQP: single-stage json_each CROSS JOIN must drive indexed probes on events
+  const eqpDbFile = db
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT DISTINCT events.account_id, events.account_email_lower, events.env_kind, events.env_id, events.env_label, events.trajectory_id, events.source_id, events.db_file
+       FROM json_each(?) j CROSS JOIN events
+       WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND (input_tokens + cached_tokens + cache_write_tokens) > 0 AND events.db_file = j.value AND events.trajectory_id = ''`,
+    )
+    .all(JSON.stringify([`${uuid1}.db`]), cutoff)
+    .map((r) => String(r.detail ?? ''))
+    .join(' | ');
+  assert.ok(eqpDbFile.includes('events_active_db_file'), `expected events_active_db_file index seek, got: ${eqpDbFile}`);
+
+  const eqpTraj = db
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT DISTINCT events.account_id, events.account_email_lower, events.env_kind, events.env_id, events.env_label, events.trajectory_id, events.source_id, events.db_file
+       FROM json_each(?) j CROSS JOIN events
+       WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND (input_tokens + cached_tokens + cache_write_tokens) > 0 AND events.trajectory_id <> '' AND lower(events.trajectory_id) = j.value`,
+    )
+    .all(JSON.stringify(['traj-cont']), cutoff)
+    .map((r) => String(r.detail ?? ''))
+    .join(' | ');
+  assert.ok(eqpTraj.includes('events_active_traj_time'), `expected events_active_traj_time index seek, got: ${eqpTraj}`);
+
+  // 2) PERF-1: eager vs deferred pre-window probe exact set parity
+  const asOf = nowSec + 1;
+  const eager = preloadInsightsMetaFromIndex(db, { range: '30d' }, cutoff, asOf, dbPath);
+  const deferred = preloadInsightsMetaFromIndex(db, { range: '30d' }, cutoff, asOf, dbPath, {
+    deferPreWindowProbe: true,
+  });
+  assert.ok(deferred.deferredPreWindow, 'expected deferredPreWindow spec for <=90k rows');
+  assert.equal(deferred.meta.preWindowPromptSessionKeys.size, 0);
+  const collector = createPreWindowCandidateCollector(true, false);
+  streamInsightEventSamples(
+    db,
+    (s) => {
+      if (s.timestamp >= cutoff && s.timestamp < asOf) collector.addRow(s);
+    },
+    { startSec: cutoff, endExclusiveSec: asOf, useIndex: true, projectionMode: 'insights', reuseSampleObject: true },
+  );
+  const deferredKeys = new Set();
+  probePreWindowPromptSessionKeysFromCollector(db, deferred.deferredPreWindow, collector, deferredKeys);
+  assert.deepEqual([...deferredKeys].sort(), [...eager.meta.preWindowPromptSessionKeys].sort());
+  assert.equal(deferredKeys.size, 3);
+
+  // 3) PERF-6: single-eval GLOB in ORDER BY and compact annual/insights projection parity
+  const qFull = buildInsightEventIndexSelectQuery({
+    hasRateLocks: true,
+    orderBySessionGroup: true,
+    preloadRateProfiles: true,
+    conn: db,
+  });
+  assert.equal(qFull.sql.split('GLOB').length, 2, 'PERF-6: pure-SQL session group expression must evaluate GLOB once');
+
+  const qAnnualOrdered = buildInsightEventIndexSelectQuery({
+    hasRateLocks: true,
+    orderBySessionGroup: true,
+    preloadRateProfiles: true,
+    projectionMode: 'annual',
+    includeTimestampKind: false,
+    conn: db,
+  });
+  assert.equal(qAnnualOrdered.columns.env_label, -1);
+  assert.equal(qAnnualOrdered.columns.account_type, -1);
+  assert.equal(qAnnualOrdered.columns.timestamp_kind, -1);
+  assert.equal(qAnnualOrdered.columns.generation_index, -1);
+  assert.equal(qAnnualOrdered.columns.trajectory_id, -1);
+  assert.equal(qAnnualOrdered.columns.event_key, -1);
+  assert.ok(qAnnualOrdered.columns.session_group_key >= 0);
+
+  // Verify consecutive unpriced samples on reused scratch object stay cleanly zeroed after a priced sample
+  const streamedSamples = [];
+  streamInsightEventSamples(
+    db,
+    (s) => streamedSamples.push({ model: s.model, priced: s.priced, usd: s.usd, input_usd: s.input_usd, groupKey: s.session_group_key }),
+    {
+      useIndex: true,
+      orderBySessionGroup: true,
+      projectionMode: 'annual',
+      includeTimestampKind: false,
+      reuseSampleObject: true,
+    },
+  );
+  const unpricedSamples = streamedSamples.filter((s) => s.model.startsWith('mystery-unpriced'));
+  assert.equal(unpricedSamples.length, 2);
+  for (const s of unpricedSamples) {
+    assert.equal(s.priced, false);
+    assert.equal(s.usd, 0);
+    assert.equal(s.input_usd, 0);
+    assert.ok(typeof s.groupKey === 'string' && s.groupKey.includes('\0'));
+  }
+
+  // 4) PERF-2: 4096+ FIFO sessionGroupKeyCache eviction & MRU + LogTtftHistogram.addPrecomputed parity
+  const accState = createInsightsAccumulatorState({});
+  for (let i = 0; i < 4200; i++) {
+    const k = resolveCachedSessionGroupKey(accState, {
+      env_kind: 'local',
+      env_id: 'local',
+      trajectory_id: `traj-${i}`,
+      source_id: '',
+      db_file: '',
+    });
+    assert.equal(k, `local\0traj:traj-${i}`);
+  }
+  assert.equal(accState.sessionGroupKeyCache.size, 4096);
+  // Most recent 4199th entry must remain cached after FIFO eviction (not frozen at 0..4095)
+  assert.equal(accState.sessionGroupKeyCache.has('local\0local\0traj-4199\0\0'), true);
+  assert.equal(accState.sessionGroupKeyCache.has('local\0local\0traj-0\0\0'), false);
+
+  const histRef = new LogTtftHistogram();
+  const histFast = new LogTtftHistogram();
+  for (let i = 1; i <= 700; i++) {
+    const v = (i % 120) * 0.15 + 0.05;
+    histRef.add(v);
+    histFast.addPrecomputed(v, LogTtftHistogram.bucketIndexFor(v));
+  }
+  assert.equal(histFast.count, histRef.count);
+  assert.ok(Math.abs(histFast.sum - histRef.sum) < 1e-9);
+  assert.equal(histFast.quantile(0.5), histRef.quantile(0.5));
+  assert.equal(histFast.quantile(0.9), histRef.quantile(0.9));
+
+  // End-to-end Insights (deferred pre-window) & Annual (compact projection + pre-filtered fast path) checks
+  const insightsRes = handleQueryInsightsOp(db, { range: '30d', nowMs: nowSec * 1000 }, dbPath);
+  assert.equal(insightsRes.meta.total_requests, 3);
+  assert.equal(insightsRes.cards.cache_hit.data.cold_start_request_pct, 0, 'all 3 in-window sessions are pre-window continuations');
+  const annualRes = handleQueryAnnualReportOp(db, { year: 2026, nowMs: nowSec * 1000 }, dbPath);
+  assert.equal(annualRes.totals.total_requests, 6);
+  assert.equal(annualRes.longest_task?.duration_sec, 12.5);
+});

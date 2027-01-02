@@ -252,6 +252,10 @@ export function consumeCompletedSession(state: InsightsAccumulatorState, sess: I
     state.multiModelSessionsCount += 1;
   }
 
+  if (state.skipSessionEvents) {
+    return;
+  }
+
   // D17: Skip order-dependent sequential stats when a session exceeded retention limit
   if (sess.eventsTruncated) {
     state.truncatedLongSessionsCount += 1;

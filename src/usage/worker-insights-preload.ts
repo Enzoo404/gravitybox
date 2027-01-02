@@ -26,7 +26,10 @@ import {
     getOrLoadGlobalInsightsFacets,
     type GlobalInsightsFacetRow,
 } from './worker-insights-facet-cache.js';
-import { probePreWindowPromptSessionKeys } from './worker-insights-prewindow.js';
+import {
+    probePreWindowPromptSessionKeys,
+    type PreWindowProbeSpec,
+} from './worker-insights-prewindow.js';
 
 const ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD = 90_000;
 
@@ -121,7 +124,13 @@ export function preloadInsightsMetaFromIndex(
     windowStartSec: number | null,
     asOfExclusiveSec: number,
     dbPath?: string,
-): { meta: InsightsPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } {
+    options?: { deferPreWindowProbe?: boolean },
+): {
+    meta: InsightsPreloadedMeta;
+    windowRowCount: number;
+    scopeRollup?: LedgerScopeRollup;
+    deferredPreWindow?: PreWindowProbeSpec;
+} {
     const src = resolveActiveEventsSource(conn);
     const activeNonSynth = src.nonSyntheticActiveCond();
     const fullFilt = buildEventIndexFilterWhere(queryOpts, '', conn);
@@ -244,6 +253,8 @@ export function preloadInsightsMetaFromIndex(
     const environmentTotals = [...envTotalsMap.values()];
     const priorActiveDates = new Set<string>();
     const preWindowPromptSessionKeys = new Set<string>();
+    const useOrderedStream = windowRowCount > ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD;
+    let deferredPreWindow: PreWindowProbeSpec | undefined;
     if (windowStartSec !== null) {
         const cutoff = Math.min(windowStartSec, asOfExclusiveSec);
         const resolveLocalDateParts = createLocalDatePartsResolver();
@@ -255,10 +266,11 @@ export function preloadInsightsMetaFromIndex(
             const dateStr = resolveLocalDateParts(qb * 900).dateStr;
             if (dateStr.length === 10) priorActiveDates.add(dateStr);
         }
-        // D14 & P4: Detect sessions that had prompt-bearing requests before windowStartSec AND also appear in window.
+        // D14 & P4/PERF-1: Detect sessions that had prompt-bearing requests before windowStartSec AND also appear in window.
+        // When streaming unordered (<= 90k rows) and caller opts in, defer probing until after streaming so we skip
+        // the initial in-window `SELECT DISTINCT` scan completely.
         if (windowRowCount > 0) {
-            probePreWindowPromptSessionKeys({
-                conn,
+            const spec: PreWindowProbeSpec = {
                 srcTable: src.table,
                 isV3: src.isV3,
                 activeNonSynth,
@@ -266,11 +278,18 @@ export function preloadInsightsMetaFromIndex(
                 asOfExclusiveSec,
                 fullFiltClauses: fullFilt.clauses,
                 fullFiltParams: fullFilt.params,
-                preWindowPromptSessionKeys,
-            });
+            };
+            if (options?.deferPreWindowProbe === true && !useOrderedStream) {
+                deferredPreWindow = spec;
+            } else {
+                probePreWindowPromptSessionKeys({
+                    conn,
+                    ...spec,
+                    preWindowPromptSessionKeys,
+                });
+            }
         }
     }
-    const useOrderedStream = windowRowCount > ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD;
     return {
         meta: {
             availableYears: years,
@@ -284,6 +303,7 @@ export function preloadInsightsMetaFromIndex(
         },
         windowRowCount,
         ...(scopeRollup ? { scopeRollup } : {}),
+        ...(deferredPreWindow ? { deferredPreWindow } : {}),
     };
 }
 

@@ -1,4 +1,8 @@
-import { computeEventOutputTps, WeightedSpeedTracker } from '../usage-speed.js';
+import {
+  MIN_SPEED_DURATION_SECONDS,
+  MIN_SPEED_OUTPUT_TOKENS,
+  WeightedSpeedTracker,
+} from '../usage-speed.js';
 import {
   CACHE_HIT_TARGET_PCT,
   DEEP_THINKING_EFFORTS,
@@ -15,6 +19,7 @@ import {
   matchesInsightEnvironmentFilter,
   pad2,
   resolveScopedSessionKey,
+  type LocalDateTimeParts,
 } from './helpers-format.js';
 import { LogTtftHistogram } from './helpers-pricing.js';
 import {
@@ -33,6 +38,26 @@ import {
 } from './accumulator-state.js';
 import type { InsightEventSample, PromptSizeBucket } from './types.js';
 
+function finiteNonNeg(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export interface IngestedWindowEventMeta {
+  baseModel: string;
+  groupKey: string;
+  evAccId: string;
+  evEmailLower: string;
+  evTotalTokens: number;
+  evPromptTokens: number;
+  evCachedTokens: number;
+  evUsd: number;
+  evReadSaved: number;
+  evReadPremium: number;
+  evWriteSaved: number;
+  evWritePremium: number;
+}
+
 /** E09: Seed pre-window (22:00-23:59) hour bitmask without counting toward in-window metrics. */
 export function seedPriorNightHourMask(state: InsightsAccumulatorState, timestampSec: number): void {
   if (!Number.isFinite(timestampSec) || timestampSec <= 0 || timestampSec >= state.asOfExclusiveSec) return;
@@ -48,10 +73,6 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
     observeQuotaIdentityPair(state, ev.account_id, ev.account_email_lower);
   }
 
-  const finiteNonNeg = (v: unknown): number => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
   const evTotalTokens = finiteNonNeg(ev.total_tokens);
   const evInputTokens = finiteNonNeg(ev.input_tokens);
   const evOutputTokens = finiteNonNeg(ev.output_tokens);
@@ -154,6 +175,82 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
     return;
   }
   if (ev.timestamp >= state.effectiveEndExclusiveSec) return;
+
+  ingestValidatedWindowEvent(
+    state,
+    ev,
+    dt,
+    evTotalTokens,
+    evInputTokens,
+    evOutputTokens,
+    evCachedTokens,
+    evCacheWriteTokens,
+    evUsd,
+    evReadSaved,
+    evReadPremium,
+    evWriteSaved,
+    evWritePremium,
+  );
+}
+
+/**
+ * Fast path for `AnnualReportAccumulator` after it has already verified account/env filters,
+ * window bounds, and resolved `dt` (zero quota matchers, zero envWindowTotals needed).
+ */
+export function addPreFilteredWindowEventToState(
+  state: InsightsAccumulatorState,
+  ev: InsightEventSample,
+  dt: LocalDateTimeParts & { minute: number },
+): IngestedWindowEventMeta {
+  if (ev.env_kind === 'ssh') {
+    state.hasAnySshData = true;
+  }
+  if (dt.year >= 2020 && dt.year <= 2100) {
+    state.availableYears.add(dt.year);
+  }
+  state.allFilteredDates.add(dt.dayKey);
+  const evTotalTokens = finiteNonNeg(ev.total_tokens);
+  const evInputTokens = finiteNonNeg(ev.input_tokens);
+  const evOutputTokens = finiteNonNeg(ev.output_tokens);
+  const evCachedTokens = finiteNonNeg(ev.cached_tokens);
+  const evCacheWriteTokens = finiteNonNeg(ev.cache_write_tokens);
+  const evUsd = finiteNonNeg(ev.usd);
+  const evReadSaved = finiteNonNeg(ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd);
+  const evReadPremium = finiteNonNeg(ev.cache_read_premium_usd);
+  const evWriteSaved = finiteNonNeg(ev.cache_write_saved_usd);
+  const evWritePremium = finiteNonNeg(ev.cache_write_premium_usd);
+  return ingestValidatedWindowEvent(
+    state,
+    ev,
+    dt,
+    evTotalTokens,
+    evInputTokens,
+    evOutputTokens,
+    evCachedTokens,
+    evCacheWriteTokens,
+    evUsd,
+    evReadSaved,
+    evReadPremium,
+    evWriteSaved,
+    evWritePremium,
+  );
+}
+
+function ingestValidatedWindowEvent(
+  state: InsightsAccumulatorState,
+  ev: InsightEventSample,
+  dt: LocalDateTimeParts & { minute: number },
+  evTotalTokens: number,
+  evInputTokens: number,
+  evOutputTokens: number,
+  evCachedTokens: number,
+  evCacheWriteTokens: number,
+  evUsd: number,
+  evReadSaved: number,
+  evReadPremium: number,
+  evWriteSaved: number,
+  evWritePremium: number,
+): IngestedWindowEventMeta {
 
   const baseModel = resolveCachedBaseModel(state, ev.model);
   const effort = resolveCachedThinkingEffort(state, ev.thinking_effort, ev.model);
@@ -424,12 +521,15 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
     mRow.effortUntagged += 1;
   }
 
-  // Velocity & TTFT aligned 100% to src/usage-speed.ts
-  const speedInput = {
-    output_tokens: evOutputTokens,
-    streaming_duration_seconds: ev.streaming_duration_seconds ?? undefined,
-  };
-  const validSpeed = computeEventOutputTps(speedInput) !== null;
+  // Velocity & TTFT aligned 100% to src/usage-speed.ts (single validation & single TTFT bucket lookup across all 5 targets)
+  const dur = ev.streaming_duration_seconds;
+  const validSpeed =
+    evOutputTokens >= MIN_SPEED_OUTPUT_TOKENS &&
+    typeof dur === 'number' &&
+    Number.isFinite(dur) &&
+    dur >= MIN_SPEED_DURATION_SECONDS &&
+    Number.isFinite(evOutputTokens / dur) &&
+    evOutputTokens / dur > 0;
   const validTtft =
     typeof ev.ttft_seconds === 'number' &&
     Number.isFinite(ev.ttft_seconds) &&
@@ -449,24 +549,26 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
     const slot = state.timeSlots[Math.floor(hour / 3)]!;
     slot.modelCounts.set(baseModel, (slot.modelCounts.get(baseModel) ?? 0) + 1);
     if (validSpeed) {
-      state.globalSpeedTracker.add(speedInput);
-      mRow.speedTracker.add(speedInput);
-      vBucket.speedTracker.add(speedInput);
-      effortGroup.speedTracker.add(speedInput);
-      slot.speedTracker.add(speedInput);
+      const validDur = dur!;
+      state.globalSpeedTracker.addAggregate(evOutputTokens, validDur, 1);
+      mRow.speedTracker.addAggregate(evOutputTokens, validDur, 1);
+      vBucket.speedTracker.addAggregate(evOutputTokens, validDur, 1);
+      effortGroup.speedTracker.addAggregate(evOutputTokens, validDur, 1);
+      slot.speedTracker.addAggregate(evOutputTokens, validDur, 1);
     }
     if (validTtft) {
       const ttft = ev.ttft_seconds!;
-      state.globalTtftHist.add(ttft);
-      mRow.ttftHist.add(ttft);
-      vBucket.ttftHist.add(ttft);
-      effortGroup.ttftHist.add(ttft);
-      slot.ttftHist.add(ttft);
+      const ttftBucketIdx = LogTtftHistogram.bucketIndexFor(ttft);
+      state.globalTtftHist.addPrecomputed(ttft, ttftBucketIdx);
+      mRow.ttftHist.addPrecomputed(ttft, ttftBucketIdx);
+      vBucket.ttftHist.addPrecomputed(ttft, ttftBucketIdx);
+      effortGroup.ttftHist.addPrecomputed(ttft, ttftBucketIdx);
+      slot.ttftHist.addPrecomputed(ttft, ttftBucketIdx);
     }
     if (validSpeed && validTtft) {
       state.pairedWaitSampleCount += 1;
       state.pairedTtftSeconds += ev.ttft_seconds!;
-      state.pairedStreamingSeconds += ev.streaming_duration_seconds!;
+      state.pairedStreamingSeconds += dur!;
     }
   }
 
@@ -581,7 +683,7 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
         tt.fallbackModelSec = Math.min(86400, tt.fallbackModelSec + evTtft + evStream);
       }
     }
-    if (!sess.eventsTruncated) {
+    if (!state.skipSessionEvents && !sess.eventsTruncated) {
       if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
         // D13: Unify non-negative safe-integer generation_index check with event_index projection
         const hasGen = typeof ev.generation_index === 'number' && Number.isSafeInteger(ev.generation_index) && ev.generation_index >= 0;
@@ -623,4 +725,19 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
     state.localTokens += evTotalTokens;
     state.localRequests += 1;
   }
+
+  return {
+    baseModel,
+    groupKey,
+    evAccId: rawEvAccId,
+    evEmailLower: rawEvEmail,
+    evTotalTokens,
+    evPromptTokens: promptTokens,
+    evCachedTokens,
+    evUsd,
+    evReadSaved,
+    evReadPremium,
+    evWriteSaved,
+    evWritePremium,
+  };
 }
