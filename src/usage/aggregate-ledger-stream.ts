@@ -2,7 +2,7 @@
  * SQLite 账本流式行读取器（兼容 v3 列存、v2 event_index 与 v2 payload 回退）与按行费率锁解析器。
  */
 
-import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
   type ApiPricing,
   type ApiPricingEntry,
@@ -42,6 +42,45 @@ export interface LedgerRowStreamParams {
   legacyLockVerifier: LegacyRateLockVerifier;
   parseUnitPrice: (raw: string) => ApiPricing | null;
   resolveLocalDateParts: (tsSec: number) => LocalDateParts;
+}
+
+function* iterateColumnarRows(
+  stmt: StatementSync,
+  stmtParams: SQLInputValue[],
+  isV3: boolean,
+  hasRateJoin: boolean,
+  params: LedgerRowStreamParams,
+  dryRunLocks?: AggregateOptions['dryRunRateLocks'],
+): Generator<IndexedLedgerRow> {
+  const arrayCapable = stmt as { setReturnArrays?: (enabled: boolean) => void };
+  if (typeof arrayCapable.setReturnArrays === 'function') {
+    arrayCapable.setReturnArrays(true);
+    for (const row of stmt.iterate(...stmtParams) as Iterable<unknown[]>) {
+      yield hydrateIndexRowFromColumnarArray(
+        row,
+        isV3,
+        hasRateJoin,
+        params.ignoreLegacyRates,
+        params.selectLock,
+        params.legacyLockVerifier,
+        params.parseUnitPrice,
+        params.resolveLocalDateParts,
+        dryRunLocks,
+      );
+    }
+    return;
+  }
+  for (const row of stmt.iterate(...stmtParams) as Iterable<Record<string, unknown>>) {
+    yield hydrateIndexRowFromColumnar(
+      row,
+      params.ignoreLegacyRates,
+      params.selectLock,
+      params.legacyLockVerifier,
+      params.parseUnitPrice,
+      params.resolveLocalDateParts,
+      dryRunLocks,
+    );
+  }
 }
 
 export function* streamLedgerRowsWithParams(
@@ -91,34 +130,7 @@ export function* streamLedgerRowsWithParams(
                      ${rateProfileJoin}
                      WHERE ${whereSql}`,
       );
-      const canReturnArrays =
-        typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
-      if (canReturnArrays) {
-        (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
-        for (const row of stmt.iterate(...whereParams) as Iterable<unknown[]>) {
-          yield hydrateIndexRowFromColumnarArray(
-            row,
-            src.isV3,
-            true,
-            ignoreLegacyRates,
-            selectLock,
-            legacyLockVerifier,
-            parseUnitPrice,
-            resolveLocalDateParts,
-          );
-        }
-      } else {
-        for (const row of stmt.iterate(...whereParams) as Iterable<Record<string, unknown>>) {
-          yield hydrateIndexRowFromColumnar(
-            row,
-            ignoreLegacyRates,
-            selectLock,
-            legacyLockVerifier,
-            parseUnitPrice,
-            resolveLocalDateParts,
-          );
-        }
-      }
+      yield* iterateColumnarRows(stmt, whereParams, src.isV3, true, params);
       return;
     }
     if (src.isV3) {
@@ -137,38 +149,14 @@ export function* streamLedgerRowsWithParams(
                                          ${ratePriceExpr} AS unit_price,l.usd
                                   FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                                   WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
-      const canReturnArrays =
-        typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
-      if (canReturnArrays) {
-        (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
-        for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<unknown[]>) {
-          yield hydrateIndexRowFromColumnarArray(
-            row,
-            true,
-            !dryRunLocks,
-            ignoreLegacyRates,
-            selectLock,
-            legacyLockVerifier,
-            parseUnitPrice,
-            resolveLocalDateParts,
-            dryRunLocks,
-          );
-        }
-      } else {
-        for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<
-          Record<string, unknown>
-        >) {
-          yield hydrateIndexRowFromColumnar(
-            row,
-            ignoreLegacyRates,
-            selectLock,
-            legacyLockVerifier,
-            parseUnitPrice,
-            resolveLocalDateParts,
-            dryRunLocks,
-          );
-        }
-      }
+      yield* iterateColumnarRows(
+        stmt,
+        [Math.max(1, range.startSec), range.endExclusiveSec],
+        true,
+        !dryRunLocks,
+        params,
+        dryRunLocks,
+      );
       return;
     }
     const stmt = dryRunLocks
@@ -211,36 +199,7 @@ export function* streamLedgerRowsWithParams(
                                      ${ratePriceExpr} AS unit_price,l.usd
                               FROM events e NOT INDEXED LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                               WHERE e.is_superseded=0`);
-    const canReturnArrays =
-      typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
-    if (canReturnArrays) {
-      (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
-      for (const row of stmt.iterate() as Iterable<unknown[]>) {
-        yield hydrateIndexRowFromColumnarArray(
-          row,
-          true,
-          !dryRunLocks,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-          dryRunLocks,
-        );
-      }
-    } else {
-      for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-        yield hydrateIndexRowFromColumnar(
-          row,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-          dryRunLocks,
-        );
-      }
-    }
+    yield* iterateColumnarRows(stmt, [], true, !dryRunLocks, params, dryRunLocks);
     return;
   }
   // Full-ledger single-pass stream (frozen v2 fallback)
