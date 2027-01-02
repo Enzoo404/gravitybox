@@ -546,6 +546,8 @@ export function TrayWindow() {
             sshByLocalId={sshByLocalId}
             unmanagedSshHosts={unmanagedSshHosts}
             reachable={reachable}
+            reconnecting={reconnecting}
+            onReconnect={() => void reconnectBackend()}
             quotaRefreshing={quotaRefreshing}
             refreshingAccountIds={refreshingAccountIds}
             switchingAccount={switchingAccount}

@@ -214,13 +214,17 @@ export function formatQuotaWarningSummary(
   contract: QuotaContractView,
   locale: ResolvedLocale,
   excluding: ReadonlyArray<string | null | undefined> = [],
+  options?: { suppressCarriedGroups?: boolean },
 ): string {
+  const suppressCarriedGroups = options?.suppressCarriedGroups === true;
   const normalizedExcluding = excluding
     .map((item) => stripQuotaWarningPrefix(String(item ?? '')))
     .filter(Boolean);
   const excludeSet = new Set(normalizedExcluding);
   const argonMsg = (contract.argonMessage ?? '').trim();
   const carbonMsg = (contract.carbonMessage ?? '').trim();
+  const argonCleaned = stripQuotaWarningPrefix(argonMsg);
+  const carbonCleaned = stripQuotaWarningPrefix(carbonMsg);
 
   if (contract.quotaWarnings.length > 0) {
     const seen = new Set<string>();
@@ -228,6 +232,12 @@ export function formatQuotaWarningSummary(
     for (const rawWarning of contract.quotaWarnings) {
       const warning = String(rawWarning ?? '').trim();
       if (!warning) continue;
+      if (
+        suppressCarriedGroups &&
+        (warning === 'CARRIED_GROUPS' || warning.startsWith('CARRIED_GROUPS:'))
+      ) {
+        continue;
+      }
       if (
         warning.startsWith('ARGON_') ||
         warning.startsWith('CARBON_') ||
@@ -238,7 +248,12 @@ export function formatQuotaWarningSummary(
       }
       const cleaned = stripQuotaWarningPrefix(warning);
       if (!cleaned) continue;
-      if ((argonMsg && cleaned === argonMsg) || (carbonMsg && cleaned === carbonMsg)) continue;
+      if (
+        (argonMsg && (cleaned === argonMsg || cleaned === argonCleaned)) ||
+        (carbonMsg && (cleaned === carbonMsg || cleaned === carbonCleaned))
+      ) {
+        continue;
+      }
       if (excludeSet.has(cleaned) || seen.has(cleaned)) continue;
       seen.add(cleaned);
       messages.push(cleaned);
@@ -251,7 +266,7 @@ export function formatQuotaWarningSummary(
           : '';
       return messages.slice(0, 2).join(sep) + more;
     }
-    if (normalizedExcluding.length > 0) return '';
+    if (normalizedExcluding.length > 0 || suppressCarriedGroups) return '';
   }
 
   if (contract.refreshComplete === false) {

@@ -852,4 +852,178 @@ test('W4, W6, W7 & W8: pricing header error priority, language switch rollback g
     /cached\.key === queryKey[\s\S]{0,160}setFetchError\(null\)/,
     'InsightsPage cache-hit restoration must clear stale fetchError',
   );
+  assert.equal(
+    'formatCommittedInsightsScopeLabel' in insightsHelpers,
+    false,
+    'CH-5: unused formatCommittedInsightsScopeLabel export must be removed',
+  );
+
+  // W15 (UI-1): PricingSyncModal offline gating, cached synced header preservation, and reconnect reload
+  const pricingHelpers = await loadTsModule(join(appRoot, 'src/sheets/pricing-modal-helpers.ts'));
+  assert.equal(pricingHelpers.canRecheckPricing({ reachable: false, checking: false }), false);
+  assert.equal(pricingHelpers.canRecheckPricing({ reachable: true, checking: false }), true);
+  assert.equal(pricingHelpers.canRecheckPricing({ reachable: true, checking: true }), false);
+  assert.equal(
+    pricingHelpers.shouldLoadPricingOnModalState({
+      open: true,
+      reachable: false,
+      hasPayload: false,
+      hasLoadError: false,
+      hasInitialPayload: false,
+      reconnected: false,
+    }),
+    false,
+  );
+  assert.equal(
+    pricingHelpers.shouldLoadPricingOnModalState({
+      open: true,
+      reachable: true,
+      hasPayload: false,
+      hasLoadError: true,
+      hasInitialPayload: false,
+      reconnected: true,
+    }),
+    true,
+  );
+  const offlineCachedPricing = pricingHelpers.resolvePricingModalHeaderState({
+    payload: { synced: true },
+    checking: false,
+    loadError: 'network disconnected',
+    reachable: false,
+  });
+  assert.equal(offlineCachedPricing.effectiveSynced, true, 'UI-1: disconnect must not degrade cached synced pricing header');
+  const usageMetricsSrc = await readFile(join(appRoot, 'src/pages/usage/UsageMetricsAndModels.tsx'), 'utf8');
+  assert.match(usageMetricsSrc, /win-usage-pricing-btn[\s\S]{0,180}disabled=\{!reachable\}/);
+  assert.match(usageMetricsSrc, /win-usage-quota-est-btn[\s\S]{0,220}disabled=\{!reachable\}/);
+
+  // W16 (UI-2): UsageLogModal & QuotaEquivalenceModal offline gating, row preservation, and reconnect reload
+  assert.equal(
+    usageLogInit.shouldPreserveUsageLogRowsOnError({ reachable: false, existingRowsCount: 12 }),
+    true,
+  );
+  assert.equal(
+    usageLogInit.shouldPreserveUsageLogRowsOnError({ reachable: true, existingRowsCount: 12 }),
+    false,
+  );
+  assert.equal(
+    usageLogInit.shouldReloadUsageLogOnReconnect({
+      open: true,
+      prevReachable: false,
+      reachable: true,
+      hasError: true,
+      hasRows: true,
+    }),
+    true,
+  );
+  assert.equal(
+    usageLogInit.shouldReloadUsageLogOnReconnect({
+      open: true,
+      prevReachable: false,
+      reachable: true,
+      hasError: false,
+      hasRows: false,
+    }),
+    true,
+  );
+  const quotaEstModalSrc = await readFile(join(appRoot, 'src/sheets/QuotaEquivalenceModal.tsx'), 'utf8');
+  assert.match(quotaEstModalSrc, /win-quota-est-retry-[\s\S]{0,120}disabled=\{!reachable\}/);
+  const usageLogToolbarSrc = await readFile(join(appRoot, 'src/sheets/usage-log/UsageLogToolbar.tsx'), 'utf8');
+  assert.match(usageLogToolbarSrc, /const controlsDisabled = exporting \|\| !reachable;/);
+
+  // W17 (UI-7): Windows Accounts & Tray Accounts offline gating + reconnect + open_config_btn offline exception
+  const accOfflineHelpers = await loadTsModule(join(appRoot, 'src/pages/accounts/accounts-offline-helpers.ts'));
+  assert.equal(accOfflineHelpers.resolveAccountsOfflineMode({ reachable: true, accountCount: 0 }), 'none');
+  assert.equal(accOfflineHelpers.resolveAccountsOfflineMode({ reachable: false, accountCount: 0 }), 'offline_empty');
+  assert.equal(accOfflineHelpers.resolveAccountsOfflineMode({ reachable: false, accountCount: 2 }), 'offline_cached');
+  assert.equal(
+    accOfflineHelpers.canOpenConfigDirOffline({ reachable: false, busy: false, hasStateDir: true }),
+    true,
+    'UI-7: open_config_btn must remain enabled offline when stateDir exists',
+  );
+  assert.equal(
+    accOfflineHelpers.canOpenConfigDirOffline({ reachable: false, busy: false, hasStateDir: false }),
+    false,
+  );
+  const accountsPageSrc = await readFile(join(appRoot, 'src/pages/AccountsPage.tsx'), 'utf8');
+  assert.match(accountsPageSrc, /win-accounts-offline-banner/);
+  assert.match(accountsPageSrc, /win-accounts-reconnect-btn/);
+  const trayAccountsSrc = await readFile(join(appRoot, 'src/windows/tray/TrayAccountsTab.tsx'), 'utf8');
+  assert.match(trayAccountsSrc, /win-tray-accounts-offline-banner/);
+  assert.match(trayAccountsSrc, /win-tray-accounts-reconnect-btn/);
+  const accountsListSrc = await readFile(join(appRoot, 'src/pages/accounts/AccountsListSection.tsx'), 'utf8');
+  assert.match(accountsListSrc, /draggable=\{!isActive && reachable\}/);
+
+  // W18 (UI-8): Windows Maintenance offline scope toggles & Undo gating (Show in Explorer remains local/enabled)
+  const scanStateMod = await loadTsModule(join(appRoot, 'src/sheets/maintenance/scan-state.ts'));
+  assert.equal(scanStateMod.canToggleMaintenanceScope({ busy: false, reachable: false, bytes: 1024 }), false);
+  assert.equal(scanStateMod.canToggleMaintenanceScope({ busy: false, reachable: true, bytes: 1024 }), true);
+  assert.equal(
+    scanStateMod.canRunMaintenanceRestore({ busy: false, reachable: false, hasRestorableSnapshot: true }),
+    false,
+  );
+  assert.equal(
+    scanStateMod.canRunMaintenanceRestore({ busy: false, reachable: true, hasRestorableSnapshot: true }),
+    true,
+  );
+  const maintFooterSrc = await readFile(
+    join(appRoot, 'src/sheets/maintenance/MaintenanceScopeAndFooter.tsx'),
+    'utf8',
+  );
+  assert.match(maintFooterSrc, /canToggleMaintenanceScope/);
+  assert.match(maintFooterSrc, /canRunMaintenanceRestore/);
+  assert.match(maintFooterSrc, /disabled=\{!latestRestorable\?\.snapshotPath && !scan\?\.trashDir\}/);
+
+  // W19 (CH-1): Windows formatQuotaWarningSummary carried-group suppression & Argon/Carbon prefix-stripped dedup
+  const i18nStubUrl = `data:text/javascript;base64,${Buffer.from('export function translate(_l, key) { return key; }', 'utf8').toString('base64')}`;
+  const formatStubUrl = `data:text/javascript;base64,${Buffer.from('export function inferredBrands() { return []; } export function modelDisplayName(k) { return k; }', 'utf8').toString('base64')}`;
+  const quotaContractStubUrl = `data:text/javascript;base64,${Buffer.from(
+    [
+      'export const asObj = () => null;',
+      'export const inferThirdPartyIdentity = () => null;',
+      'export const isOrchestratorMetaModel = () => false;',
+      'export const parseQuotaGroup = () => null;',
+      'export const synthCoreWindow = () => null;',
+      'export const synthStandaloneGroup = () => null;',
+      'export const formatLocalCountdown = () => "";',
+      'export const localizedWindowLabel = () => "";',
+      'export const parseResetDate = () => null;',
+    ].join(' '),
+    'utf8',
+  ).toString('base64')}`;
+  const quotaMod = await loadTsModule(join(appRoot, 'src/lib/quota.ts'), (code) =>
+    code
+      .replace(/from ['"]\.\/i18n['"]/g, `from '${i18nStubUrl}'`)
+      .replace(/from ['"]\.\/format['"]/g, `from '${formatStubUrl}'`)
+      .replace(/from ['"]\.\/quota-contract['"]/g, `from '${quotaContractStubUrl}'`),
+  );
+  const carriedContract = {
+    quotaWarnings: ['CARRIED_GROUPS: Gemini carried over'],
+    refreshComplete: false,
+    argonMessage: 'ARGON_STATE: Argon cooling down',
+    carbonMessage: 'CARBON_STATE: Carbon temporarily unavailable',
+  };
+  assert.equal(
+    quotaMod.formatQuotaWarningSummary(carriedContract, 'en', [], { suppressCarriedGroups: true }),
+    '',
+    'CH-1: suppressCarriedGroups must suppress CARRIED_GROUPS and fallback partial_refresh alert',
+  );
+  assert.equal(
+    quotaMod.formatQuotaWarningSummary(
+      {
+        quotaWarnings: ['MISC_WARN: Argon cooling down', 'OTHER_CODE: Carbon temporarily unavailable'],
+        refreshComplete: true,
+        argonMessage: 'ARGON_STATE: Argon cooling down',
+        carbonMessage: 'CARBON_STATE: Carbon temporarily unavailable',
+      },
+      'en',
+    ),
+    '',
+    'CH-1: prefix-stripped Argon and Carbon warnings must be deduplicated',
+  );
+  const overviewSrcCh1 = await readFile(join(appRoot, 'src/pages/OverviewPage.tsx'), 'utf8');
+  assert.match(overviewSrcCh1, /suppressCarriedGroups:\s*heroStaleGroups\.length > 0/);
+
+  // W20 (CH-6 Windows slice): buildUsageEventsCsv removed from windows/app/src/lib/csv.ts
+  const csvSrcCh6 = await readFile(join(appRoot, 'src/lib/csv.ts'), 'utf8');
+  assert.equal(/export\s+function\s+buildUsageEventsCsv\b/.test(csvSrcCh6), false);
 });

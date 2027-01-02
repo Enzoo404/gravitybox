@@ -1,6 +1,8 @@
 import { AccountsListSection } from './accounts/AccountsListSection';
+import { resolveAccountsOfflineMode } from './accounts/accounts-offline-helpers';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -39,7 +41,7 @@ import { RenameAccountModal } from '../sheets/RenameAccountModal';
 
 export function AccountsPage() {
   const { t, locale, isDark, config, maskText } = useAppShell();
-  const { reachable, sshEnvironments, remoteSyncing } = useLiveStatus();
+  const { reachable, reconnecting, sshEnvironments, remoteSyncing } = useLiveStatus();
   const {
     accounts,
     activeAccountId,
@@ -59,6 +61,7 @@ export function AccountsPage() {
     refreshRemoteEnvironments,
     closeAntigravitySafely,
     interactiveSwitchAccount,
+    reconnectBackend,
     showToast,
     askConfirm,
   } = useAppActions();
@@ -127,6 +130,14 @@ export function AccountsPage() {
     };
   }, [openMenuId]);
 
+  useEffect(() => {
+    if (!reachable) {
+      setOpenMenuId(null);
+      setDragId(null);
+      setDragOverId(null);
+    }
+  }, [reachable]);
+
   const allCollapsed = accounts.length > 0 && accounts.every((a) => collapsedIds.has(a.id));
 
   const toggleAllCollapse = () => {
@@ -145,6 +156,7 @@ export function AccountsPage() {
   };
 
   const handleToggleAutoSwitch = async (enabled: boolean) => {
+    if (!reachable || policyBusy) return;
     setPolicyBusy(true);
     try {
       await backendRequest({ command: 'auto_switch_set', config: { enabled } });
@@ -164,7 +176,7 @@ export function AccountsPage() {
   const [reordering, setReordering] = useState(false);
 
   const handleRollback = async () => {
-    if (rollbackBusy) return;
+    if (!reachable || rollbackBusy) return;
     setRollbackBusy(true);
     try {
     const procState = await inspectAntigravityProcessState({ allowPreflightFailure: true });
@@ -238,7 +250,7 @@ export function AccountsPage() {
   };
 
   const handleReorder = async (ids: string[]) => {
-    if (reordering) return;
+    if (!reachable || reordering) return;
     setReordering(true);
     try {
       await backendRequest({ command: 'account_reorder', ids });
@@ -251,6 +263,7 @@ export function AccountsPage() {
   };
 
   const handleMove = async (id: string, delta: number) => {
+    if (!reachable) return;
     const idx = accounts.findIndex((a) => a.id === id);
     const targetIdx = idx + delta;
     if (idx < 0 || targetIdx < 0 || targetIdx >= accounts.length) return;
@@ -264,7 +277,7 @@ export function AccountsPage() {
   const handleDropReorder = async (sourceId: string, targetId: string) => {
     setDragId(null);
     setDragOverId(null);
-    if (!sourceId || !targetId || sourceId === targetId) return;
+    if (!reachable || !sourceId || !targetId || sourceId === targetId) return;
     if (sourceId === activeAccountId || targetId === activeAccountId) return;
     const ids = accounts.map((a) => a.id);
     const from = ids.indexOf(sourceId);
@@ -277,6 +290,7 @@ export function AccountsPage() {
 
   const handleDelete = async (acc: AccountRecord) => {
     setOpenMenuId(null);
+    if (!reachable) return;
     if (acc.id === activeAccountId) {
       showToast(t('accounts.delete.cannot_active'), true);
       return;
@@ -359,6 +373,8 @@ export function AccountsPage() {
     [accounts, locale, sshByLocalId],
   );
 
+  const offlineMode = resolveAccountsOfflineMode({ reachable, accountCount: accounts.length });
+
   return (
     <div className="gb-page-inner gb-fade-in">
       {/* Page Header */}
@@ -398,11 +414,48 @@ export function AccountsPage() {
             <RotateCw size={12} className={quotaRefreshing ? 'gb-spin' : undefined} />
             <span>{t('common.refresh_quota')}</span>
           </button>
-          <button type="button" className="gb-btn gb-btn-primary gb-btn-sm" onClick={() => setAddOpen(true)}>
+          <button
+            type="button"
+            className="gb-btn gb-btn-primary gb-btn-sm"
+            disabled={!reachable}
+            onClick={() => {
+              if (!reachable) return;
+              setAddOpen(true);
+            }}
+          >
             <span>{t('accounts.manage_btn')}</span>
           </button>
         </div>
       </div>
+
+      {offlineMode === 'offline_cached' && (
+        <div
+          className="gb-card"
+          data-testid="win-accounts-offline-banner"
+          style={{
+            padding: '10px 14px',
+            border: '1px solid color-mix(in srgb, var(--warning) 30%, transparent)',
+            background: 'color-mix(in srgb, var(--warning) 8%, transparent)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <AlertTriangle size={15} style={{ color: 'var(--warning)', flexShrink: 0 }} />
+          <span style={{ flex: 1, fontSize: 12.5, color: 'var(--warning)' }}>
+            {t('menu_panel.usage.service_offline')}
+          </span>
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            data-testid="win-accounts-reconnect-btn"
+            disabled={reconnecting}
+            onClick={() => void reconnectBackend()}
+          >
+            {t('common.reconnect')}
+          </button>
+        </div>
+      )}
 
       {/* Pending Switch Recovery Banner */}
       {hasPendingSwitch && (
@@ -421,7 +474,7 @@ export function AccountsPage() {
           <button
             type="button"
             className="gb-btn gb-btn-primary gb-btn-sm"
-            disabled={rollbackBusy || switchingAccount}
+            disabled={!reachable || rollbackBusy || switchingAccount}
             onClick={() => void handleRollback()}
           >
             {t('accounts.rollback_btn')}
@@ -467,7 +520,15 @@ export function AccountsPage() {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <button type="button" className="gb-btn gb-btn-sm" onClick={() => setPolicyOpen(true)}>
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              disabled={!reachable}
+              onClick={() => {
+                if (!reachable) return;
+                setPolicyOpen(true);
+              }}
+            >
               <SlidersHorizontal size={12} />
               <span>{t('accounts.smart_switch.config_btn')}</span>
             </button>
@@ -492,8 +553,9 @@ export function AccountsPage() {
                 <button
                   type="button"
                   className="gb-btn gb-btn-primary gb-btn-sm"
-                  disabled={switchingAccount}
+                  disabled={!reachable || switchingAccount}
                   onClick={() => {
+                    if (!reachable) return;
                     const target = accounts.find((a) => a.id === recommendedId);
                     if (target) void interactiveSwitchAccount(target);
                   }}
@@ -551,6 +613,8 @@ export function AccountsPage() {
         openMenuId={openMenuId}
         menuContainerRef={menuContainerRef}
         reachable={reachable}
+        reconnecting={reconnecting}
+        onReconnect={() => void reconnectBackend()}
         switchingAccount={switchingAccount}
         quotaRefreshing={quotaRefreshing}
         remoteSyncing={remoteSyncing}

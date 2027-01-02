@@ -1,7 +1,13 @@
 import { UsageLogConversationList } from './usage-log/UsageLogConversationList';
 import { UsageLogEventList } from './usage-log/UsageLogEventList';
 import { UsageLogToolbar } from './usage-log/UsageLogToolbar';
-import { buildUsageLogInitialState, resolveUsageLogOpenTransition } from './usage-log-init';
+import {
+  buildUsageLogInitialState,
+  buildUsageLogRequestPayload,
+  resolveUsageLogOpenTransition,
+  shouldPreserveUsageLogRowsOnError,
+  shouldReloadUsageLogOnReconnect,
+} from './usage-log-init';
 import { useCallback, useEffect, useRef, useState, } from 'react';
 import { createUsageExportMask } from '../lib/csv';
 import { Modal } from '../components/Modal';
@@ -59,7 +65,10 @@ export function UsageLogModal({
   availableAccounts?: AvailableAccountUsageOption[];
   onClose: () => void;
 }) {
-  const { t, locale, isDark, config, sshEnvironments, accounts, showToast, maskText } = useApp();
+  const { t, locale, isDark, config, reachable, sshEnvironments, accounts, showToast, maskText } = useApp();
+  const reachableRef = useRef(reachable);
+  reachableRef.current = reachable;
+  const prevReachableRef = useRef(reachable);
   const safeInitialAccountId = initialAccountId === 'unattributed' ? 'all' : initialAccountId;
   const [period, setPeriod] = useState<FixedUsagePeriodKey>(
     initialPeriod === 'custom' ? 'today' : initialPeriod,
@@ -95,6 +104,12 @@ export function UsageLogModal({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [error, setError] = useState('');
   const [pageInput, setPageInput] = useState('1');
+  const rowsCountRef = useRef(0);
+  rowsCountRef.current = rows.length;
+  const convRowsCountRef = useRef(0);
+  convRowsCountRef.current = convRows.length;
+  const errorRef = useRef('');
+  errorRef.current = error;
   const snapshotIdRef = useRef<string | null>(null);
   const debounceRef = useRef<number | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -195,48 +210,20 @@ export function UsageLogModal({
       const seq = ++reqSeqRef.current;
       const mode = opts.mode ?? 'events';
       const pageSize = mode === 'conversations' ? CONV_PAGE_SIZE : EVENT_PAGE_SIZE;
+      if (!reachableRef.current) {
+        setLoading(false);
+        setError(tRef.current('backend.error.not_connected'));
+        return;
+      }
       setLoading(true);
       setError('');
       try {
-        const payload: Record<string, unknown> = {
-          command: mode === 'conversations' ? 'usage_conversations' : 'usage_events',
-          period: opts.period,
-          query: opts.query,
-          offset: opts.offset,
-          limit: pageSize,
-        };
-        if (mode === 'conversations') {
-          payload.sortBy = opts.sortBy ?? 'cost';
-        } else if (opts.conversationId) {
-          payload.conversationId = opts.conversationId;
-        }
-        if (opts.period === 'custom') {
-          if (
-            typeof opts.startSec === 'number' &&
-            typeof opts.endExclusiveSec === 'number' &&
-            opts.endExclusiveSec > opts.startSec
-          ) {
-            payload.startSec = opts.startSec;
-            payload.endExclusiveSec = opts.endExclusiveSec;
-          } else if (opts.startDate && opts.endDate) {
-            payload.startDate = opts.startDate;
-            payload.endDate = opts.endDate;
-          }
-        }
-        if (opts.environmentId && opts.environmentId !== 'all') {
-          payload.environmentId = opts.environmentId;
-        }
-        if (opts.accountId && opts.accountId !== 'all' && opts.accountId !== 'unattributed') {
-          payload.accountId = opts.accountId;
-        }
-        if (opts.force) {
-          payload.force = true;
-          payload.pinSnapshot = true;
-        } else if (snapshotIdRef.current) {
-          payload.snapshotId = snapshotIdRef.current;
-        } else {
-          payload.pinSnapshot = true;
-        }
+        const payload = buildUsageLogRequestPayload({
+          ...opts,
+          mode,
+          pageSize,
+          snapshotId: snapshotIdRef.current,
+        });
         if (mode === 'conversations') {
           const res = await backendRequest<UsageConversationsReply>(payload);
           if (!openRef.current || reqSeqRef.current !== seq) {
@@ -266,8 +253,11 @@ export function UsageLogModal({
         }
       } catch (err) {
         if (!openRef.current || reqSeqRef.current !== seq) return;
-        if (mode === 'conversations') setConvRows([]);
-        else setRows([]);
+        const existingCount = mode === 'conversations' ? convRowsCountRef.current : rowsCountRef.current;
+        if (!shouldPreserveUsageLogRowsOnError({ reachable: reachableRef.current, existingRowsCount: existingCount })) {
+          if (mode === 'conversations') setConvRows([]);
+          else setRows([]);
+        }
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (openRef.current && reqSeqRef.current === seq) {
@@ -359,9 +349,56 @@ export function UsageLogModal({
     sortBy,
     conversationId: !isConversationList ? drillConversation?.id : undefined,
   };
+  const reconnectParamsRef = useRef({
+    buildActiveRangeParams,
+    environmentId,
+    accountId,
+    query,
+    offset,
+    modeParams,
+    isConversationList,
+  });
+  reconnectParamsRef.current = {
+    buildActiveRangeParams,
+    environmentId,
+    accountId,
+    query,
+    offset,
+    modeParams,
+    isConversationList,
+  };
+
+  useEffect(() => {
+    const prev = prevReachableRef.current;
+    prevReachableRef.current = reachable;
+    if (!reachable) {
+      setExportMenuOpen(false);
+    }
+    const snap = reconnectParamsRef.current;
+    const activeRowsCount = snap.isConversationList ? convRowsCountRef.current : rowsCountRef.current;
+    if (
+      shouldReloadUsageLogOnReconnect({
+        open,
+        prevReachable: prev,
+        reachable,
+        hasError: Boolean(errorRef.current),
+        hasRows: activeRowsCount > 0,
+      })
+    ) {
+      void fetchRows({
+        ...snap.buildActiveRangeParams(),
+        environmentId: snap.environmentId,
+        accountId: snap.accountId,
+        query: snap.query,
+        offset: snap.offset,
+        ...snap.modeParams,
+        force: false,
+      });
+    }
+  }, [open, reachable, fetchRows]);
 
   const handleClearDrilldown = () => {
-    if (exporting) return;
+    if (exporting || !reachable) return;
     cancelPendingDebounce();
     const prevOffset = savedConvOffsetRef.current;
     const prevQuery = savedConvQueryRef.current;
@@ -374,7 +411,7 @@ export function UsageLogModal({
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query: prevQuery, offset: prevOffset, mode: 'conversations', sortBy });
   };
   const handleViewModeChange = (nextMode: 'events' | 'conversations') => {
-    if (exporting) return;
+    if (exporting || !reachable) return;
     if (nextMode === 'conversations' && viewMode === 'conversations' && drillConversation !== null) {
       handleClearDrilldown();
       return;
@@ -389,6 +426,7 @@ export function UsageLogModal({
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, mode: nextMode, sortBy });
   };
   const handleSortByChange = (nextSort: UsageConversationSortBy) => {
+    if (!reachable) return;
     cancelPendingDebounce();
     setSortBy(nextSort);
     setOffset(0);
@@ -397,7 +435,7 @@ export function UsageLogModal({
     }
   };
   const handleSelectConversation = (convId: string, code: string, title?: string, workspaceName?: string) => {
-    if (exporting) return;
+    if (exporting || !reachable) return;
     cancelPendingDebounce();
     savedConvOffsetRef.current = offset;
     savedConvQueryRef.current = query;
@@ -414,6 +452,7 @@ export function UsageLogModal({
   };
 
   const handleQueryChange = (val: string) => {
+    if (!reachable) return;
     setQuery(val);
     cancelPendingDebounce();
     debounceRef.current = window.setTimeout(() => {
@@ -424,6 +463,7 @@ export function UsageLogModal({
   };
 
   const handlePeriodChange = (next: FixedUsagePeriodKey) => {
+    if (!reachable) return;
     cancelPendingDebounce();
     releaseSnapshot();
     if (usingCustomRange) setUsingCustomRange(false);
@@ -433,7 +473,7 @@ export function UsageLogModal({
   };
 
   const handleReturnToCustomRange = () => {
-    if (!customRange || usingCustomRange) return;
+    if (!reachable || !customRange || usingCustomRange) return;
     cancelPendingDebounce();
     releaseSnapshot();
     setUsingCustomRange(true);
@@ -453,6 +493,7 @@ export function UsageLogModal({
   };
 
   const handleEnvironmentChange = (nextEnv: string) => {
+    if (!reachable) return;
     cancelPendingDebounce();
     releaseSnapshot();
     setEnvironmentId(nextEnv);
@@ -461,6 +502,7 @@ export function UsageLogModal({
   };
 
   const handleAccountChange = (nextAcc: string) => {
+    if (!reachable) return;
     cancelPendingDebounce();
     releaseSnapshot();
     const safeAcc = nextAcc === 'unattributed' ? 'all' : nextAcc;
@@ -470,6 +512,7 @@ export function UsageLogModal({
   };
 
   const handleClearSearchOnly = () => {
+    if (!reachable) return;
     cancelPendingDebounce();
     setQuery('');
     setOffset(0);
@@ -477,6 +520,7 @@ export function UsageLogModal({
   };
 
   const handleClearAllFilters = () => {
+    if (!reachable) return;
     cancelPendingDebounce();
     if (environmentId !== 'all' || accountId !== 'all') releaseSnapshot();
     savedConvOffsetRef.current = 0;
@@ -501,6 +545,11 @@ export function UsageLogModal({
   };
 
   const handleJumpPage = () => {
+    cancelPendingDebounce();
+    if (!reachable) {
+      setPageInput(String(currentPage));
+      return;
+    }
     const n = Number.parseInt(pageInput.trim(), 10);
     if (!Number.isInteger(n) || n < 1 || n > totalPages) {
       setPageInput(String(currentPage));
@@ -511,7 +560,6 @@ export function UsageLogModal({
       setPageInput(String(n));
       return;
     }
-    cancelPendingDebounce();
     setOffset(nextOffset);
     void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: nextOffset, ...modeParams });
   };
@@ -522,7 +570,7 @@ export function UsageLogModal({
 
   const handleExport = async (format: 'json' | 'csv') => {
     setExportMenuOpen(false);
-    if (exporting) return;
+    if (exporting || !reachable) return;
     const chosenPeriod = activeRequestPeriod;
       const periodSlug =
       chosenPeriod === 'custom' && activeCustomRange?.startDate && activeCustomRange?.endDate
@@ -608,6 +656,7 @@ export function UsageLogModal({
           query={query}
           loading={loading}
           exporting={exporting}
+          reachable={reachable}
           onCancelExport={handleCancelExport}
           hasEventRows={rows.length > 0}
           exportMenuOpen={exportMenuOpen}
@@ -619,12 +668,16 @@ export function UsageLogModal({
           onSortByChange={handleSortByChange}
           onClearDrilldown={handleClearDrilldown}
           onRefresh={() => {
+            if (!reachable) return;
             cancelPendingDebounce();
             releaseSnapshot();
             setOffset(0);
             void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: 0, ...modeParams, force: true });
           }}
-          onToggleExportMenu={() => setExportMenuOpen((prev) => !prev)}
+          onToggleExportMenu={() => {
+            if (!reachable) return;
+            setExportMenuOpen((prev) => !prev);
+          }}
           onExport={(fmt) => { void handleExport(fmt); }}
           onQueryChange={handleQueryChange}
           onEnvironmentChange={handleEnvironmentChange}
@@ -646,6 +699,7 @@ export function UsageLogModal({
             query={query}
             loading={loading}
             exporting={exporting}
+            reachable={reachable}
             error={error}
             hasActiveFilters={hasActiveFilters}
             hasSearchQuery={hasSearchQuery}
@@ -658,12 +712,14 @@ export function UsageLogModal({
             handleClearAllFilters={handleClearAllFilters}
             handleSelectConversation={handleSelectConversation}
             handlePageStep={(next) => {
+              if (!reachable) return;
               cancelPendingDebounce();
               setOffset(next);
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, mode: 'conversations', sortBy });
             }}
             handleJumpPage={handleJumpPage}
             onRetry={() => {
+              if (!reachable) return;
               cancelPendingDebounce();
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, mode: 'conversations', sortBy, force: true });
             }}
@@ -682,6 +738,7 @@ export function UsageLogModal({
             query={query}
             loading={loading}
             exporting={exporting}
+            reachable={reachable}
             error={error}
             hasActiveFilters={hasActiveFilters}
             hasSearchQuery={hasSearchQuery}
@@ -698,12 +755,14 @@ export function UsageLogModal({
             handleClearAllFilters={handleClearAllFilters}
             handleCopyModelId={(rawModelId) => { void handleCopyModelId(rawModelId); }}
             handlePageStep={(next) => {
+              if (!reachable) return;
               cancelPendingDebounce();
               setOffset(next);
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset: next, ...modeParams });
             }}
             handleJumpPage={handleJumpPage}
             onRetry={() => {
+              if (!reachable) return;
               cancelPendingDebounce();
               void fetchRows({ ...buildActiveRangeParams(), environmentId, accountId, query, offset, ...modeParams, force: true });
             }}

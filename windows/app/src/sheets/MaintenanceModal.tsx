@@ -288,7 +288,7 @@ export function MaintenanceModal({
   };
 
   const handleCleanNow = async () => {
-    if (busy || selectedScopes.length === 0 || selectedBytes <= 0) return;
+    if (!reachable || busy || selectedScopes.length === 0 || selectedBytes <= 0) return;
     setBusy(true);
     let procState;
     try {
@@ -373,7 +373,7 @@ export function MaintenanceModal({
   };
 
   const handleRestoreLatest = async () => {
-    if (busy || !latestRestorable?.id) return;
+    if (!reachable || busy || !latestRestorable?.id) return;
     setBusy(true);
     let procState;
     try {

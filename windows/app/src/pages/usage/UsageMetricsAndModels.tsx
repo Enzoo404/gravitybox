@@ -172,7 +172,11 @@ export function UsageMetricsAndModels({
               data-testid="win-usage-quota-est-btn"
               className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
               title={t('usage.quota_est.entry_tooltip')}
-              onClick={() => setQuotaEstOpen(true)}
+              disabled={!reachable}
+              onClick={() => {
+                if (!reachable) return;
+                setQuotaEstOpen(true);
+              }}
             >
               <Gauge size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
               <span>{t('usage.quota_est.entry_btn')}</span>
@@ -291,7 +295,11 @@ export function UsageMetricsAndModels({
                 type="button"
                 data-testid="win-usage-pricing-btn"
                 className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
-                onClick={() => setPricingOpen(true)}
+                disabled={!reachable}
+                onClick={() => {
+                  if (!reachable) return;
+                  setPricingOpen(true);
+                }}
               >
                 <Tag size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
                 <span>{t('pricing_sheet.title')}</span>

@@ -4,7 +4,11 @@ import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { backendRequest, openExternalUrl } from '../lib/tauri';
 import type { PricingPayload } from '../lib/types';
-import { resolvePricingModalHeaderState } from './pricing-modal-helpers';
+import {
+  canRecheckPricing,
+  resolvePricingModalHeaderState,
+  shouldLoadPricingOnModalState,
+} from './pricing-modal-helpers';
 
 function fmtRate(val: number | undefined): string {
   if (val === undefined || !Number.isFinite(val)) return '$0.00';
@@ -95,25 +99,54 @@ export function PricingSyncModal({
   initialPayload?: PricingPayload | null;
   onClose: () => void;
 }) {
-  const { t, fetchDashboard, fetchUsage, showToast, maskText } = useApp();
+  const { t, reachable, fetchDashboard, fetchUsage, showToast, maskText } = useApp();
   const [payload, setPayload] = useState<PricingPayload | null>(initialPayload ?? null);
   const [checking, setChecking] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retiredExpanded, setRetiredExpanded] = useState(false);
   const reqSeqRef = useRef(0);
+  const payloadRef = useRef<PricingPayload | null>(payload);
+  payloadRef.current = payload;
+  const loadErrorRef = useRef<string | null>(loadError);
+  loadErrorRef.current = loadError;
+  const prevReachableRef = useRef(reachable);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
+    const reconnected = !prevReachableRef.current && reachable;
+    prevReachableRef.current = reachable;
     if (!open) {
       reqSeqRef.current += 1;
       setChecking(false);
       setLoadError(null);
       return;
     }
-    if (initialPayload) {
+    if (initialPayload && !reconnected) {
       reqSeqRef.current += 1;
       setPayload(initialPayload);
       setLoadError(null);
       setChecking(false);
+      return;
+    }
+    if (!reachable) {
+      reqSeqRef.current += 1;
+      setChecking(false);
+      if (payloadRef.current === null) {
+        setLoadError(tRef.current('backend.error.not_connected'));
+      }
+      return;
+    }
+    if (
+      !shouldLoadPricingOnModalState({
+        open,
+        reachable,
+        hasPayload: payloadRef.current !== null,
+        hasLoadError: Boolean((loadErrorRef.current ?? '').trim()),
+        hasInitialPayload: Boolean(initialPayload),
+        reconnected,
+      })
+    ) {
       return;
     }
     const seq = ++reqSeqRef.current;
@@ -139,9 +172,10 @@ export function PricingSyncModal({
     return () => {
       reqSeqRef.current += 1;
     };
-  }, [open, initialPayload, showToast]);
+  }, [open, initialPayload, reachable, showToast]);
 
   const handleRecheck = async () => {
+    if (!canRecheckPricing({ reachable, checking })) return;
     const seq = ++reqSeqRef.current;
     setChecking(true);
     setLoadError(null);
@@ -213,6 +247,7 @@ export function PricingSyncModal({
     payload,
     checking,
     loadError,
+    reachable,
   });
   const lastCheckMs =
     payload?.status?.lastCheckAt ??
@@ -595,7 +630,12 @@ export function PricingSyncModal({
         <div className="gb-divider" />
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <button type="button" className="gb-btn" disabled={checking} onClick={handleRecheck}>
+          <button
+            type="button"
+            className="gb-btn"
+            disabled={!canRecheckPricing({ reachable, checking })}
+            onClick={handleRecheck}
+          >
             <RotateCw size={12} className={checking ? 'gb-spin' : undefined} />
             <span>{t('pricing_sheet.recheck')}</span>
           </button>

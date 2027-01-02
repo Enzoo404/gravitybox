@@ -16,6 +16,7 @@ import { Modal } from '../../components/Modal';
 import { displayAccountIdentity } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
 import type { AccountRecord } from '../../lib/types';
+import { canOpenConfigDirOffline } from '../../pages/accounts/accounts-offline-helpers';
 
 export interface AddAccountBackupAndOAuthProps {
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
@@ -26,6 +27,8 @@ export interface AddAccountBackupAndOAuthProps {
   activeAccountId: string;
   rawCurrentEmail: string;
   busy: boolean;
+  reachable?: boolean;
+  hasStateDir?: boolean;
   importMenuOpen: boolean;
   setImportMenuOpen: Dispatch<SetStateAction<boolean>>;
   importMenuRef: RefObject<HTMLDivElement | null>;
@@ -61,6 +64,8 @@ export function AddAccountBackupAndOAuth({
   maskText,
   accounts,
   busy,
+  reachable = true,
+  hasStateDir = false,
   importMenuOpen,
   setImportMenuOpen,
   importMenuRef,
@@ -137,7 +142,7 @@ export function AddAccountBackupAndOAuth({
                 aria-haspopup="menu"
                 aria-expanded={importMenuOpen}
                 aria-label={t('add_account.import_json_title')}
-                disabled={busy}
+                disabled={busy || !reachable}
                 onClick={() => setImportMenuOpen((v) => !v)}
               >
                 <span>{t('add_account.import_menu_btn')}</span>
@@ -254,7 +259,7 @@ export function AddAccountBackupAndOAuth({
               type="button"
               className="gb-btn gb-btn-sm"
               style={{ minWidth: 108, justifyContent: 'center' }}
-              disabled={busy || accounts.length === 0}
+              disabled={busy || !reachable || accounts.length === 0}
               onClick={handleExport}
             >
               {t('add_account.export_btn')}
@@ -287,7 +292,7 @@ export function AddAccountBackupAndOAuth({
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={busy}
+                disabled={busy || !reachable}
                 onClick={() => void handleOAuthBegin()}
               >
                 {t('add_account.oauth.sign_in_btn')}
@@ -296,7 +301,7 @@ export function AddAccountBackupAndOAuth({
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={busy}
+                disabled={!canOpenConfigDirOffline({ reachable, busy, hasStateDir })}
                 onClick={() => void handleOpenConfigDir()}
               >
                 <FolderOpen size={12} />
@@ -306,7 +311,7 @@ export function AddAccountBackupAndOAuth({
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={busy}
+              disabled={busy || !reachable}
               onClick={() => setShowManualToken((v) => !v)}
             >
               <KeyRound size={12} />
@@ -361,16 +366,16 @@ export function AddAccountBackupAndOAuth({
               aria-label={t('add_account.oauth.manual_token_btn')}
               placeholder={t('add_account.oauth.manual_token_placeholder')}
               value={refreshToken}
-              disabled={busy}
+              disabled={busy || !reachable}
               onChange={(e) => setRefreshToken(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleAddRefreshToken();
+                if (e.key === 'Enter' && reachable) void handleAddRefreshToken();
               }}
             />
             <button
               type="button"
               className="gb-btn gb-btn-primary gb-btn-sm"
-              disabled={busy || !refreshToken.trim()}
+              disabled={busy || !reachable || !refreshToken.trim()}
               onClick={() => void handleAddRefreshToken()}
             >
               {t('common.save')}
@@ -404,6 +409,7 @@ export function ExportAccountPickerModal({
   t,
   locale,
   privacyMaskAccounts,
+  reachable = true,
   accounts,
   activeAccountId,
   rawCurrentEmail,
@@ -417,6 +423,7 @@ export function ExportAccountPickerModal({
   t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
   locale: ResolvedLocale;
   privacyMaskAccounts: boolean;
+  reachable?: boolean;
   accounts: AccountRecord[];
   activeAccountId: string;
   rawCurrentEmail: string;
@@ -544,7 +551,7 @@ export function ExportAccountPickerModal({
           <button
             type="button"
             className="gb-btn gb-btn-danger"
-            disabled={validSelectedExportIds.length === 0}
+            disabled={!reachable || validSelectedExportIds.length === 0}
             onClick={() => void handleConfirmExport()}
           >
             {validSelectedExportIds.length > 0

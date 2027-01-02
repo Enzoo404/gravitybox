@@ -47,22 +47,6 @@ export function resolveInsightsOfflineError(params: {
   return params.existingError;
 }
 
-export function formatCommittedInsightsScopeLabel(params: {
-  scope: InsightsScopeRef;
-  rangeLabel: string;
-  environmentLabel: string;
-  accountLabel: string | null;
-}): string {
-  const parts: string[] = [params.rangeLabel];
-  if (params.scope.environmentId !== 'all' && params.environmentLabel) {
-    parts.push(params.environmentLabel);
-  }
-  if (params.scope.accountId !== 'all' && params.accountLabel) {
-    parts.push(params.accountLabel);
-  }
-  return parts.filter(Boolean).join(' · ');
-}
-
 export interface InsightsBannerViewModel {
   kind: 'error' | 'historical_only' | 'none';
   message: string;

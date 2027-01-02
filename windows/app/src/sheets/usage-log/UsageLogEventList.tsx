@@ -53,6 +53,7 @@ export interface UsageLogEventListProps {
   query: string;
   loading: boolean;
   exporting: boolean;
+  reachable?: boolean;
   error: string | null;
   hasActiveFilters: boolean;
   hasSearchQuery: boolean;
@@ -86,6 +87,7 @@ export function UsageLogEventList({
   query,
   loading,
   exporting,
+  reachable = true,
   error,
   hasActiveFilters,
   hasSearchQuery,
@@ -119,13 +121,44 @@ export function UsageLogEventList({
           paddingRight: 2,
         }}
       >
-        {error ? (
+        {rows.length > 0 && (!reachable || error) && (
+          <div
+            className="gb-subcard"
+            data-testid="win-usage-log-offline-banner"
+            style={{
+              padding: '7px 10px',
+              fontSize: 11.5,
+              color: 'var(--warning)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span>
+              {!reachable
+                ? t('menu_panel.usage.service_offline')
+                : t('usage_log.status.read_failed', { error: maskText(error) })}
+            </span>
+            {reachable && error && (
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={loading || exporting}
+                onClick={onRetry}
+              >
+                {t('usage.error.retry')}
+              </button>
+            )}
+          </div>
+        )}
+        {error && rows.length === 0 ? (
           <div style={{ textAlign: 'center', color: 'var(--danger)', padding: 40, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-            <div>{t('usage_log.status.read_failed', { error: maskText(error) })}</div>
+            <div>{!reachable ? t('menu_panel.usage.service_offline') : t('usage_log.status.read_failed', { error: maskText(error) })}</div>
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting}
+              disabled={!reachable || loading || exporting}
               onClick={onRetry}
             >
               {t('usage.error.retry')}
@@ -352,7 +385,7 @@ export function UsageLogEventList({
       </div>
 
       {/* Status line */}
-      {!error && (
+      {(!error || rows.length > 0) && (
         <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
           {rows.length > 0
             ? t('usage_log.status.page', {
@@ -370,13 +403,13 @@ export function UsageLogEventList({
       )}
 
       {/* Pagination Footer */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: error ? 'flex-end' : 'space-between', gap: 8 }}>
-        {!error && (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: error && rows.length === 0 ? 'flex-end' : 'space-between', gap: 8 }}>
+        {(!error || rows.length > 0) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || offset <= 0}
+              disabled={!reachable || loading || exporting || offset <= 0}
               onClick={() => handlePageStep(Math.max(0, offset - pageSize))}
             >
               {t('usage_log.prev_page')}
@@ -384,7 +417,7 @@ export function UsageLogEventList({
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || offset + rows.length >= total}
+              disabled={!reachable || loading || exporting || offset + rows.length >= total}
               onClick={() => handlePageStep(offset + pageSize)}
             >
               {t('usage_log.next_page')}
@@ -395,7 +428,7 @@ export function UsageLogEventList({
               style={{ width: 46, height: 26, textAlign: 'center' }}
               aria-label={t('usage_log.page_a11y')}
               value={pageInput}
-              disabled={loading || exporting || total === 0}
+              disabled={!reachable || loading || exporting || total === 0}
               onChange={(e) => setPageInput(e.target.value)}
               onBlur={handleJumpPage}
               onKeyDown={(e) => {

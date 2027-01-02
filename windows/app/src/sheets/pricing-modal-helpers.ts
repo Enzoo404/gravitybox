@@ -13,15 +13,36 @@ export interface PricingModalHeaderState {
   activeError: string;
 }
 
+export function canRecheckPricing(params: { reachable: boolean; checking: boolean }): boolean {
+  return params.reachable && !params.checking;
+}
+
+export function shouldLoadPricingOnModalState(params: {
+  open: boolean;
+  reachable: boolean;
+  hasPayload: boolean;
+  hasLoadError: boolean;
+  hasInitialPayload: boolean;
+  reconnected: boolean;
+}): boolean {
+  const { open, reachable, hasPayload, hasLoadError, hasInitialPayload, reconnected } = params;
+  if (!open || !reachable) return false;
+  if (reconnected) return !hasPayload || hasLoadError;
+  if (hasInitialPayload) return false;
+  return !hasPayload || hasLoadError;
+}
+
 export function resolvePricingModalHeaderState(params: {
   payload: PricingHeaderPayloadLike | null;
   checking: boolean;
   loadError: string | null;
+  reachable?: boolean;
 }): PricingModalHeaderState {
-  const { payload, checking, loadError } = params;
+  const { payload, checking, loadError, reachable = true } = params;
   const isInitialLoading = payload === null && checking;
   const trimmedLoadError = (loadError ?? '').trim();
   const trimmedPayloadError = (payload?.error ?? '').trim();
+  const effectiveLoadError = !reachable && payload !== null ? '' : trimmedLoadError;
   const payloadSynced =
     payload === null
       ? false
@@ -31,7 +52,7 @@ export function resolvePricingModalHeaderState(params: {
 
   return {
     isInitialLoading,
-    effectiveSynced: !trimmedLoadError && payloadSynced,
-    activeError: trimmedLoadError || trimmedPayloadError,
+    effectiveSynced: !effectiveLoadError && payloadSynced,
+    activeError: effectiveLoadError || trimmedPayloadError,
   };
 }

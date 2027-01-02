@@ -76,3 +76,19 @@ export function canRunMaintenanceClean(params: {
   if (typeof scan.retentionDays === 'number' && scan.retentionDays !== retentionDays) return false;
   return selectedBytes > 0 && selectedScopesCount > 0;
 }
+
+export function canToggleMaintenanceScope(params: {
+  busy: boolean;
+  reachable: boolean;
+  bytes: number;
+}): boolean {
+  return !params.busy && params.reachable && params.bytes > 0;
+}
+
+export function canRunMaintenanceRestore(params: {
+  busy: boolean;
+  reachable: boolean;
+  hasRestorableSnapshot: boolean;
+}): boolean {
+  return !params.busy && params.reachable && params.hasRestorableSnapshot;
+}

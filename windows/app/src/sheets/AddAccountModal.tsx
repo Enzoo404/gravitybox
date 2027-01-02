@@ -68,7 +68,7 @@ export function AddAccountModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { t, locale, config, appInfo, status, accounts, activeAccountId, refreshAll, showToast, askConfirm, maskText } = useApp();
+  const { t, locale, config, appInfo, reachable, status, accounts, activeAccountId, refreshAll, showToast, askConfirm, maskText } = useApp();
   const [busy, setBusy] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [exportPickerOpen, setExportPickerOpen] = useState(false);
@@ -151,6 +151,7 @@ export function AddAccountModal({
   }, [open]);
 
   const handleSaveCurrent = async () => {
+    if (!reachable || busy) return;
     setErrorMsg('');
     setStatusMsg(t('add_account.status.reading_current'));
     setBusy(true);
@@ -192,10 +193,11 @@ export function AddAccountModal({
   }, [importMenuOpen]);
 
   useEffect(() => {
-    if (!open) setImportMenuOpen(false);
-  }, [open]);
+    if (!open || !reachable) setImportMenuOpen(false);
+  }, [open, reachable]);
 
   const handleImport = async (directory: boolean) => {
+    if (!reachable || busy) return;
     setErrorMsg('');
     const paths = await pickImportJsonFiles(t('add_account.import_panel_title'), directory);
     if (paths.length === 0) return;
@@ -243,6 +245,7 @@ export function AddAccountModal({
   };
 
   const handleAutoScanLocal = async () => {
+    if (!reachable || busy) return;
     setErrorMsg('');
     setStatusMsg(t('add_account.status.scanning_local'));
     setBusy(true);
@@ -324,7 +327,7 @@ export function AddAccountModal({
     .filter((id) => selectedExportIds.includes(id));
 
   const handleExport = () => {
-    if (accounts.length === 0) return;
+    if (!reachable || busy || accounts.length === 0) return;
     setSelectedExportIds(accounts.map((acc) => acc.id));
     setExportPickerOpen(true);
   };
@@ -337,7 +340,7 @@ export function AddAccountModal({
 
   const handleConfirmExport = async () => {
     const chosenIds = validSelectedExportIds;
-    if (chosenIds.length === 0) return;
+    if (!reachable || chosenIds.length === 0) return;
     setExportPickerOpen(false);
 
     const now = new Date();
@@ -417,6 +420,7 @@ export function AddAccountModal({
   };
 
   const handleOAuthBegin = async () => {
+    if (!reachable || busy) return;
     const gen = ++oauthGenerationRef.current;
     activeOauthSessionIdRef.current = null;
     stopPolling();
@@ -559,6 +563,7 @@ export function AddAccountModal({
   };
 
   const handleAddRefreshToken = async () => {
+    if (!reachable || busy) return;
     const token = refreshToken.trim();
     if (!token) {
       setErrorMsg(t('accounts.err.invalid_refresh_token'));
@@ -670,7 +675,7 @@ export function AddAccountModal({
             type="button"
             className="gb-btn gb-btn-primary"
             style={{ minWidth: 108, justifyContent: 'center' }}
-            disabled={busy}
+            disabled={busy || !reachable}
             onClick={handleSaveCurrent}
           >
             {t('add_account.save_current')}
@@ -682,6 +687,8 @@ export function AddAccountModal({
           maskText={maskText}
           accounts={accounts}
           busy={busy}
+          reachable={reachable}
+          hasStateDir={Boolean(appInfo?.stateDir)}
           importMenuOpen={importMenuOpen}
           setImportMenuOpen={setImportMenuOpen}
           importMenuRef={importMenuRef}
@@ -735,6 +742,7 @@ export function AddAccountModal({
         t={t}
         locale={locale}
         privacyMaskAccounts={Boolean(config.privacyMaskAccounts)}
+        reachable={reachable}
         accounts={accounts}
         activeAccountId={activeAccountId}
         rawCurrentEmail={rawCurrentEmail}

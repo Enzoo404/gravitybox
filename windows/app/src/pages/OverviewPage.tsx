@@ -659,6 +659,7 @@ export function OverviewPage() {
             contract,
             locale,
             heroQuotaRefreshError ? [heroQuotaRefreshError] : [],
+            { suppressCarriedGroups: heroStaleGroups.length > 0 },
           );
           if (!heroQuotaRefreshError && heroStaleGroups.length === 0 && !heroWarningSummary) {
             return null;
