@@ -121,15 +121,12 @@ export function collectTrayQuotaAlerts(params: {
     alerts.push({ key: 'stale-groups', text: staleText });
   }
 
-  const filteredContract: QuotaContractView =
-    staleInfo.count > 0
-      ? {
-          ...quotaContract,
-          quotaWarnings: quotaContract.quotaWarnings.filter((w) => !String(w ?? '').trim().startsWith('CARRIED_GROUPS')),
-        }
-      : quotaContract;
-  const excluding = [localRefreshError, staleInfo.count > 0 ? 'stale-groups' : ''].filter(Boolean);
-  const warningSummary = formatQuotaWarningSummary(filteredContract, locale, excluding);
+  const warningSummary = formatQuotaWarningSummary(
+    quotaContract,
+    locale,
+    localRefreshError ? [localRefreshError] : [],
+    { suppressCarriedGroups: staleInfo.count > 0 },
+  );
   if (warningSummary) {
     alerts.push({ key: 'local-warnings', text: maskText(warningSummary) });
   }

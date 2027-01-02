@@ -11,7 +11,7 @@ export function RenameAccountModal({
   account: { id: string; email: string; name?: string } | null;
   onClose: () => void;
 }) {
-  const { t, locale, config, fetchAccounts, showToast } = useApp();
+  const { t, locale, config, reachable, fetchAccounts, showToast } = useApp();
   const [name, setName] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -37,7 +37,7 @@ export function RenameAccountModal({
     trimmed !== (account?.name ?? '').trim();
 
   const handleSave = async () => {
-    if (!account || !canSave || saving) return;
+    if (!reachable || !account || !canSave || saving) return;
     setSaving(true);
     try {
       await backendRequest({ command: 'account_rename', id: account.id, name: trimmed });
@@ -85,7 +85,7 @@ export function RenameAccountModal({
             setName(e.target.value);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && canSave) void handleSave();
+            if (e.key === 'Enter' && reachable && canSave) void handleSave();
           }}
         />
         <div className="gb-divider" />
@@ -96,7 +96,7 @@ export function RenameAccountModal({
           <button
             type="button"
             className="gb-btn gb-btn-primary"
-            disabled={!canSave || saving}
+            disabled={!reachable || !canSave || saving}
             onClick={handleSave}
           >
             {t('common.save')}

@@ -65,6 +65,7 @@ export interface UsageLogConversationListProps {
   query: string;
   loading: boolean;
   exporting: boolean;
+  reachable?: boolean;
   error: string | null;
   hasActiveFilters: boolean;
   hasSearchQuery: boolean;
@@ -94,6 +95,7 @@ export function UsageLogConversationList({
   query,
   loading,
   exporting,
+  reachable = true,
   error,
   hasActiveFilters,
   hasSearchQuery,
@@ -122,13 +124,44 @@ export function UsageLogConversationList({
           paddingRight: 2,
         }}
       >
-        {error ? (
+        {rows.length > 0 && (!reachable || error) && (
+          <div
+            className="gb-subcard"
+            data-testid="win-usage-conv-offline-banner"
+            style={{
+              padding: '7px 10px',
+              fontSize: 11.5,
+              color: 'var(--warning)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span>
+              {!reachable
+                ? t('menu_panel.usage.service_offline')
+                : t('usage_log.status.read_failed', { error: maskText(error) })}
+            </span>
+            {reachable && error && (
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={loading || exporting}
+                onClick={onRetry}
+              >
+                {t('usage.error.retry')}
+              </button>
+            )}
+          </div>
+        )}
+        {error && rows.length === 0 ? (
           <div style={{ textAlign: 'center', color: 'var(--danger)', padding: 40, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-            <div>{t('usage_log.status.read_failed', { error: maskText(error) })}</div>
+            <div>{!reachable ? t('menu_panel.usage.service_offline') : t('usage_log.status.read_failed', { error: maskText(error) })}</div>
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting}
+              disabled={!reachable || loading || exporting}
               onClick={onRetry}
             >
               {t('usage.error.retry')}
@@ -210,6 +243,7 @@ export function UsageLogConversationList({
                   code,
                   count: formatInteger(row.request_count, locale),
                 })}
+                disabled={!reachable || exporting}
                 onClick={() =>
                   handleSelectConversation(
                     row.conversation_id,
@@ -315,7 +349,7 @@ export function UsageLogConversationList({
 
       {/* Footer / Pagination */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {!error && (
+        {(!error || rows.length > 0) && (
           <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
             {rows.length > 0
               ? t('usage_log.conv.status_page', {
@@ -331,13 +365,13 @@ export function UsageLogConversationList({
                   : t('usage_log.conv.empty')}
           </div>
         )}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: error ? 'flex-end' : 'space-between', gap: 8 }}>
-          {!error && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: error && rows.length === 0 ? 'flex-end' : 'space-between', gap: 8 }}>
+          {(!error || rows.length > 0) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={loading || exporting || offset <= 0}
+                disabled={!reachable || loading || exporting || offset <= 0}
                 onClick={() => handlePageStep(Math.max(0, offset - pageSize))}
               >
                 {t('usage_log.prev_page')}
@@ -345,7 +379,7 @@ export function UsageLogConversationList({
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={loading || exporting || offset + rows.length >= total}
+                disabled={!reachable || loading || exporting || offset + rows.length >= total}
                 onClick={() => handlePageStep(offset + pageSize)}
               >
                 {t('usage_log.next_page')}
@@ -356,7 +390,7 @@ export function UsageLogConversationList({
                 aria-label={t('usage_log.page_a11y')}
                 style={{ width: 48, height: 28, textAlign: 'center', padding: '0 6px' }}
                 value={pageInput}
-                disabled={loading || exporting || total === 0}
+                disabled={!reachable || loading || exporting || total === 0}
                 onChange={(e) => setPageInput(e.target.value)}
                 onBlur={handleJumpPage}
                 onKeyDown={(e) => {

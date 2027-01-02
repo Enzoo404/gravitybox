@@ -19,6 +19,7 @@ export interface UsageLogToolbarProps {
   query: string;
   loading: boolean;
   exporting: boolean;
+  reachable?: boolean;
   onCancelExport?: () => void;
   hasEventRows: boolean;
   exportMenuOpen: boolean;
@@ -52,6 +53,7 @@ export function UsageLogToolbar({
   query,
   loading,
   exporting,
+  reachable = true,
   onCancelExport,
   hasEventRows,
   exportMenuOpen,
@@ -71,6 +73,7 @@ export function UsageLogToolbar({
   onPeriodChange,
   onReturnToCustomRange,
 }: UsageLogToolbarProps) {
+  const controlsDisabled = exporting || !reachable;
   const isConversationList = viewMode === 'conversations' && drillConversation === null;
   const isConversationDrilldown = viewMode === 'conversations' && drillConversation !== null;
   const drillTitleText = drillConversation
@@ -115,7 +118,7 @@ export function UsageLogToolbar({
               tabIndex={viewMode === 'events' ? 0 : -1}
               data-testid="win-usage-log-mode-events"
               className={`gb-segmented-btn ${viewMode === 'events' ? 'active' : ''}`}
-              disabled={exporting}
+              disabled={controlsDisabled}
               onClick={() => onViewModeChange('events')}
             >
               {t('usage_log.mode.events')}
@@ -127,7 +130,7 @@ export function UsageLogToolbar({
               tabIndex={viewMode === 'conversations' ? 0 : -1}
               data-testid="win-usage-log-mode-conversations"
               className={`gb-segmented-btn ${viewMode === 'conversations' ? 'active' : ''}`}
-              disabled={exporting}
+              disabled={controlsDisabled}
               onClick={() => onViewModeChange('conversations')}
             >
               {t('usage_log.mode.conversations')}
@@ -135,7 +138,12 @@ export function UsageLogToolbar({
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="gb-btn gb-btn-sm" disabled={loading || exporting} onClick={onRefresh}>
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            disabled={loading || controlsDisabled}
+            onClick={onRefresh}
+          >
             <RotateCw size={12} className={loading ? 'gb-spin' : undefined} />
             <span>{t('common.refresh')}</span>
           </button>
@@ -148,7 +156,7 @@ export function UsageLogToolbar({
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={loading || exporting || isConversationList || !hasEventRows}
+              disabled={loading || controlsDisabled || isConversationList || !hasEventRows}
               aria-haspopup="menu"
               aria-expanded={exportMenuOpen}
               onClick={onToggleExportMenu}
@@ -156,7 +164,7 @@ export function UsageLogToolbar({
               <Download size={12} />
               <span>{exporting ? t('usage_log.loading') : t('usage.export_btn')}</span>
             </button>
-            {exportMenuOpen && !loading && !exporting && !isConversationList && hasEventRows && (
+            {exportMenuOpen && !loading && !controlsDisabled && !isConversationList && hasEventRows && (
               <div
                 role="menu"
                 className="gb-dropdown"
@@ -197,7 +205,7 @@ export function UsageLogToolbar({
               isConversationList ? t('usage_log.conv.search_placeholder') : t('usage_log.search_placeholder')
             }
             value={query}
-            disabled={exporting}
+            disabled={controlsDisabled}
             onChange={(e) => onQueryChange(e.target.value)}
           />
         </div>
@@ -207,7 +215,7 @@ export function UsageLogToolbar({
             style={{ height: 30, fontSize: 12, maxWidth: 160 }}
             aria-label={t('usage_log.env.a11y')}
             value={environmentId}
-            disabled={exporting}
+            disabled={controlsDisabled}
             onChange={(e) => onEnvironmentChange(e.target.value)}
           >
             <option value="all">{t('usage_log.env.all')}</option>
@@ -225,7 +233,7 @@ export function UsageLogToolbar({
             style={{ height: 30, fontSize: 12, maxWidth: 170 }}
             aria-label={t('usage_log.account.a11y')}
             value={accountId}
-            disabled={exporting}
+            disabled={controlsDisabled}
             onChange={(e) => onAccountChange(e.target.value)}
           >
             <option value="all">{t('usage_log.account.all')}</option>
@@ -243,7 +251,7 @@ export function UsageLogToolbar({
             style={{ height: 30, fontSize: 12 }}
             aria-label={t('usage_log.sort.a11y')}
             value={sortBy}
-            disabled={exporting}
+            disabled={controlsDisabled}
             onChange={(e) => onSortByChange(e.target.value as UsageConversationSortBy)}
           >
             <option value="cost">{t('usage_log.sort.cost')}</option>
@@ -267,7 +275,7 @@ export function UsageLogToolbar({
               type="button"
               aria-pressed={!usingCustomRange && period === p}
               className={`gb-segmented-btn gb-focusable ${!usingCustomRange && period === p ? 'active' : ''}`}
-              disabled={exporting}
+              disabled={controlsDisabled}
               onClick={() => onPeriodChange(p)}
             >
               {t(`usage.period.${p}`)}
@@ -279,7 +287,7 @@ export function UsageLogToolbar({
               data-testid="win-usage-log-custom-period"
               aria-pressed={usingCustomRange}
               className={`gb-segmented-btn gb-focusable ${usingCustomRange ? 'active' : ''}`}
-              disabled={exporting}
+              disabled={controlsDisabled}
               onClick={onReturnToCustomRange}
             >
               {t('usage.period.custom')}
@@ -298,7 +306,7 @@ export function UsageLogToolbar({
             className="gb-btn gb-btn-sm"
             data-testid="win-usage-log-drill-pill"
             aria-label={t('usage_log.conv.drill_a11y', { code: drillConversation.code })}
-            disabled={exporting}
+            disabled={controlsDisabled}
             style={{ height: 26, padding: '0 9px', gap: 3, flexShrink: 0 }}
             onClick={onClearDrilldown}
           >

@@ -591,14 +591,3 @@ export function formatUsageEventsCsvChunk(params: {
   }
   return `${lines.join('\r\n')}\r\n`;
 }
-
-export function buildUsageEventsCsv(params: {
-  rows: UsageEventRow[];
-  period: string;
-  environmentId: string;
-  accountId: string;
-  maskAccountText?: (value: string) => string;
-}): string {
-  const body = formatUsageEventsCsvChunk(params);
-  return `${UTF8_BOM}${USAGE_EVENTS_CSV_HEADER}\r\n${body}`;
-}

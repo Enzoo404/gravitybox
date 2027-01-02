@@ -1028,7 +1028,9 @@ test('B07-02: 未登记离线无点 user@host SSH 历史明细在遮挡 JSON/CSV
     createUsageExportMask,
     createUsageExportRedactionState,
     redactUsageExport,
-    buildUsageEventsCsv,
+    USAGE_EVENTS_CSV_BOM,
+    USAGE_EVENTS_CSV_HEADER,
+    formatUsageEventsCsvChunk,
   } = csvMod;
 
   // 注册列表中刻意不包含历史离线 SSH 身份和无点主机名
@@ -1088,13 +1090,13 @@ test('B07-02: 未登记离线无点 user@host SSH 历史明细在遮挡 JSON/CSV
     environment_id: 'ssh:offline888888',
     environment_label: 'ops@cluster2',
   };
-  const csvBytes = buildUsageEventsCsv({
+  const csvBytes = `${USAGE_EVENTS_CSV_BOM}${USAGE_EVENTS_CSV_HEADER}\r\n${formatUsageEventsCsvChunk({
     rows: [syntheticUnregisteredRow, syntheticUnregisteredRow, syntheticSecondHostRow],
     period: '30d',
     environmentId: 'all',
     accountId: 'acc-offline-9',
     maskAccountText: maskText,
-  });
+  })}`;
   for (const forbidden of ['sshdeploy', 'gpuhost', 'ops@cluster2', 'hidden-remote@example.invalid', 'offline999999', 'offline888888', 'acc-offline-9']) {
     assert.ok(!csvBytes.includes(forbidden), `CSV 导出字节泄露敏感标识 ${forbidden}: ${csvBytes}`);
   }

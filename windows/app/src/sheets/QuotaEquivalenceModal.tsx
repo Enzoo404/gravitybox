@@ -494,7 +494,9 @@ export function QuotaEquivalenceModal({
                   type="button"
                   className="gb-quota-est-inspect-btn gb-focusable"
                   data-testid={`win-quota-est-retry-${option.id}`}
+                  disabled={!reachable}
                   onClick={() => {
+                    if (!reachable) return;
                     setRulesOpen(false);
                     setRefreshTick((v) => v + 1);
                   }}

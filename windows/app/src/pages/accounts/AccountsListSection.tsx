@@ -40,6 +40,8 @@ export interface AccountsListSectionProps {
   openMenuId: string | null;
   menuContainerRef: RefObject<HTMLDivElement | null>;
   reachable: boolean;
+  reconnecting?: boolean;
+  onReconnect?: () => void;
   switchingAccount: boolean;
   quotaRefreshing: boolean;
   remoteSyncing: boolean;
@@ -75,6 +77,8 @@ export function AccountsListSection({
   openMenuId,
   menuContainerRef,
   reachable,
+  reconnecting,
+  onReconnect,
   switchingAccount,
   quotaRefreshing,
   remoteSyncing,
@@ -118,7 +122,7 @@ export function AccountsListSection({
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
             {reachable ? t('accounts.empty.subtitle') : t('assistant_account.service_not_ready')}
           </div>
-          {reachable && (
+          {reachable ? (
             <button
               type="button"
               className="gb-btn gb-btn-primary"
@@ -127,7 +131,18 @@ export function AccountsListSection({
             >
               {t('accounts.add_btn')}
             </button>
-          )}
+          ) : onReconnect ? (
+            <button
+              type="button"
+              className="gb-btn gb-btn-primary"
+              data-testid="win-accounts-reconnect-btn"
+              style={{ marginTop: 8 }}
+              disabled={Boolean(reconnecting)}
+              onClick={onReconnect}
+            >
+              {t('common.reconnect')}
+            </button>
+          ) : null}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -155,10 +170,10 @@ export function AccountsListSection({
             return (
               <div
                 key={acc.id}
-                draggable={!isActive}
-                onDragStart={() => !isActive && setDragId(acc.id)}
+                draggable={!isActive && reachable}
+                onDragStart={() => !isActive && reachable && setDragId(acc.id)}
                 onDragOver={(e) => {
-                  if (!isActive && dragId && dragId !== acc.id) {
+                  if (!isActive && reachable && dragId && dragId !== acc.id) {
                     e.preventDefault();
                     setDragOverId(acc.id);
                   }
@@ -166,7 +181,7 @@ export function AccountsListSection({
                 onDragLeave={() => setDragOverId((cur) => (cur === acc.id ? null : cur))}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (dragId) void handleDropReorder(dragId, acc.id);
+                  if (reachable && dragId) void handleDropReorder(dragId, acc.id);
                 }}
                 onDragEnd={() => {
                   setDragId(null);
@@ -282,7 +297,11 @@ export function AccountsListSection({
                       data-account-menu-trigger={acc.id}
                       aria-haspopup="menu"
                       aria-expanded={openMenuId === acc.id}
-                      onClick={() => setOpenMenuId((cur) => (cur === acc.id ? null : acc.id))}
+                      disabled={!reachable}
+                      onClick={() => {
+                        if (!reachable) return;
+                        setOpenMenuId((cur) => (cur === acc.id ? null : acc.id));
+                      }}
                       aria-label={t('accounts.a11y.actions', { account: displayName || displayEmail })}
                     >
                       <MoreHorizontal size={15} />
@@ -320,8 +339,10 @@ export function AccountsListSection({
                         <button
                           type="button"
                           className="gb-dropdown-item"
+                          disabled={!reachable}
                           onClick={() => {
                             setOpenMenuId(null);
+                            if (!reachable) return;
                             setRenameTarget({ id: acc.id, email: acc.email, name: acc.name });
                           }}
                         >
@@ -332,6 +353,7 @@ export function AccountsListSection({
                           type="button"
                           className="gb-dropdown-item"
                           disabled={
+                            !reachable ||
                             isActive ||
                             index <= (accounts.some((a) => a.id === activeAccountId) ? 1 : 0)
                           }
@@ -343,7 +365,7 @@ export function AccountsListSection({
                         <button
                           type="button"
                           className="gb-dropdown-item"
-                          disabled={isActive || index >= accounts.length - 1}
+                          disabled={!reachable || isActive || index >= accounts.length - 1}
                           onClick={() => void handleMove(acc.id, 1)}
                         >
                           <ArrowDown size={13} />
@@ -353,7 +375,7 @@ export function AccountsListSection({
                         <button
                           type="button"
                           className="gb-dropdown-item danger"
-                          disabled={isActive}
+                          disabled={!reachable || isActive}
                           onClick={() => void handleDelete(acc)}
                         >
                           <Trash2 size={13} />

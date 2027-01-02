@@ -19,6 +19,7 @@ export function AccountPolicyModal({
   const {
     t,
     locale,
+    reachable,
     accounts,
     activeAccountId,
     autoSwitchConfig,
@@ -116,7 +117,7 @@ export function AccountPolicyModal({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (!reachable || saving) return;
     setValidatedOnce(true);
     const check = validateThresholds(reserve, candidateMin);
     if (check.errorMsg) {
@@ -300,7 +301,7 @@ export function AccountPolicyModal({
             <button
               type="button"
               className="gb-btn gb-btn-primary"
-              disabled={saving}
+              disabled={saving || !reachable}
               onClick={handleSave}
             >
               {t('common.save')}

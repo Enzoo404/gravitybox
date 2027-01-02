@@ -4,6 +4,7 @@ import { ToggleSwitch } from '../../components/ToggleSwitch';
 import { formatBytes, formatInteger, formatShortDateTime } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
 import type { MaintenanceEntry, MaintenanceScanReply, MaintenanceSnapshot } from '../../lib/types';
+import { canRunMaintenanceRestore, canToggleMaintenanceScope } from './scan-state';
 
 export type MaintenanceDetailTab = 'runtime' | 'history' | 'protected' | 'snapshot' | null;
 
@@ -187,7 +188,7 @@ export function MaintenanceScopeAndFooter({
           </span>
           <ToggleSwitch
             checked={runtimeEnabled && runtimeBytes > 0}
-            disabled={busy || runtimeBytes <= 0}
+            disabled={!canToggleMaintenanceScope({ busy, reachable, bytes: runtimeBytes })}
             onChange={setRuntimeEnabled}
             ariaLabel={t('maintenance.simple.scope_runtime_a11y')}
           />
@@ -247,7 +248,7 @@ export function MaintenanceScopeAndFooter({
           </span>
           <ToggleSwitch
             checked={historyEnabled && historyBytes > 0}
-            disabled={busy || historyBytes <= 0}
+            disabled={!canToggleMaintenanceScope({ busy, reachable, bytes: historyBytes })}
             onChange={setHistoryEnabled}
             ariaLabel={t('maintenance.simple.scope_history_a11y')}
           />
@@ -307,7 +308,7 @@ export function MaintenanceScopeAndFooter({
             <button
               type="button"
               className="gb-btn gb-btn-sm"
-              disabled={busy}
+              disabled={!canRunMaintenanceRestore({ busy, reachable, hasRestorableSnapshot: Boolean(latestRestorable?.id) })}
               onClick={handleRestoreLatest}
             >
               {t('maintenance.simple.btn_undo')}
