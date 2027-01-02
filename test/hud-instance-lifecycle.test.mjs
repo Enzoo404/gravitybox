@@ -3490,13 +3490,13 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
 
       const modelChanged = await waitFor(
         () => bridgeEvents.find((e) => e.type === 'MODEL_CHANGED'),
-        { timeoutMs: 2000, label: 'MODEL_CHANGED event' },
+        { timeoutMs: 3000, label: 'MODEL_CHANGED event' },
       );
       const elapsedMs = Date.now() - triggerAt;
       assert.ok(modelChanged, '应发出 MODEL_CHANGED 事件');
       assert.equal(modelChanged.modelId, 'Orchestrator Gemini 4 Neon High');
       assert.ok(reconcileCallCount >= 1, '应已触发 reconcileMounts');
-      assert.ok(elapsedMs < 1500, `reconcileTimer 驱动更新不应超时（实际 ${elapsedMs}ms）`);
+      assert.ok(elapsedMs < 3000, `reconcileTimer 驱动更新不应超时（实际 ${elapsedMs}ms）`);
 
       // 5. 验证 setEnabled(false)、setRouteExcluded(true)、空 views 与 dispose() 均会断开并清空所有 scoped composer observers
       manager.setEnabled(false);

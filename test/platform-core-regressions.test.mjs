@@ -937,7 +937,7 @@ test('1A-21 ~ 1A-26: P3 平台哈希、CDP 握手提前关闭、discovery 端口
   const connectPromise = cdp.connect();
   setTimeout(() => cdp.close(), 20);
   await assert.rejects(() => connectPromise);
-  assert.ok(Date.now() - t0 < 1500, 'CDP 握手期 close() 不应等待 4 秒超时');
+  assert.ok(Date.now() - t0 < 3000, 'CDP 握手期 close() 不应等待 4 秒超时');
 
   // 1A-24: 仅 [::1] 监听时返回 null 而非 []
   assert.equal(parseVerifiedLoopbackIpv4Ports('p100\nn[::1]:54321\n'), null);

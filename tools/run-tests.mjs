@@ -48,8 +48,25 @@ export function buildSanitizedTestEnv(baseEnv = process.env) {
   return env;
 }
 
+export const DARWIN_UNIT_TESTS = Object.freeze([
+  'account-lifecycle.test.mjs',
+  'accounts-infra-regressions.test.mjs',
+  'gate-hardening.test.mjs',
+  'i18n-foundation.test.mjs',
+  'release-arch.test.mjs',
+  'release-consistency.test.mjs',
+]);
+
+const DARWIN_UNIT_TEST_SET = new Set(DARWIN_UNIT_TESTS);
+
 export function selectTestFiles(entries, mode = 'all') {
-  if (!['all', 'native', 'fast'].includes(mode)) throw new Error(`未知测试范围：${mode}`);
+  if (!['all', 'native', 'fast', 'darwin'].includes(mode)) throw new Error(`未知测试范围：${mode}`);
+  if (mode === 'darwin') {
+    return entries
+      .filter((name) => DARWIN_UNIT_TEST_SET.has(name))
+      .sort()
+      .map((name) => join('test', name));
+  }
   return entries
     .filter((name) => name.endsWith('.test.mjs'))
     .filter((name) => mode === 'all' || name.startsWith('native-') === (mode === 'native'))
@@ -122,8 +139,8 @@ export function parseRunTestArgs(args) {
       continue;
     }
     if (arg.startsWith('-')) {
-      if (!['--native', '--fast'].includes(arg)) {
-        throw new Error('用法：node tools/run-tests.mjs [--native | --fast | <test-file.mjs> ...] [--failed-first]');
+      if (!['--native', '--fast', '--darwin'].includes(arg)) {
+        throw new Error('用法：node tools/run-tests.mjs [--native | --fast | --darwin | <test-file.mjs> ...] [--failed-first]');
       }
       modeFlags.push(arg);
     } else {
@@ -131,7 +148,7 @@ export function parseRunTestArgs(args) {
     }
   }
   if (modeFlags.length > 1 || (modeFlags.length > 0 && files.length > 0)) {
-    throw new Error('用法：node tools/run-tests.mjs [--native | --fast | <test-file.mjs> ...] [--failed-first]');
+    throw new Error('用法：node tools/run-tests.mjs [--native | --fast | --darwin | <test-file.mjs> ...] [--failed-first]');
   }
   if (files.length > 0) {
     return failedFirst ? { mode: 'explicit', files, failedFirst } : { mode: 'explicit', files };
@@ -222,6 +239,10 @@ async function main() {
   if (process.platform !== 'darwin') {
     if (parsed.mode === 'native') {
       process.stdout.write(`[run-tests] ${process.platform} 环境无 macOS Swift 工具链，跳过 macOS native-*.test.mjs\n`);
+      return;
+    }
+    if (parsed.mode === 'darwin') {
+      process.stdout.write(`[run-tests] ${process.platform} 环境跳过 macOS 专属单元测试（--darwin）\n`);
       return;
     }
     if (parsed.mode === 'all') {

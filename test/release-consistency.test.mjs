@@ -374,7 +374,11 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
   assert.ok(preCheck.warnings.some((w) => w.code === 'DMG_MISSING'));
   assert.ok(preCheck.warnings.some((w) => w.code === 'SUMMARY_MISSING'));
 
-  if (process.platform !== 'darwin') {
+  await t.test('non-macOS fallback stamps build_verified without DMG consistency', async (st) => {
+    if (process.platform === 'darwin') {
+      st.skip('non-macOS fallback branch');
+      return;
+    }
     const initialWinDigest = process.platform === 'win32' ? await windowsSourceDigest(root) : null;
     const nonMacStamped = await finalizeReleaseStamp({
       root,
@@ -389,71 +393,77 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
     assert.equal(written.stage, 'build_verified', 'non-macOS platforms must never claim final_verified without DMG consistency');
     assert.equal(written.manualAcceptanceVerified, false);
     assert.equal(written.strictConsistency, false);
-    return;
-  }
-
-  // 1) strict=true with no historical stamp/DMG/summary must fail and NOT write verified-release.json
-  await assert.rejects(
-    () =>
-      finalizeReleaseStamp({
-        root,
-        version: '1.4.2',
-        initialDigest: digest,
-        initialWinDigest: null,
-        strict: true,
-        scope,
-        installedApp: isolatedInstalledApp,
-      }),
-    /发布一致性检查未通过/,
-  );
-  assert.equal(
-    existsSync(join(root, '.cache/gate/verified-release.json')),
-    false,
-    'strict failure must not issue stamp',
-  );
-
-  // 2) First-time build (strict=false) succeeds and marks stage=build_verified, manualAcceptanceVerified=false
-  const stamped = await finalizeReleaseStamp({
-    root,
-    version: '1.4.2',
-    initialDigest: digest,
-    initialWinDigest: null,
-    strict: false,
-    scope,
-    nativeUiTypechecked: true,
-    installedApp: isolatedInstalledApp,
-  });
-  assert.equal(existsSync(stamped.verifiedPath), true);
-  const written = JSON.parse(readFileSync(stamped.verifiedPath, 'utf8'));
-  assert.equal(written.stage, 'build_verified');
-  assert.equal(written.manualAcceptanceVerified, false);
-  assert.equal(written.strictConsistency, false);
-  assert.deepEqual(written.nativeUi, {
-    included: false,
-    typechecked: true,
-    command: 'npm run test:native-ui',
   });
 
-  // 3) Even after first-time build stamp exists, strict=true still rejects (no summary/DMG) and does NOT overwrite stamp
-  const stampBeforeStrict = readFileSync(stamped.verifiedPath, 'utf8');
-  await assert.rejects(
-    () =>
-      finalizeReleaseStamp({
-        root,
-        version: '1.4.2',
-        initialDigest: digest,
-        initialWinDigest: null,
-        strict: true,
-        scope,
-        installedApp: isolatedInstalledApp,
-      }),
-    /发布一致性检查未通过/,
-  );
-  assert.equal(
-    readFileSync(stamped.verifiedPath, 'utf8'),
-    stampBeforeStrict,
-    'strict failure must not refresh existing stamp',
-  );
+  await t.test('macOS strict DMG consistency enforcement and first-build stamp', async (st) => {
+    if (process.platform !== 'darwin') {
+      st.skip('macOS-only DMG consistency enforcement');
+      return;
+    }
+
+    // 1) strict=true with no historical stamp/DMG/summary must fail and NOT write verified-release.json
+    await assert.rejects(
+      () =>
+        finalizeReleaseStamp({
+          root,
+          version: '1.4.2',
+          initialDigest: digest,
+          initialWinDigest: null,
+          strict: true,
+          scope,
+          installedApp: isolatedInstalledApp,
+        }),
+      /发布一致性检查未通过/,
+    );
+    assert.equal(
+      existsSync(join(root, '.cache/gate/verified-release.json')),
+      false,
+      'strict failure must not issue stamp',
+    );
+
+    // 2) First-time build (strict=false) succeeds and marks stage=build_verified, manualAcceptanceVerified=false
+    const stamped = await finalizeReleaseStamp({
+      root,
+      version: '1.4.2',
+      initialDigest: digest,
+      initialWinDigest: null,
+      strict: false,
+      scope,
+      nativeUiTypechecked: true,
+      installedApp: isolatedInstalledApp,
+    });
+    assert.equal(existsSync(stamped.verifiedPath), true);
+    const written = JSON.parse(readFileSync(stamped.verifiedPath, 'utf8'));
+    assert.equal(written.stage, 'build_verified');
+    assert.equal(written.manualAcceptanceVerified, false);
+    assert.equal(written.strictConsistency, false);
+    assert.deepEqual(written.nativeUi, {
+      included: false,
+      typechecked: true,
+      command: 'npm run test:native-ui',
+    });
+
+    // 3) Even after first-time build stamp exists, strict=true still rejects (no summary/DMG) and does NOT overwrite stamp
+    const stampBeforeStrict = readFileSync(stamped.verifiedPath, 'utf8');
+    await assert.rejects(
+      () =>
+        finalizeReleaseStamp({
+          root,
+          version: '1.4.2',
+          initialDigest: digest,
+          initialWinDigest: null,
+          strict: true,
+          scope,
+          installedApp: isolatedInstalledApp,
+        }),
+      /发布一致性检查未通过/,
+    );
+    assert.equal(
+      readFileSync(stamped.verifiedPath, 'utf8'),
+      stampBeforeStrict,
+      'strict failure must not refresh existing stamp',
+    );
+  });
 });
 
 test('09: Audit-#7 & #8 regressions — failed/empty manual evidence never promoted; string targeted scope never degraded to full', async (t) => {

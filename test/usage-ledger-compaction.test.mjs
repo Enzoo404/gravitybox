@@ -15,6 +15,7 @@ import {
   isLedgerStorageCompacted,
 } from '../dist/usage/ledger-compact.js';
 import { ensureLedgerSchemaInitialized } from '../dist/usage/worker-validation.js';
+import { withFixedLocalNoon } from './helpers/clock.mjs';
 import {
   hasLegacyEmailOnlyIndexRows,
   isEmailSharedAcrossMultipleIds,
@@ -36,7 +37,6 @@ function makeLongPrice(model, input, output, cached) {
       platform: 'Google Cloud Standard Global API',
       conditions: 'Long pricing provenance text repeated verbatim across hundreds of thousands of rows in legacy ledgers to simulate real 400-byte unit_price inflation.',
       checkedAt: '2026-11-02',
-      validUntil: '2026-12-31T23:59:59Z',
       verification: 'confirmed',
     },
   };
@@ -54,7 +54,7 @@ test('Ledger compaction: rate_profiles normalization, zero placeholder aliases, 
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const now = Math.floor(Date.now() / 1000);
+  const { nowSec: now } = withFixedLocalNoon(t);
   const priceA = makeLongPrice('gemini-4-neon', 3, 15, 0.15);
   const priceB = makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075);
   const prices = {
@@ -138,7 +138,7 @@ test('Ledger compaction: on-demand event_revisions undo preserves snapshot_pins 
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const now = Math.floor(Date.now() / 1000);
+  const { nowSec: now } = withFixedLocalNoon(t);
   const prices = { 'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15) };
 
   await ledger.save([
@@ -710,7 +710,7 @@ test('Pinned stale append-only pagination stays on v3 columnar index across unfi
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const now = Math.floor(Date.now() / 1000);
+  const { nowSec: now } = withFixedLocalNoon(t);
   const prices = {
     'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15),
     'claude-sonnet-4-6': makeLongPrice('claude-sonnet-4-6', 3, 15, 0.3),
@@ -947,7 +947,7 @@ test('Pinned stale pagination falls back to _pinned_revs on mid-pin overwrite an
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const now = Math.floor(Date.now() / 1000);
+  const { nowSec: now } = withFixedLocalNoon(t);
   const prices = { 'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15) };
 
   await ledger.save([

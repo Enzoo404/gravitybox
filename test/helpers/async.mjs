@@ -23,3 +23,15 @@ export async function waitFor(check, options = {}) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }
+
+/**
+ * Gracefully drains keep-alive sockets before closing a Node HTTP/HTTPS server,
+ * preventing sporadic shutdown hangs in test teardowns.
+ */
+export async function closeHttpServer(server) {
+  if (!server) return;
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
+  await new Promise((resolve) => server.close(() => resolve()));
+}

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { buildSanitizedTestEnv, parseRunTestArgs, selectTestFiles } from '../tools/run-tests.mjs';
+import { buildSanitizedTestEnv, DARWIN_UNIT_TESTS, parseRunTestArgs, selectTestFiles } from '../tools/run-tests.mjs';
 import { findChromeBinary, resolveChromeBinaryOrThrow } from '../tools/lib/chrome.mjs';
 import { isDirectEntry, SHA256_HEX_RE } from '../tools/lib/common.mjs';
 
@@ -121,11 +121,47 @@ test('tools/lib 与 run-tests: 共享 Chrome 探测、SHA256 正则、isDirectEn
   assert.deepEqual(parseRunTestArgs([]), { mode: 'all', files: [] });
   assert.deepEqual(parseRunTestArgs(['--fast']), { mode: 'fast', files: [] });
   assert.deepEqual(parseRunTestArgs(['--native']), { mode: 'native', files: [] });
+  assert.deepEqual(parseRunTestArgs(['--darwin']), { mode: 'darwin', files: [] });
   assert.deepEqual(parseRunTestArgs(['test/a.test.mjs', 'test/b.test.mjs']), {
     mode: 'explicit',
     files: ['test/a.test.mjs', 'test/b.test.mjs'],
   });
   assert.throws(() => parseRunTestArgs(['--typo']), /用法/);
   assert.throws(() => parseRunTestArgs(['--fast', '--native']), /用法/);
+  assert.throws(() => parseRunTestArgs(['--fast', '--darwin']), /用法/);
   assert.throws(() => parseRunTestArgs(['--fast', 'test/a.test.mjs']), /用法/);
+});
+
+test('Darwin 专属单测清单与 ci.yml 保持同步且无漂移漏测', async () => {
+  const testDir = new URL('./', import.meta.url);
+  const entries = (await readdir(testDir)).filter((name) => name.endsWith('.test.mjs')).sort();
+  const darwinSelected = selectTestFiles(entries, 'darwin');
+  assert.deepEqual(
+    darwinSelected,
+    [...DARWIN_UNIT_TESTS].sort().map((name) => join('test', name)),
+    'DARWIN_UNIT_TESTS 中的所有套件必须存在且全部被 --darwin 选中',
+  );
+
+  // 防止未来新增非 native-* 的 process.platform ===/!== 'darwin' 分支测试漏挂 macOS CI
+  const darwinPattern = /process\.platform\s*(?:===|!==)\s*['"]darwin['"]/;
+  const exemptNonBranching = new Set([
+    'gate-meta.test.mjs',
+    'gate-runner.test.mjs',
+  ]);
+  const missingFromManifest = [];
+  for (const name of entries) {
+    if (name.startsWith('native-') || exemptNonBranching.has(name)) continue;
+    const src = await readFile(new URL(name, testDir), 'utf8');
+    if (darwinPattern.test(src) && !DARWIN_UNIT_TESTS.includes(name)) {
+      missingFromManifest.push(name);
+    }
+  }
+  assert.deepEqual(
+    missingFromManifest,
+    [],
+    `新增含 Darwin 专属分支的单测必须加入 tools/run-tests.mjs 的 DARWIN_UNIT_TESTS：${missingFromManifest.join(', ')}`,
+  );
+
+  const ciYml = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.match(ciYml, /node tools\/run-tests\.mjs --darwin/, 'ci.yml 应使用单一真源 --darwin 模式');
 });

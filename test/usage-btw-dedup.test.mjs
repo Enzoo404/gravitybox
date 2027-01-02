@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { UsageStatsManager } from '../dist/usage.js';
@@ -11,6 +10,7 @@ import { scanDatabaseEvents } from '../dist/usage-scanner.js';
 import { USAGE_PROJECTION_VERSION } from '../dist/protobuf-projection.js';
 import { isFileCacheEntryReusable } from '../dist/usage-types.js';
 import { ProtobufWriter as W } from '../dist/protobuf.js';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 function makeGenBlob({
   model = 'gemini-3.8-flash',
@@ -56,14 +56,14 @@ function makeGenBlob({
 }
 
 async function withFixture(t, fn) {
-  const root = await mkdtemp(join(tmpdir(), 'gb-btw-dedup-'));
+  const sandbox = await createSandbox(t, 'gb-btw-dedup-');
+  const root = sandbox.dir;
   const stateDir = join(root, 'state');
   const geminiDir = join(root, 'gemini');
   const convDir = join(geminiDir, 'antigravity', 'conversations');
   await mkdir(stateDir, { recursive: true });
   await mkdir(convDir, { recursive: true });
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return fn({ root, stateDir, geminiDir, convDir });
+  return fn({ root, stateDir, geminiDir, convDir, register: sandbox.register });
 }
 
 test('USAGE_PROJECTION_VERSION bumped to 7 invalidates older fileCache entries', () => {
@@ -151,8 +151,9 @@ test('(a) scanDatabaseEvents skips cloned prefix genRows (stepIndices <= forkSte
 });
 
 test('(b, c, d) purgeForkedClones atomically deletes pre-existing clone rows across all 4 tables, updates mirror, is idempotent, and fixes aggregate()', async t => {
-  await withFixture(t, async ({ stateDir }) => {
+  await withFixture(t, async ({ stateDir, register }) => {
     const ledger = new UsageLedger(stateDir);
+    register(() => ledger.close(2000));
     const now = Math.floor(Date.now() / 1000) - 120;
     const prices = {
       'gemini-3.8-flash': {
@@ -258,9 +259,13 @@ test('(b, c, d) purgeForkedClones atomically deletes pre-existing clone rows acr
     // Main cost: (1*1 + 0.25*4) + (0.5*1 + 0.1*4) = 2.0 + 0.9 = 2.9; Clone: 2.9; Post-fork: 0.2*1 + 0.05*4 = 0.4 => 6.2
     assert.ok(Math.abs(beforeAgg.all_time.estimated_usd - 6.2) < 1e-6);
 
+    let rateChangeVerBefore;
     const dbBefore = new DatabaseSync(ledger.path, { readOnly: true });
-    const rateChangeVerBefore = Number(dbBefore.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v);
-    dbBefore.close();
+    try {
+      rateChangeVerBefore = Number(dbBefore.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v);
+    } finally {
+      dbBefore.close();
+    }
 
     // Purge cloned indices [0, 1] for btw-convo.db
     const purgeRes1 = await ledger.purgeForkedClones([{ dbFile: 'btw-convo.db', excludedGenIndices: [0, 1] }]);
@@ -268,27 +273,31 @@ test('(b, c, d) purgeForkedClones atomically deletes pre-existing clone rows acr
     assert.equal(purgeRes1.deleted, 3);
 
     // Verify all 4 tables in SQLite
+    let rateChangeVerAfter;
     const dbAfter = new DatabaseSync(ledger.path, { readOnly: true });
-    const remainingEvents = dbAfter.prepare('SELECT event_key FROM events ORDER BY event_key').all().map(r => r.event_key);
-    assert.deepEqual(
-      remainingEvents.sort(),
-      [mainEv0.event_key, mainEv1.event_key, btwPostFork2.event_key].sort()
-    );
-    const cloneKeys = [btwClone0.event_key, btwClone0OldKey, btwClone1.event_key, btwClone0.legacy_event_key, btwClone1.legacy_event_key];
-    for (const k of cloneKeys) {
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM events WHERE event_key=?').get(k).c), 0);
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_revisions WHERE event_key=?').get(k).c), 0);
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM rate_locks WHERE event_key=?').get(k).c), 0);
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_aliases WHERE event_key=? OR legacy_key=?').get(k, k).c), 0);
+    try {
+      const remainingEvents = dbAfter.prepare('SELECT event_key FROM events ORDER BY event_key').all().map(r => r.event_key);
+      assert.deepEqual(
+        remainingEvents.sort(),
+        [mainEv0.event_key, mainEv1.event_key, btwPostFork2.event_key].sort()
+      );
+      const cloneKeys = [btwClone0.event_key, btwClone0OldKey, btwClone1.event_key, btwClone0.legacy_event_key, btwClone1.legacy_event_key];
+      for (const k of cloneKeys) {
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM events WHERE event_key=?').get(k).c), 0);
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_revisions WHERE event_key=?').get(k).c), 0);
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM rate_locks WHERE event_key=?').get(k).c), 0);
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_aliases WHERE event_key=? OR legacy_key=?').get(k, k).c), 0);
+      }
+      for (const keepKey of [mainEv0.event_key, mainEv1.event_key, btwPostFork2.event_key]) {
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM events WHERE event_key=?').get(keepKey).c), 1);
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_revisions WHERE event_key=?').get(keepKey).c), 1);
+        assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM rate_locks WHERE event_key=?').get(keepKey).c), 1);
+      }
+      rateChangeVerAfter = Number(dbAfter.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v);
+      assert.ok(rateChangeVerAfter > rateChangeVerBefore);
+    } finally {
+      dbAfter.close();
     }
-    for (const keepKey of [mainEv0.event_key, mainEv1.event_key, btwPostFork2.event_key]) {
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM events WHERE event_key=?').get(keepKey).c), 1);
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM event_revisions WHERE event_key=?').get(keepKey).c), 1);
-      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS c FROM rate_locks WHERE event_key=?').get(keepKey).c), 1);
-    }
-    const rateChangeVerAfter = Number(dbAfter.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v);
-    assert.ok(rateChangeVerAfter > rateChangeVerBefore);
-    dbAfter.close();
 
     // Verify usage-rate-locks.json mirror refreshed
     const rawMirrorAfter = JSON.parse(await readFile(locksMirrorPath, 'utf8'));
@@ -303,8 +312,11 @@ test('(b, c, d) purgeForkedClones atomically deletes pre-existing clone rows acr
     const purgeRes2 = await ledger.purgeForkedClones([{ dbFile: 'btw-convo.db', excludedGenIndices: [0, 1] }]);
     assert.equal(purgeRes2.deleted, 0);
     const dbIdem = new DatabaseSync(ledger.path, { readOnly: true });
-    assert.equal(Number(dbIdem.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v), rateChangeVerAfter);
-    dbIdem.close();
+    try {
+      assert.equal(Number(dbIdem.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM rate_changes').get().v), rateChangeVerAfter);
+    } finally {
+      dbIdem.close();
+    }
 
     // (d) aggregate() reflects accurate non-duplicated tokens & USD
     const afterAgg = await ledger.aggregate({ prices, accounts: [], now });

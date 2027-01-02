@@ -268,13 +268,14 @@ test('P1-11 & P1-15: 仅含 modelOrAlias.model 的陌生模型不丢弃、PRO+Ul
   const { classifyWindow, normalizeLiveModels } = await import('../dist/quota.js');
 
   // P1-11: 缺少 modelId/id 时使用 modelOrAlias.model 作为后备身份
+  const nowMs = Date.now();
   const models = normalizeLiveModels([
     {
       modelOrAlias: { model: 'MODEL_PLACEHOLDER_M999' },
       label: 'Frontier Preview X',
-      quotaInfo: { remainingFraction: 0.75, resetTime: '2026-11-23T18:00:00Z' },
+      quotaInfo: { remainingFraction: 0.75, resetTime: new Date(nowMs + 3600_000).toISOString() },
     },
-  ], Date.now());
+  ], nowMs);
   assert.equal(models.length, 1);
   assert.equal(models[0].model_id, 'MODEL_PLACEHOLDER_M999');
   assert.equal(models[0].display_name, 'Frontier Preview X');

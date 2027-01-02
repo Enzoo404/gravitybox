@@ -993,6 +993,7 @@ test('远端完整目录热更新：全权接管公开 feedModels/aliases/active
     assert.equal(sync3.synced, true);
     assert.equal(sync3.unchanged, true);
   } finally {
+    srv.closeAllConnections?.();
     await new Promise((resolve) => srv.close(resolve));
   }
 });
@@ -1241,7 +1242,10 @@ test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查�
     if (mgr) await mgr.shutdown(1000);
     if (mgrSeed) await mgrSeed.shutdown(1000);
     if (mgrBeforeSync) await mgrBeforeSync.shutdown(1000);
-    if (srv) await new Promise((resolve) => srv.close(resolve));
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
     resetAndRegisterRemoteModelMetadata({});
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
@@ -1360,8 +1364,14 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
   let srv = null;
   let badSchemaSrv = null;
   t.after(async () => {
-    if (badSchemaSrv) await new Promise((resolve) => badSchemaSrv.close(resolve));
-    if (srv) await new Promise((resolve) => srv.close(resolve));
+    if (badSchemaSrv) {
+      badSchemaSrv.closeAllConnections?.();
+      await new Promise((resolve) => badSchemaSrv.close(resolve));
+    }
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
     resetAndRegisterRemoteModelMetadata({});
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
