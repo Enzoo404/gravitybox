@@ -25,10 +25,10 @@ extension MenuPanelController {
             quotaUnifiedContentStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
+        #if NATIVE_UI_TEST
         var assignedG5 = false
-        var assignedGW = false
         var assignedC5 = false
-        var assignedCW = false
+        #endif
 
         for (groupIdx, quotaGroup) in contract.displayGroups.enumerated() {
             if groupIdx > 0 {
@@ -70,19 +70,19 @@ extension MenuPanelController {
             quotaUnifiedContentStack.addArrangedSubview(groupStack)
             fillWidth(groupStack, in: quotaUnifiedContentStack)
 
+            #if NATIVE_UI_TEST
             let normalizedKey = quotaGroup.key.lowercased()
             if normalizedKey == "gemini" {
                 if let first = rowsForGroup.first { quotaGemini5h = first; assignedG5 = true }
-                if rowsForGroup.count > 1 { quotaGeminiWeekly = rowsForGroup[1]; assignedGW = true }
             } else if normalizedKey == "claude" || normalizedKey == "claude_gpt" {
                 if let first = rowsForGroup.first { quotaClaude5h = first; assignedC5 = true }
-                if rowsForGroup.count > 1 { quotaClaudeWeekly = rowsForGroup[1]; assignedCW = true }
             }
+            #endif
         }
+        #if NATIVE_UI_TEST
         if !assignedG5 { quotaGemini5h = MenuMeterRow(title: L10n.t("common.period.5h", fallback: "5 小时")) }
-        if !assignedGW { quotaGeminiWeekly = MenuMeterRow(title: L10n.t("common.period.weekly", fallback: "每周")) }
         if !assignedC5 { quotaClaude5h = MenuMeterRow(title: L10n.t("common.period.5h", fallback: "5 小时")) }
-        if !assignedCW { quotaClaudeWeekly = MenuMeterRow(title: L10n.t("common.period.weekly", fallback: "每周")) }
+        #endif
     }
 
     func syncQuotaTab() {

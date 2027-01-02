@@ -136,7 +136,8 @@ extension AccountsPage {
     }
 
     func updateAutoSwitchState() {
-        autoSwitchToggle.isEnabled = !savingPolicy
+        let reachable = app.reachable
+        autoSwitchToggle.isEnabled = reachable && !savingPolicy
         let isEnabled = autoSwitchToggle.state == .on
         let threshold = max(1, intVal(autoSwitchConfig, "reserve_percentage", fallback: intVal(autoSwitchConfig, "reservePercentage", fallback: 10)))
         let candidateMin = max(1, intVal(autoSwitchConfig, "candidate_min_percentage", fallback: intVal(autoSwitchConfig, "candidateMinPercentage", fallback: 30)))
@@ -187,7 +188,7 @@ extension AccountsPage {
             autoSwitchStatusBadge.title = L10n.t("accounts.smart_switch.disabled")
             autoSwitchStatusBadge.tint = Design.inactivePill
         }
-        configButton.isEnabled = true
+        configButton.isEnabled = reachable
         configButton.alphaValue = 1.0
     }
 
@@ -312,7 +313,7 @@ extension AccountsPage {
     }
 
     @objc func switchRecommendedAccount(_ sender: NSButton) {
-        guard let id = recommendedAccountId, !id.isEmpty, id != activeId else { return }
+        guard app.reachable, let id = recommendedAccountId, !id.isEmpty, id != activeId else { return }
         let btn = NSButton()
         btn.identifier = NSUserInterfaceItemIdentifier(id)
         switchCardAccountById(btn)
@@ -347,15 +348,20 @@ extension AccountsPage {
     }
 
     @objc func showPolicySettings() {
-        guard let window = app.window, window.activeSheetWindow == nil else { return }
+        guard app.reachable, let window = app.window, window.activeSheetWindow == nil else { return }
         let sheet = AccountPolicySheet(app: app, config: autoSwitchConfig) { [weak app = self.app] in app?.accountsPage?.fetchPolicy() }
         policySheet = sheet; sheet.show(in: window) { [weak self] in self?.policySheet = nil }
     }
 
     @objc func savePolicy() {
         guard !savingPolicy else { return }
-        let enabled = autoSwitchToggle.state == .on
         let oldEnabled = autoSwitchConfig["enabled"] as? Bool == true
+        guard app.reachable else {
+            autoSwitchToggle.state = oldEnabled ? .on : .off
+            updateAutoSwitchState()
+            return
+        }
+        let enabled = autoSwitchToggle.state == .on
         savingPolicy = true
         autoSwitchToggle.isEnabled = false
         updateAutoSwitchState()
@@ -368,7 +374,7 @@ extension AccountsPage {
         app.bridge.send(payload) { [weak self] response in
             guard let self else { return }
             self.savingPolicy = false
-            self.autoSwitchToggle.isEnabled = true
+            self.autoSwitchToggle.isEnabled = self.app.reachable
             switch response {
             case .failure(let error):
                 self.autoSwitchToggle.state = oldEnabled ? .on : .off
@@ -413,20 +419,22 @@ extension AccountsPage {
     }
 
     @objc func addAccount() {
-        guard let window = app.window, window.activeSheetWindow == nil else { return }
+        guard app.reachable, let window = app.window, window.activeSheetWindow == nil else { return }
         let sheet = AddAccountSheet(app: app, accountCount: accounts.count, accounts: accounts) { [weak app = self.app] in app?.accountsPage?.fetch(); app?.refresh() }
         addAccountSheet = sheet
         sheet.show(in: window) { [weak self] in self?.addAccountSheet = nil }
     }
 
     @objc func rollbackSwitch() {
-        guard let window = app.window, window.activeSheetWindow == nil, rollbackButton.isEnabled else { return }
+        guard app.reachable, !rollbackInFlight, let window = app.window, window.activeSheetWindow == nil, rollbackButton.isEnabled else { return }
         let presentRollbackConfirm: (AntigravityProcessInspection) -> Void = { [weak self] inspection in
-            guard let self, let window = self.app.window, window.activeSheetWindow == nil else {
-                self?.rollbackButton.isEnabled = true
+            guard let self, self.app.reachable, let window = self.app.window, window.activeSheetWindow == nil else {
+                self?.rollbackInFlight = false
+                self?.rollbackButton.isEnabled = self?.app.reachable ?? false
                 return
             }
-            self.rollbackButton.isEnabled = true
+            self.rollbackInFlight = false
+            self.rollbackButton.isEnabled = self.app.reachable
             let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -450,7 +458,8 @@ extension AccountsPage {
                 guard let self else { return }
                 self.app.bridge.send(["command": "account_switch_rollback"]) { [weak self] response in
                     guard let self else { return }
-                    self.rollbackButton.isEnabled = true
+                    self.rollbackInFlight = false
+                    self.rollbackButton.isEnabled = self.app.reachable
                     switch response {
                     case .success(let value):
                         let isPartial = (value["partial"] as? Bool == true) || ((value["cliPending"] as? Int ?? 0) > 0) || ((value["cliExternalConflicts"] as? Int ?? 0) > 0)
@@ -466,6 +475,11 @@ extension AccountsPage {
             }
             self.app.presentSheetAlert(alert) { [weak self] result in
                 guard let self, result == .alertFirstButtonReturn else { return }
+                guard self.app.reachable else {
+                    self.rollbackButton.isEnabled = false
+                    return
+                }
+                self.rollbackInFlight = true
                 self.rollbackButton.isEnabled = false
                 if hasDetachedOnly {
                     self.app.terminateDetachedDaemonsGracefully { [weak self] quitResult in
@@ -474,10 +488,12 @@ extension AccountsPage {
                         case .exited:
                             sendRollback()
                         case .uiStillRunning:
-                            self.rollbackButton.isEnabled = true
+                            self.rollbackInFlight = false
+                            self.rollbackButton.isEnabled = self.app.reachable
                             self.app.showMessage(L10n.t("assistant_account.quit_first"), error: true)
                         case .detachedDaemonsRemaining(let kinds, let pids):
-                            self.rollbackButton.isEnabled = true
+                            self.rollbackInFlight = false
+                            self.rollbackButton.isEnabled = self.app.reachable
                             self.app.showMessage(
                                 L10n.t("assistant_account.detached_daemons_remaining", [
                                     "kinds": Assistant.formatDetachedDaemonKinds(kinds),
@@ -496,6 +512,7 @@ extension AccountsPage {
         if Assistant.isAntigravityRunning() {
             presentRollbackConfirm(AntigravityProcessInspection(uiRoles: ["registered-app"], detachedDaemons: []))
         } else {
+            rollbackInFlight = true
             rollbackButton.isEnabled = false
             Assistant.inspectLiveAntigravityProcessesAsync { inspection in
                 presentRollbackConfirm(inspection)
@@ -508,7 +525,7 @@ extension AccountsPage {
 
     @objc func switchCardAccountById(_ sender: NSButton) {
         let id = sender.identifier?.rawValue ?? (accounts.indices.contains(sender.tag) ? accounts[sender.tag]["id"] as? String ?? "" : "")
-        guard !id.isEmpty, id != activeId else { return }
+        guard app.reachable, !id.isEmpty, id != activeId else { return }
         let targetAccount = accounts.first(where: { ($0["id"] as? String) == id })
         let email = targetAccount?["email"] as? String ?? ""
         let name = targetAccount?["name"] as? String ?? ""
@@ -518,34 +535,36 @@ extension AccountsPage {
     }
 
     @objc func refreshAccountFromMenu(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, !id.isEmpty else { return }
+        guard app.reachable, let id = sender.representedObject as? String, !id.isEmpty else { return }
         let btn = NSButton()
         btn.identifier = NSUserInterfaceItemIdentifier(id)
         refreshSingleAccountById(btn)
     }
 
     @objc func showAccountActions(_ sender: NSButton) {
-        guard let id = sender.identifier?.rawValue, let row = accounts.firstIndex(where: { $0["id"] as? String == id }) else { return }
+        guard app.reachable, let id = sender.identifier?.rawValue, let row = accounts.firstIndex(where: { $0["id"] as? String == id }) else { return }
         let menu = NSMenu(); menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector, enabled: Bool = true, tag: Int = 0) { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; item.representedObject = id; item.isEnabled = enabled; item.tag = tag; menu.addItem(item) }
+        let reachable = app.reachable
         let isRefreshing = app.quotaRefreshing || app.refreshingAccountIds.contains(id)
-        let canRefresh = app.reachable && !isRefreshing && app.pendingAccountTaskId == nil
+        let canRefresh = reachable && !isRefreshing && app.pendingAccountTaskId == nil
         add(isRefreshing ? L10n.t("accounts.menu.refreshing") : L10n.t("common.refresh_quota"), #selector(refreshAccountFromMenu(_:)), enabled: canRefresh)
         menu.addItem(.separator())
-        add(L10n.t("accounts.menu.rename"), #selector(renameAccount(_:)))
-        add(L10n.t("accounts.menu.move_up"), #selector(moveAccount(_:)), enabled: id != activeId && row > (accounts.contains { $0["id"] as? String == activeId } ? 1 : 0), tag: -1)
-        add(L10n.t("accounts.menu.move_down"), #selector(moveAccount(_:)), enabled: id != activeId && row + 1 < accounts.count, tag: 1)
-        menu.addItem(.separator()); add(L10n.t("accounts.menu.remove"), #selector(deleteCardAccountByIdItem(_:)), enabled: id != activeId && !deletingAccountIds.contains(id))
+        add(L10n.t("accounts.menu.rename"), #selector(renameAccount(_:)), enabled: reachable)
+        add(L10n.t("accounts.menu.move_up"), #selector(moveAccount(_:)), enabled: reachable && id != activeId && row > (accounts.contains { $0["id"] as? String == activeId } ? 1 : 0), tag: -1)
+        add(L10n.t("accounts.menu.move_down"), #selector(moveAccount(_:)), enabled: reachable && id != activeId && row + 1 < accounts.count, tag: 1)
+        menu.addItem(.separator()); add(L10n.t("accounts.menu.remove"), #selector(deleteCardAccountByIdItem(_:)), enabled: reachable && id != activeId && !deletingAccountIds.contains(id))
         Design.popUpMenu(menu, below: sender)
     }
     @objc func moveAccount(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let old = accounts.firstIndex(where: { $0["id"] as? String == id }) else { return }
+        guard app.reachable, let id = sender.representedObject as? String, let old = accounts.firstIndex(where: { $0["id"] as? String == id }) else { return }
         let next = old + sender.tag; guard accounts.indices.contains(next), id != activeId, accounts[next]["id"] as? String != activeId else { return }
         var ids = accounts.compactMap { $0["id"] as? String }; ids.swapAt(old, next)
         app.perform(["command": "account_reorder", "ids": ids]) { [weak self] _ in self?.fetch() }
     }
     @objc func renameAccount(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
+        guard app.reachable,
+              let id = sender.representedObject as? String,
               let row = accounts.first(where: { $0["id"] as? String == id }),
               let window = app.window,
               window.activeSheetWindow == nil else { return }
@@ -577,16 +596,18 @@ extension AccountsPage {
         (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
 
         final class RenameSheetHandler: NSObject {
+            weak var app: Assistant?
             let sheet: NSWindow
             let parent: NSWindow
             let field: NSTextField
             let oldName: String
             var isDirty: Bool = false
             var observer: NSObjectProtocol?
-            init(sheet: NSWindow, parent: NSWindow, field: NSTextField, oldName: String) {
-                self.sheet = sheet; self.parent = parent; self.field = field; self.oldName = oldName
+            init(app: Assistant, sheet: NSWindow, parent: NSWindow, field: NSTextField, oldName: String) {
+                self.app = app; self.sheet = sheet; self.parent = parent; self.field = field; self.oldName = oldName
             }
             @objc func savePressed() {
+                guard app?.reachable == true else { return }
                 guard isDirty || !AccountIdentity.isPrivacyMaskEnabled else { return }
                 let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard name.count <= 80 && name != oldName else { return }
@@ -596,7 +617,7 @@ extension AccountsPage {
                 parent.endSheet(sheet, returnCode: .cancel)
             }
         }
-        let handler = RenameSheetHandler(sheet: sheet, parent: window, field: field, oldName: oldName)
+        let handler = RenameSheetHandler(app: app, sheet: sheet, parent: window, field: field, oldName: oldName)
         sheet.onCancelOperation = { [weak handler] in handler?.cancelPressed() }
         let cancelBtn = button(L10n.t("common.cancel"), target: handler, action: #selector(RenameSheetHandler.cancelPressed))
         let saveBtn = button(L10n.t("common.save"), target: handler, action: #selector(RenameSheetHandler.savePressed))
@@ -608,14 +629,20 @@ extension AccountsPage {
 
         let limitHint = text("", size: 11, color: accessibleWarningColor())
         limitHint.isHidden = true
-        handler.observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field, queue: .main) { [weak handler] _ in
+        let syncSaveEnabled: () -> Void = { [weak app = self.app, weak handler] in
             guard let handler else { return }
-            handler.isDirty = true
             let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let tooLong = name.count > 80
             limitHint.stringValue = tooLong ? "\(name.count) / 80" : ""
             limitHint.isHidden = !tooLong
-            saveBtn.isEnabled = !tooLong && name != oldName
+            let valid = (handler.isDirty || !AccountIdentity.isPrivacyMaskEnabled) && !tooLong && name != oldName
+            saveBtn.isEnabled = (app?.reachable ?? false) && valid
+        }
+        self.syncRenameSheetReachability = syncSaveEnabled
+        handler.observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field, queue: .main) { [weak handler] _ in
+            guard let handler else { return }
+            handler.isDirty = true
+            syncSaveEnabled()
         }
         let privacyObs = NotificationCenter.default.addObserver(
             forName: Assistant.privacyMaskDidChangeNotification,
@@ -641,12 +668,13 @@ extension AccountsPage {
         pin(stack, to: surface, inset: 20)
 
         app.presentRetainedSheet(controller: handler, sheet: sheet, in: window) { [weak self] resp in
+            self?.syncRenameSheetReachability = nil
             if let obs = handler.observer {
                 NotificationCenter.default.removeObserver(obs)
                 handler.observer = nil
             }
             NotificationCenter.default.removeObserver(privacyObs)
-            guard resp == .OK else { return }
+            guard resp == .OK, self?.app.reachable == true else { return }
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.count <= 80 && trimmed != oldName else { return }
             self?.app.perform(["command": "account_rename", "id": id, "name": trimmed]) { [weak self] _ in self?.fetch() }
@@ -654,7 +682,8 @@ extension AccountsPage {
         sheet.makeFirstResponder(field)
     }
     @objc func deleteCardAccountByIdItem(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
+        guard app.reachable,
+              let id = sender.representedObject as? String,
               let item = accounts.first(where: { ($0["id"] as? String) == id }),
               let window = app.window,
               window.activeSheetWindow == nil,
@@ -710,6 +739,7 @@ extension AccountsPage {
     }
 
     func update() {
+        syncReachabilityState()
         fetch()
         fetchPolicy()
     }

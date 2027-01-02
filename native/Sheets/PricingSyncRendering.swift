@@ -529,8 +529,15 @@ extension PricingSyncSheetController {
         return previousPayload?["synced"] as? Bool ?? false
     }
 
+    func syncReachabilityState() {
+        guard !isClosed else { return }
+        if !checking {
+            recheckBtn.setBusy(false, available: app?.reachable ?? false)
+        }
+    }
+
     func reloadFromBackend() {
-        guard !isClosed, !checking, let app else { return }
+        guard !isClosed, !checking, let app, app.reachable else { return }
         requestGeneration &+= 1
         let token = requestGeneration
         app.bridge.send(["command": "api_pricing_get"]) { [weak self] result in
@@ -561,7 +568,7 @@ extension PricingSyncSheetController {
     }
 
     @objc func recheck() {
-        guard !isClosed, !checking, let app else { return }
+        guard !isClosed, !checking, let app, app.reachable else { return }
         checking = true
         requestGeneration &+= 1
         let token = requestGeneration

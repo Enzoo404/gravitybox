@@ -61,11 +61,11 @@ final class MenuPanelController: NSViewController {
     let quotaStatusBadge = pillBadge("", color: Design.blue)
     let quotaEmailLabel = text("", size: 11, color: .secondaryLabelColor, wrap: true)
     let quotaPrivacyEyeButton: DesignButton
+    #if NATIVE_UI_TEST
     /// @testonly 保留供 native-ui 单测读取首个配额进度条快照，生产界面统一通过 quotaGroupsContainer 渲染。
     var quotaGemini5h = MenuMeterRow(title: L10n.t("common.period.5h", fallback: "5 小时"))
-    var quotaGeminiWeekly = MenuMeterRow(title: L10n.t("common.period.weekly", fallback: "每周"))
     var quotaClaude5h = MenuMeterRow(title: L10n.t("common.period.5h", fallback: "5 小时"))
-    var quotaClaudeWeekly = MenuMeterRow(title: L10n.t("common.period.weekly", fallback: "每周"))
+    #endif
     let quotaUnifiedContentStack = NSStackView()
     let quotaWarningLabel = text("", size: 11, color: accessibleWarningColor(), wrap: true)
     let quotaFooterLabel = text("", size: 11, color: .secondaryLabelColor, wrap: true)

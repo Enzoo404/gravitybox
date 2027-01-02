@@ -3,6 +3,31 @@ import Cocoa
 @testable import GravityBoxCore
 #endif
 
+private final class InMemoryProxyCredentialStore: ProxyCredentialStoring {
+    var entries: [String: String] = [:]
+    var failNextWriteError: Error?
+
+    func read(account: String) -> String? {
+        entries[account]
+    }
+
+    func write(_ secret: String, account: String) throws {
+        if let err = failNextWriteError {
+            failNextWriteError = nil
+            throw err
+        }
+        entries[account] = secret
+    }
+
+    func delete(account: String) {
+        entries.removeValue(forKey: account)
+    }
+
+    func allKeys() -> [String] {
+        Array(entries.keys).sorted()
+    }
+}
+
 extension FixtureContext {
     func runSshAndUsageSuite() throws {
         // Standby cooling UX: auto-refresh eligibility, plain-language reset labels, and deferred single-account notices
@@ -286,6 +311,9 @@ extension FixtureContext {
             sshMenuWin.contentViewController = sshMenu
             sshMenu.panelWillOpen()
             sshMenu.selectTab(1, persist: false)
+            waitUntil(step: 0.01, description: "SSH overview initial fetch settle") {
+                !sshOverview.metricsLoading && !sshHost.accountListInFlight
+            }
             pump()
 
             check(sshOverview.contextPill.isHidden && sshOverview.contextMetaLabel.isHidden && sshOverview.heroRemoteHostBadge.isHidden && sshOverview.companionMoreButton.isHidden, "SSH: Overview must hide contextPill, contextMetaLabel, heroRemoteHostBadge, and companionMoreButton when remoteSessions is empty")

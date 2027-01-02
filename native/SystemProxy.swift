@@ -98,31 +98,6 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
     }
 }
 
-final class InMemoryProxyCredentialStore: ProxyCredentialStoring {
-    var entries: [String: String] = [:]
-    var failNextWriteError: Error?
-
-    func read(account: String) -> String? {
-        entries[account]
-    }
-
-    func write(_ secret: String, account: String) throws {
-        if let err = failNextWriteError {
-            failNextWriteError = nil
-            throw err
-        }
-        entries[account] = secret
-    }
-
-    func delete(account: String) {
-        entries.removeValue(forKey: account)
-    }
-
-    func allKeys() -> [String] {
-        Array(entries.keys).sorted()
-    }
-}
-
 enum AntigravityProxyMode: String, CaseIterable, Codable {
     case off
     case system

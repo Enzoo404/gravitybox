@@ -729,5 +729,3 @@ enum UsageFilterSupport {
         return menu
     }
 }
-
-typealias UsageCardActionPillButton = DesignDisclosureButton

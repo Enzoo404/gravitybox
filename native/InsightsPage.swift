@@ -305,7 +305,7 @@ final class InsightsPage: NSObject {
         let retryBtn = DesignButton(
             title: L10n.t("insights.ui.retry", fallback: "重试"),
             target: self,
-            action: #selector(manualRefresh)
+            action: #selector(errorBannerAction)
         )
         retryBtn.controlSize = .small
         retryBtn.font = .systemFont(ofSize: 11, weight: .medium)
@@ -470,13 +470,19 @@ final class InsightsPage: NSObject {
     func update() {
         let becameReachable = app.reachable && !wasReachableAtLastUpdate
         wasReachableAtLastUpdate = app.reachable
+        if !loading {
+            refreshButton.setBusy(false, available: app.reachable)
+        }
+        if !errorBannerBox.isHidden {
+            renderErrorBanner()
+        }
         if becameReachable {
             lastFailedAt = .distantPast
         }
         let stale = Date().timeIntervalSince(lastFetchedAt) >= 30.0
         let inFailureCooldown = !becameReachable && Date().timeIntervalSince(lastFailedAt) < 15.0
-        if (latestReport == nil || stale) && !loading && !inFailureCooldown {
-            fetch(force: false)
+        if !loading && (becameReachable || ((latestReport == nil || stale) && !inFailureCooldown)) {
+            fetch(force: becameReachable)
         }
     }
 
@@ -594,6 +600,14 @@ final class InsightsPage: NSObject {
     }
 
     @objc func manualRefresh() {
+        fetch(force: true)
+    }
+
+    @objc func errorBannerAction() {
+        if !app.reachable {
+            app.refresh()
+            return
+        }
         fetch(force: true)
     }
 

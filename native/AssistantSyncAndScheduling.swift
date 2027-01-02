@@ -255,8 +255,6 @@ extension Assistant {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { handleAppIconReopen(); return true }
     @objc func showAccounts() { selectPage(1) }
-    @objc func showUsage() { selectPage(2) }
-    @objc func showInsights() { selectPage(3) }
     @objc func showSettings() { selectPage(4) }
     @objc func showAbout() { selectPage(5) }
     @objc func about() {
@@ -488,6 +486,7 @@ extension Assistant {
                 insightsPage?.update()
             case 4:
                 preferencesController?.update()
+                preferencesController?.pricingSheet?.syncReachabilityState()
                 if preferencesController?.maintenanceSheet?.sheet.isVisible == true {
                     cachePage?.update(force: true)
                 }
@@ -495,6 +494,7 @@ extension Assistant {
                 break
             }
         }
+        preferencesController?.pricingSheet?.syncReachabilityState()
         if isMenuPanelShown || menuTracking {
             menuPanelController?.syncFromAssistant()
         }
@@ -527,6 +527,10 @@ extension Assistant {
         } else if reachable && currentPage == 3 && window?.isVisible == true && window?.isMiniaturized != true && insightsPage?.needsInitialLiveFetch == true {
             insightsPage?.update()
         }
+        accountsPage?.syncReachabilityState()
+        preferencesController?.pricingSheet?.syncReachabilityState()
+        usagePage?.quotaEquivalenceSheet?.syncReachabilityState()
+        usagePage?.logController?.syncReachabilityState()
         updateQuotaRefreshControls()
         if menuPanelController?.isViewLoaded == true {
             menuPanelController?.syncDebugPortBanner()

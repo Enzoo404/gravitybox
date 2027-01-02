@@ -1,50 +1,6 @@
 import Cocoa
 
 extension Assistant {
-    /// @testonly 保留供 test/native-ui.swift 验证菜单切号状态机，生产环境已统一由 MenuPanelController 承载。
-    func buildAccountSwitchMenu() -> NSMenu {
-        let switchSubmenu = NSMenu(title: L10n.t("assistant_account.switch_submenu"))
-        switchSubmenu.showsStateColumn = true
-        if cachedAccounts.isEmpty {
-            let emptyItem = NSMenuItem(title: L10n.t("assistant_account.no_snapshots"), action: nil, keyEquivalent: "")
-            emptyItem.isEnabled = false
-            switchSubmenu.addItem(emptyItem)
-        } else {
-            let ordered = cachedAccounts.enumerated().sorted { lhs, rhs in
-                let l = lhs.element["id"] as? String == activeAccountId
-                let r = rhs.element["id"] as? String == activeAccountId
-                return l == r ? lhs.offset < rhs.offset : l
-            }.map(\.element)
-            let masked = privacyMaskAccounts
-            for acc in ordered {
-                let id = acc["id"] as? String ?? ""
-                let rawEmail = acc["email"] as? String ?? ""
-                let accEmail = rawEmail.isEmpty
-                    ? L10n.t("assistant_account.unknown_account")
-                    : AccountIdentity.displayEmail(rawEmail, masked: masked)
-                let label = (acc["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let shownLabel = masked ? AccountIdentity.maskDisplayName(label) : label
-                let displayName = (!shownLabel.isEmpty && label.caseInsensitiveCompare(rawEmail) != .orderedSame)
-                    ? "\(shownLabel) · \(accEmail)"
-                    : accEmail
-                let accTier = AccountIdentity.normalizeTier(acc["subscription_tier"] as? String)
-                let title = [displayName, accTier, QuotaPresentation.menuQuotaText(acc)].filter { !$0.isEmpty }.joined(separator: " · ")
-                let accItem = NSMenuItem(title: title, action: #selector(switchAccountFromMenu(_:)), keyEquivalent: "")
-                accItem.target = self
-                accItem.representedObject = id
-                let isBlocked = acc["disabled"] as? Bool == true || acc["validation_blocked"] as? Bool == true
-                let isCurrent = id == activeAccountId || (activeAccountId.isEmpty && rawEmail == statusValue.activeAccountEmail)
-                accItem.isEnabled = !isBlocked && !isCurrent
-                if isCurrent { accItem.state = .on }
-                switchSubmenu.addItem(accItem)
-            }
-        }
-        switchSubmenu.addItem(.separator())
-        let manageItem = NSMenuItem(title: L10n.t("assistant_account.manage_accounts"), action: #selector(showAccountsFromMenuCard), keyEquivalent: "")
-        manageItem.target = self
-        switchSubmenu.addItem(manageItem)
-        return switchSubmenu
-    }
     @objc func showAccountsFromMenuCard() {
         closeMenuPopover()
         showAccounts()
@@ -88,11 +44,6 @@ extension Assistant {
         }
     }
 
-    /// @testonly 保留供 test/native-ui.swift 验证菜单切号状态机，生产环境已统一由 MenuPanelController 承载。
-    @objc func switchAccountFromMenu(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        switchAccountByIdFromMenu(id)
-    }
     func requestInteractiveAccountSwitch(id: String, email: String, name: String, completion: (() -> Void)? = nil) {
         guard !id.isEmpty, !accountSwitchInFlight, reachable else { return }
         setAccountSwitchInFlight(true)

@@ -103,8 +103,37 @@ extension UsageLogController {
         fetch()
     }
 
+    func syncReachabilityState() {
+        guard !closed, let app else { return }
+        let reachable = app.reachable
+        let becameReachable = reachable && !wasReachable
+        wasReachable = reachable
+        if !loading && !exporting {
+            refreshButton.setBusy(false, available: reachable)
+            previous.isEnabled = reachable && offset > 0
+            next.isEnabled = reachable && offset + rows.count < total
+            pageNumber.isEnabled = reachable && total > 0
+            exportButton.isEnabled = reachable && !isConversationMode && total > 0 && snapshotID != nil
+        }
+        if becameReachable && !loading && !exporting && lastReadErrorMessage != nil {
+            fetch(force: false)
+        }
+    }
+
     func fetch(force: Bool = false, fromSearch: Bool = false) {
         guard let app else { return }
+        if !app.reachable {
+            searchDebounce?.cancel(); loading = false
+            searchSpinner.stopAnimation(nil); searchSpinner.isHidden = true
+            refreshButton.setBusy(false, available: false)
+            previous.isEnabled = false; next.isEnabled = false
+            pageNumber.isEnabled = false; exportButton.isEnabled = false
+            let offlineMsg = L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
+            lastReadErrorMessage = offlineMsg
+            status.stringValue = offlineMsg; status.textColor = accessibleWarningColor()
+            if rows.isEmpty { updateEmptyState(failed: true) }
+            return
+        }
         searchDebounce?.cancel(); loading = true; pageNumber.isEnabled = false
         refreshButton.setBusy(true, available: app.reachable)
         if fromSearch {
@@ -224,12 +253,13 @@ extension UsageLogController {
                         self.table.animator().alphaValue = 1.0
                     }
                 }
-                self.previous.isEnabled = self.offset > 0; self.next.isEnabled = self.offset + self.rows.count < self.total
+                let reachableNow = activeApp.reachable
+                self.previous.isEnabled = reachableNow && self.offset > 0; self.next.isEnabled = reachableNow && self.offset + self.rows.count < self.total
                 self.status.textColor = Design.secondary
                 let rawScope = (value["scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 self.listScopeFromBackend = !rawScope.isEmpty
                 let scope = rawScope.isEmpty ? L10n.t("usage_log.scope.default") : rawScope
-                self.listScope = scope; self.pageNumber.stringValue = "\(self.offset / requestedPageSize + 1)"; self.pageNumber.isEnabled = self.total > 0; self.pageNumber.needsDisplay = true; self.pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(max(1, (self.total + requestedPageSize - 1) / requestedPageSize))])
+                self.listScope = scope; self.pageNumber.stringValue = "\(self.offset / requestedPageSize + 1)"; self.pageNumber.isEnabled = reachableNow && self.total > 0; self.pageNumber.needsDisplay = true; self.pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(max(1, (self.total + requestedPageSize - 1) / requestedPageSize))])
                 if self.rows.isEmpty {
                     // F08: never print "N 个 · 0 条 · 当前 0–0"; the footer must match the empty state.
                     if self.filterActive {
@@ -244,7 +274,7 @@ extension UsageLogController {
                 } else {
                     self.status.stringValue = self.pageStatus()
                 }
-                self.exportButton.isEnabled = !requestedConvMode && self.total > 0 && self.snapshotID != nil && (value["availability"] as? String) != "unavailable"
+                self.exportButton.isEnabled = reachableNow && !requestedConvMode && self.total > 0 && self.snapshotID != nil && (value["availability"] as? String) != "unavailable"
                 self.updateEmptyState(); self.scroll.contentView.scroll(to:.zero); self.scroll.reflectScrolledClipView(self.scroll.contentView)
                 if force {
                     activeApp.usagePage?.update(force: false)
@@ -254,7 +284,7 @@ extension UsageLogController {
     }
 
     @objc func showExportMenu() {
-        guard !exporting, !loading, total > 0, app != nil else { return }
+        guard !exporting, !loading, total > 0, app?.reachable == true else { return }
         let menu = NSMenu()
         let jsonItem = NSMenuItem(title: L10n.t("usage.export.json"), action: #selector(exportRowsAsJSON), keyEquivalent: "")
         jsonItem.target = self
@@ -278,7 +308,7 @@ extension UsageLogController {
     }
 
     func performExportRows(format: UsageExportFormat) {
-        guard !exporting, !loading, total > 0, app != nil else { return }
+        guard !exporting, !loading, total > 0, app?.reachable == true else { return }
         let chosenCustom = usingCustomRange
         let chosenPeriod = chosenCustom ? "custom" : periods[max(0, min(periods.count - 1, period.selectedSegment))]
         let chosenEnv = selectedEnvironmentId
@@ -364,9 +394,10 @@ extension UsageLogController {
                     self.activeExportWriter = nil
                 }
                 exporting = false
-                refreshButton.setBusy(false, available: app?.reachable ?? false)
-                exportButton.isEnabled = !isConversationMode && total > 0 && self.snapshotID != nil
-                pageNumber.isEnabled = total > 0
+                let reachableNow = app?.reachable ?? false
+                refreshButton.setBusy(false, available: reachableNow)
+                exportButton.isEnabled = reachableNow && !isConversationMode && total > 0 && self.snapshotID != nil
+                pageNumber.isEnabled = reachableNow && total > 0
                 period.isEnabled = true
                 viewMode.isEnabled = true
                 drillContextView.setEnabled(true)
@@ -374,8 +405,8 @@ extension UsageLogController {
                 environmentPill.isEnabled = true
                 accountPopup.isEnabled = true
                 search.isEnabled = true
-                previous.isEnabled = offset > 0
-                next.isEnabled = offset + rows.count < total
+                previous.isEnabled = reachableNow && offset > 0
+                next.isEnabled = reachableNow && offset + rows.count < total
                 if let errorMsg {
                     status.stringValue = errorMsg
                     status.textColor = accessibleDangerColor()

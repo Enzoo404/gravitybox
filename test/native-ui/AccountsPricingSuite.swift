@@ -462,15 +462,20 @@ extension FixtureContext {
                 check(false, "Reparented detached daemon child must never trigger uiStillRunning")
             }
 
-            // Package E: AssistantAccountUsage switch menu and cache invalidation
+            // Package E: MenuPanelController accounts list & cache invalidation
+            let menuCheck = MenuPanelController(app: isolated)
+            let menuCheckWin = makeHeadlessHostWindow(width: MenuPanelController.panelWidth, height: MenuPanelController.defaultPanelHeight)
+            menuCheckWin.contentView = menuCheck.view
             isolated.cachedAccounts = []
-            let emptyAccountMenu = isolated.buildAccountSwitchMenu()
-            check(emptyAccountMenu.items.contains { $0.title == "暂无可用账号快照" }, "Empty account switch menu must show 暂无可用账号快照")
+            menuCheck.selectTab(2, persist: false)
+            menuCheck.syncAccountsTab()
+            check(menuCheck.accountsCardsStack.arrangedSubviews.count >= 1, "Empty MenuPanel accounts tab must render empty state view")
             isolated.cachedAccounts = accounts
             isolated.activeAccountId = "a"
-            let fullAccountMenu = isolated.buildAccountSwitchMenu()
-            check(fullAccountMenu.items.contains { $0.title == "管理账号…" }, "Account switch menu must contain 管理账号…")
-            check(fullAccountMenu.items.contains { $0.title.contains("Alex") && $0.title.contains("PRO") }, "Account switch menu must show account name and tier")
+            menuCheck.syncAccountsTab()
+            let menuAccountTexts = allTextValues(menuCheck.accountsCardsStack)
+            check(menuAccountTexts.contains { $0.contains("Alex") } && menuAccountTexts.contains { $0.contains("PRO") }, "MenuPanel accounts tab must show account name and tier (got \(menuAccountTexts))")
+            menuCheckWin.orderOut(nil)
 
             isolated.cachedUsageReportsByPeriod["today"] = ["summary": totals]
             check(!isolated.cachedUsageReportsByPeriod.isEmpty, "Usage report cache must be populated")
@@ -2476,7 +2481,279 @@ extension FixtureContext {
                     && offlineMenu.accountsLocalOnlyNoteLabel.stringValue.contains(L10n.t("menu_panel.usage.service_offline")),
                 "UX-10: Offline Accounts tab with cached accounts must show offline note in header (got '\(offlineMenu.accountsLocalOnlyNoteLabel.stringValue)')"
             )
+            // UI-5: Offline MenuPanel period/environment switches must not fire RPC or overwrite offline status with read_failed
+            var offlineMenuRpcCalls: [String] = []
+            uxHost.bridge.fixtureReply = { req in
+                offlineMenuRpcCalls.append(req["command"] as? String ?? "")
+                return ["ok": false, "error": "should not fire offline"]
+            }
+            uxHost.reachable = false
+            uxHost.cachedUsageReportsByPeriod = [:]
+            uxHost.usageFetchErrorsByPeriod["7d"] = "stale previous error"
+            offlineMenu.selectTab(0, persist: false)
+            offlineMenu.selectPeriod(1, persist: false)
+            offlineMenu.applyUsageEnvironmentSelection("local", persist: false, fetchAndSync: true)
+            pump()
+            check(
+                offlineMenuRpcCalls.isEmpty
+                    && offlineMenu.usageScopeLabel.stringValue == L10n.t("menu_panel.usage.service_offline")
+                    && !offlineMenu.usageScopeLabel.stringValue.contains("读取失败")
+                    && offlineMenu.headerRefreshButton.isEnabled,
+                "UI-5: Offline period/env switches must not fire RPC, must prioritize service_offline ahead of stale fetch errors, and keep headerRefreshButton enabled (rpcs=\(offlineMenuRpcCalls), scope='\(offlineMenu.usageScopeLabel.stringValue)')"
+            )
+            uxHost.cachedUsageReportsByPeriod["7d|env=local|acc=all"] = [
+                "period": "7d",
+                "snapshotId": "snap-offline-7d",
+                "summary": ["availability": "complete", "totalTokens": 500, "requestCount": 2, "estimatedUsd": 0.05, "lastScannedAt": Date().timeIntervalSince1970],
+                "byModel": []
+            ]
+            uxHost.usageFetchErrorsByPeriod["7d|env=local|acc=all"] = "stale cached err"
+            offlineMenu.syncUsageTabFromCache()
+            check(
+                offlineMenu.usageFooterLabel.stringValue.contains(L10n.t("menu_panel.usage.service_offline"))
+                    && !offlineMenu.usageFooterLabel.stringValue.contains(L10n.t("menu_panel.usage.refresh_failed_cached")),
+                "UI-5: Offline cached Usage tab must suppress redundant refresh_failed_cached alongside service_offline (got '\(offlineMenu.usageFooterLabel.stringValue)')"
+            )
             offlineMenuWin.orderOut(nil)
+
+            // UI-3: AccountsPage + AddAccountSheet + AccountPolicySheet reachability sync from Assistant.updateViews()
+            do {
+                let accHostWin = makeHeadlessHostWindow(width: 920, height: 640)
+                uxHost.window = accHostWin
+                uxHost.currentPage = 1
+                uxHost.reachable = true
+                let localA: [String: Any] = ["id": "acc-a", "email": "a@example.invalid", "name": "Active", "subscription_tier": "PRO"]
+                let localB: [String: Any] = ["id": "acc-b", "email": "b@example.invalid", "name": "Backup", "subscription_tier": "PRO"]
+                var accOfflineRpcCalls: [String] = []
+                uxHost.bridge.fixtureReply = { req in
+                    let cmd = req["command"] as? String ?? ""
+                    accOfflineRpcCalls.append(cmd)
+                    if cmd == "account_list" {
+                        return ["ok": true, "accounts": [localA, localB], "activeId": "acc-a", "pendingSwitch": true]
+                    }
+                    if cmd == "auto_switch_get" {
+                        return ["ok": true, "config": ["enabled": true, "reserve_percentage": 10, "candidate_min_percentage": 30, "strategy": "priority", "monitored_model": "all"]]
+                    }
+                    if cmd == "auto_switch_best" {
+                        return ["ok": true, "shouldSwitch": true, "account": ["id": "acc-b", "email": "b@example.invalid", "name": "Backup"]]
+                    }
+                    return ["ok": true]
+                }
+                let accPage = AccountsPage(app: uxHost)
+                uxHost.accountsPage = accPage
+                accHostWin.contentView = accPage.view
+                accPage.fetch(["accounts": [localA, localB], "activeId": "acc-a", "pendingSwitch": true])
+                uxHost.syncRemoteSessionsFromPayload([[
+                    "remoteKey": "rk-offline-check",
+                    "environmentId": "ssh:offline-check",
+                    "hostLabel": "remote-box",
+                    "state": "connected",
+                    "email": "remote@example.invalid",
+                    "name": "Remote",
+                    "subscription_tier": "ULTRA",
+                    "observedAt": Date().timeIntervalSince1970 * 1000.0
+                ]], focusedKey: "local")
+                accPage.syncRemoteSessionsUI()
+                pump()
+                let addSheet = AddAccountSheet(app: uxHost, accountCount: 2, accounts: [localA, localB]) { }
+                accPage.addAccountSheet = addSheet
+                let policySheet = AccountPolicySheet(app: uxHost, config: ["reserve_percentage": 10, "candidate_min_percentage": 30]) { }
+                accPage.policySheet = policySheet
+
+                accOfflineRpcCalls.removeAll()
+                uxHost.reachable = false
+                uxHost.updateViews()
+                let cardB = accPage.cardViewsById["acc-b"]
+                let remoteCard = accPage.remoteCardViewsByEnvId.values.first
+                check(
+                    !accPage.manageAccountsButton.isEnabled
+                        && !accPage.rollbackButton.isEnabled
+                        && !accPage.configButton.isEnabled
+                        && !accPage.autoSwitchToggle.isEnabled
+                        && cardB?.switchButton.isEnabled == false
+                        && cardB?.actionsButton.isEnabled == false
+                        && remoteCard?.singleRefreshBtn.isEnabled == false
+                        && !addSheet.currentButton.isEnabled
+                        && !addSheet.importJsonButton.isEnabled
+                        && !addSheet.exportButton.isEnabled
+                        && !policySheet.saveButton.isEnabled,
+                    "UI-3: Assistant.updateViews() offline must disable AccountsPage controls, card switch/actions, remote refresh, AddAccountSheet, and AccountPolicySheet save (manage=\(accPage.manageAccountsButton.isEnabled), rollback=\(accPage.rollbackButton.isEnabled), cfg=\(accPage.configButton.isEnabled), toggle=\(accPage.autoSwitchToggle.isEnabled), sw=\(String(describing: cardB?.switchButton.isEnabled)), act=\(String(describing: cardB?.actionsButton.isEnabled)), remote=\(String(describing: remoteCard?.singleRefreshBtn.isEnabled)), add=\(addSheet.currentButton.isEnabled), pol=\(policySheet.saveButton.isEnabled))"
+                )
+                addSheet.saveCurrent()
+                policySheet.save()
+                if let swBtn = cardB?.switchButton { accPage.switchCardAccountById(swBtn) }
+                if let rBtn = remoteCard?.singleRefreshBtn { accPage.refreshRemoteHostByKey(rBtn) }
+                pump()
+                check(accOfflineRpcCalls.isEmpty, "UI-3: Offline account actions must not fire backend RPC (got \(accOfflineRpcCalls))")
+
+                uxHost.reachable = true
+                uxHost.updateViews()
+                check(
+                    accPage.manageAccountsButton.isEnabled
+                        && accPage.rollbackButton.isEnabled
+                        && accPage.configButton.isEnabled
+                        && accPage.autoSwitchToggle.isEnabled
+                        && cardB?.switchButton.isEnabled == true
+                        && cardB?.actionsButton.isEnabled == true
+                        && remoteCard?.singleRefreshBtn.isEnabled == true
+                        && addSheet.currentButton.isEnabled
+                        && addSheet.importJsonButton.isEnabled
+                        && addSheet.exportButton.isEnabled
+                        && policySheet.saveButton.isEnabled,
+                    "UI-3: Assistant.updateViews() reconnect must re-enable AccountsPage controls and open account sheets"
+                )
+                accPage.addAccountSheet = nil
+                accPage.policySheet = nil
+                uxHost.accountsPage = nil
+                uxHost.window = nil
+                accHostWin.orderOut(nil)
+            }
+
+            // UI-4: PricingSyncSheetController reachability sync via PreferencesController & Assistant
+            do {
+                let pWin = makeHeadlessHostWindow(width: 880, height: 580)
+                uxHost.window = pWin
+                uxHost.currentPage = 4
+                uxHost.reachable = true
+                var pricingRpcCount = 0
+                uxHost.bridge.fixtureReply = { req in
+                    if (req["command"] as? String) == "pricing_sync_check" {
+                        pricingRpcCount += 1
+                    }
+                    return ["ok": true, "synced": true, "count": 1, "prices": [:]]
+                }
+                let prefs = PreferencesController(app: uxHost)
+                uxHost.preferencesController = prefs
+                let pSheet = PricingSyncSheetController(app: uxHost)
+                prefs.pricingSheet = pSheet
+                pSheet.show(in: pWin, payload: ["synced": true, "count": 1, "prices": [:]])
+                pump()
+                check(pSheet.recheckBtn.isEnabled, "UI-4: PricingSyncSheetController recheckBtn must be enabled while online")
+
+                uxHost.reachable = false
+                uxHost.updateViews()
+                check(!pSheet.recheckBtn.isEnabled, "UI-4: Disconnect must disable open PricingSyncSheetController recheckBtn")
+                pSheet.recheck()
+                pump()
+                check(pricingRpcCount == 0 && (pSheet.lastPayload?["synced"] as? Bool) == true, "UI-4: Offline recheck must not fire RPC or degrade synced payload")
+
+                uxHost.reachable = true
+                uxHost.updateViews()
+                check(pSheet.recheckBtn.isEnabled, "UI-4: Reconnect must re-enable PricingSyncSheetController recheckBtn automatically")
+                pSheet.closeSheet()
+                waitForSheetDetach(on: pWin, description: "UI-4 PricingSyncSheetController close")
+                prefs.pricingSheet = nil
+                uxHost.preferencesController = nil
+                uxHost.window = nil
+                pWin.orderOut(nil)
+            }
+
+            // UI-9: UsagePage.update() propagates reachability to open QuotaEquivalenceSheetController & UsageLogController
+            do {
+                let uWin = makeHeadlessHostWindow(width: 920, height: 640)
+                uxHost.window = uWin
+                uxHost.currentPage = 2
+                uxHost.reachable = true
+                var usageSheetQueries = 0
+                var usageEventsCalls = 0
+                uxHost.bridge.fixtureReply = { req in
+                    let cmd = req["command"] as? String ?? ""
+                    if cmd == "usage_summary" {
+                        usageSheetQueries += 1
+                        return ["ok": true, "period": req["period"] as? String ?? "today", "snapshotId": "snap-ui9", "summary": ["availability": "complete", "totalTokens": 100, "requestCount": 1], "byModel": []]
+                    }
+                    if cmd == "usage_events" {
+                        usageEventsCalls += 1
+                        return ["ok": true, "period": "today", "snapshot_id": "snap-ev-ui9", "total": 1, "rows": [["model": "gemini-2.5-pro", "total_tokens": 100, "input_tokens": 60, "output_tokens": 40, "estimated_usd": 0.01]]]
+                    }
+                    return ["ok": true]
+                }
+                let uPage = UsagePage(app: uxHost)
+                uxHost.usagePage = uPage
+                uWin.contentView = uPage.view
+                pump()
+
+                let nowSec = Int(Date().timeIntervalSince1970)
+                let opt = UsageQuotaCycleOption(
+                    id: "5h:gemini",
+                    window: "5h",
+                    familyKey: "gemini",
+                    familyTitle: "Gemini",
+                    menuTitle: "Gemini 5h",
+                    buttonShortTitle: "5h",
+                    trendTitle: "Gemini 5h",
+                    subtitle: "10:00–15:00",
+                    metaText: "10:00–15:00",
+                    rangeSummaryText: "10:00–15:00",
+                    countdownText: "",
+                    startSec: nowSec - 3600,
+                    endExclusiveSec: nowSec + 3600,
+                    resetTimeIso: nil,
+                    isAvailable: true,
+                    targetAccountId: "acc-1",
+                    remainingPct: 60,
+                    isStale: false,
+                    isExpired: false,
+                    isIdle: false
+                )
+                let qSheet = QuotaEquivalenceSheetController(
+                    app: uxHost,
+                    cycleOptions: [opt],
+                    targetAccountId: "acc-1",
+                    accountDisplayName: "Demo",
+                    accountEmail: "demo@example.invalid",
+                    subscriptionTier: "PRO"
+                )
+                uPage.quotaEquivalenceSheet = qSheet
+                qSheet.show(in: uWin)
+                pump()
+                check(qSheet.refreshQuotaBtn.isEnabled, "UI-9: QuotaEquivalenceSheetController refreshQuotaBtn must be enabled online")
+
+                uxHost.reachable = false
+                uPage.update(force: false)
+                check(!qSheet.refreshQuotaBtn.isEnabled, "UI-9: UsagePage.update() offline must disable open QuotaEquivalenceSheetController refreshQuotaBtn")
+
+                qSheet.applyEvaluatedModelsByRange([:], failedRangeKeys: ["\(nowSec - 3600):\(nowSec + 3600)"])
+                let queriesBeforeReconnect = usageSheetQueries
+                uxHost.reachable = true
+                uPage.update(force: false)
+                waitUntil(step: 0.01, description: "UI-9 QuotaEquivalenceSheetController auto-reload on reconnect") {
+                    usageSheetQueries > queriesBeforeReconnect && qSheet.loadingOptionIds.isEmpty
+                }
+                check(qSheet.refreshQuotaBtn.isEnabled, "UI-9: Reconnect must re-enable QuotaEquivalenceSheetController refreshQuotaBtn and reload ledger errors")
+                qSheet.closeSheet()
+                waitForSheetDetach(on: uWin, description: "UI-9 QuotaEquivalenceSheetController close")
+                uPage.quotaEquivalenceSheet = nil
+
+                let logCtrl = UsageLogController(app: uxHost, period: "today")
+                uPage.logController = logCtrl
+                logCtrl.show(in: uWin) { }
+                waitUntil(step: 0.01, description: "UI-9 UsageLogController initial load") {
+                    !logCtrl.loading && logCtrl.rows.count == 1
+                }
+                check(logCtrl.refreshButton.isEnabled && logCtrl.exportButton.isEnabled, "UI-9: UsageLogController controls must be enabled online after load")
+
+                let eventsBeforeOffline = usageEventsCalls
+                uxHost.reachable = false
+                uPage.update(force: false)
+                check(!logCtrl.refreshButton.isEnabled && !logCtrl.exportButton.isEnabled, "UI-9: UsagePage.update() offline must disable UsageLogController refresh and export")
+                logCtrl.fetch(force: true)
+                check(usageEventsCalls == eventsBeforeOffline && logCtrl.rows.count == 1 && logCtrl.lastReadErrorMessage != nil, "UI-9: Offline fetch in UsageLogController must preserve loaded rows without firing RPC")
+
+                uxHost.reachable = true
+                uPage.update(force: false)
+                waitUntil(step: 0.01, description: "UI-9 UsageLogController auto-retry on reconnect") {
+                    usageEventsCalls > eventsBeforeOffline && !logCtrl.loading && logCtrl.lastReadErrorMessage == nil
+                }
+                check(logCtrl.refreshButton.isEnabled && logCtrl.exportButton.isEnabled, "UI-9: Reconnect must auto-retry failed UsageLogController read and re-enable controls")
+                logCtrl.closeSheet()
+                waitForSheetDetach(on: uWin, description: "UI-9 UsageLogController close")
+                uPage.logController = nil
+                uxHost.usagePage = nil
+                uxHost.window = nil
+                uWin.orderOut(nil)
+            }
+
             uxHost.bridge.fixtureReply = nil
         }
 

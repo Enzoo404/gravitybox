@@ -141,42 +141,7 @@ extension FixtureContext {
                 check(false, "Design.applyControls must install DesignPopUpCell on fitPopup")
             }
 
-            // 2. EnvironmentPickerControl 0 / 1 / 2 台主机自适应切换与分组菜单
-            let picker = EnvironmentPickerControl(includeAll: true, compact: true, maxSegmentedRemoteCount: 1, maxSegmentedWidth: 320)
-            picker.frame = NSRect(x: 0, y: 0, width: 320, height: 28)
-            var pickerSelected: [String] = []
-            picker.onSelect = { pickerSelected.append($0) }
-            picker.update(options: [
-                .init(id: "all", hostLabel: "总计", kind: .all),
-                .init(id: "local", hostLabel: "本机", kind: .local)
-            ], selectedId: "all")
-            check(picker.isHidden == true, "EnvironmentPickerControl with 0 SSH hosts must be hidden")
-
-            picker.update(options: [
-                .init(id: "all", hostLabel: "总计", kind: .all),
-                .init(id: "local", hostLabel: "本机", kind: .local),
-                .init(id: "host:alpha", hostLabel: "alpha-gpu", kind: .ssh, state: .online, windowCount: 2)
-            ], selectedId: "all")
-            check(!picker.isHidden && !picker.isUsingPopUp && !picker.segmentedControl.isHidden && picker.popUpButton.isHidden, "EnvironmentPickerControl with 1 SSH host must use segmentedControl")
-            check(picker.segmentedControl.segmentCount == 3, "EnvironmentPickerControl 1-host segmentedControl must have 3 segments")
-
-            picker.update(options: [
-                .init(id: "all", hostLabel: "总计", kind: .all),
-                .init(id: "local", hostLabel: "本机", kind: .local),
-                .init(id: "host:alpha", hostLabel: "alpha-gpu", kind: .ssh, state: .online, windowCount: 2),
-                .init(id: "host:beta", hostLabel: "beta-box", kind: .ssh, state: .offlineRecent, windowCount: 0)
-            ], selectedId: "host:alpha")
-            check(!picker.isHidden && picker.isUsingPopUp && picker.segmentedControl.isHidden && !picker.popUpButton.isHidden, "EnvironmentPickerControl with >=2 SSH hosts must auto-switch to grouped popUpButton")
-            let popupTitles = picker.popUpButton.menu?.items.map(\.title) ?? []
-            check(popupTitles.contains(L10n.t("ssh.picker.group.online", fallback: "在线 SSH")) && popupTitles.contains(L10n.t("ssh.picker.group.offline", fallback: "离线 / 历史 SSH")), "Grouped popUpButton must render online and offline section headers: \(popupTitles)")
-            check(popupTitles.contains { $0.contains("alpha-gpu") && $0.contains("(2)") }, "Grouped popUpButton must show multi-window count for alpha-gpu: \(popupTitles)")
-            picker.popUpButton.selectItem(at: 0)
-            if let action = picker.popUpButton.action {
-                NSApp.sendAction(action, to: picker.popUpButton.target, from: picker.popUpButton)
-            }
-            check(pickerSelected.last == "all", "EnvironmentPickerControl popUp selection must invoke onSelect")
-
-            // 2.5 EnvironmentContextPill, EnvironmentScope, SshEnvironmentVisuals, SshHostTagBadge(showStatusDot:), QuotaFreshness, and fuseAccountQuota contracts
+            // 2. EnvironmentContextPill, EnvironmentScope, SshEnvironmentVisuals, SshHostTagBadge(showStatusDot:), QuotaFreshness, and fuseAccountQuota contracts
             let ctxPill = EnvironmentContextPill(compact: true, minWidth: 72, maxWidth: 154, height: 24)
             var pillSelectedScopes: [EnvironmentScope] = []
             ctxPill.onSelectScope = { pillSelectedScopes.append($0) }
@@ -185,6 +150,18 @@ extension FixtureContext {
                 .init(scope: .local, hostLabel: "本机")
             ], selectedScope: .all)
             check(ctxPill.isHidden == true, "EnvironmentContextPill with 0 SSH items must be hidden")
+
+            ctxPill.update(items: [
+                .init(scope: .all, hostLabel: "总计"),
+                .init(scope: .local, hostLabel: "本机"),
+                .init(scope: .remote(environmentId: "host:alpha"), hostLabel: "alpha-gpu", state: .online, windowCount: 2),
+                .init(scope: .remote(environmentId: "host:beta"), hostLabel: "beta-box", state: .offlineRecent, windowCount: 0)
+            ], selectedScope: .remote(environmentId: "host:alpha"))
+            let groupedPillTitles = ctxPill.buildMenu().items.map { $0.attributedTitle?.string ?? $0.title }
+            check(groupedPillTitles.contains(L10n.t("ssh.picker.group.online", fallback: "在线 SSH")) && groupedPillTitles.contains(L10n.t("ssh.picker.group.offline", fallback: "离线 / 历史 SSH")), "Grouped EnvironmentContextPill menu must render online and offline section headers: \(groupedPillTitles)")
+            check(groupedPillTitles.contains { $0.contains("alpha-gpu") } && groupedPillTitles.contains { $0.contains("beta-box") && $0.contains(L10n.t("ssh.picker.state.offline_recent", fallback: "离线快照")) }, "Grouped EnvironmentContextPill menu must list online alpha-gpu and offline beta-box items: \(groupedPillTitles)")
+            ctxPill.selectItem(id: "all", notify: true)
+            check(pillSelectedScopes.last == .all, "EnvironmentContextPill selection must invoke onSelectScope")
 
             ctxPill.update(items: [
                 .init(scope: .all, hostLabel: "全部"),
@@ -1590,6 +1567,44 @@ extension FixtureContext {
                 check(false, "P1-26: expected .readyToInstall to be preserved after silent check failure (got \(p26Mgr.state))")
             }
 
+            // UI-6: Silent background check must never enter .checking, close an open UpdateSheetController, or drop .failed error context
+            let ui6HostWin = makeHeadlessHostWindow(width: 880, height: 580)
+            p26Host.window = ui6HostWin
+            let ui6Mgr = p26Host.updateManager
+            ui6Mgr.simulateRelease(fakeRelease)
+            ui6Mgr.simulateFailed("下载校验失败")
+            let ui6Sheet = UpdateSheetController(app: p26Host)
+            p26Host.updateSheetController = ui6Sheet
+            ui6Sheet.show(in: ui6HostWin)
+            pump()
+            check(ui6Sheet.isShown && !ui6Sheet.isClosed, "UI-6: UpdateSheetController must stay open on .failed release state before silent check")
+            var ui6SawChecking = false
+            ui6Mgr.onStateChanged = { [weak ui6Mgr, weak ui6Sheet] in
+                if let s = ui6Mgr?.state, case .checking = s {
+                    ui6SawChecking = true
+                }
+                ui6Sheet?.refreshState(animatedResize: false)
+            }
+            ui6Mgr.checkTransport = { _, completion in
+                completion(nil, nil, NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+            }
+            ui6Mgr.checkForUpdates(silent: true)
+            pump(0.05)
+            check(!ui6SawChecking, "UI-6: silent checkForUpdates must never transition to .checking when UpdateSheetController is open")
+            check(ui6Sheet.isShown && !ui6Sheet.isClosed, "UI-6: silent checkForUpdates must not close an open UpdateSheetController")
+            if case .failed(let preservedErr) = ui6Mgr.state {
+                check(preservedErr == "下载校验失败", "UI-6: silent check failure must preserve existing .failed error context (got \(preservedErr))")
+            } else {
+                check(false, "UI-6: expected .failed state to remain intact after silent check failure (got \(ui6Mgr.state))")
+            }
+            ui6Mgr.onStateChanged = nil
+            ui6Mgr.checkTransport = nil
+            ui6Sheet.closeSheet()
+            waitForSheetDetach(on: ui6HostWin, description: "UI-6 UpdateSheetController close")
+            p26Host.updateSheetController = nil
+            p26Host.window = nil
+            ui6HostWin.orderOut(nil)
+
             // MARK: - P2-10 ~ P2-16 Regression Guards (Dynamic a11y labels, ms timestamp normalization, Sidebar badge a11y)
             let dynBtn = button("初始标题", target: nil, action: #selector(Assistant.quit))
             check(dynBtn.accessibilityLabel() == "初始标题", "P2-10: DesignButton accessibilityLabel must reflect initial title")
@@ -1771,8 +1786,8 @@ extension FixtureContext {
             check(fmCache.retentionPopup.acceptsFirstMouse(for: nil), "Regression: CachePage retentionPopup must accept first mouse")
             check(fmCache.runtimeInfoButton.acceptsFirstMouse(for: nil) && fmCache.historyInfoButton.acceptsFirstMouse(for: nil), "Regression: MaintenanceInfoButton must accept first mouse")
 
-            let fmSshPicker = EnvironmentPickerControl()
-            check(fmSshPicker.popUpButton.acceptsFirstMouse(for: nil), "Regression: EnvironmentPickerControl popUpButton must accept first mouse")
+            let fmSshPill = EnvironmentContextPill()
+            check(fmSshPill.triggerButton.acceptsFirstMouse(for: nil), "Regression: EnvironmentContextPill triggerButton must accept first mouse")
 
             let fmSidebarBtn = SidebarLaunchButton(title: "打开 Antigravity", target: nil, action: #selector(Assistant.openAntigravity))
             check(fmSidebarBtn.acceptsFirstMouse(for: nil), "Regression: SidebarLaunchButton must accept first mouse")
@@ -2024,9 +2039,9 @@ extension FixtureContext {
                 let a11y = btn.accessibilityLabel() ?? ""
                 check(!a11y.contains("主力工作号") && !a11y.contains("zhangsan@example.invalid") && !a11y.contains(aliceCorpEmail), "MenuPanel account card accessibilityLabel must stay masked: \(a11y)")
             }
-            let switchMenuTitles = maskHost.buildAccountSwitchMenu().items.map(\.title)
-            check(switchMenuTitles.contains { $0.contains("主••• · zh•••n@e•••.invalid") }, "buildAccountSwitchMenu must mask both nickname and email")
-            check(!switchMenuTitles.contains { $0.contains("主力工作号") || $0.contains("zhangsan@example.invalid") || $0.contains(aliceCorpEmail) }, "buildAccountSwitchMenu must not leak raw nickname or email")
+            let menuAccTexts = allTextValues(mPanel.accountsCardsStack)
+            check(menuAccTexts.contains { $0.contains("主•••") } && menuAccTexts.contains { $0.contains("zh•••n@e•••.invalid") }, "MenuPanel accounts cards must mask both nickname and email")
+            check(!menuAccTexts.contains { $0.contains("主力工作号") || $0.contains("zhangsan@example.invalid") || $0.contains(aliceCorpEmail) }, "MenuPanel accounts cards must not leak raw nickname or email")
             let popupTitles = (uPage.accountPopup.menu?.items ?? []).map(\.title)
             check(popupTitles.contains("主••• (zh•••n@e•••.invalid)") && popupTitles.contains("al•••e@c•••.invalid") && !popupTitles.contains(where: { $0.contains("主力工作号") }), "Usage accountPopup must mask both nickname and email")
             let evCard = UsageEventCard(frame: NSRect(x: 0, y: 0, width: 520, height: 64))

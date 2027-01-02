@@ -531,6 +531,7 @@ extension QuotaEquivalenceSheetController {
                 target: self,
                 action: #selector(retryLedgerClicked(_:))
             )
+            retryBtn.isEnabled = app?.reachable ?? false
             measuredItems.append(retryBtn)
         } else if let rightMetaText, !rightMetaText.isEmpty {
             let rightMetaLabel = text(rightMetaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
@@ -636,7 +637,27 @@ extension QuotaEquivalenceSheetController {
         toggleRulesPopover(highlight: sender.section, relativeTo: sender)
     }
 
+    func syncReachabilityState() {
+        guard !isClosed, let app else { return }
+        let reachable = app.reachable
+        let changed = reachable != wasReachable
+        let becameReachable = reachable && !wasReachable
+        wasReachable = reachable
+        refreshQuotaBtn.isEnabled = !quotaRefreshInFlight && reachable
+        let hasLedgerError = estimatesById.values.contains {
+            if case .ledgerError = $0.status { return true }
+            return false
+        }
+        if becameReachable && loadingOptionIds.isEmpty && hasLedgerError {
+            beginLoading()
+        } else if changed && hasLedgerError {
+            rebuildGrid()
+            syncPreferredHeight()
+        }
+    }
+
     @objc func retryLedgerClicked(_ sender: QuotaEstInspectLinkButton) {
+        guard !isClosed, app?.reachable == true else { return }
         dismissRulesPopover()
         beginLoading()
     }

@@ -366,6 +366,7 @@ extension AccountsPage {
         if card.switchButton.isHidden != !canSwitch {
             card.switchButton.isHidden = !canSwitch
         }
+        card.switchButton.isEnabled = app.reachable && !app.accountSwitchInFlight
         let isSingleRefreshing = app.refreshingAccountIds.contains(id)
         if card.singleRefreshBtn.isHidden != !isSingleRefreshing {
             card.singleRefreshBtn.isHidden = !isSingleRefreshing
@@ -374,6 +375,7 @@ extension AccountsPage {
         card.singleRefreshBtn.identifier = NSUserInterfaceItemIdentifier(id)
         card.singleRefreshBtn.setAccessibilityLabel(L10n.t("accounts.a11y.refresh_quota", ["account": accountTitle]))
         card.actionsButton.identifier = NSUserInterfaceItemIdentifier(id)
+        card.actionsButton.isEnabled = app.reachable
         card.actionsButton.setAccessibilityLabel(L10n.t("accounts.a11y.actions", ["account": accountTitle]))
 
         let now = Date()

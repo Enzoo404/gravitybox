@@ -485,22 +485,24 @@ extension AccountsPage {
                 $0.removeFromSuperview()
             }
             if let message = accountReadError {
+                emptyStateAddButton = nil
                 let safeMessage = app.maskSensitiveText(message, masked: app.privacyMaskAccounts)
                 let failure = text(safeMessage, size: 12, color: accessibleDangerColor(), wrap: true)
                 failure.setAccessibilityLabel(safeMessage)
                 let row = group([failure], inset: 14)
                 cardsStack.addArrangedSubview(row); fillWidth(row, in: cardsStack)
             } else {
-                let emptyCard = group([
-                    EmptyStateView(
-                        icon: "person.crop.circle.badge.plus",
-                        title: L10n.t("accounts.empty.title"),
-                        subtitle: L10n.t("accounts.empty.subtitle"),
-                        buttonTitle: L10n.t("accounts.add_btn"),
-                        target: self,
-                        action: #selector(addAccount)
-                    )
-                ], inset: 16)
+                let emptyView = EmptyStateView(
+                    icon: "person.crop.circle.badge.plus",
+                    title: L10n.t("accounts.empty.title"),
+                    subtitle: L10n.t("accounts.empty.subtitle"),
+                    buttonTitle: L10n.t("accounts.add_btn"),
+                    target: self,
+                    action: #selector(addAccount)
+                )
+                emptyView.actionButton?.isEnabled = app.reachable
+                emptyStateAddButton = emptyView.actionButton
+                let emptyCard = group([emptyView], inset: 16)
                 cardsStack.addArrangedSubview(emptyCard)
                 fillWidth(emptyCard, in: cardsStack)
                 syncCollapseHeaderButtonState()
@@ -508,6 +510,8 @@ extension AccountsPage {
             rebuildRemoteAccountCards(hosts: resolvedRemoteHosts)
             return
         }
+
+        emptyStateAddButton = nil
 
         let validIds = Set(accounts.compactMap { $0["id"] as? String }.filter { !$0.isEmpty })
         collapsedAccountIds = collapsedAccountIds.intersection(validIds)

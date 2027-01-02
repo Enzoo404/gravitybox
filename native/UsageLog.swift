@@ -37,6 +37,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     var snapshotID: String?
     var loading = false
     var closed = false
+    var wasReachable = true
     var activeExportWriter: UsageStreamingExportWriter?
     let exportWriteQueue = DispatchQueue(label: "com.gravitybox.usage-export-stream", qos: .userInitiated)
     var handlingJumpToPage = false
@@ -533,6 +534,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
     func show(in window: NSWindow, onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
         guard let app else { return }
+        wasReachable = app.reachable
         app.presentRetainedSheet(controller: self, sheet: sheet, in: window) { [weak self] _ in
             self?.cleanupAfterDismiss()
             self?.onDismiss?()
@@ -540,7 +542,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         fetch()
     }
     @objc func reloadSnapshot() {
-        guard !loading, !exporting else { return }
+        guard !loading, !exporting, app?.reachable == true else { return }
         if let snapshotID { app?.bridge.send(["command":"usage_snapshot_release","snapshotId":snapshotID]) { _ in } }
         snapshotID = nil; offset = 0; fetch(force: true)
     }
@@ -697,8 +699,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             "end": InterfaceText.formatInteger(offset + rows.count)
         ])
     }
-    @objc func previousPage() { offset = max(0, offset - currentPageSize); fetch() }
-    @objc func nextPage() { offset += currentPageSize; fetch() }
+    @objc func previousPage() { guard app?.reachable == true else { return }; offset = max(0, offset - currentPageSize); fetch() }
+    @objc func nextPage() { guard app?.reachable == true else { return }; offset += currentPageSize; fetch() }
     var hasSearchQuery: Bool {
         !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

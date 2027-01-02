@@ -85,6 +85,9 @@ final class LocalActiveMicroBadge: NSView {
 final class AccountsPage: NSObject {
     var policySheet: AccountPolicySheet?
     var addAccountSheet: AddAccountSheet?
+    var syncRenameSheetReachability: (() -> Void)?
+    weak var emptyStateAddButton: NSButton?
+    var rollbackInFlight = false
     unowned let app: Assistant
     let view: NSView
 
@@ -546,8 +549,27 @@ final class AccountsPage: NSObject {
             fetch(["accounts": app.cachedAccounts, "activeId": app.activeAccountId, "pendingSwitch": false])
         }
         syncRemoteSessionsUI()
+        syncReachabilityState()
         fetch()
         fetchPolicy()
+    }
+
+    func syncReachabilityState() {
+        let reachable = app.reachable
+        manageAccountsButton.isEnabled = reachable
+        rollbackButton.isEnabled = reachable && !rollbackInFlight
+        switchRecommendedBtn.isEnabled = reachable
+        emptyStateAddButton?.isEnabled = reachable
+        updateAutoSwitchState()
+        for card in cardViewsById.values {
+            card.switchButton.isEnabled = reachable && !app.accountSwitchInFlight
+            card.actionsButton.isEnabled = reachable
+        }
+        applyCardRefreshState()
+        applyRemoteCardRefreshState()
+        policySheet?.syncReachabilityState()
+        addAccountSheet?.syncReachabilityState()
+        syncRenameSheetReachability?()
     }
 
     deinit {
