@@ -1,7 +1,7 @@
 # GravityBox 工程架构总览
 
 ## 核心定位
-GravityBox (`1.4.5`) 是面向 macOS 14+（Apple Silicon `arm64`）的轻量级 Google Antigravity 正式版伴侣工具箱，并通过 `src/platform/` 与 `windows/` 同仓隔离提供社区共建 Windows x64 支持（响应 `#17` `@dysonkai`；`#27`、`#30`、`#32` `@Agonie0v0`、`#50` `@wjf2016`，由 `package-windows.yml` 产出免构建 `.zip` 与 `-setup.exe`）。Intel (`x86_64`) macOS 支持按宿主架构本地源码验证、打包与更新架构保护（`#29`、`#31` `@lvyandev`），不入官方发布流水线。
+GravityBox (`1.4.6`) 是面向 macOS 14+（Apple Silicon `arm64`）的轻量级 Google Antigravity 正式版伴侣工具箱，并通过 `src/platform/` 与 `windows/` 同仓隔离提供社区共建 Windows x64 支持（响应 `#17` `@dysonkai`；`#27`、`#30`、`#32` `@Agonie0v0`、`#50` `@wjf2016`，由 `package-windows.yml` 产出免构建 `.zip` 与 `-setup.exe`）。Intel (`x86_64`) macOS 支持按宿主架构本地源码验证、打包与更新架构保护（`#29`、`#31` `@lvyandev`），不入官方发布流水线。
 
 核心能力矩阵：
 - **双语 UI 与零侵入 HUD**：AppKit / Tauri / Node / HUD 全链路中英双语（跟随系统 / 简体中文 / English）；鉴于 Antigravity 官方已全量稳定支持原生中文，已彻底退役第三方界面汉化、词典及词典热同步，CDP 隔离世界专注轻量级对话遥测 HUD 与 SSH 远端桥接。

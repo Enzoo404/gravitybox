@@ -670,11 +670,17 @@ extension FixtureContext {
             let sheetHostWin = makeHeadlessHostWindow(width: 820, height: 620)
             let logCtrl = UsageLogController(app: p1Host, period: "today")
             logCtrl.show(in: sheetHostWin) {}
-            pump()
+            waitUntil(step: 0.01, description: "P1-28 UsageLog initial fetch completion") {
+                usageEventsFetches == 1 && !logCtrl.loading && logCtrl.total == 450
+            }
             check(usageEventsFetches == 1, "UsageLog initial show must trigger one fetch")
             logCtrl.sheet.makeFirstResponder(logCtrl.pageNumber)
             logCtrl.pageNumber.stringValue = "2"
-            logCtrl.jumpToPage(); pump()
+            logCtrl.jumpToPage()
+            waitUntil(step: 0.01, description: "P1-28 UsageLog jumpToPage fetch completion") {
+                usageEventsFetches >= 2 && !logCtrl.loading
+            }
+            pump()
             check(usageEventsFetches == 2, "P1-28: UsageLog jumpToPage + focus loss must not double-fetch usage_events (got \(usageEventsFetches))")
             logCtrl.closeSheet(); waitForSheetDetach(on: sheetHostWin, description: "P1-28 UsageLogController to detach")
 
