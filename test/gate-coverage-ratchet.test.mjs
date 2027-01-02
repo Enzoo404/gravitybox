@@ -191,6 +191,13 @@ test('[13] 覆盖率门禁全矩阵：拒绝空结果/缺域/缺必需测试/未
     'dist/usage/aggregate-ledger-fastpath.js',
     'dist/usage/aggregate-ledger-sql-pushdown.js',
     'dist/usage/summary-disk-fingerprint.js',
+    'dist/usage/worker-insights-query.js',
+    'dist/usage/worker-insights-prewindow.js',
+    'dist/usage/worker-insights-stream.js',
+    'dist/files.js',
+    'dist/process-lock.js',
+    'dist/account-probe.js',
+    'dist/upstream/user-status-decoder.js',
   ]) {
     assert.ok(included.has(must), `核心域应包含 ${must}`);
   }

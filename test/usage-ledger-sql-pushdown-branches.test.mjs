@@ -10,6 +10,8 @@ import {
   runCustomRangeFastPath,
 } from '../dist/usage/aggregate-ledger-fastpath.js';
 import { tryRunStandardSqlPushdown } from '../dist/usage/aggregate-ledger-sql-pushdown.js';
+import { streamLedgerRowsWithParams } from '../dist/usage/aggregate-ledger-stream.js';
+import { createLegacyRateLockVerifier } from '../dist/usage/aggregate-index-query.js';
 import { tryRunConversationsSqlPushdown } from '../dist/usage/aggregate-conversations-sql-pushdown.js';
 import {
   classifyRateProfilesForPushdown,
@@ -772,4 +774,75 @@ test('PERF-3: 冷账本首查通过定向预对账直达 SQL 下推且永久未�
   const rev2 = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
   const rateRev2 = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get().n);
   assert.equal(readPushdownRateMeta(db, `${rev2}:${rateRev2}`).ratesCleanForCurrentRev, false);
+});
+
+test('aggregate-ledger-stream: range columnar/dryRun and non-array statement fallback parity', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-ledger-stream-branches-');
+  const db = openV3TestDb(join(sandbox.dir, 'stream.sqlite'));
+  sandbox.register(() => db.close());
+
+  const dayNoon = Math.floor(new Date(2026, 11, 15, 12, 0, 0, 0).getTime() / 1000);
+  insertV3Event(db, {
+    event_key: 'st-1',
+    timestamp_seconds: dayNoon - 60,
+    account_id: 'acc-1',
+    account_email: 'a@example.invalid',
+    model: 'claude-sonnet-4-6',
+    input_tokens: 100,
+    output_tokens: 50,
+    cached_tokens: 0,
+    total_tokens: 150,
+    created_seq: 1,
+    updated_seq: 1,
+  });
+
+  const noArrayDb = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql) => {
+          const stmt = target.prepare(sql);
+          return new Proxy(stmt, {
+            get(sTarget, sProp) {
+              if (sProp === 'setReturnArrays') return undefined;
+              const val = Reflect.get(sTarget, sProp, sTarget);
+              return typeof val === 'function' ? val.bind(sTarget) : val;
+            },
+          });
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+
+  const baseParams = {
+    db: noArrayDb,
+    useColumnar: true,
+    dryRunLocks: undefined,
+    hasRateProfiles: true,
+    ignoreLegacyRates: false,
+    selectedEnvId: 'all',
+    selectedAccountId: 'all',
+    selectedIsEmailForm: false,
+    targetEmail: '',
+    selectLock: null,
+    legacyLockVerifier: createLegacyRateLockVerifier(db),
+    parseUnitPrice: () => null,
+    resolveLocalDateParts: createLocalDatePartsResolver(),
+  };
+
+  const rangeRows = [
+    ...streamLedgerRowsWithParams(baseParams, { startSec: dayNoon - 3600, endExclusiveSec: dayNoon + 3600 }),
+  ];
+  assert.equal(rangeRows.length, 1);
+  assert.equal(rangeRows[0].event.event_key, 'st-1');
+
+  const dryRangeRows = [
+    ...streamLedgerRowsWithParams(
+      { ...baseParams, db, useColumnar: false, dryRunLocks: new Map() },
+      { startSec: dayNoon - 3600, endExclusiveSec: dayNoon + 3600 },
+    ),
+  ];
+  assert.equal(dryRangeRows.length, 1);
+  assert.equal(dryRangeRows[0].event.event_key, 'st-1');
 });
