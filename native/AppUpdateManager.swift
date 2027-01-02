@@ -131,7 +131,7 @@ final class AppUpdateManager {
         if let pkgVer = loadPackageVersionFallback() {
             return pkgVer
         }
-        return "1.4.5"
+        return "1.4.6"
     }
 
     var currentBuildDisplay: String {
@@ -148,7 +148,7 @@ final class AppUpdateManager {
                 buildStr = buildStr.isEmpty ? rev : "\(buildStr) · \(rev)"
             }
         }
-        return buildStr.isEmpty ? "10405" : buildStr
+        return buildStr.isEmpty ? "10406" : buildStr
     }
 
     static func normalizeVersion(_ raw: String) -> String {
