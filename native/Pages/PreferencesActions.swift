@@ -63,6 +63,7 @@ extension PreferencesController {
             checkBtn.setAccessibilityLabel(L10n.t("settings.pricing_sync.check_a11y", fallback: "检查价格更新"))
             checkBtn.setBusy(checkBtn.isBusy, available: app.reachable)
         }
+        pricingSheet?.syncReachabilityState()
     }
 
     @objc func languageChanged() {
@@ -76,6 +77,11 @@ extension PreferencesController {
     }
 
     @objc func togglePricingSync() {
+        guard app.reachable else {
+            pricingSyncSwitch.state = app.configuration.value.autoPricingSyncEnabled ? .on : .off
+            pricingSyncSwitch.isEnabled = false
+            return
+        }
         let enabled = pricingSyncSwitch.state == .on
         pricingSyncSwitch.isEnabled = false
         app.bridge.send(["command": "pricing_sync_set", "enabled": enabled]) { [weak self] result in
@@ -92,7 +98,7 @@ extension PreferencesController {
     }
 
     @objc func checkPricingSync() {
-        guard pricingSyncCheckBtn?.isBusy != true else { return }
+        guard app.reachable, pricingSyncCheckBtn?.isBusy != true else { return }
         pricingSyncCheckBtn?.setBusy(true, available: true)
         let appRef = app
         app.bridge.send(["command": "pricing_sync_check"]) { [weak self, weak appRef] result in

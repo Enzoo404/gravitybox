@@ -21,6 +21,7 @@ final class AddAccountSheet: NSObject {
     var languageObserver: NSObjectProtocol?
     var privacyMaskObserver: NSObjectProtocol?
     var isClosed = false
+    var isBusy = false
     var rawCurrentEmail = ""
     var headerTitleLabel: NSTextField!
     var saveCurrentTitleLabel: NSTextField!
@@ -59,9 +60,10 @@ final class AddAccountSheet: NSObject {
         let currentEmail = app.statusValue.liveAccountEmail.isEmpty ? app.statusValue.activeAccountEmail : app.statusValue.liveAccountEmail
         self.rawCurrentEmail = currentEmail
         let minPrimaryActionWidth: CGFloat = 108
+        let reachable = app.reachable
         currentButton.target = self
         currentButton.title = L10n.t("add_account.save_current", fallback: "保存当前账号")
-        currentButton.isEnabled = true
+        currentButton.isEnabled = reachable
         currentButton.bezelColor = Design.blue
         currentButton.keyEquivalent = "\r"
         currentButton.toolTip = nil
@@ -76,7 +78,7 @@ final class AddAccountSheet: NSObject {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
         importJsonButton.image?.isTemplate = true
         importJsonButton.imagePosition = .imageTrailing
-        importJsonButton.isEnabled = true
+        importJsonButton.isEnabled = reachable
         importJsonButton.toolTip = nil
         importJsonButton.setAccessibilityLabel(L10n.t("add_account.import_json_title", fallback: "导入账号"))
         importJsonButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -85,7 +87,7 @@ final class AddAccountSheet: NSObject {
 
         exportButton.target = self
         exportButton.title = L10n.t("add_account.export_btn", fallback: "导出文件…")
-        exportButton.isEnabled = self.accountCount > 0
+        exportButton.isEnabled = reachable && self.accountCount > 0
         exportButton.toolTip = nil
         exportButton.setAccessibilityLabel(L10n.t("accounts.a11y.export_backup", fallback: "导出全部已保存账号为 JSON 文件"))
         exportButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -361,7 +363,7 @@ final class AddAccountSheet: NSObject {
     }
 
     @objc func showImportMenu(_ sender: NSButton) {
-        guard !isClosed, sender.isEnabled else { return }
+        guard !isClosed, sender.isEnabled, app?.reachable == true else { return }
         let menu = buildImportMenu()
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
     }
@@ -419,12 +421,22 @@ final class AddAccountSheet: NSObject {
         }
     }
 
+    func syncReachabilityState() {
+        guard !isClosed else { return }
+        let available = !isBusy && (app?.reachable ?? false)
+        currentButton.isEnabled = available
+        importJsonButton.isEnabled = available
+        exportButton.isEnabled = available && accountCount > 0
+    }
+
     func busy(_ value: Bool) {
+        isBusy = value
         feedback.isHidden = status.stringValue.isEmpty
         resizeSheetToFit()
-        currentButton.isEnabled = !value
-        importJsonButton.isEnabled = !value
-        exportButton.isEnabled = !value && accountCount > 0
+        let available = !value && (app?.reachable ?? false)
+        currentButton.isEnabled = available
+        importJsonButton.isEnabled = available
+        exportButton.isEnabled = available && accountCount > 0
         spinner.isHidden = !value
         if value {
             spinner.startAnimation(nil)
@@ -446,7 +458,7 @@ final class AddAccountSheet: NSObject {
     }
 
     @objc func saveCurrent() {
-        guard !isClosed, let app else { return }
+        guard !isClosed, let app, app.reachable else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.reading_current")
         status.textColor = Design.secondary
@@ -465,6 +477,7 @@ final class AddAccountSheet: NSObject {
     }
 
     @objc func importFromJson() {
+        guard !isClosed, app?.reachable == true else { return }
         if let picker = filePickerHook {
             guard let urls = picker(), !urls.isEmpty else { return }
             performJsonImport(urls: urls)
@@ -550,7 +563,7 @@ final class AddAccountSheet: NSObject {
     }
 
     func performJsonImport(urls: [URL]) {
-        guard !isClosed, let app else { return }
+        guard !isClosed, let app, app.reachable else { return }
         let paths = urls.map(\.path).filter { !$0.isEmpty }
         guard !paths.isEmpty else { return }
         rawFailureMessage = nil
@@ -570,7 +583,7 @@ final class AddAccountSheet: NSObject {
     }
 
     @objc func autoScanLocalAccounts() {
-        guard !isClosed, let app else { return }
+        guard !isClosed, let app, app.reachable else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.scanning_local", fallback: "正在扫描本机常见账号目录…")
         status.textColor = Design.secondary
@@ -623,7 +636,7 @@ final class AddAccountSheet: NSObject {
     }
 
     func performLocalScanImport(scanToken: String? = nil) {
-        guard !isClosed, let app else { return }
+        guard !isClosed, let app, app.reachable else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.importing_json", fallback: "正在从 JSON 导入账号…")
         status.textColor = Design.secondary

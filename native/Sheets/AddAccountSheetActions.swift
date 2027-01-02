@@ -34,7 +34,7 @@ extension AddAccountSheet {
     }
 
     @objc func exportAccounts() {
-        guard accountCount > 0 else { return }
+        guard !isClosed, accountCount > 0, app?.reachable == true else { return }
         let options = resolvedExportOptions()
         if let selectionHook = exportSelectionHook {
             guard let chosenIds = selectionHook(options), !chosenIds.isEmpty else { return }
@@ -122,7 +122,7 @@ extension AddAccountSheet {
     }
 
     func executeExportAccounts(to url: URL, selectedAccountIds: [String]?) {
-        guard !isClosed, let app else { return }
+        guard !isClosed, let app, app.reachable else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.exporting_json", fallback: "正在导出账号…")
         status.textColor = Design.secondary

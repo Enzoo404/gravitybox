@@ -35,6 +35,8 @@ extension UsagePage {
 
     /// E02: 仅在数据/时间范围/任务状态变化或距上次刷新 ≥15s 时重新拉取；hover 与滚动不再每 3 秒被打断。
     func update(force: Bool = false) {
+        quotaEquivalenceSheet?.syncReachabilityState()
+        logController?.syncReachabilityState()
         let appEnv = app.usageFilterScope.rawEnvironmentId
         if appEnv != selectedEnvironmentId {
             environmentIdBeforeQuotaCycle = nil

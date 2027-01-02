@@ -36,15 +36,7 @@ extension MenuPanelController {
             cacheUsageEnvironmentMetadata(from: app.cachedUsageReportsByPeriod[periodKey])
             syncTopContextPill(animate: false)
             clearMenuUsageChartsAndModels()
-            if let err = app.usageFetchErrorsByPeriod[cacheKey], !err.isEmpty {
-                let safeErr = app.maskSensitiveText(err)
-                usageScopeLabel.stringValue = L10n.t("menu_panel.usage.read_failed", ["error": safeErr], fallback: "读取失败：\(safeErr)")
-                usageScopeLabel.textColor = accessibleWarningColor()
-                usageScopeLabel.isHidden = false
-                for tile in [tokensTile, requestsTile, costTile, cacheTile] { tile.setValueText("—") }
-                usageFooterLabel.stringValue = L10n.t("menu_panel.usage.retry_footer", fallback: "无法读取统计 · 点击右上角「刷新」重试")
-                usageFooterLabel.textColor = accessibleWarningColor()
-            } else if !app.reachable {
+            if !app.reachable {
                 let isConnecting = app.bridge.isOwnedProcessRunning
                 usageScopeLabel.stringValue = isConnecting
                     ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
@@ -56,6 +48,14 @@ extension MenuPanelController {
                     ? L10n.t("menu_panel.usage.waiting_service", fallback: "正在等待本机服务…")
                     : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线")
                 usageFooterLabel.textColor = isConnecting ? Design.secondary : accessibleWarningColor()
+            } else if let err = app.usageFetchErrorsByPeriod[cacheKey], !err.isEmpty {
+                let safeErr = app.maskSensitiveText(err)
+                usageScopeLabel.stringValue = L10n.t("menu_panel.usage.read_failed", ["error": safeErr], fallback: "读取失败：\(safeErr)")
+                usageScopeLabel.textColor = accessibleWarningColor()
+                usageScopeLabel.isHidden = false
+                for tile in [tokensTile, requestsTile, costTile, cacheTile] { tile.setValueText("—") }
+                usageFooterLabel.stringValue = L10n.t("menu_panel.usage.retry_footer", fallback: "无法读取统计 · 点击右上角「刷新」重试")
+                usageFooterLabel.textColor = accessibleWarningColor()
             } else {
                 for tile in [tokensTile, requestsTile, costTile, cacheTile] { tile.setValueText("—") }
                 usageScopeLabel.stringValue = L10n.t("menu_panel.usage.loading", fallback: "正在读取统计…")
@@ -194,7 +194,7 @@ extension MenuPanelController {
                 : L10n.t("menu_panel.usage.service_offline", fallback: "本机服务离线"))
         }
         footerParts.append(L10n.t("common.updated_at", ["time": timeStr], fallback: "更新于 \(timeStr)"))
-        if let fetchErr = app.usageFetchErrorsByPeriod[cacheKey], !fetchErr.isEmpty {
+        if !usageOffline, let fetchErr = app.usageFetchErrorsByPeriod[cacheKey], !fetchErr.isEmpty {
             footerParts.append(L10n.t("menu_panel.usage.refresh_failed_cached", fallback: "刷新失败 · 沿用上次记录"))
         } else if availability == "cached" {
             footerParts.append(L10n.t("menu_panel.usage.cached_snapshot", fallback: "沿用缓存快照"))

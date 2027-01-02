@@ -696,6 +696,12 @@ extension FixtureContext {
                 let uncachedOfflinePage = InsightsPage(app: assistant)
                 let offlineTiles = collectTileCards(uncachedOfflinePage.view)
                 check(offlineTiles.count == 8 && offlineTiles.allSatisfy { $0.isSkeleton }, "Uncached InsightsPage while offline must stay in clean skeleton state instead of blank dash cards")
+                check(
+                    !uncachedOfflinePage.errorBannerBox.isHidden
+                        && !uncachedOfflinePage.refreshButton.isEnabled
+                        && uncachedOfflinePage.errorRetryButton.title == L10n.t("common.reconnect", fallback: "重新连接"),
+                    "UI-10: Cold uncached offline InsightsPage must show inline offline banner with reconnect CTA and disable refreshButton"
+                )
                 assistant.reachable = true
                 uncachedOfflinePage.update()
                 waitUntil(step: 0.01, description: "Offline InsightsPage auto-fetch after reachable becomes true") {
@@ -703,6 +709,17 @@ extension FixtureContext {
                 }
                 let recoveredTexts = allTextValues(uncachedOfflinePage.view)
                 check(recoveredTexts.contains("$42.6") && recoveredTexts.contains("82.4%"), "InsightsPage must auto-load live content once backend becomes reachable")
+                check(uncachedOfflinePage.errorBannerBox.isHidden && uncachedOfflinePage.refreshButton.isEnabled, "UI-10: Reconnected InsightsPage must clear offline banner and re-enable refreshButton")
+                // Disconnect and reconnect within the 30s cache window must still resync refreshButton immediately
+                assistant.reachable = false
+                uncachedOfflinePage.update()
+                check(!uncachedOfflinePage.refreshButton.isEnabled, "UI-10: Disconnect must disable InsightsPage refreshButton immediately")
+                assistant.reachable = true
+                uncachedOfflinePage.update()
+                waitUntil(step: 0.01, description: "UI-10 reconnect within 30s cache window") {
+                    !uncachedOfflinePage.loading
+                }
+                check(uncachedOfflinePage.refreshButton.isEnabled, "UI-10: Reconnect within 30s window must re-enable InsightsPage refreshButton")
                 assistant.cachedInsightsBootstrapReports = savedCache
                 assistant.reachable = prevReachable
             }

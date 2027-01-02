@@ -56,6 +56,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
     var gridScrollHeightConstraint: NSLayoutConstraint?
     var loadGeneration: Int = 0
     var quotaRefreshInFlight = false
+    var wasReachable = true
     var privacyObserver: NSObjectProtocol?
     var languageObserver: NSObjectProtocol?
     var isClosed = false
@@ -307,6 +308,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
     func show(in parent: NSWindow, onDismiss: (() -> Void)? = nil) {
         guard let app else { return }
         isClosed = false
+        wasReachable = app.reachable
         registerObservers()
         self.onDismiss = onDismiss
         let parentContentHeight = parent.contentLayoutRect.height > 100
@@ -462,6 +464,14 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
                         option: opt,
                         models: [],
                         forceUnavailable: true
+                    )
+                    continue
+                }
+                if !app.reachable {
+                    estimatesById[opt.id] = QuotaEquivalenceCalculator.evaluate(
+                        option: opt,
+                        models: [],
+                        ledgerFailed: true
                     )
                     continue
                 }

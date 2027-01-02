@@ -48,23 +48,6 @@ final class EnvironmentContextPill: NSView, NSMenuDelegate {
             self.email = email
             self.secondaryText = secondaryText
         }
-
-        #if NATIVE_UI_TEST
-        init(option: EnvironmentPickerControl.Option, secondaryText: String? = nil) {
-            self.id = option.id
-            self.scope = EnvironmentScope(rawEnvironmentId: option.id)
-            switch option.kind {
-            case .all: self.kind = .all
-            case .local: self.kind = .local
-            case .ssh: self.kind = .ssh
-            }
-            self.hostLabel = option.hostLabel
-            self.state = option.state
-            self.windowCount = option.windowCount
-            self.email = nil
-            self.secondaryText = secondaryText
-        }
-        #endif
     }
 
     final class TriggerButton: NSButton {
@@ -590,19 +573,6 @@ final class EnvironmentContextPill: NSView, NSMenuDelegate {
 
         applyUpdate(items: incoming, selectedScope: resolvedScope, isActive: resolvedActive)
     }
-
-    #if NATIVE_UI_TEST
-    func update(
-        options: [EnvironmentPickerControl.Option],
-        selectedId: String,
-        isActive explicitActive: Bool? = nil,
-        secondaryTextById: [String: String] = [:]
-    ) {
-        let mapped = options.map { Item(option: $0, secondaryText: secondaryTextById[$0.id]) }
-        let scope = EnvironmentScope(rawEnvironmentId: selectedId)
-        update(items: mapped, selectedScope: scope, isActive: explicitActive)
-    }
-    #endif
 
     func buildMenu() -> NSMenu {
         let menu = SshEnvironmentVisuals.buildGroupedMenu(

@@ -284,7 +284,15 @@ final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
             popup.cell?.focusRingType = .none
         }
         resizeSheetToFit()
+        syncReachabilityState()
         registerObservers()
+    }
+
+    func syncReachabilityState() {
+        guard !isClosed else { return }
+        if !saving {
+            saveButton.isEnabled = app?.reachable ?? false
+        }
     }
 
     private func syncLocalizedChrome() {
@@ -402,7 +410,7 @@ final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
     }
 
     private func setFormControlsEnabled(_ enabled: Bool) {
-        saveButton.isEnabled = enabled
+        saveButton.isEnabled = enabled && (app?.reachable ?? false)
         cancelButton.isEnabled = enabled
         strategyPopup.isEnabled = enabled
         modelPopup.isEnabled = enabled
@@ -444,7 +452,7 @@ final class AccountPolicySheet: NSObject, NSTextFieldDelegate {
     }
 
     @objc func save() {
-        guard !isClosed, !saving, let app else { return }
+        guard !isClosed, !saving, let app, app.reachable else { return }
         validatedOnce = true
         let check = validateThresholdInputs()
         if let errMsg = check.errorMessage {

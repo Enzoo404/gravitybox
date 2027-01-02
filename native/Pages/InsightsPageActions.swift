@@ -11,6 +11,14 @@ extension InsightsPage {
     }
 
     func renderErrorBanner() {
+        let actionTitle = app.reachable
+            ? L10n.t("insights.ui.retry", fallback: "重试")
+            : L10n.t("common.reconnect", fallback: "重新连接")
+        if errorRetryButton.title != actionTitle {
+            errorRetryButton.title = actionTitle
+            errorRetryButton.setAccessibilityLabel(actionTitle)
+            errorRetryButton.invalidateIntrinsicContentSize()
+        }
         if let rawErr = bannerErrorRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !rawErr.isEmpty {
             let maskedErr = app.maskSensitiveText(rawErr)
             if isCommittedScopeStale,
@@ -55,10 +63,11 @@ extension InsightsPage {
                 for tile in tileCards.values where !tile.isSkeleton {
                     tile.setSkeleton(true, animated: false)
                 }
-                bannerErrorRaw = force ? offlineMsg : nil
+                bannerErrorRaw = offlineMsg
             } else {
                 bannerErrorRaw = (force || isCommittedScopeStale) ? offlineMsg : nil
             }
+            refreshButton.setBusy(false, available: false)
             renderErrorBanner()
             detailSheet?.notifySnapshotRefreshFailed(errorMessage: offlineMsg)
             return

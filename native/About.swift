@@ -480,13 +480,16 @@ final class AboutPage: NSObject {
             updateStatusIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
             updateStatusIcon.contentTintColor = accessibleWarningColor()
             if hasReleaseFailure || failureKind != nil {
-                // 已发现新版本后的下载/校验/安装失败，或限流/拒绝访问文案自成一句，不误套「检查更新未完成：」前缀。
-                setUpdateStatus(message, color: .labelColor, isError: true)
+                // 已发现新版本后的下载/校验/安装失败，或限流/拒绝访问文案自成一句，不误套「检查更新未完成：」前缀；限流过期后回退为可重试提示。
+                let displayMessage = (!hasReleaseFailure && failureKind == .rateLimited && !rateLimitActive)
+                    ? L10n.t("about.status.rate_limited_later", fallback: "GitHub 访问受限，请稍后重试")
+                    : message
+                setUpdateStatus(displayMessage, color: .labelColor, isError: true)
             } else {
                 setUpdateStatus(L10n.t("about.status.failed", ["message": message], fallback: "检查更新未完成：\(message)"), color: .labelColor, isError: true)
             }
             updateMetaLabel.stringValue = L10n.t("about.status.retry_meta", fallback: "可重试")
-            updateMetaLabel.isHidden = !hasReleaseFailure && failureKind == .rateLimited
+            updateMetaLabel.isHidden = !hasReleaseFailure && rateLimitActive
             if hasReleaseFailure {
                 checkUpdateBtn.isHidden = true
                 checkUpdateBtn.setBusy(false, available: true)

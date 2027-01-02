@@ -1335,6 +1335,12 @@ extension FixtureContext {
         assistant.updateManager.simulateCheckFailure("GitHub 访问受限，15:53 后可重试", kind: .rateLimited, rateLimitedUntil: Date().addingTimeInterval(-1))
         aboutPage.refreshUpdateState()
         check(!aboutPage.checkUpdateBtn.isHidden && aboutPage.releaseNotesBtn.isHidden, "Expired rate limit must restore 检查更新 as the only hero button")
+        check(
+            aboutPage.updateStatusLabel.stringValue == L10n.t("about.status.rate_limited_later", fallback: "GitHub 访问受限，请稍后重试")
+                && !aboutPage.updateMetaLabel.isHidden
+                && aboutPage.updateMetaLabel.stringValue == L10n.t("about.status.retry_meta", fallback: "可重试"),
+            "UI-11: Expired rate limit must replace stale clock copy with rate_limited_later and reveal 可重试 meta (status='\(aboutPage.updateStatusLabel.stringValue)', metaHidden=\(aboutPage.updateMetaLabel.isHidden))"
+        )
         assistant.updateManager.simulateCheckFailure("GitHub 拒绝访问，请检查网络或代理", kind: .accessDenied, rateLimitedUntil: nil)
         aboutPage.refreshUpdateState(); pump()
         check(!aboutPage.checkUpdateBtn.isHidden && aboutPage.releaseNotesBtn.isHidden && aboutPage.updateMetaLabel.stringValue == "可重试" && !aboutPage.updateMetaLabel.isHidden && aboutPage.updateStatusLabel.stringValue == "GitHub 拒绝访问，请检查网络或代理", "Access denied must keep 检查更新 + 可重试 with short copy")

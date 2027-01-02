@@ -284,7 +284,7 @@ final class AppUpdateManager {
         checkInFlight = true
         checkGeneration += 1
         let generation = checkGeneration
-        if !(silent && preservedReady != nil) {
+        if !silent {
             transition(.checking)
         }
         let proxyResolution = app.currentProxyResolution()
@@ -395,15 +395,20 @@ final class AppUpdateManager {
         rateLimitedUntil until: Date? = nil
     ) {
         defer { checkInFlight = false }
-        rateLimitedUntil = until
         if !ctx.silent {
+            rateLimitedUntil = until
             checkFailureKind = kind
             transition(.failed(message))
-        } else if let (rel, dmg) = ctx.preservedReady, FileManager.default.fileExists(atPath: dmg.path) {
-            downloadedDMGURL = dmg
-            transition(.readyToInstall(rel, dmg))
         } else {
-            transition(availableRelease.map { .updateAvailable($0) } ?? .idle)
+            if let until {
+                rateLimitedUntil = until
+            }
+            if let (rel, dmg) = ctx.preservedReady, FileManager.default.fileExists(atPath: dmg.path) {
+                downloadedDMGURL = dmg
+                if case .checking = state {
+                    transition(.readyToInstall(rel, dmg))
+                }
+            }
         }
     }
 

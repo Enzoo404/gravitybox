@@ -127,7 +127,9 @@ extension MenuPanelController {
             syncUsageTabFromCache()
         }
         let periodKey = Self.periods[clamped]
-        app.fetchUsageSummary(period: periodKey, environmentId: selectedEnvironmentId, force: false)
+        if app.reachable {
+            app.fetchUsageSummary(period: periodKey, environmentId: selectedEnvironmentId, force: false)
+        }
     }
 
     func selectUsageEnvironment(_ environmentId: String, persist: Bool = true) {
@@ -151,7 +153,9 @@ extension MenuPanelController {
             syncTopContextPill(animate: false)
         }
         let periodKey = Self.periods[selectedPeriod]
-        app.fetchUsageSummary(period: periodKey, environmentId: normalized, force: false)
+        if app.reachable {
+            app.fetchUsageSummary(period: periodKey, environmentId: normalized, force: false)
+        }
     }
 
     func selectChartDimension(_ dimension: MenuTrendChartView.Dimension, persist: Bool = true) {
