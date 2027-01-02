@@ -15,6 +15,34 @@
         }
       }
     },
+    "account-oauth-probe": {
+      "label": "Google OAuth 登录、本机 LS 探活、活跃会话读取与上游状态解码",
+      "minLinePct": 85,
+      "minBranchPct": 78,
+      "minFuncPct": 83,
+      "files": {
+        "dist/account-oauth.js": {
+          "minLinePct": 90,
+          "minBranchPct": 82,
+          "minFuncPct": 96
+        },
+        "dist/account-probe.js": {
+          "minLinePct": 76,
+          "minBranchPct": 73,
+          "minFuncPct": 70
+        },
+        "dist/account-session-reader.js": {
+          "minLinePct": 91,
+          "minBranchPct": 80,
+          "minFuncPct": 96
+        },
+        "dist/upstream/user-status-decoder.js": {
+          "minLinePct": 93,
+          "minBranchPct": 78,
+          "minFuncPct": 89
+        }
+      }
+    },
     "account-switch-core": {
       "label": "切号服务、SQLite 切号状态与凭据钥匙串核心域",
       "minLinePct": 55,
@@ -548,6 +576,34 @@
         }
       }
     },
+    "storage-process-guards": {
+      "label": "原子写与事务恢复、进程租约锁、官方进程分类与应用目标校验",
+      "minLinePct": 84,
+      "minBranchPct": 78,
+      "minFuncPct": 68,
+      "files": {
+        "dist/antigravity-processes.js": {
+          "minLinePct": 95,
+          "minBranchPct": 79,
+          "minFuncPct": 96
+        },
+        "dist/application-target.js": {
+          "minLinePct": 80,
+          "minBranchPct": 72,
+          "minFuncPct": 82
+        },
+        "dist/files.js": {
+          "minLinePct": 81,
+          "minBranchPct": 79,
+          "minFuncPct": 89
+        },
+        "dist/process-lock.js": {
+          "minLinePct": 84,
+          "minBranchPct": 79,
+          "minFuncPct": 22
+        }
+      }
+    },
     "usage-conversations": {
       "label": "用量按对话聚合、元数据与下钻查询",
       "minLinePct": 96,
@@ -573,6 +629,39 @@
           "minLinePct": 96,
           "minBranchPct": 85,
           "minFuncPct": 98
+        }
+      }
+    },
+    "usage-insights-worker": {
+      "label": "洞察与年度报告 Worker 预加载、预窗口反查、流式解码与分面缓存",
+      "minLinePct": 95,
+      "minBranchPct": 75,
+      "minFuncPct": 94,
+      "files": {
+        "dist/usage/worker-insights-facet-cache.js": {
+          "minLinePct": 90,
+          "minBranchPct": 68,
+          "minFuncPct": 96
+        },
+        "dist/usage/worker-insights-preload.js": {
+          "minLinePct": 94,
+          "minBranchPct": 72,
+          "minFuncPct": 96
+        },
+        "dist/usage/worker-insights-prewindow.js": {
+          "minLinePct": 95,
+          "minBranchPct": 81,
+          "minFuncPct": 96
+        },
+        "dist/usage/worker-insights-query.js": {
+          "minLinePct": 96,
+          "minBranchPct": 86,
+          "minFuncPct": 96
+        },
+        "dist/usage/worker-insights-stream.js": {
+          "minLinePct": 96,
+          "minBranchPct": 69,
+          "minFuncPct": 85
         }
       }
     },
