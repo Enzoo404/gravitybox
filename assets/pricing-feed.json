@@ -1,7 +1,7 @@
 {
-  "version": "2026-12-20",
+  "version": "2027-01-02",
   "schema": 1,
-  "updatedAt": "2026-12-20T06:50:00Z",
+  "updatedAt": "2027-01-02T00:02:08Z",
   "source": "https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json",
   "aliases": {
     "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
@@ -66,9 +66,7 @@
   },
   "activeModels": [
     "gemini-4-neon",
-    "gemini-4-carbon",
     "gemini-helium",
-    "gemini-4-hydrogen",
     "claude-opus-5-5",
     "claude-sonnet-5-5"
   ],

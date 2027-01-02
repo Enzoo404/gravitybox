@@ -1567,9 +1567,7 @@
   },
   "activeModels": [
     "gemini-4-neon",
-    "gemini-4-carbon",
     "gemini-helium",
-    "gemini-4-hydrogen",
     "claude-opus-5-5",
     "claude-sonnet-5-5"
   ],
@@ -1597,8 +1595,8 @@
     "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite"
   ],
-  "pricingVersion": "2026-12-20",
-  "pricingUpdatedAt": "2026-12-20T06:50:00Z",
+  "pricingVersion": "2027-01-02",
+  "pricingUpdatedAt": "2027-01-02T00:02:08Z",
   "capacities": {
     "gemini-3.8-flash": 200000,
     "gemini-3.8-flash-n": 200000,
