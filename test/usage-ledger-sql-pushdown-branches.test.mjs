@@ -14,6 +14,18 @@ import { streamLedgerRowsWithParams } from '../dist/usage/aggregate-ledger-strea
 import { createLegacyRateLockVerifier } from '../dist/usage/aggregate-index-query.js';
 import { tryRunConversationsSqlPushdown } from '../dist/usage/aggregate-conversations-sql-pushdown.js';
 import {
+  buildColumnarModelSearchPredicate,
+  buildConvTuplePushdownPredicate,
+  clearDistinctModelEffortCacheForDb,
+  clearDistinctModelEffortCacheForTests,
+  collectSinglePassEventPage,
+  decodeEventPageCursor,
+  encodeEventPageCursor,
+  getCachedDistinctModelEffortRows,
+  getDistinctModelEffortCacheKeysForTests,
+  resolveCursorHmacKey,
+} from '../dist/usage/aggregate-events-helpers.js';
+import {
   classifyRateProfilesForPushdown,
   probeScopeNeedsJsPricing,
   readPushdownRateMeta,
@@ -845,4 +857,131 @@ test('aggregate-ledger-stream: range columnar/dryRun and non-array statement fal
   ];
   assert.equal(dryRangeRows.length, 1);
   assert.equal(dryRangeRows[0].event.event_key, 'st-1');
+});
+
+test('aggregate-events-helpers: 游标回退、缓存清理/淘汰、500+ 模型溢出回退与 source_id 前导守卫全覆盖', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-agg-events-helpers-');
+  const bareDb = new DatabaseSync(':memory:');
+  t.after(() => bareDb.close());
+
+  // 1) resolveCursorHmacKey 在缺少 ledger_meta 时回退至进程密钥
+  const fallbackKey = resolveCursorHmacKey(bareDb);
+  assert.ok(fallbackKey.startsWith('gb-cursor-v2:'));
+
+  // 2) encodeEventPageCursor / decodeEventPageCursor 合法与非法游标校验
+  const encoded = encodeEventPageCursor(fallbackKey, {
+    k: 'idx',
+    ts: 1700000000,
+    seq: 1,
+    key: 'ek-1',
+    total: 5,
+    f: 'fp-1',
+  });
+  const decoded = decodeEventPageCursor(encoded);
+  assert.equal(decoded.key, 'ek-1');
+  assert.throws(() => decodeEventPageCursor('not-valid-json-base64'));
+  assert.throws(() => decodeEventPageCursor(Buffer.from(JSON.stringify({ k: 'bad' })).toString('base64url')));
+
+  // 3) collectSinglePassEventPage 覆盖 hasMore = true 分支
+  const page = collectSinglePassEventPage(
+    [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }],
+    1,
+    2,
+  );
+  assert.deepEqual(page.rows, [{ id: 2 }, { id: 3 }]);
+  assert.equal(page.total, 4);
+  assert.equal(page.hasMore, true);
+
+  // 4) distinctModelEffort 缓存清理、按 DB 键清理、无键 WeakMap 路径与 LRU 淘汰
+  clearDistinctModelEffortCacheForTests();
+  const db = openV3TestDb(join(sandbox.dir, 'helpers.sqlite'));
+  sandbox.register(() => db.close());
+  insertV3Event(db, {
+    event_key: 'h-1',
+    timestamp_seconds: 1700000000,
+    model: 'claude-sonnet-4-6',
+    thinking_effort: 'high',
+    created_seq: 1,
+    updated_seq: 1,
+  });
+  const colSrc = {
+    table: 'events',
+    isV3: true,
+    nonSyntheticActiveCond: () => 'is_superseded = 0 AND is_synthetic = 0',
+  };
+  for (let rev = 1; rev <= 10; rev += 1) {
+    getCachedDistinctModelEffortRows(db, {
+      dbCacheKey: rev <= 5 ? 'db-a' : 'db-b',
+      revision: rev,
+      useColumnarIndex: true,
+      pinnedMaxSeq: null,
+      colSrc,
+      pinnedCte: null,
+    });
+  }
+  assert.ok(getDistinctModelEffortCacheKeysForTests().length <= 8);
+  clearDistinctModelEffortCacheForDb('db-a');
+  assert.equal(
+    getDistinctModelEffortCacheKeysForTests().some((k) => k.startsWith('db-a\0')),
+    false,
+  );
+  clearDistinctModelEffortCacheForDb();
+  assert.equal(getDistinctModelEffortCacheKeysForTests().length, 0);
+
+  // 无 dbCacheKey 走 distinctModelCacheByDb WeakMap（覆盖创建、命中与 LRU 淘汰）
+  for (let rev = 1; rev <= 6; rev += 1) {
+    getCachedDistinctModelEffortRows(db, {
+      revision: rev,
+      useColumnarIndex: true,
+      pinnedMaxSeq: 1,
+      colSrc,
+      pinnedCte: null,
+    });
+  }
+  const hitWeak = getCachedDistinctModelEffortRows(db, {
+    revision: 6,
+    useColumnarIndex: true,
+    pinnedMaxSeq: 1,
+    colSrc,
+    pinnedCte: null,
+  });
+  assert.equal(hitWeak.length, 1);
+
+  // 5) buildColumnarModelSearchPredicate 覆盖 >=500 溢出回退（LIKE + lower(ei.model) IN (...)）与空查询早退
+  const emptyPred = buildColumnarModelSearchPredicate({
+    distinctModelRows: [],
+    rawQuery: '',
+    qLower: '',
+    qCleanNorm: '',
+    requiresExactEffortPairs: false,
+    modelMatchesQuery: () => false,
+    aliasMatchSet: new Set(),
+    exactModelEffortPairs: [],
+    likePatterns: [],
+  });
+  assert.equal(emptyPred.clause, '1=1');
+
+  const manyModels = Array.from({ length: 505 }, (_, i) => ({ m: `model-${i}`, eff: '' }));
+  const overflowPred = buildColumnarModelSearchPredicate({
+    distinctModelRows: manyModels,
+    rawQuery: 'model',
+    qLower: 'model',
+    qCleanNorm: 'model',
+    requiresExactEffortPairs: false,
+    modelMatchesQuery: () => true,
+    aliasMatchSet: new Set(['alias-a']),
+    exactModelEffortPairs: [],
+    likePatterns: ['%model%'],
+  });
+  assert.equal(overflowPred.usedExactIndexableClause, false);
+  assert.match(overflowPred.clause, /ei\.model LIKE \? ESCAPE/);
+  assert.match(overflowPred.clause, /lower\(ei\.model\) IN \(\?\)/);
+
+  // 6) buildConvTuplePushdownPredicate 覆盖空元组与多元组 source_id IN 前导守卫
+  assert.equal(buildConvTuplePushdownPredicate([]).clause, '1=0');
+  const srcGuardPred = buildConvTuplePushdownPredicate([
+    ['local', 'local', '', 'traj-1', 'src-a', ''],
+    ['local', 'local', '', 'traj-2', 'src-b', ''],
+  ]);
+  assert.match(srcGuardPred.clause, /ei\.source_id IN \(\?,\?\)/);
 });
