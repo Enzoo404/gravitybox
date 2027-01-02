@@ -295,18 +295,3 @@ export function encodeKeychainOauthPayload(
   const b64 = Buffer.from(payload, 'utf8').toString('base64');
   return `go-keyring-base64:${b64}`;
 }
-
-/**
- * 将指定账号写入系统凭据库 (gemini/antigravity 或 gemini/antigravity-unified) 免密持久化
- */
-export async function syncAccountToKeychain(
-  acc: KeychainSyncAccount,
-  keychain: KeychainAdapter = new SystemKeychainAdapter()
-): Promise<void> {
-  const encoding: KeychainPayloadEncoding = keychain.payloadEncoding ?? 'go-keyring-base64';
-  await keychain.writePassword(
-    ANTIGRAVITY_KEYCHAIN_SERVICE,
-    getAntigravityKeychainAccount(acc),
-    encodeKeychainOauthPayload(acc, encoding),
-  );
-}

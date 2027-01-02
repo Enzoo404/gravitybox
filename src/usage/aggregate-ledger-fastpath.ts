@@ -52,12 +52,12 @@ import {
 } from './aggregate-cache.js';
 import { matchesUsageAccountFilter } from './aggregate-identity.js';
 import { buildColumnarLedgerRangeWhere } from './aggregate-index-query.js';
-import {
-    hasRateProfilesTable,
-    rateProfilesLeftJoinSql,
-    resolvedRatePriceExpr,
-} from './ledger-storage.js';
+import { hasRateProfilesTable } from './ledger-storage.js';
 import { resolveActiveEventsSource } from './ledger-schema-v3.js';
+import {
+    probeScopeNeedsJsPricing,
+    readPushdownRateMeta,
+} from './rate-lock-pushdown-probe.js';
 
 export function finalizeAggModelMap(
     map: Map<string, AggModelBucket>,
@@ -292,16 +292,11 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
     const customSpeedTracker = new WeightedSpeedTracker();
 
     let usedSqlPushdown = false;
-    let ratesReconciledForCurrentRev = false;
-    if (useColumnar && !dryRunLocks) {
-        try {
-            const recRow = db.prepare("SELECT value FROM ledger_meta WHERE key='rates_reconciled_rev'").get() as { value?: unknown } | undefined;
-            ratesReconciledForCurrentRev = recRow?.value === `${revision}:${rateRevision}`;
-        } catch {
-            ratesReconciledForCurrentRev = false;
-        }
-    }
-    if (useColumnar && !dryRunLocks && ratesReconciledForCurrentRev) {
+    const rateMeta =
+        useColumnar && !dryRunLocks
+            ? readPushdownRateMeta(db, `${revision}:${rateRevision}`)
+            : { ratesReconciledForCurrentRev: false, ratesCleanForCurrentRev: false };
+    if (useColumnar && !dryRunLocks && rateMeta.ratesReconciledForCurrentRev) {
         const src = resolveActiveEventsSource(db);
         const { whereSql, params } = buildColumnarLedgerRangeWhere({
             db,
@@ -314,35 +309,16 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
             targetEmail,
             liveFileSet,
         });
-        const hasProfiles = hasRateProfilesTable(db);
-        const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
-        const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
-        // P1-12: Allow SQL pushdown for verified zero-price locks (provenance.verification IN ('user','confirmed')
-        // or zero-token rows) and for contextTiers locks where top-level cacheWrite is valid non-negative and
-        // no tier explicitly overrides cacheWrite with a negative value (omitted tier cacheWrite inherits top-level per resolveContextTierPricing).
-        const needsPerRowPricing = db.prepare(
-            `SELECT 1 AS hit FROM ${src.table} ei
-             LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-             ${profileJoin}
-             WHERE ${whereSql} AND (
-               l.event_key IS NULL OR
-               l.usd < 0 OR
-               (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(${priceExpr}, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
-               (ei.cache_write_tokens > 0 AND (
-                 json_extract(${priceExpr}, '$.cacheWrite') IS NULL OR
-                 json_extract(${priceExpr}, '$.cacheWrite') < 0 OR
-                 (
-                   json_extract(${priceExpr}, '$.contextTiers') IS NOT NULL AND
-                   EXISTS (
-                     SELECT 1 FROM json_each(${priceExpr}, '$.contextTiers') jt
-                     WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
-                       AND json_extract(jt.value, '$.cacheWrite') < 0
-                   )
-                 )
-               ))
-             )
-             LIMIT 1`
-        ).get(...params);
+        const needsPerRowPricing = rateMeta.ratesCleanForCurrentRev
+            ? false
+            : probeScopeNeedsJsPricing({
+                db,
+                table: src.table,
+                whereSql,
+                params,
+                hasProfiles: hasRateProfilesTable(db),
+                allowMissingNonLegacyLock: false,
+            }).needsJsPricing;
 
         if (!needsPerRowPricing) {
             usedSqlPushdown = true;

@@ -1588,6 +1588,8 @@ test('Perf-2: v3 aggregateLedger 写锁直接复用流式 created_seq 避免逐�
         total_tokens: 1500,
       }),
     );
+    // Raw SQL inserted seq=2 < MAX(seq)=5 without going through handleSaveOp; clear watermarks to mirror an unpriced save.
+    db.prepare("DELETE FROM ledger_meta WHERE key IN ('rates_reconciled_rev', 'rates_clean_rev')").run();
 
     aggregateLedger(db, {
       prices,

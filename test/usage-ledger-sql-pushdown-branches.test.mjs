@@ -10,6 +10,15 @@ import {
   runCustomRangeFastPath,
 } from '../dist/usage/aggregate-ledger-fastpath.js';
 import { tryRunStandardSqlPushdown } from '../dist/usage/aggregate-ledger-sql-pushdown.js';
+import { tryRunConversationsSqlPushdown } from '../dist/usage/aggregate-conversations-sql-pushdown.js';
+import {
+  classifyRateProfilesForPushdown,
+  probeScopeNeedsJsPricing,
+  readPushdownRateMeta,
+} from '../dist/usage/rate-lock-pushdown-probe.js';
+import { isCleanSqlPushdownRateLock } from '../dist/usage/worker-ops-save-helpers.js';
+import { aggregateLedger } from '../dist/usage/aggregate-ledger.js';
+import { loadConversationMetadataIndex } from '../dist/usage/conversation-metadata.js';
 import { createEmptyPeriod } from '../dist/usage/aggregate-env-pricing.js';
 import { createLocalDatePartsResolver } from '../dist/usage-summary-builder.js';
 import { V3_EVENTS_COLUMNS_SQL, ledgerEventToV3BindParams } from '../dist/usage/ledger-schema-v3.js';
@@ -38,6 +47,7 @@ function insertV3Event(db, overrides = {}) {
     timestamp_seconds: overrides.timestamp_seconds ?? 1_797_336_000,
     account_id: overrides.account_id,
     account_email: overrides.account_email,
+    account_confidence: overrides.account_confidence,
     environment_kind: overrides.environment_kind ?? 'local',
     environment_id: overrides.environment_id ?? 'local',
     environment_label: overrides.environment_label ?? '',
@@ -520,4 +530,246 @@ test('aggregate-ledger-sql-pushdown: 覆盖未对账早退、account/env 全滤�
   const rLegacy = tryRunStandardSqlPushdown(ctxLegacyEmail);
   assert.equal(rLegacy.applied, true);
   assert.equal(ctxLegacyEmail.periods[3].totals.request_count, 2);
+});
+
+test('CH-2 & PERF-4: 统一 SQL 费率探针防畸形 JSON 崩溃、禁零 token 哨兵毒化、支持 rate_profiles 预分类与安全写 rates_clean_rev', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-sql-probe-parity-');
+  const db = openV3TestDb(join(sandbox.dir, 'probe.sqlite'));
+  sandbox.register(() => db.close());
+
+  const dayNoon = Math.floor(new Date(2026, 11, 15, 12, 0, 0, 0).getTime() / 1000);
+
+  // 1) isCleanSqlPushdownRateLock rejects zero-token unverified zero sentinel and accepts D09 free-base + paid-tier
+  assert.equal(
+    isCleanSqlPushdownRateLock({ model: 'm', input: 0, output: 0, cached: 0 }, 0, 0, 0),
+    false,
+    'zero-token unverified zero sentinel must never be considered clean',
+  );
+  assert.equal(
+    isCleanSqlPushdownRateLock(
+      {
+        model: 'm',
+        input: 0,
+        output: 0,
+        cached: 0,
+        contextTiers: [{ thresholdTokens: 200_000, input: 2, output: 10, cached: 0.2, cacheWrite: 0.5 }],
+      },
+      0,
+      1000,
+      0,
+    ),
+    true,
+    'D09 free base + paid contextTiers schedule is clean',
+  );
+
+  // 2) rate_profiles preclassification (@ref & p:hash)
+  const validAllJson = JSON.stringify({ model: 'm', input: 2, output: 10, cached: 0.2, cacheWrite: 0.5 });
+  const validNoCwJson = JSON.stringify({ model: 'm', input: 2, output: 10, cached: 0.2 });
+  const sentinelJson = JSON.stringify({ model: 'm', input: 0, output: 0, cached: 0 });
+  const d09Json = JSON.stringify({
+    model: 'm',
+    input: 0,
+    output: 0,
+    cached: 0,
+    contextTiers: [{ thresholdTokens: 200_000, input: 2, output: 10, cached: 0.2, cacheWrite: 0.5 }],
+  });
+  db.prepare('INSERT INTO rate_profiles(ref, unit_price) VALUES(?, ?)').run('@1', validAllJson);
+  db.prepare('INSERT INTO rate_profiles(ref, unit_price) VALUES(?, ?)').run('@2', validNoCwJson);
+  db.prepare('INSERT INTO rate_profiles(ref, unit_price) VALUES(?, ?)').run('@3', sentinelJson);
+  db.prepare('INSERT INTO rate_profiles(ref, unit_price) VALUES(?, ?)').run('p:deadbeef', d09Json);
+  db.prepare('INSERT INTO rate_profiles(ref, unit_price) VALUES(?, ?)').run('@4', '{broken-json');
+
+  const classified = classifyRateProfilesForPushdown(db, true);
+  assert.deepEqual(classified.validAllRefs, ['@1']);
+  assert.deepEqual(classified.validNoCwRefs.sort(), ['@2', 'p:deadbeef'].sort());
+
+  // 3) Corrupt inline JSON in rate_locks must never crash with ERR_SQLITE_ERROR: malformed JSON
+  insertV3Event(db, { event_key: 'ev-corrupt', timestamp_seconds: dayNoon, total_tokens: 100 });
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run('ev-corrupt', '{broken-json', 0.5);
+  const corruptStd = probeScopeNeedsJsPricing({
+    db,
+    table: 'events',
+    whereSql: 'ei.is_superseded = 0 AND ei.is_synthetic = 0',
+    params: [],
+    hasProfiles: true,
+    allowMissingNonLegacyLock: false,
+  });
+  assert.equal(corruptStd.needsJsPricing, true, 'corrupt inline JSON must cleanly signal needsJsPricing without throwing');
+
+  // 4) Zero-token row with unverified zero-sentinel profile @3 must NOT poison rates_clean_rev
+  db.prepare("DELETE FROM rate_locks WHERE event_key = 'ev-corrupt'").run();
+  db.prepare("DELETE FROM events WHERE event_key = 'ev-corrupt'").run();
+  insertV3Event(db, {
+    event_key: 'ev-zero-tok',
+    timestamp_seconds: dayNoon,
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_tokens: 0,
+    total_tokens: 0,
+  });
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run('ev-zero-tok', '@3', 0);
+  const zeroSentinelProbe = probeScopeNeedsJsPricing({
+    db,
+    table: 'events',
+    whereSql: 'ei.is_superseded = 0 AND ei.is_synthetic = 0',
+    params: [],
+    hasProfiles: true,
+    allowMissingNonLegacyLock: false,
+  });
+  assert.equal(zeroSentinelProbe.needsJsPricing, true, 'zero-token unverified zero sentinel must block clean pushdown');
+
+  // 5) Unfiltered conversations pushdown stamps rates_clean_rev ONLY when zero missing locks exist
+  db.prepare("DELETE FROM rate_locks WHERE event_key = 'ev-zero-tok'").run();
+  db.prepare("DELETE FROM events WHERE event_key = 'ev-zero-tok'").run();
+  insertV3Event(db, {
+    event_key: 'ev-priced',
+    timestamp_seconds: dayNoon - 60,
+    source_id: 'src-c1',
+    db_file: 'conv-c1.db',
+    model: 'claude-sonnet-4-6',
+    account_email: 'early@example.invalid',
+    account_confidence: 'inferred',
+  });
+  insertV3Event(db, {
+    event_key: 'ev-unpriced',
+    timestamp_seconds: dayNoon,
+    source_id: 'src-c1',
+    db_file: 'conv-c1.db',
+    model: 'unknown-model-unpriced',
+    account_email: 'later@example.invalid',
+    account_confidence: 'observed',
+  });
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run('ev-priced', '@1', 0.25);
+  db.prepare("INSERT OR REPLACE INTO ledger_meta(key, value) VALUES('rates_reconciled_rev', '2:1')").run();
+  const metaIndex = loadConversationMetadataIndex(undefined);
+
+  const convWithMissing = tryRunConversationsSqlPushdown({
+    db,
+    revision: 2,
+    rateRevision: 1,
+    whereSql: 'ei.is_superseded = 0 AND ei.is_synthetic = 0',
+    params: [],
+    scanHint: '',
+    hasProfiles: true,
+    metadataIndex: metaIndex,
+    canStampCleanRev: true,
+  });
+  assert.equal(convWithMissing.applied, true);
+  assert.equal(
+    readPushdownRateMeta(db, '2:1').ratesCleanForCurrentRev,
+    false,
+    'conversations pushdown with missing lock must NOT poison rates_clean_rev',
+  );
+  // Verify 9-col GROUP BY latest_account_meta picked later@example.invalid / observed across sibling models
+  const convEntry = [...convWithMissing.buckets.values()][0];
+  assert.equal(convEntry.accountEmail, 'later@example.invalid');
+  assert.equal(convEntry.accountConfidence, 'observed');
+  assert.equal(convEntry.pricedCount, 1);
+  assert.equal(convEntry.unpricedCount, 1);
+
+  // Now lock the second event with valid @1 -> unfiltered conversations pushdown stamps rates_clean_rev!
+  db.prepare('INSERT INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run('ev-unpriced', '@1', 0.1);
+  const convAllClean = tryRunConversationsSqlPushdown({
+    db,
+    revision: 2,
+    rateRevision: 1,
+    whereSql: 'ei.is_superseded = 0 AND ei.is_synthetic = 0',
+    params: [],
+    scanHint: '',
+    hasProfiles: true,
+    metadataIndex: metaIndex,
+    canStampCleanRev: true,
+  });
+  assert.equal(convAllClean.applied, true);
+  assert.equal(
+    readPushdownRateMeta(db, '2:1').ratesCleanForCurrentRev,
+    true,
+    'unfiltered conversations pushdown with zero missing locks stamps rates_clean_rev',
+  );
+});
+
+test('PERF-3: 冷账本首查通过定向预对账直达 SQL 下推且永久未定价模型安全回退数组流式', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-pre-reconcile-');
+  const dbPath = join(sandbox.dir, 'reconcile.sqlite');
+  const db = openV3TestDb(dbPath);
+  sandbox.register(() => db.close());
+
+  const dayNoon = Math.floor(new Date(2026, 11, 15, 12, 0, 0, 0).getTime() / 1000);
+  insertV3Event(db, {
+    event_key: 'rec-1',
+    timestamp_seconds: dayNoon - 120,
+    model: 'claude-sonnet-4-6',
+    input_tokens: 1_000_000,
+    output_tokens: 0,
+    cached_tokens: 0,
+    total_tokens: 1_000_000,
+    created_seq: 1,
+    updated_seq: 1,
+  });
+  insertV3Event(db, {
+    event_key: 'rec-2',
+    timestamp_seconds: dayNoon - 60,
+    model: 'claude-sonnet-4-6',
+    input_tokens: 500_000,
+    output_tokens: 0,
+    cached_tokens: 0,
+    total_tokens: 500_000,
+    created_seq: 2,
+    updated_seq: 2,
+  });
+  db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(1, ?, ?, ?)').run(
+    'rec-1',
+    dayNoon - 120,
+    '{}',
+  );
+  db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(2, ?, ?, ?)').run(
+    'rec-2',
+    dayNoon - 60,
+    '{}',
+  );
+
+  const prices = {
+    'claude-sonnet-4-6': {
+      model: 'claude-sonnet-4-6',
+      input: 3,
+      output: 15,
+      cached: 0.3,
+      cacheWrite: 3.75,
+    },
+  };
+
+  // Cold call with NO rates_reconciled_rev: pre-reconciles & stamps both watermarks on first call
+  const coldSummary = aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: dayNoon });
+  assert.equal(coldSummary.all_time.totals.request_count, 2);
+  assert.ok(Math.abs(coldSummary.all_time.estimated_usd - 4.5) < 1e-6);
+  const rev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
+  const rateRev = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get().n);
+  const meta = readPushdownRateMeta(db, `${rev}:${rateRev}`);
+  assert.equal(meta.ratesReconciledForCurrentRev, true);
+  assert.equal(meta.ratesCleanForCurrentRev, true);
+
+  // Add a permanently unpriced model: pre-reconcile keeps rates_clean_rev unset and fallback streaming computes exact unpriced_tokens
+  insertV3Event(db, {
+    event_key: 'rec-unpriced',
+    timestamp_seconds: dayNoon - 10,
+    model: 'mystery-unpriced-xyz',
+    input_tokens: 200,
+    output_tokens: 50,
+    cached_tokens: 0,
+    total_tokens: 250,
+    created_seq: 3,
+    updated_seq: 3,
+  });
+  db.prepare('INSERT INTO event_revisions(seq, event_key, timestamp, payload) VALUES(3, ?, ?, ?)').run(
+    'rec-unpriced',
+    dayNoon - 10,
+    '{}',
+  );
+  const withUnpriced = aggregateLedger(db, { prices, accountId: 'all', environmentId: 'all', accounts: [], now: dayNoon });
+  assert.equal(withUnpriced.all_time.totals.request_count, 3);
+  assert.equal(withUnpriced.all_time.unpriced_models, 1);
+  assert.ok(Math.abs(withUnpriced.all_time.estimated_usd - 4.5) < 1e-6);
+  const rev2 = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
+  const rateRev2 = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get().n);
+  assert.equal(readPushdownRateMeta(db, `${rev2}:${rateRev2}`).ratesCleanForCurrentRev, false);
 });

@@ -13,7 +13,11 @@ import {
 } from '../pricing.js';
 import type { LocalDateParts } from '../usage-summary-builder.js';
 import { type AggregateOptions, type IndexedLedgerRow, isUnpricedZeroSentinel } from './aggregate-env-pricing.js';
-import { hydrateIndexRowFromColumnar, hydrateIndexRowFromPayload } from './aggregate-index-backfill.js';
+import {
+  hydrateIndexRowFromColumnar,
+  hydrateIndexRowFromColumnarArray,
+  hydrateIndexRowFromPayload,
+} from './aggregate-index-backfill.js';
 import { buildColumnarLedgerRangeWhere, type LegacyRateLockVerifier } from './aggregate-index-query.js';
 import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 import {
@@ -87,15 +91,33 @@ export function* streamLedgerRowsWithParams(
                      ${rateProfileJoin}
                      WHERE ${whereSql}`,
       );
-      for (const row of stmt.iterate(...whereParams) as Iterable<Record<string, unknown>>) {
-        yield hydrateIndexRowFromColumnar(
-          row,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-        );
+      const canReturnArrays =
+        typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
+      if (canReturnArrays) {
+        (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
+        for (const row of stmt.iterate(...whereParams) as Iterable<unknown[]>) {
+          yield hydrateIndexRowFromColumnarArray(
+            row,
+            src.isV3,
+            true,
+            ignoreLegacyRates,
+            selectLock,
+            legacyLockVerifier,
+            parseUnitPrice,
+            resolveLocalDateParts,
+          );
+        }
+      } else {
+        for (const row of stmt.iterate(...whereParams) as Iterable<Record<string, unknown>>) {
+          yield hydrateIndexRowFromColumnar(
+            row,
+            ignoreLegacyRates,
+            selectLock,
+            legacyLockVerifier,
+            parseUnitPrice,
+            resolveLocalDateParts,
+          );
+        }
       }
       return;
     }
@@ -115,18 +137,37 @@ export function* streamLedgerRowsWithParams(
                                          ${ratePriceExpr} AS unit_price,l.usd
                                   FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                                   WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
-      for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<
-        Record<string, unknown>
-      >) {
-        yield hydrateIndexRowFromColumnar(
-          row,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-          dryRunLocks,
-        );
+      const canReturnArrays =
+        typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
+      if (canReturnArrays) {
+        (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
+        for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<unknown[]>) {
+          yield hydrateIndexRowFromColumnarArray(
+            row,
+            true,
+            !dryRunLocks,
+            ignoreLegacyRates,
+            selectLock,
+            legacyLockVerifier,
+            parseUnitPrice,
+            resolveLocalDateParts,
+            dryRunLocks,
+          );
+        }
+      } else {
+        for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<
+          Record<string, unknown>
+        >) {
+          yield hydrateIndexRowFromColumnar(
+            row,
+            ignoreLegacyRates,
+            selectLock,
+            legacyLockVerifier,
+            parseUnitPrice,
+            resolveLocalDateParts,
+            dryRunLocks,
+          );
+        }
       }
       return;
     }
@@ -170,16 +211,35 @@ export function* streamLedgerRowsWithParams(
                                      ${ratePriceExpr} AS unit_price,l.usd
                               FROM events e NOT INDEXED LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                               WHERE e.is_superseded=0`);
-    for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-      yield hydrateIndexRowFromColumnar(
-        row,
-        ignoreLegacyRates,
-        selectLock,
-        legacyLockVerifier,
-        parseUnitPrice,
-        resolveLocalDateParts,
-        dryRunLocks,
-      );
+    const canReturnArrays =
+      typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
+    if (canReturnArrays) {
+      (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
+      for (const row of stmt.iterate() as Iterable<unknown[]>) {
+        yield hydrateIndexRowFromColumnarArray(
+          row,
+          true,
+          !dryRunLocks,
+          ignoreLegacyRates,
+          selectLock,
+          legacyLockVerifier,
+          parseUnitPrice,
+          resolveLocalDateParts,
+          dryRunLocks,
+        );
+      }
+    } else {
+      for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
+        yield hydrateIndexRowFromColumnar(
+          row,
+          ignoreLegacyRates,
+          selectLock,
+          legacyLockVerifier,
+          parseUnitPrice,
+          resolveLocalDateParts,
+          dryRunLocks,
+        );
+      }
     }
     return;
   }
@@ -211,6 +271,7 @@ export interface IndexedCostResolverHandle {
     changedRateMinSeq: number;
     healedUnpricedCount: number;
   };
+  resetWriteTxState(): void;
 }
 
 export function createIndexedCostResolver(params: {
@@ -351,5 +412,9 @@ export function createIndexedCostResolver(params: {
   return {
     resolveIndexedCost,
     getWriteTxState: () => ({ writeTxOpened, changedRateMinSeq, healedUnpricedCount }),
+    resetWriteTxState: () => {
+      writeTxOpened = false;
+      changedRateMinSeq = Number.POSITIVE_INFINITY;
+    },
   };
 }

@@ -450,6 +450,7 @@ export function ledgerConversationsPage(
         scanHint,
         hasProfiles,
         metadataIndex,
+        canStampCleanRev: isUnfilteredFullScan && effectiveLiveFiles.length === 0,
       });
       if (pushdown.applied) {
         const materializedEntries = materializeConversationEntries(pushdown.buckets, metadataIndex);

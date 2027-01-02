@@ -8,8 +8,10 @@ import {
     createLegacyRateLockVerifier,
     isCompatibleLegacyEventMatch,
     isUnpricedZeroSentinel,
+    isValidRateLockPrice,
     parseValidRateLockPriceJson,
 } from '../usage-aggregate.js';
+import { hasPushdownSafeCacheWrite } from './rate-lock-pushdown-probe.js';
 import {
     calculateEstimatedUsd,
     lookupPricingEntry,
@@ -168,29 +170,14 @@ export function createSaveAliasTracker(params: {
 export function isCleanSqlPushdownRateLock(
     price: ApiPricing,
     usd: number,
-    totalTokens: number,
+    _totalTokens: number,
     cacheWriteTokens: number,
 ): boolean {
     if (!Number.isFinite(usd) || usd < 0) return false;
-    if (usd === 0 && totalTokens > 0) {
-        const verification = price.provenance?.verification;
-        if (verification !== 'user' && verification !== 'confirmed') return false;
-    }
-    if (cacheWriteTokens > 0) {
-        if (typeof price.cacheWrite !== 'number' || !Number.isFinite(price.cacheWrite) || price.cacheWrite < 0) {
-            return false;
-        }
-        if (Array.isArray(price.contextTiers)) {
-            for (const tier of price.contextTiers) {
-                if (
-                    tier &&
-                    typeof tier.cacheWrite === 'number' &&
-                    (!Number.isFinite(tier.cacheWrite) || tier.cacheWrite < 0)
-                ) {
-                    return false;
-                }
-            }
-        }
+    if (!isValidRateLockPrice(price, cacheWriteTokens, 0)) return false;
+    if (isUnpricedZeroSentinel(price)) return false;
+    if (cacheWriteTokens > 0 && !hasPushdownSafeCacheWrite(price)) {
+        return false;
     }
     return true;
 }
