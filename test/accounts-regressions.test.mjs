@@ -8,8 +8,8 @@ import {
   MockKeychainAdapter,
   buildGoOauthPayload,
   decodeKeychainOauthPayload,
-  syncAccountToKeychain,
 } from '../dist/accounts.js';
+import { syncAccountToKeychain } from './helpers/keychain.mjs';
 import { AccountSwitchService, DatabaseTransaction } from '../dist/account-switch.js';
 import { readLocalSessionCredentialsFromHost } from '../dist/account-session-reader.js';
 import { handleAccountsWriteCommand } from '../dist/ipc/handlers/write-accounts.js';

@@ -62,6 +62,12 @@ import {
 } from './aggregate-ledger-fastpath.js';
 import { tryRunStandardSqlPushdown } from './aggregate-ledger-sql-pushdown.js';
 import {
+    hasPushdownSafeCacheWrite,
+    preReconcileV3RateLocks,
+    readPushdownRateMeta,
+    stampLedgerRateMeta,
+} from './rate-lock-pushdown-probe.js';
+import {
     createIndexedCostResolver,
     streamLedgerRowsWithParams,
 } from './aggregate-ledger-stream.js';
@@ -163,7 +169,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const selectLock = dryRunLocks ? null : selectRateLockByKeyStmt(db, hasRateProfiles);
     const resolveLocalDateParts = createLocalDatePartsResolver();
     const ignoreLegacyRates = Boolean(options.ignoreLegacyRates);
-    const { resolveIndexedCost, getWriteTxState } = createIndexedCostResolver({
+    const { resolveIndexedCost, getWriteTxState, resetWriteTxState } = createIndexedCostResolver({
         db,
         options,
         dryRunLocks,
@@ -270,49 +276,107 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const tomorrowStartSeconds = tomorrow.getTime() / 1000;
 
     let usedStandardSqlPushdown = false;
-    if (useColumnar && !dryRunLocks) {
-        const pushdownResult = tryRunStandardSqlPushdown({
-            db,
-            revision,
-            rateRevision,
-            selectedAccountId,
-            selectedEnvId,
-            selectedIsEmailForm,
-            targetEmail,
-            liveFileSet,
-            customRange,
-            todayStartSeconds,
-            sevenStartSeconds,
-            thirtyStartSeconds,
-            tomorrowStartSeconds,
-            periods,
-            periodEnvCounters,
-            models,
-            effortModels,
-            periodSpeedTrackers,
-            daily,
-            hourly,
-            customDaily,
-            customHourly,
-            accounts,
-            knownById,
-            knownByEmail,
-            isSharedEmailCached,
-            envStats,
-            allSshEnvsSeen,
-            resolveLocalDateParts,
-        });
-        if (pushdownResult.applied) {
-            usedStandardSqlPushdown = true;
-            unknownCount = pushdownResult.unknownCount;
-            unknownTokens = pushdownResult.unknownTokens;
-            unattributedRequests = pushdownResult.unattributedRequests;
-            unattributedTokens = pushdownResult.unattributedTokens;
-            minPositiveTs = pushdownResult.minPositiveTs;
-        }
-    }
+    let preverifiedCleanForPushdown = false;
+    let allStreamedRowsClean = true;
 
     try {
+        if (
+            useColumnar &&
+            !dryRunLocks &&
+            selectedAccountId === 'all' &&
+            selectedEnvId === 'all' &&
+            (!liveFileSet || liveFileSet.size === 0)
+        ) {
+            const initialMeta = readPushdownRateMeta(db, `${revision}:${rateRevision}`);
+            if (!initialMeta.ratesReconciledForCurrentRev) {
+                try {
+                    const rec = preReconcileV3RateLocks({
+                        db,
+                        hasRateProfiles,
+                        ignoreLegacyRates,
+                        selectLock,
+                        legacyLockVerifier,
+                        parseUnitPrice,
+                        resolveIndexedCost,
+                    });
+                    if (rec.attempted && rec.reconciled) {
+                        const txState = getWriteTxState();
+                        if (txState.writeTxOpened) {
+                            if (Number.isFinite(txState.changedRateMinSeq)) {
+                                db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(txState.changedRateMinSeq);
+                            }
+                            db.exec('COMMIT');
+                            resetWriteTxState();
+                            rateRevision = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS version FROM rate_changes').get()?.version);
+                            if (indexedCache) {
+                                indexedCache.rateRevision = rateRevision;
+                                indexedCache.unmatchedReceipts = undefined;
+                                indexedCache.baseSummaryCache.clear();
+                            }
+                        }
+                        const stampedRev = `${revision}:${rateRevision}`;
+                        stampLedgerRateMeta(db, 'rates_reconciled_rev', stampedRev);
+                        if (rec.clean) {
+                            stampLedgerRateMeta(db, 'rates_clean_rev', stampedRev);
+                            preverifiedCleanForPushdown = true;
+                        }
+                    }
+                } catch (err) {
+                    if (getWriteTxState().writeTxOpened) {
+                        safeRollback(db);
+                        resetWriteTxState();
+                    }
+                    const msg = err instanceof Error ? err.message : String(err);
+                    if (!/readonly/i.test(msg)) {
+                        throw err;
+                    }
+                }
+            }
+        }
+
+        if (useColumnar && !dryRunLocks) {
+            const pushdownResult = tryRunStandardSqlPushdown({
+                db,
+                revision,
+                rateRevision,
+                selectedAccountId,
+                selectedEnvId,
+                selectedIsEmailForm,
+                targetEmail,
+                liveFileSet,
+                customRange,
+                todayStartSeconds,
+                sevenStartSeconds,
+                thirtyStartSeconds,
+                tomorrowStartSeconds,
+                periods,
+                periodEnvCounters,
+                models,
+                effortModels,
+                periodSpeedTrackers,
+                daily,
+                hourly,
+                customDaily,
+                customHourly,
+                accounts,
+                knownById,
+                knownByEmail,
+                isSharedEmailCached,
+                envStats,
+                allSshEnvsSeen,
+                resolveLocalDateParts,
+                ...(preverifiedCleanForPushdown ? { preverifiedClean: true } : {}),
+            });
+            if (pushdownResult.applied) {
+                usedStandardSqlPushdown = true;
+                unknownCount = pushdownResult.unknownCount;
+                unknownTokens = pushdownResult.unknownTokens;
+                unattributedRequests = pushdownResult.unattributedRequests;
+                unattributedTokens = pushdownResult.unattributedTokens;
+                minPositiveTs = pushdownResult.minPositiveTs;
+            }
+        }
+
         if (!usedStandardSqlPushdown) {
             for (const rowItem of streamLedgerRows()) {
             const event = rowItem.event;
@@ -355,6 +419,20 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 continue;
 
             const cost = resolveIndexedCost(rowItem, matchesEnv);
+            if (allStreamedRowsClean && event.timestamp_seconds > 0) {
+                const cw = event.cache_write_tokens ?? 0;
+                if (
+                    cost === null ||
+                    !rowItem.hasRawLock ||
+                    !rowItem.lockedPrice ||
+                    rowItem.lockedUsd === null ||
+                    !Number.isFinite(rowItem.lockedUsd) ||
+                    rowItem.lockedUsd < 0 ||
+                    (cw > 0 && !hasPushdownSafeCacheWrite(rowItem.lockedPrice))
+                ) {
+                    allStreamedRowsClean = false;
+                }
+            }
 
             const prevEnvStat = envStats.get(evEnv.id) ?? {
                 kind: evEnv.kind,
@@ -450,10 +528,10 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
         }
         if (!dryRunLocks && selectedAccountId === 'all' && selectedEnvId === 'all') {
-            try {
-                db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('rates_reconciled_rev',?)").run(`${revision}:${rateRevision}`);
-            } catch {
-                // Read-only connection: leave rates_reconciled_rev unset so SQL pushdown stays safely disabled
+            const stampedRev = `${revision}:${rateRevision}`;
+            stampLedgerRateMeta(db, 'rates_reconciled_rev', stampedRev);
+            if (!usedStandardSqlPushdown && allStreamedRowsClean && (!liveFileSet || liveFileSet.size === 0)) {
+                stampLedgerRateMeta(db, 'rates_clean_rev', stampedRev);
             }
         }
     } catch (error) {

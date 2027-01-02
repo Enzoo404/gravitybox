@@ -1,16 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { normalizeEventEnvironment } from '../usage-types.js';
-import { resolveNonAnonymousTupleConversationId } from './aggregate-events-helpers.js';
-import type { ConversationAccumulator } from './conversation-aggregator.js';
 import {
-  derivePublicConversationId,
-  derivePublicConversationIdForRootUuid,
-  extractLocalConversationUuid,
-  resolveConversationSourceKind,
-} from './conversation-id.js';
+  resolveConversationTupleIdentity,
+  type ResolvedConversationTupleIdentity,
+} from './aggregate-events-helpers.js';
+import type { ConversationAccumulator } from './conversation-aggregator.js';
+import { derivePublicConversationId } from './conversation-id.js';
 import type { ConversationMetadataIndex } from './conversation-metadata.js';
-import { rateProfilesLeftJoinSql, resolvedRatePriceExpr } from './ledger-storage.js';
 import { resolveHydratedModelInfo } from './model-hydration-cache.js';
+import {
+  probeScopeNeedsJsPricing,
+  readPushdownRateMeta,
+  stampLedgerRateMeta,
+} from './rate-lock-pushdown-probe.js';
 
 export type ConversationRawTuple = readonly [string, string, string, string, string, string];
 
@@ -65,6 +67,54 @@ const ASCII_WS_TRIM = "' ' || char(9) || char(10) || char(13)";
 
 const VALID_ACCOUNT_CONFIDENCES = new Set(['observed', 'inferred', 'unknown', 'legacy']);
 
+const CONV_GROUP_COL = {
+  env_kind: 0,
+  env_id: 1,
+  env_label: 2,
+  trajectory_id: 3,
+  source_id: 4,
+  db_file: 5,
+  model: 6,
+  thinking_effort: 7,
+  anon_key: 8,
+  latest_account_meta: 9,
+  req_cnt: 10,
+  sample_event_key: 11,
+  raw_min_ts: 12,
+  min_pos_ts: 13,
+  max_ts: 14,
+  sample_tot_tok: 15,
+  in_tok: 16,
+  out_tok: 17,
+  ca_tok: 18,
+  cw_tok: 19,
+  tot_tok: 20,
+  priced_cnt: 21,
+  unpriced_cnt: 22,
+  sum_usd: 23,
+  spd_out: 24,
+  spd_dur: 25,
+  turn_indices: 26,
+} as const;
+
+function parseLatestAccountMeta(raw: unknown): { email: string | null; confidence: string | undefined; ts: number } {
+  if (typeof raw !== 'string' || !raw) {
+    return { email: null, confidence: undefined, ts: Number.NEGATIVE_INFINITY };
+  }
+  const sep1 = raw.indexOf('\x1f');
+  if (sep1 < 0) return { email: null, confidence: undefined, ts: Number.NEGATIVE_INFINITY };
+  const sep2 = raw.indexOf('\x1f', sep1 + 1);
+  if (sep2 < 0) return { email: null, confidence: undefined, ts: Number.NEGATIVE_INFINITY };
+  const tsVal = Number(raw.slice(0, sep1));
+  const email = raw.slice(sep1 + 1, sep2) || null;
+  const rawConf = raw.slice(sep2 + 1);
+  return {
+    email,
+    confidence: VALID_ACCOUNT_CONFIDENCES.has(rawConf) ? rawConf : undefined,
+    ts: Number.isFinite(tsVal) ? tsVal : 0,
+  };
+}
+
 export interface ConversationsSqlPushdownParams {
   db: DatabaseSync;
   revision: number;
@@ -74,6 +124,12 @@ export interface ConversationsSqlPushdownParams {
   scanHint: string;
   hasProfiles: boolean;
   metadataIndex: ConversationMetadataIndex;
+  /**
+   * True only when the query covers the entire unfiltered active ledger (period='all',
+   * accountId='all', environmentId='all', pinnedMaxSeq=null, liveFiles empty).
+   * `rates_clean_rev` is stamped ONLY if the probe also confirms zero missing locks.
+   */
+  canStampCleanRev?: boolean;
 }
 
 export type ConversationsSqlPushdownResult =
@@ -86,74 +142,33 @@ export type ConversationsSqlPushdownResult =
 
 /**
  * Guarded SQLite `GROUP BY` pushdown for v3 `ledgerConversationsPage`.
- * Collapses per-event rows in C/SQLite when rate locks are reconciled for the exact
- * `(revision, rateRevision)` pair and a fast probe confirms no rows in scope require
- * legacy lock inheritance or JS-side sentinel/cache-write repair.
+ * Collapses per-event rows in C/SQLite using a 9-column GROUP BY, array-mode streaming,
+ * and consecutive 6-tuple identity memoization when rate locks are reconciled for `(revision, rateRevision)`.
  */
 export function tryRunConversationsSqlPushdown(ctx: ConversationsSqlPushdownParams): ConversationsSqlPushdownResult {
-  const { db, revision, rateRevision, whereSql, params, scanHint, hasProfiles, metadataIndex } = ctx;
+  const { db, revision, rateRevision, whereSql, params, scanHint, hasProfiles, metadataIndex, canStampCleanRev } = ctx;
   const expectedRevStamp = `${revision}:${rateRevision}`;
-  let ratesReconciledForCurrentRev = false;
-  let ratesCleanForCurrentRev = false;
-  try {
-    const metaRows = db
-      .prepare("SELECT key, value FROM ledger_meta WHERE key IN ('rates_reconciled_rev', 'rates_clean_rev')")
-      .all() as Array<{ key?: unknown; value?: unknown }>;
-    for (const row of metaRows) {
-      if (row.key === 'rates_reconciled_rev' && row.value === expectedRevStamp) {
-        ratesReconciledForCurrentRev = true;
-      } else if (row.key === 'rates_clean_rev' && row.value === expectedRevStamp) {
-        ratesCleanForCurrentRev = true;
-      }
-    }
-  } catch {
-    return { applied: false };
-  }
+  const { ratesReconciledForCurrentRev, ratesCleanForCurrentRev } = readPushdownRateMeta(db, expectedRevStamp);
   if (!ratesReconciledForCurrentRev) {
     return { applied: false };
   }
 
   if (!ratesCleanForCurrentRev) {
-    const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
-    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
-    const needsJsPricing = db
-      .prepare(
-        `SELECT 1 AS hit
-         FROM events ei${scanHint}
-         LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-         ${profileJoin}
-         WHERE ${whereSql} AND ei.timestamp > 0 AND (
-           (l.event_key IS NULL AND ei.legacy_event_key <> '') OR
-           (l.event_key IS NOT NULL AND (
-             l.usd IS NULL OR
-             l.usd < 0 OR
-             NOT json_valid(${priceExpr}) OR
-             (
-               COALESCE(json_extract(${priceExpr}, '$.provenance.verification'), '') NOT IN ('user', 'confirmed') AND
-               COALESCE(json_extract(${priceExpr}, '$.input'), -1) = 0 AND
-               COALESCE(json_extract(${priceExpr}, '$.output'), -1) = 0 AND
-               COALESCE(json_extract(${priceExpr}, '$.cached'), -1) = 0 AND
-               COALESCE(json_extract(${priceExpr}, '$.cacheWrite'), 0) = 0
-             ) OR
-             (ei.cache_write_tokens > 0 AND (
-               json_extract(${priceExpr}, '$.cacheWrite') IS NULL OR
-               json_extract(${priceExpr}, '$.cacheWrite') < 0 OR
-               (
-                 json_extract(${priceExpr}, '$.contextTiers') IS NOT NULL AND
-                 EXISTS (
-                   SELECT 1 FROM json_each(${priceExpr}, '$.contextTiers') jt
-                   WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
-                     AND json_extract(jt.value, '$.cacheWrite') < 0
-                 )
-               )
-             ))
-           ))
-         )
-         LIMIT 1`,
-      )
-      .get(...params);
-    if (needsJsPricing) {
+    const probe = probeScopeNeedsJsPricing({
+      db,
+      table: 'events',
+      scanHint,
+      whereSql,
+      params,
+      hasProfiles,
+      allowMissingNonLegacyLock: true,
+      checkMissingLockForCleanStamp: Boolean(canStampCleanRev),
+    });
+    if (probe.needsJsPricing) {
       return { applied: false };
+    }
+    if (canStampCleanRev && !probe.hasAnyMissingLock) {
+      stampLedgerRateMeta(db, 'rates_clean_rev', expectedRevStamp);
     }
   }
 
@@ -167,9 +182,13 @@ export function tryRunConversationsSqlPushdown(ctx: ConversationsSqlPushdownPara
     )
   ) THEN '' ELSE ei.event_key END`;
 
+  const latestAccountExpr =
+    "MAX(CASE WHEN ei.account_email <> '' THEN printf('%020d', CASE WHEN ei.timestamp > 0 THEN ei.timestamp ELSE 0 END) || char(31) || ei.account_email || char(31) || ei.account_confidence END)";
+
   const groupSql = `SELECT ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file,
-       ei.model, ei.thinking_effort, ei.account_email, ei.account_confidence,
+       ei.model, ei.thinking_effort,
        ${anonKeyExpr} AS anon_key,
+       ${latestAccountExpr} AS latest_account_meta,
        COUNT(*) AS req_cnt,
        MIN(ei.event_key) AS sample_event_key,
        MIN(ei.timestamp) AS raw_min_ts,
@@ -191,9 +210,15 @@ FROM events ei${scanHint}
 LEFT JOIN rate_locks l ON l.event_key=ei.event_key
 WHERE ${whereSql}
 GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file,
-         ei.model, ei.thinking_effort, ei.account_email, ei.account_confidence, anon_key`;
+         ei.model, ei.thinking_effort, anon_key`;
 
-  const groupedRows = db.prepare(groupSql).all(...params) as Array<Record<string, unknown>>;
+  const stmt = db.prepare(groupSql);
+  const canReturnArrays =
+    typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
+  if (canReturnArrays) {
+    (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
+  }
+
   const buckets = new Map<string, ConversationAccumulator>();
   const latestMetaByConvId = new Map<string, { lastEmailTs: number; lastEnvTs: number }>();
   const tupleSetsByConvId = new Map<string, Map<string, ConversationRawTuple> | null>();
@@ -201,147 +226,250 @@ GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, e
   const anonKeyState = { total: 0, complete: true };
   let scopeHasAnonymousRows = false;
 
-  for (const g of groupedRows) {
-    const reqCnt = Number(g.req_cnt ?? 0);
+  // Consecutive non-anonymous 6-tuple memoization across sibling (model, thinking_effort) rows.
+  let prevTupleValid = false;
+  let prevT0 = '';
+  let prevT1 = '';
+  let prevT2 = '';
+  let prevT3 = '';
+  let prevT4 = '';
+  let prevT5 = '';
+  let prevIdentity: ResolvedConversationTupleIdentity | null = null;
+  let prevEnv: { kind: 'local' | 'ssh'; id: string; label: string } | null = null;
+  let prevAcc: ConversationAccumulator | null = null;
+  let prevLatestMeta: { lastEmailTs: number; lastEnvTs: number } | null = null;
+
+  const C = CONV_GROUP_COL;
+  const resolveRootUuidFn = (uuid: string) => metadataIndex.resolveRootUuid(uuid);
+
+  for (const rawRow of stmt.iterate(...params) as Iterable<unknown>) {
+    const arr = canReturnArrays ? (rawRow as unknown[]) : null;
+    const obj = arr ? null : (rawRow as Record<string, unknown>);
+    const reqCnt = Number((arr ? arr[C.req_cnt] : obj!.req_cnt) ?? 0);
     if (reqCnt <= 0) continue;
 
-    const tupleConvId = resolveNonAnonymousTupleConversationId(g, metadataIndex.parentMap);
-    if (tupleConvId === null && reqCnt > 1) {
-      // Extremely rare fallback (e.g., Unicode non-ASCII whitespace trimmed by JS but not ASCII SQL TRIM):
-      // bail out cleanly to the exact row-by-row JS streaming path.
-      return { applied: false };
-    }
+    const rawEnvKind = arr ? arr[C.env_kind] : obj!.env_kind;
+    const rawEnvId = arr ? arr[C.env_id] : obj!.env_id;
+    const rawEnvLabel = arr ? arr[C.env_label] : obj!.env_label;
+    const rawTrajId = arr ? arr[C.trajectory_id] : obj!.trajectory_id;
+    const rawSourceId = arr ? arr[C.source_id] : obj!.source_id;
+    const rawDbFile = arr ? arr[C.db_file] : obj!.db_file;
+    const t0 = String(rawEnvKind ?? 'local');
+    const t1 = String(rawEnvId ?? 'local');
+    const t2 = String(rawEnvLabel ?? '');
+    const t3 = String(rawTrajId ?? '');
+    const t4 = String(rawSourceId ?? '');
+    const t5 = String(rawDbFile ?? '');
 
-    const rawModel = String(g.model ?? '');
-    const rawEffort = typeof g.thinking_effort === 'string' && g.thinking_effort ? g.thinking_effort : undefined;
+    const sameConsecutiveTuple =
+      prevTupleValid &&
+      t0 === prevT0 &&
+      t1 === prevT1 &&
+      t2 === prevT2 &&
+      t3 === prevT3 &&
+      t4 === prevT4 &&
+      t5 === prevT5;
+
+    const rawModelVal = arr ? arr[C.model] : obj!.model;
+    const rawEffortVal = arr ? arr[C.thinking_effort] : obj!.thinking_effort;
+    const rawModel = String(rawModelVal ?? '');
+    const rawEffort = typeof rawEffortVal === 'string' && rawEffortVal ? rawEffortVal : undefined;
     const { resolved: resolvedModel, effort: hydratedEffort } = resolveHydratedModelInfo(rawModel, rawEffort);
     const effortKey = hydratedEffort || (rawEffort ? rawEffort.trim() : '');
 
-    const envKindRaw = typeof g.env_kind === 'string' && g.env_kind === 'ssh' ? 'ssh' : 'local';
-    const envIdRaw = typeof g.env_id === 'string' && g.env_id ? g.env_id : 'local';
-    const envLabelRaw = typeof g.env_label === 'string' ? g.env_label : '';
-    const env = normalizeEventEnvironment({
-      environment_kind: envKindRaw,
-      environment_id: envIdRaw,
-      environment_label: envLabelRaw,
-    });
-
-    const identityLike = {
-      env_kind: envKindRaw,
-      env_id: envIdRaw,
-      env_label: envLabelRaw,
-      trajectory_id: g.trajectory_id,
-      source_id: g.source_id,
-      db_file: g.db_file,
-      event_key: g.sample_event_key,
-      timestamp_seconds: Number(g.raw_min_ts ?? 0),
-      model: rawModel,
-      total_tokens: Number(g.sample_tot_tok ?? 0),
-    };
-    const localUuid = extractLocalConversationUuid(identityLike);
-    const rootUuid = localUuid ? metadataIndex.resolveRootUuid(localUuid) : null;
-    const isSubagent = Boolean(localUuid && rootUuid && rootUuid !== localUuid);
-    const convId =
-      tupleConvId ??
-      (rootUuid
-        ? derivePublicConversationIdForRootUuid(rootUuid)
-        : derivePublicConversationId(identityLike, metadataIndex.parentMap));
-    const sourceKind = resolveConversationSourceKind(identityLike);
-
-    const rawMinTs = Number(g.raw_min_ts ?? 0);
-    const minPosTs = g.min_pos_ts !== null && g.min_pos_ts !== undefined ? Number(g.min_pos_ts) : null;
+    const rawMinTsVal = arr ? arr[C.raw_min_ts] : obj!.raw_min_ts;
+    const minPosTsVal = arr ? arr[C.min_pos_ts] : obj!.min_pos_ts;
+    const maxTsVal = arr ? arr[C.max_ts] : obj!.max_ts;
+    const rawMinTs = Number(rawMinTsVal ?? 0);
+    const minPosTs = minPosTsVal !== null && minPosTsVal !== undefined ? Number(minPosTsVal) : null;
     const groupFirstTs =
       minPosTs !== null && Number.isFinite(minPosTs) ? minPosTs : Number.isFinite(rawMinTs) ? rawMinTs : 0;
-    const maxTsRaw = Number(g.max_ts ?? 0);
+    const maxTsRaw = Number(maxTsVal ?? 0);
     const groupMaxTs = Number.isFinite(maxTsRaw) ? maxTsRaw : 0;
 
-    const accountEmail = typeof g.account_email === 'string' && g.account_email ? g.account_email : null;
-    const rawConf = typeof g.account_confidence === 'string' ? g.account_confidence : '';
-    const validConf = VALID_ACCOUNT_CONFIDENCES.has(rawConf) ? rawConf : undefined;
+    const accountMeta = parseLatestAccountMeta(arr ? arr[C.latest_account_meta] : obj!.latest_account_meta);
 
-    let acc = buckets.get(convId);
-    let latestMeta = latestMetaByConvId.get(convId);
-    if (!acc || !latestMeta) {
-      acc = {
-        conversationId: convId,
-        rootUuid,
-        sourceKind,
-        subagentUuids: new Set<string>(),
-        firstTs: groupFirstTs,
-        lastTs: groupMaxTs,
-        requestCount: 0,
-        parentTurnIndices: new Set<number>(),
-        fallbackTurnKeys: new Set<string>(),
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedTokens: 0,
-        cacheWriteTokens: 0,
-        totalTokens: 0,
-        usdSum: 0,
-        pricedCount: 0,
-        unpricedCount: 0,
-        modelStats: new Map(),
-        modelEfforts: new Map(),
-        tpsOutputSum: 0,
-        tpsDurationSum: 0,
-        envKind: env.kind,
-        envId: env.id,
-        envLabel: env.label,
-        accountEmail,
-        accountConfidence: validConf ?? 'unknown',
-      };
-      latestMeta = {
-        lastEmailTs: accountEmail ? groupMaxTs : Number.NEGATIVE_INFINITY,
-        lastEnvTs: env.label ? groupMaxTs : Number.NEGATIVE_INFINITY,
-      };
-      buckets.set(convId, acc);
-      latestMetaByConvId.set(convId, latestMeta);
-    } else {
-      if (!acc.rootUuid && rootUuid) acc.rootUuid = rootUuid;
+    let identity: ResolvedConversationTupleIdentity;
+    let env: { kind: 'local' | 'ssh'; id: string; label: string };
+    let convId: string;
+    let acc: ConversationAccumulator;
+    let latestMeta: { lastEmailTs: number; lastEnvTs: number };
+
+    if (sameConsecutiveTuple && prevIdentity && prevEnv && prevAcc && prevLatestMeta) {
+      identity = prevIdentity;
+      env = prevEnv;
+      convId = identity.convId!;
+      acc = prevAcc;
+      latestMeta = prevLatestMeta;
       if (groupFirstTs > 0 && (acc.firstTs <= 0 || groupFirstTs < acc.firstTs)) {
         acc.firstTs = groupFirstTs;
       }
       if (groupMaxTs > acc.lastTs) {
         acc.lastTs = groupMaxTs;
       }
-      if (accountEmail && (!acc.accountEmail || groupMaxTs > latestMeta.lastEmailTs)) {
-        acc.accountEmail = accountEmail;
-        if (validConf) acc.accountConfidence = validConf;
-        latestMeta.lastEmailTs = groupMaxTs;
+      if (accountMeta.email && (!acc.accountEmail || accountMeta.ts > latestMeta.lastEmailTs)) {
+        acc.accountEmail = accountMeta.email;
+        if (accountMeta.confidence) acc.accountConfidence = accountMeta.confidence;
+        latestMeta.lastEmailTs = accountMeta.ts;
       }
       if (env.label && (!acc.envLabel || groupMaxTs > latestMeta.lastEnvTs)) {
         acc.envLabel = env.label;
         latestMeta.lastEnvTs = groupMaxTs;
       }
-    }
+    } else {
+      const envKindRaw: 'local' | 'ssh' = t0 === 'ssh' ? 'ssh' : 'local';
+      const envIdRaw = t1 || 'local';
+      const envLabelRaw = t2;
+      const sampleEventKeyVal = arr ? arr[C.sample_event_key] : obj!.sample_event_key;
+      const sampleTotTokVal = arr ? arr[C.sample_tot_tok] : obj!.sample_tot_tok;
+      const identityLike = {
+        env_kind: envKindRaw,
+        env_id: envIdRaw,
+        env_label: envLabelRaw,
+        trajectory_id: rawTrajId,
+        source_id: rawSourceId,
+        db_file: rawDbFile,
+        event_key: sampleEventKeyVal,
+        timestamp_seconds: rawMinTs,
+        model: rawModel,
+        total_tokens: Number(sampleTotTokVal ?? 0),
+      };
+      identity = resolveConversationTupleIdentity(identityLike, metadataIndex.parentMap, resolveRootUuidFn);
+      if (identity.convId === null && reqCnt > 1) {
+        // Extremely rare fallback (e.g., Unicode non-ASCII whitespace trimmed by JS but not ASCII SQL TRIM):
+        // bail out cleanly to the exact row-by-row JS streaming path.
+        return { applied: false };
+      }
+      env = normalizeEventEnvironment({
+        environment_kind: envKindRaw,
+        environment_id: envIdRaw,
+        environment_label: envLabelRaw,
+      });
+      convId = identity.convId ?? derivePublicConversationId(identityLike, metadataIndex.parentMap);
 
-    if (isSubagent && localUuid) {
-      acc.subagentUuids.add(localUuid);
+      const existingAcc = buckets.get(convId);
+      const existingMeta = latestMetaByConvId.get(convId);
+      if (!existingAcc || !existingMeta) {
+        acc = {
+          conversationId: convId,
+          rootUuid: identity.rootUuid,
+          sourceKind: identity.sourceKind,
+          subagentUuids: new Set<string>(),
+          firstTs: groupFirstTs,
+          lastTs: groupMaxTs,
+          requestCount: 0,
+          parentTurnIndices: new Set<number>(),
+          fallbackTurnKeys: new Set<string>(),
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 0,
+          usdSum: 0,
+          pricedCount: 0,
+          unpricedCount: 0,
+          modelStats: new Map(),
+          modelEfforts: new Map(),
+          tpsOutputSum: 0,
+          tpsDurationSum: 0,
+          envKind: env.kind,
+          envId: env.id,
+          envLabel: env.label,
+          accountEmail: accountMeta.email,
+          accountConfidence: accountMeta.confidence ?? 'unknown',
+        };
+        latestMeta = {
+          lastEmailTs: accountMeta.email ? accountMeta.ts : Number.NEGATIVE_INFINITY,
+          lastEnvTs: env.label ? groupMaxTs : Number.NEGATIVE_INFINITY,
+        };
+        buckets.set(convId, acc);
+        latestMetaByConvId.set(convId, latestMeta);
+      } else {
+        acc = existingAcc;
+        latestMeta = existingMeta;
+        if (!acc.rootUuid && identity.rootUuid) acc.rootUuid = identity.rootUuid;
+        if (groupFirstTs > 0 && (acc.firstTs <= 0 || groupFirstTs < acc.firstTs)) {
+          acc.firstTs = groupFirstTs;
+        }
+        if (groupMaxTs > acc.lastTs) {
+          acc.lastTs = groupMaxTs;
+        }
+        if (accountMeta.email && (!acc.accountEmail || accountMeta.ts > latestMeta.lastEmailTs)) {
+          acc.accountEmail = accountMeta.email;
+          if (accountMeta.confidence) acc.accountConfidence = accountMeta.confidence;
+          latestMeta.lastEmailTs = accountMeta.ts;
+        }
+        if (env.label && (!acc.envLabel || groupMaxTs > latestMeta.lastEnvTs)) {
+          acc.envLabel = env.label;
+          latestMeta.lastEnvTs = groupMaxTs;
+        }
+      }
+
+      if (identity.isSubagent && identity.localUuid) {
+        acc.subagentUuids.add(identity.localUuid);
+      }
+
+      if (identity.convId === null) {
+        prevTupleValid = false;
+        scopeHasAnonymousRows = true;
+        const sampleKey = typeof sampleEventKeyVal === 'string' ? sampleEventKeyVal : '';
+        recordCachedAnonymousEventKey(anonEventKeysByConvId, anonKeyState, convId, sampleKey);
+      } else {
+        prevTupleValid = true;
+        prevT0 = t0;
+        prevT1 = t1;
+        prevT2 = t2;
+        prevT3 = t3;
+        prevT4 = t4;
+        prevT5 = t5;
+        prevIdentity = identity;
+        prevEnv = env;
+        prevAcc = acc;
+        prevLatestMeta = latestMeta;
+
+        const existingMap = tupleSetsByConvId.get(identity.convId);
+        if (existingMap !== null) {
+          const tupleKey = `${t0}\0${t1}\0${t2}\0${t3}\0${t4}\0${t5}`;
+          let map = existingMap;
+          if (!map) {
+            map = new Map<string, ConversationRawTuple>();
+            tupleSetsByConvId.set(identity.convId, map);
+          }
+          if (!map.has(tupleKey)) {
+            if (map.size >= MAX_CACHED_CONV_TUPLES_PER_CONV) {
+              tupleSetsByConvId.set(identity.convId, null);
+            } else {
+              map.set(tupleKey, [t0, t1, t2, t3, t4, t5]);
+            }
+          }
+        }
+      }
     }
 
     acc.requestCount += reqCnt;
-    acc.inputTokens += Number(g.in_tok ?? 0);
-    acc.outputTokens += Number(g.out_tok ?? 0);
-    acc.cachedTokens += Number(g.ca_tok ?? 0);
-    acc.cacheWriteTokens += Number(g.cw_tok ?? 0);
-    const totTok = Number(g.tot_tok ?? 0);
+    acc.inputTokens += Number((arr ? arr[C.in_tok] : obj!.in_tok) ?? 0);
+    acc.outputTokens += Number((arr ? arr[C.out_tok] : obj!.out_tok) ?? 0);
+    acc.cachedTokens += Number((arr ? arr[C.ca_tok] : obj!.ca_tok) ?? 0);
+    acc.cacheWriteTokens += Number((arr ? arr[C.cw_tok] : obj!.cw_tok) ?? 0);
+    const totTok = Number((arr ? arr[C.tot_tok] : obj!.tot_tok) ?? 0);
     acc.totalTokens += totTok;
-    acc.pricedCount += Number(g.priced_cnt ?? 0);
-    acc.unpricedCount += Number(g.unpriced_cnt ?? 0);
-    acc.usdSum += Number(g.sum_usd ?? 0);
-    acc.tpsOutputSum += Number(g.spd_out ?? 0);
-    acc.tpsDurationSum += Number(g.spd_dur ?? 0);
+    acc.pricedCount += Number((arr ? arr[C.priced_cnt] : obj!.priced_cnt) ?? 0);
+    acc.unpricedCount += Number((arr ? arr[C.unpriced_cnt] : obj!.unpriced_cnt) ?? 0);
+    acc.usdSum += Number((arr ? arr[C.sum_usd] : obj!.sum_usd) ?? 0);
+    acc.tpsOutputSum += Number((arr ? arr[C.spd_out] : obj!.spd_out) ?? 0);
+    acc.tpsDurationSum += Number((arr ? arr[C.spd_dur] : obj!.spd_dur) ?? 0);
 
-    const turnIndicesRaw = typeof g.turn_indices === 'string' ? g.turn_indices : '';
+    const turnIndicesVal = arr ? arr[C.turn_indices] : obj!.turn_indices;
+    const turnIndicesRaw = typeof turnIndicesVal === 'string' ? turnIndicesVal : '';
     if (turnIndicesRaw) {
       const parts = turnIndicesRaw.split(',');
       for (const part of parts) {
         const turnIdx = Number(part);
         if (!Number.isSafeInteger(turnIdx) || turnIdx < 0) continue;
-        if (!isSubagent) {
+        if (!identity.isSubagent) {
           acc.parentTurnIndices.add(turnIdx);
         } else {
-          acc.fallbackTurnKeys.add(`${localUuid ?? 'sub'}:${turnIdx}`);
+          acc.fallbackTurnKeys.add(`${identity.localUuid ?? 'sub'}:${turnIdx}`);
         }
       }
     }
@@ -359,35 +487,6 @@ GROUP BY ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, e
       acc.modelEfforts.set(resolvedModel, effortSet);
     }
     effortSet.add(effortKey);
-
-    if (tupleConvId === null) {
-      scopeHasAnonymousRows = true;
-      const sampleKey = typeof g.sample_event_key === 'string' ? g.sample_event_key : '';
-      recordCachedAnonymousEventKey(anonEventKeysByConvId, anonKeyState, convId, sampleKey);
-    } else {
-      const existingMap = tupleSetsByConvId.get(tupleConvId);
-      if (existingMap !== null) {
-        const t0 = String(g.env_kind ?? 'local');
-        const t1 = String(g.env_id ?? 'local');
-        const t2 = String(g.env_label ?? '');
-        const t3 = String(g.trajectory_id ?? '');
-        const t4 = String(g.source_id ?? '');
-        const t5 = String(g.db_file ?? '');
-        const tupleKey = `${t0}\0${t1}\0${t2}\0${t3}\0${t4}\0${t5}`;
-        let map = existingMap;
-        if (!map) {
-          map = new Map<string, ConversationRawTuple>();
-          tupleSetsByConvId.set(tupleConvId, map);
-        }
-        if (!map.has(tupleKey)) {
-          if (map.size >= MAX_CACHED_CONV_TUPLES_PER_CONV) {
-            tupleSetsByConvId.set(tupleConvId, null);
-          } else {
-            map.set(tupleKey, [t0, t1, t2, t3, t4, t5]);
-          }
-        }
-      }
-    }
   }
 
   const byConvId = new Map<string, ConversationRawTuple[] | null>();

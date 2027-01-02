@@ -1,4 +1,4 @@
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { bt } from '../i18n.js';
 import { computeActivePricingWindowSignature } from '../pricing.js';
 import {
@@ -18,6 +18,7 @@ import type {
 import { runCollectScanPhase } from './manager-collect.js';
 import { accumulateAccountScopeOptions } from './manager-quota-scope.js';
 import { computeSummaryDiskFingerprint } from './summary-disk-fingerprint.js';
+import { resolveUsageSnapshotPageScope } from './manager-snapshot-scope.js';
 import {
   awaitSharedInFlight,
   createAbortError,
@@ -41,81 +42,30 @@ export async function getUsageEvents(
   signal?: AbortSignal,
   conversationId?: string,
 ) {
-  if (signal?.aborted) throw createAbortError();
-  if (period === 'custom' && !snapshotId && !customRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
-  const inheritedCustomRange = period === 'custom' && !customRange && snapshotId
-    ? (host.snapshots.get(snapshotId)?.ledger?.customRange ?? host.snapshots.get(snapshotId)?.summary.custom_range)
-    : undefined;
-  const resolvedCustomRange = period === 'custom' ? (customRange ?? inheritedCustomRange) : undefined;
-  if (period === 'custom' && force && !resolvedCustomRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
-  const accKey = accountId || 'all';
-  const envKey = environmentId || 'all';
-  const cacheKey = host.getSummaryCacheKey(accKey, envKey, resolvedCustomRange);
-  if (!snapshotId || force) await host.getUsageSummary(force, accountId, environmentId, resolvedCustomRange, signal);
-  let snapshot = (!force && snapshotId)
-    ? host.snapshots.get(snapshotId)
-    : host.snapshots.get(host.cachedSummariesByAccount.get(cacheKey)?.data.snapshot_id ?? '');
-  if (!snapshotId && (!snapshot || snapshot.expires < Date.now())) {
-    const refreshed = await host.getUsageSummary(true, accountId, environmentId, resolvedCustomRange, signal);
-    snapshot = host.snapshots.get(refreshed.snapshot_id ?? '');
-  }
-  if (!snapshot || snapshot.expires < Date.now()) throw Error(bt('usage.err.snapshot_expired'));
-  const effectiveCustomRange = period === 'custom'
-    ? (resolvedCustomRange ?? snapshot.ledger?.customRange ?? snapshot.summary.custom_range)
-    : undefined;
-  if (period === 'custom' && !effectiveCustomRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
-  let ledgerEffectiveSnapshot = snapshot.ledger;
-  let ledgerEffectiveEnvironmentId = environmentId || 'all';
-  let ledgerTargetEmail: string | undefined;
-  if (snapshot.ledger) {
-    const snapshotAccountId = snapshot.ledger.accountId ?? 'all';
-    if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const snapshotEnvId = snapshot.ledger.environmentId ?? 'all';
-    if (environmentId && snapshotEnvId !== 'all' && environmentId !== snapshotEnvId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveAccountId = accountId || snapshotAccountId;
-    ledgerEffectiveEnvironmentId = environmentId || snapshotEnvId;
-    ledgerTargetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
-      ? snapshot.ledger.pinnedKnownAccounts.find(account => account.id === effectiveAccountId)?.email
-      : host.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
-    ledgerEffectiveSnapshot = (effectiveAccountId === snapshotAccountId && ledgerEffectiveEnvironmentId === snapshotEnvId)
-      ? snapshot.ledger
-      : {
-          ...snapshot.ledger,
-          ...(effectiveAccountId !== snapshotAccountId ? { resolvedAccountEmail: undefined } : {}),
-          accountId: effectiveAccountId,
-          environmentId: ledgerEffectiveEnvironmentId,
-        };
-  }
-  const prevExpires = snapshot.expires;
-  const pinnedHere = Boolean(pin);
-  if (pinnedHere) {
-    snapshot.pins++;
-  }
-  const rollbackTempPin = () => {
-    if (!pinnedHere) return;
-    snapshot.pins = Math.max(0, snapshot.pins - 1);
-    if (snapshot.pins === 0) {
-      snapshot.expires = prevExpires;
-    }
-  };
+  const {
+    snapshot,
+    effectiveCustomRange,
+    ledgerEffectiveSnapshot,
+    ledgerEffectiveEnvironmentId,
+    ledgerTargetEmail,
+    summariesDbPath,
+    rollbackTempPin,
+  } = await resolveUsageSnapshotPageScope({
+    host,
+    period,
+    snapshotId,
+    pin,
+    force,
+    accountId,
+    environmentId,
+    customRange,
+    signal,
+    includeSummariesDbPath: Boolean(conversationId),
+  });
   if (ledgerEffectiveSnapshot) {
     const cleanCursor = typeof cursor === 'string' && cursor.trim().length > 0 ? cursor.trim() : undefined;
     let page;
     try {
-      const summariesDbPath =
-        typeof host.geminiDir === 'string' && host.geminiDir.trim()
-          ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
-          : undefined;
       page = await host.ledger.events({
         snapshot: ledgerEffectiveSnapshot,
         period,
@@ -141,10 +91,6 @@ export async function getUsageEvents(
       scope: snapshot.summary.scan_scope_description,
     };
   }
-  const memSummariesDbPath =
-    conversationId && typeof host.geminiDir === 'string' && host.geminiDir.trim()
-      ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
-      : undefined;
   let page;
   try {
     page = queryInMemoryUsageEventsPage({
@@ -158,7 +104,7 @@ export async function getUsageEvents(
       customRange: effectiveCustomRange,
       cursor,
       conversationId,
-      ...(memSummariesDbPath ? { summariesDbPath: memSummariesDbPath } : {}),
+      ...(summariesDbPath ? { summariesDbPath } : {}),
       knownAccounts: host.knownAccounts,
       memoryCursorKey: host.memoryCursorKey,
       resolvePricing: (pricingSource, model, timestampSeconds) =>
@@ -193,74 +139,27 @@ export async function getUsageConversations(
   customRange?: CustomDateRange,
   signal?: AbortSignal,
 ) {
-  if (signal?.aborted) throw createAbortError();
-  if (period === 'custom' && !snapshotId && !customRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
-  const inheritedCustomRange = period === 'custom' && !customRange && snapshotId
-    ? (host.snapshots.get(snapshotId)?.ledger?.customRange ?? host.snapshots.get(snapshotId)?.summary.custom_range)
-    : undefined;
-  const resolvedCustomRange = period === 'custom' ? (customRange ?? inheritedCustomRange) : undefined;
-  if (period === 'custom' && force && !resolvedCustomRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
-  const accKey = accountId || 'all';
-  const envKey = environmentId || 'all';
-  const cacheKey = host.getSummaryCacheKey(accKey, envKey, resolvedCustomRange);
-  if (!snapshotId || force) await host.getUsageSummary(force, accountId, environmentId, resolvedCustomRange, signal);
-  let snapshot = (!force && snapshotId)
-    ? host.snapshots.get(snapshotId)
-    : host.snapshots.get(host.cachedSummariesByAccount.get(cacheKey)?.data.snapshot_id ?? '');
-  if (!snapshotId && (!snapshot || snapshot.expires < Date.now())) {
-    const refreshed = await host.getUsageSummary(true, accountId, environmentId, resolvedCustomRange, signal);
-    snapshot = host.snapshots.get(refreshed.snapshot_id ?? '');
-  }
-  if (!snapshot || snapshot.expires < Date.now()) throw Error(bt('usage.err.snapshot_expired'));
-  const effectiveCustomRange = period === 'custom'
-    ? (resolvedCustomRange ?? snapshot.ledger?.customRange ?? snapshot.summary.custom_range)
-    : undefined;
-  if (period === 'custom' && !effectiveCustomRange) {
-    throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
-  }
+  const {
+    snapshot,
+    effectiveCustomRange,
+    ledgerEffectiveSnapshot,
+    ledgerEffectiveEnvironmentId,
+    ledgerTargetEmail,
+    summariesDbPath,
+    rollbackTempPin,
+  } = await resolveUsageSnapshotPageScope({
+    host,
+    period,
+    snapshotId,
+    pin,
+    force,
+    accountId,
+    environmentId,
+    customRange,
+    signal,
+    includeSummariesDbPath: true,
+  });
   const normalizedSort = normalizeConversationSortBy(sortBy);
-  let ledgerEffectiveSnapshot = snapshot.ledger;
-  let ledgerEffectiveEnvironmentId = environmentId || 'all';
-  let ledgerTargetEmail: string | undefined;
-  if (snapshot.ledger) {
-    const snapshotAccountId = snapshot.ledger.accountId ?? 'all';
-    if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const snapshotEnvId = snapshot.ledger.environmentId ?? 'all';
-    if (environmentId && snapshotEnvId !== 'all' && environmentId !== snapshotEnvId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveAccountId = accountId || snapshotAccountId;
-    ledgerEffectiveEnvironmentId = environmentId || snapshotEnvId;
-    ledgerTargetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
-      ? snapshot.ledger.pinnedKnownAccounts.find(account => account.id === effectiveAccountId)?.email
-      : host.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
-    ledgerEffectiveSnapshot = (effectiveAccountId === snapshotAccountId && ledgerEffectiveEnvironmentId === snapshotEnvId)
-      ? snapshot.ledger
-      : {
-          ...snapshot.ledger,
-          ...(effectiveAccountId !== snapshotAccountId ? { resolvedAccountEmail: undefined } : {}),
-          accountId: effectiveAccountId,
-          environmentId: ledgerEffectiveEnvironmentId,
-        };
-  }
-  const prevExpires = snapshot.expires;
-  const pinnedHere = Boolean(pin);
-  if (pinnedHere) snapshot.pins++;
-  const rollbackTempPin = () => {
-    if (!pinnedHere) return;
-    snapshot.pins = Math.max(0, snapshot.pins - 1);
-    if (snapshot.pins === 0) snapshot.expires = prevExpires;
-  };
-  const summariesDbPath =
-    typeof host.geminiDir === 'string' && host.geminiDir.trim()
-      ? join(host.geminiDir, 'antigravity', 'conversation_summaries.db')
-      : undefined;
   if (ledgerEffectiveSnapshot) {
     let page;
     try {

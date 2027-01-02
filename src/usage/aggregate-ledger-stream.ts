@@ -2,7 +2,7 @@
  * SQLite 账本流式行读取器（兼容 v3 列存、v2 event_index 与 v2 payload 回退）与按行费率锁解析器。
  */
 
-import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
   type ApiPricing,
   type ApiPricingEntry,
@@ -13,7 +13,11 @@ import {
 } from '../pricing.js';
 import type { LocalDateParts } from '../usage-summary-builder.js';
 import { type AggregateOptions, type IndexedLedgerRow, isUnpricedZeroSentinel } from './aggregate-env-pricing.js';
-import { hydrateIndexRowFromColumnar, hydrateIndexRowFromPayload } from './aggregate-index-backfill.js';
+import {
+  hydrateIndexRowFromColumnar,
+  hydrateIndexRowFromColumnarArray,
+  hydrateIndexRowFromPayload,
+} from './aggregate-index-backfill.js';
 import { buildColumnarLedgerRangeWhere, type LegacyRateLockVerifier } from './aggregate-index-query.js';
 import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 import {
@@ -38,6 +42,45 @@ export interface LedgerRowStreamParams {
   legacyLockVerifier: LegacyRateLockVerifier;
   parseUnitPrice: (raw: string) => ApiPricing | null;
   resolveLocalDateParts: (tsSec: number) => LocalDateParts;
+}
+
+function* iterateColumnarRows(
+  stmt: StatementSync,
+  stmtParams: SQLInputValue[],
+  isV3: boolean,
+  hasRateJoin: boolean,
+  params: LedgerRowStreamParams,
+  dryRunLocks?: AggregateOptions['dryRunRateLocks'],
+): Generator<IndexedLedgerRow> {
+  const arrayCapable = stmt as { setReturnArrays?: (enabled: boolean) => void };
+  if (typeof arrayCapable.setReturnArrays === 'function') {
+    arrayCapable.setReturnArrays(true);
+    for (const row of stmt.iterate(...stmtParams) as Iterable<unknown[]>) {
+      yield hydrateIndexRowFromColumnarArray(
+        row,
+        isV3,
+        hasRateJoin,
+        params.ignoreLegacyRates,
+        params.selectLock,
+        params.legacyLockVerifier,
+        params.parseUnitPrice,
+        params.resolveLocalDateParts,
+        dryRunLocks,
+      );
+    }
+    return;
+  }
+  for (const row of stmt.iterate(...stmtParams) as Iterable<Record<string, unknown>>) {
+    yield hydrateIndexRowFromColumnar(
+      row,
+      params.ignoreLegacyRates,
+      params.selectLock,
+      params.legacyLockVerifier,
+      params.parseUnitPrice,
+      params.resolveLocalDateParts,
+      dryRunLocks,
+    );
+  }
 }
 
 export function* streamLedgerRowsWithParams(
@@ -87,16 +130,7 @@ export function* streamLedgerRowsWithParams(
                      ${rateProfileJoin}
                      WHERE ${whereSql}`,
       );
-      for (const row of stmt.iterate(...whereParams) as Iterable<Record<string, unknown>>) {
-        yield hydrateIndexRowFromColumnar(
-          row,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-        );
-      }
+      yield* iterateColumnarRows(stmt, whereParams, src.isV3, true, params);
       return;
     }
     if (src.isV3) {
@@ -115,19 +149,14 @@ export function* streamLedgerRowsWithParams(
                                          ${ratePriceExpr} AS unit_price,l.usd
                                   FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                                   WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
-      for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<
-        Record<string, unknown>
-      >) {
-        yield hydrateIndexRowFromColumnar(
-          row,
-          ignoreLegacyRates,
-          selectLock,
-          legacyLockVerifier,
-          parseUnitPrice,
-          resolveLocalDateParts,
-          dryRunLocks,
-        );
-      }
+      yield* iterateColumnarRows(
+        stmt,
+        [Math.max(1, range.startSec), range.endExclusiveSec],
+        true,
+        !dryRunLocks,
+        params,
+        dryRunLocks,
+      );
       return;
     }
     const stmt = dryRunLocks
@@ -170,17 +199,7 @@ export function* streamLedgerRowsWithParams(
                                      ${ratePriceExpr} AS unit_price,l.usd
                               FROM events e NOT INDEXED LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
                               WHERE e.is_superseded=0`);
-    for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-      yield hydrateIndexRowFromColumnar(
-        row,
-        ignoreLegacyRates,
-        selectLock,
-        legacyLockVerifier,
-        parseUnitPrice,
-        resolveLocalDateParts,
-        dryRunLocks,
-      );
-    }
+    yield* iterateColumnarRows(stmt, [], true, !dryRunLocks, params, dryRunLocks);
     return;
   }
   // Full-ledger single-pass stream (frozen v2 fallback)
@@ -211,6 +230,7 @@ export interface IndexedCostResolverHandle {
     changedRateMinSeq: number;
     healedUnpricedCount: number;
   };
+  resetWriteTxState(): void;
 }
 
 export function createIndexedCostResolver(params: {
@@ -351,5 +371,9 @@ export function createIndexedCostResolver(params: {
   return {
     resolveIndexedCost,
     getWriteTxState: () => ({ writeTxOpened, changedRateMinSeq, healedUnpricedCount }),
+    resetWriteTxState: () => {
+      writeTxOpened = false;
+      changedRateMinSeq = Number.POSITIVE_INFINITY;
+    },
   };
 }

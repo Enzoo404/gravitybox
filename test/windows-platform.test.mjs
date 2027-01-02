@@ -18,8 +18,8 @@ import {
   decodeKeychainOauthPayload,
   encodeKeychainOauthPayload,
   MockKeychainAdapter,
-  syncAccountToKeychain,
 } from '../dist/accounts.js';
+import { syncAccountToKeychain } from './helpers/keychain.mjs';
 import {
   matchingTargetForLanguageServerCommand,
   resolveBundleLayout,

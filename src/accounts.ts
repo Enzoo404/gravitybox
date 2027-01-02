@@ -16,7 +16,6 @@ export {
   buildGoOauthPayload,
   decodeKeychainOauthPayload,
   encodeKeychainOauthPayload,
-  syncAccountToKeychain,
   type KeychainAdapter,
   type KeychainPayloadEncoding,
 } from './account-keychain.js';

@@ -4,9 +4,11 @@ import { bt } from '../i18n.js';
 import { resolveCanonicalSessionGroupKey } from './aggregate-identity.js';
 import {
   type ConversationIdentityLike,
-  derivePublicConversationId,
+  derivePublicConversationIdForGroupKey,
   derivePublicConversationIdForRootUuid,
   extractLocalConversationUuid,
+  resolveConversationSourceKind,
+  type UsageConversationSourceKind,
 } from './conversation-id.js';
 import {
   type ActiveEventsSource,
@@ -109,6 +111,55 @@ export function collectSinglePassEventPage(
   return { rows, total: matchedCount, hasMore };
 }
 
+export interface ResolvedConversationTupleIdentity {
+  convId: string | null;
+  localUuid: string | null;
+  rootUuid: string | null;
+  isSubagent: boolean;
+  sourceKind: UsageConversationSourceKind;
+}
+
+/**
+ * Single-pass identity resolver for a 6-column conversation tuple:
+ * runs `extractLocalConversationUuid`, `resolveCanonicalSessionGroupKey`, and
+ * `resolveConversationSourceKind` once per tuple instead of repeating across callers.
+ */
+export function resolveConversationTupleIdentity(
+  row: ConversationIdentityLike,
+  parentMap?: ReadonlyMap<string, string>,
+  resolveRootUuid?: (uuid: string) => string,
+): ResolvedConversationTupleIdentity {
+  const sourceKind = resolveConversationSourceKind(row);
+  if (sourceKind === 'ide') {
+    const localUuid = extractLocalConversationUuid(row);
+    if (localUuid) {
+      const rootUuid = resolveRootUuid ? resolveRootUuid(localUuid) : (parentMap?.get(localUuid) ?? localUuid);
+      return {
+        convId: derivePublicConversationIdForRootUuid(rootUuid),
+        localUuid,
+        rootUuid,
+        isSubagent: rootUuid !== localUuid,
+        sourceKind: 'ide',
+      };
+    }
+  }
+  const groupKey = resolveCanonicalSessionGroupKey({
+    env_kind: row.env_kind ?? row.environment_kind,
+    env_id: row.env_id ?? row.environment_id,
+    env_label: row.env_label ?? row.environment_label,
+    trajectory_id: row.trajectory_id,
+    source_id: row.source_id,
+    db_file: row.db_file,
+  });
+  return {
+    convId: groupKey ? derivePublicConversationIdForGroupKey(groupKey) : null,
+    localUuid: null,
+    rootUuid: null,
+    isSubagent: false,
+    sourceKind,
+  };
+}
+
 /**
  * Single source of truth for classifying whether a 6-column session tuple is non-anonymous
  * and deriving its public 12-hex conversation ID.
@@ -119,21 +170,7 @@ export function resolveNonAnonymousTupleConversationId(
   row: ConversationIdentityLike,
   parentMap?: ReadonlyMap<string, string>,
 ): string | null {
-  const localUuid = extractLocalConversationUuid(row);
-  if (localUuid) {
-    const rootUuid = parentMap?.get(localUuid) ?? localUuid;
-    return derivePublicConversationIdForRootUuid(rootUuid);
-  }
-  const groupKey = resolveCanonicalSessionGroupKey({
-    env_kind: row.env_kind ?? row.environment_kind,
-    env_id: row.env_id ?? row.environment_id,
-    env_label: row.env_label ?? row.environment_label,
-    trajectory_id: row.trajectory_id,
-    source_id: row.source_id,
-    db_file: row.db_file,
-  });
-  if (!groupKey) return null;
-  return derivePublicConversationId(row, parentMap);
+  return resolveConversationTupleIdentity(row, parentMap).convId;
 }
 
 export interface DistinctModelEffortPair {

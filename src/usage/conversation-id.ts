@@ -101,6 +101,10 @@ export function derivePublicConversationIdForRootUuid(rootUuid: string): string 
   return sha256ConversationIdCached(`gb-conv-v1\0group\0local\0uuid:${rootUuid}`);
 }
 
+export function derivePublicConversationIdForGroupKey(groupKey: string): string {
+  return sha256ConversationIdCached(`gb-conv-v1\0group\0${groupKey}`);
+}
+
 /**
  * 派生 Zero-PII 匿名会话短 ID（12 位 hex）。
  * 绝不暴露原始路径、db_file、source_id 或 trajectory_id。
