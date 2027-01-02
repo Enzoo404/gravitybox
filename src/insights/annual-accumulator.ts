@@ -84,7 +84,6 @@ export class AnnualReportAccumulator {
     tokens: number;
     buckets: Map<number, number>;
   } | null = null;
-  private readonly emailToAccountIds = new Map<string, Set<string>>();
   private readonly prevYearBounds: AnnualPrevYearBounds | null;
   private preloadedPrevYear: AnnualReportPrevYearSummary | null = null;
   private prevYearTokens = 0;
@@ -118,20 +117,6 @@ export class AnnualReportAccumulator {
       this.preloadedPrevYear = preloadedMeta.prevYearSummary;
     }
 
-    if (preloadedMeta?.accountIdentityPairs) {
-      for (const [aid, aem] of preloadedMeta.accountIdentityPairs) {
-        const cleanId = typeof aid === 'string' ? aid.trim() : '';
-        const cleanEm = typeof aem === 'string' ? aem.trim().toLowerCase() : '';
-        if (cleanId && cleanEm) {
-          let ids = this.emailToAccountIds.get(cleanEm);
-          if (!ids) {
-            ids = new Set();
-            this.emailToAccountIds.set(cleanEm, ids);
-          }
-          ids.add(cleanId);
-        }
-      }
-    }
     this.streamOrderedBySessionGroup = preloadedMeta?.streamOrderedBySessionGroup === true;
 
     const innerNowMs = Math.min(this.nowMs, this.bounds.endExclusiveSec * 1000 - 1);
@@ -147,13 +132,13 @@ export class AnnualReportAccumulator {
         locale: this.locale,
       },
       [],
-      preloadedMeta
-        ? {
-            ...(preloadedMeta.accountIdentityPairs ? { accountIdentityPairs: preloadedMeta.accountIdentityPairs } : {}),
-            ...(preloadedMeta.accountIdentityPairsComplete ? { accountIdentityPairsComplete: true } : {}),
-            ...(preloadedMeta.streamOrderedBySessionGroup ? { streamOrderedBySessionGroup: true } : {}),
-          }
-        : undefined,
+      {
+        ...(preloadedMeta?.accountIdentityPairs ? { accountIdentityPairs: preloadedMeta.accountIdentityPairs } : {}),
+        ...(preloadedMeta?.accountIdentityPairsComplete ? { accountIdentityPairsComplete: true } : {}),
+        ...(preloadedMeta?.streamOrderedBySessionGroup ? { streamOrderedBySessionGroup: true } : {}),
+        skipSessionEvents: true,
+        skipEnvironmentWindowTotals: true,
+      },
     );
   }
 
@@ -196,7 +181,7 @@ export class AnnualReportAccumulator {
     }
     if (ev.timestamp >= this.effectiveEndExclusiveSec) return;
 
-    this.inner.addEvent(ev);
+    const ingested = this.inner.addPreFilteredWindowEvent(ev, dt);
 
     // 每日活跃热力图与星期分布
     const dayKey = dt.dayKey;
@@ -210,18 +195,10 @@ export class AnnualReportAccumulator {
     const weekdayMon0 = (dt.dow + 6) % 7;
     this.byWeekdayRequests[weekdayMon0]! += 1;
 
-    // D16+D17: Scoped session curve with permutation-invariant power-of-2 timestamp bucketing (<= 2048 buckets)
-    const evAccId = (ev.account_id || '').trim();
-    const evEmailLower = (ev.account_email_lower || '').trim().toLowerCase();
-    if (evAccId && evEmailLower) {
-      let ids = this.emailToAccountIds.get(evEmailLower);
-      if (!ids) {
-        ids = new Set();
-        this.emailToAccountIds.set(evEmailLower, ids);
-      }
-      ids.add(evAccId);
-    }
-    const curveGroupKey = this.inner.resolveCachedSessionGroupKey(ev);
+    // D16+D17: Scoped session curve with permutation-invariant power-of-2 timestamp bucketing (<= 128 buckets)
+    const evAccId = ingested.evAccId;
+    const evEmailLower = ingested.evEmailLower;
+    const curveGroupKey = ingested.groupKey;
     if (curveGroupKey) {
       const nulIdx = curveGroupKey.indexOf('\0');
       const envScope = nulIdx >= 0 ? curveGroupKey.slice(0, nulIdx) : 'local';
@@ -288,25 +265,20 @@ export class AnnualReportAccumulator {
       };
       this.monthlyTokens.set(monthKey, row);
     }
-    const evReadSaved = ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd;
-    const evReadPrem = ev.cache_read_premium_usd !== undefined ? ev.cache_read_premium_usd : 0;
-    const evWriteSaved = ev.cache_write_saved_usd !== undefined ? ev.cache_write_saved_usd : 0;
-    const evWritePrem = ev.cache_write_premium_usd !== undefined ? ev.cache_write_premium_usd : 0;
 
     row.tokens += ev.total_tokens;
     if (ev.priced) {
-      row.usd += ev.usd;
-      row.cacheReadSavedUsd += evReadSaved + evWriteSaved;
-      row.cacheWritePremiumUsd += evReadPrem + evWritePrem;
+      row.usd += ingested.evUsd;
+      row.cacheReadSavedUsd += ingested.evReadSaved + ingested.evWriteSaved;
+      row.cacheWritePremiumUsd += ingested.evReadPremium + ingested.evWritePremium;
       row.pricedRequests += 1;
     }
     row.requests += 1;
-    const evPromptTokens = ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
-    if (evPromptTokens > 0) row.promptRequests += 1;
-    row.cached += ev.cached_tokens;
-    row.prompt += evPromptTokens;
+    if (ingested.evPromptTokens > 0) row.promptRequests += 1;
+    row.cached += ingested.evCachedTokens;
+    row.prompt += ingested.evPromptTokens;
 
-    const baseModel = this.inner.resolveCachedBaseModel(ev.model);
+    const baseModel = ingested.baseModel;
     row.modelTokens.set(baseModel, (row.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
     row.modelRequests.set(baseModel, (row.modelRequests.get(baseModel) ?? 0) + 1);
   }
@@ -316,7 +288,7 @@ export class AnnualReportAccumulator {
     const curvesToMerge: Array<{ fromKey: string; targetKey: string; soleId: string }> = [];
     for (const [k, entry] of this.sessionCurves.entries()) {
       if (entry.accountId || !entry.emailLower) continue;
-      const mappedIds = this.emailToAccountIds.get(entry.emailLower);
+      const mappedIds = this.inner.getMappedAccountIdsForEmail(entry.emailLower);
       if (!mappedIds || mappedIds.size !== 1) continue;
       const soleId = [...mappedIds][0]!;
       const targetKey = `id:${soleId}\0${entry.envScope}\0${entry.baseKey}`;

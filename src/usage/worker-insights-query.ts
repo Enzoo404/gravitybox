@@ -6,6 +6,8 @@ import {
 import type { QuotaCycleSnapshotQueryOptions } from '../quota-cycle-snapshots.js';
 import {
     InsightsAccumulator,
+    matchesInsightAccountFilter,
+    matchesInsightEnvironmentFilter,
     resolveInsightsWindowBounds,
     type InsightEventSample,
     type InsightsPreloadedMeta,
@@ -36,6 +38,11 @@ import {
     preloadFallbackAccountIdentityPairs,
     preloadInsightsMetaFromIndex,
 } from './worker-insights-preload.js';
+import { hasSqliteIndex } from './ledger-schema-v3.js';
+import {
+    createPreWindowCandidateCollector,
+    probePreWindowPromptSessionKeysFromCollector,
+} from './worker-insights-prewindow.js';
 import { streamInsightEventSamples } from './worker-insights-stream.js';
 
 function isEmailConflictingInLedger(
@@ -151,7 +158,11 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown, dbPath
         };
         // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + cursor scan
         const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
-        const preloadResult = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec, dbPath) : undefined;
+        const preloadResult = useIndex
+            ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec, dbPath, {
+                deferPreWindowProbe: true,
+            })
+            : undefined;
         const indexMeta = preloadResult?.meta;
         const fallbackPairs = useIndex ? undefined : preloadFallbackAccountIdentityPairs(db, asOfExclusiveSec);
         const snapshots = readQuotaCycleSnapshotsForInsights(
@@ -219,10 +230,34 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown, dbPath
             !useIndex && Boolean(queryOpts.includeScopeRollup),
             asOfExclusiveSec,
         );
+        const deferredPreWindow = preloadResult?.deferredPreWindow;
+        const preWindowCollector = deferredPreWindow
+            ? createPreWindowCandidateCollector(
+                deferredPreWindow.isV3,
+                deferredPreWindow.isV3 && !hasSqliteIndex(db, 'events_active_traj_time'),
+            )
+            : null;
+        const filterAccountIdNorm = (resolvedOpts.accountId ?? 'all').trim() || 'all';
+        const filterEnvIdNorm = (resolvedOpts.environmentId ?? 'all').trim() || 'all';
+        const deferredStartSec = bounds.startSec ?? 0;
         streamInsightEventSamples(
             db,
             sample => {
                 fallbackScope?.add(sample);
+                if (
+                    preWindowCollector &&
+                    sample.timestamp >= deferredStartSec &&
+                    sample.timestamp < effectiveEndExclusiveSec &&
+                    matchesInsightAccountFilter(
+                        sample.account_id,
+                        sample.account_email_lower,
+                        filterAccountIdNorm,
+                        filterAccEmail,
+                    ) &&
+                    matchesInsightEnvironmentFilter(sample.env_kind, sample.env_id, filterEnvIdNorm)
+                ) {
+                    preWindowCollector.addRow(sample);
+                }
                 accumulator.addEvent(sample);
             },
             useIndex
@@ -232,10 +267,17 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown, dbPath
                     useIndex: true,
                     filter: insightsPushFilter,
                     orderBySessionGroup: useOrderedStream,
+                    projectionMode: 'insights',
+                    includeTimestampKind: hasQuotaMatchers,
                     reuseSampleObject: true,
                 }
                 : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true, reuseSampleObject: true },
         );
+        if (deferredPreWindow && preWindowCollector) {
+            const deferredKeys = new Set<string>();
+            probePreWindowPromptSessionKeysFromCollector(db, deferredPreWindow, preWindowCollector, deferredKeys);
+            accumulator.addPreWindowPromptSessionKeys(deferredKeys);
+        }
         const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? fallbackScope?.toRollup();
         return { accumulator, scopeRollup: resolvedScopeRollup };
     });
@@ -311,6 +353,8 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown, db
                         environmentId: resolvedOpts.environmentId,
                     },
                     orderBySessionGroup: useOrderedStream,
+                    projectionMode: 'annual',
+                    includeTimestampKind: false,
                     reuseSampleObject: true,
                 }
                 : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true, reuseSampleObject: true },

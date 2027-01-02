@@ -7,7 +7,12 @@ import {
   sanitizePublicFilterAccountId,
   sanitizePublicFilterEnvironmentId,
 } from './helpers-sanitize.js';
-import { addEventToState, seedPriorNightHourMask } from './accumulator-ingest.js';
+import {
+  addEventToState,
+  addPreFilteredWindowEventToState,
+  seedPriorNightHourMask,
+  type IngestedWindowEventMeta,
+} from './accumulator-ingest.js';
 import { initQuotaMatchers } from './accumulator-quota.js';
 import { analyzeOrderedSessions } from './accumulator-sessions.js';
 import {
@@ -114,6 +119,26 @@ export class InsightsAccumulator {
   /** E09: Seed pre-window (22:00-23:59) hour bitmask without counting toward in-window metrics. */
   public seedPriorNightHourMask(timestampSec: number): void {
     seedPriorNightHourMask(this.state, timestampSec);
+  }
+
+  /** Merge deferred post-stream pre-window session keys before finalize() when unordered streaming was used. */
+  public addPreWindowPromptSessionKeys(keys: Iterable<string>): void {
+    for (const key of keys) {
+      if (key) this.state.preWindowPromptSessionKeys.add(key);
+    }
+  }
+
+  /** Internal shared email -> account_id lookup to avoid duplicating the map in AnnualReportAccumulator. */
+  public getMappedAccountIdsForEmail(emailLower: string): ReadonlySet<string> | undefined {
+    return this.state.emailToAccountIds.get(emailLower);
+  }
+
+  /** Internal pre-filtered fast path for AnnualReportAccumulator. */
+  public addPreFilteredWindowEvent(
+    ev: InsightEventSample,
+    dt: LocalDateTimeParts & { minute: number },
+  ): IngestedWindowEventMeta {
+    return addPreFilteredWindowEventToState(this.state, ev, dt);
   }
 
   public addEvent(ev: InsightEventSample): void {

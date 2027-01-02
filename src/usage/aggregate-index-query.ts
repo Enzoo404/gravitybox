@@ -147,31 +147,68 @@ const PURE_SQL_UUID_DB_GLOB =
 /**
  * Pure-SQL session grouping key matching `resolveCanonicalSessionGroupKey` in `aggregate-identity.ts`
  * without invoking a per-row JavaScript UDF across 100k+ SQLite sort rows.
+ * Single-pass CASE avoids re-evaluating `GLOB` / `trim` / `lower` twice per row.
  */
 function buildPureSqlSessionGroupOrderExpr(alias: string): string {
     const p = `${alias}.`;
     const tidNorm = `lower(trim(${p}trajectory_id, ${PURE_SQL_ASCII_WS}))`;
     const dbNorm = `lower(trim(${p}db_file, ${PURE_SQL_ASCII_WS}))`;
     const srcNorm = `trim(${p}source_id, ${PURE_SQL_ASCII_WS})`;
-    const baseKeyExpr = `CASE
-        WHEN ${tidNorm} <> '' THEN 'traj:' || ${tidNorm}
-        WHEN ${dbNorm} = 'token_usage_archive.db' THEN ''
-        WHEN ${dbNorm} GLOB ${PURE_SQL_UUID_DB_GLOB} THEN 'local:' || substr(${dbNorm}, 1, 36)
-        WHEN ${srcNorm} <> '' THEN 'src:' || ${srcNorm}
-        ELSE ''
-    END`;
     const envIdNorm = `trim(${p}env_id, ${PURE_SQL_ASCII_WS})`;
     const envLabelNorm = `trim(${p}env_label, ${PURE_SQL_ASCII_WS})`;
-    const envScopeExpr = `CASE
+    const envPrefixExpr = `(CASE
         WHEN ${p}env_kind = 'ssh' OR ${envIdNorm} LIKE 'ssh:%' THEN
             'ssh:' || COALESCE(NULLIF(${envIdNorm}, ''), CASE WHEN ${envLabelNorm} <> '' THEN 'ssh:' || ${envLabelNorm} ELSE 'ssh' END)
         ELSE 'local'
+    END) || char(31)`;
+    return `CASE
+        WHEN ${tidNorm} <> '' THEN ${envPrefixExpr} || 'traj:' || ${tidNorm}
+        WHEN ${dbNorm} = 'token_usage_archive.db' THEN ''
+        WHEN ${dbNorm} GLOB ${PURE_SQL_UUID_DB_GLOB} THEN ${envPrefixExpr} || 'local:' || substr(${dbNorm}, 1, 36)
+        WHEN ${srcNorm} <> '' THEN ${envPrefixExpr} || 'src:' || ${srcNorm}
+        ELSE ''
     END`;
-    return `CASE WHEN (${baseKeyExpr}) = '' THEN '' ELSE (${envScopeExpr}) || char(31) || (${baseKeyExpr}) END`;
+}
+
+export type InsightProjectionMode = 'full' | 'insights' | 'annual';
+
+export interface InsightSelectColumnMap {
+    readonly colNames: readonly string[];
+    readonly event_key: number;
+    readonly timestamp: number;
+    readonly account_id: number;
+    readonly account_email_lower: number;
+    readonly account_confidence: number;
+    readonly env_kind: number;
+    readonly env_id: number;
+    readonly env_label: number;
+    readonly model: number;
+    readonly thinking_effort: number;
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly cached_tokens: number;
+    readonly cache_write_tokens: number;
+    readonly total_tokens: number;
+    readonly streaming_duration_seconds: number;
+    readonly ttft_seconds: number;
+    readonly source_id: number;
+    readonly db_file: number;
+    readonly legacy_event_key: number;
+    readonly trajectory_id: number;
+    readonly generation_index: number;
+    readonly execution: number;
+    readonly account_type: number;
+    readonly timestamp_kind: number;
+    readonly turn_index: number;
+    readonly turn_active_seconds: number;
+    readonly turn_tool_calls: number;
+    readonly lock_usd: number;
+    readonly lock_unit_price: number;
+    readonly session_group_key: number;
 }
 
 /**
- * Fixed column index map for `buildInsightEventIndexSelectQuery` array-mode streaming (`stmt.setReturnArrays(true)`).
+ * Fixed column index map for default `projectionMode: 'full'` array-mode streaming (`stmt.setReturnArrays(true)`).
  */
 export const INSIGHT_SELECT_COL = {
     event_key: 0,
@@ -206,6 +243,19 @@ export const INSIGHT_SELECT_COL = {
     lock_unit_price: 29,
 } as const;
 
+function hasAnyV3LegacyEventKey(conn: DatabaseSync): boolean {
+    try {
+        // Range seek on `events_legacy_key` index (`''` is the minimum non-NULL TEXT value)
+        return Boolean(
+            conn
+                .prepare("SELECT 1 AS ok FROM events WHERE legacy_event_key > '' AND is_superseded = 0 AND is_synthetic = 0 LIMIT 1")
+                .get()?.ok,
+        );
+    } catch {
+        return true;
+    }
+}
+
 export function buildInsightEventIndexSelectQuery(options: {
     hasRateLocks: boolean;
     startSec?: number | null;
@@ -213,8 +263,11 @@ export function buildInsightEventIndexSelectQuery(options: {
     filter?: EventIndexFilter;
     orderBySessionGroup?: boolean;
     preloadRateProfiles?: boolean;
+    projectionMode?: InsightProjectionMode;
+    includeTimestampKind?: boolean;
+    includeLegacyLockCols?: boolean;
     conn?: DatabaseSync;
-}): { sql: string; params: Array<string | number> } {
+}): { sql: string; params: Array<string | number>; columns: InsightSelectColumnMap } {
     const src = options.conn ? resolveActiveEventsSource(options.conn) : {
         isV3: false,
         table: 'event_index' as const,
@@ -222,6 +275,7 @@ export function buildInsightEventIndexSelectQuery(options: {
         nonSyntheticActiveCond: (alias = '') => `${alias ? `${alias}.` : ''}is_synthetic = 0`,
         seqCol: 'last_seq' as const,
     };
+    const projectionMode: InsightProjectionMode = options.projectionMode ?? 'full';
     const baseWhereParts = [src.nonSyntheticActiveCond('ei')];
     const baseParams: Array<string | number> = [];
     if (typeof options.startSec === 'number' && Number.isFinite(options.startSec) && options.startSec > 0) {
@@ -265,18 +319,6 @@ export function buildInsightEventIndexSelectQuery(options: {
             hasTurnToolCallsCol = false;
         }
     }
-    const extColsSelect = [
-        hasTrajectoryIdCol ? 'ei.trajectory_id' : "'' AS trajectory_id",
-        hasGenerationIndexCol ? 'ei.generation_index' : 'NULL AS generation_index',
-        hasExecutionCol ? 'ei.execution' : "'' AS execution",
-        hasAccountTypeCol ? "COALESCE(NULLIF(ei.account_type, ''), 'unknown') AS account_type" : "'unknown' AS account_type",
-    ].join(', ');
-    const tsKindSelect = hasTimestampKindCol ? 'ei.timestamp_kind' : "'' AS timestamp_kind";
-    const turnColsSelect = [
-        hasTurnIndexCol ? 'ei.turn_index' : 'NULL AS turn_index',
-        hasTurnActiveCol ? 'ei.turn_active_seconds' : 'NULL AS turn_active_seconds',
-        hasTurnToolCallsCol ? 'ei.turn_tool_calls' : 'NULL AS turn_tool_calls',
-    ].join(', ');
     const hasRateProfiles = Boolean(
         options.hasRateLocks &&
         !options.preloadRateProfiles &&
@@ -288,21 +330,118 @@ export function buildInsightEventIndexSelectQuery(options: {
         ? 'rl.unit_price'
         : resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
     const accConfExpr = src.isV3 ? "COALESCE(NULLIF(ei.account_confidence, ''), 'unknown') AS account_confidence" : 'ei.account_confidence';
+
+    // Determine exact projected columns to keep temporary B-tree sort payloads compact in `insights`/`annual` modes
+    // while keeping `projectionMode: 'full'` 100% backward-compatible with `INSIGHT_SELECT_COL`.
+    const projectSessionGroupKey = Boolean(projectionMode !== 'full' && options.orderBySessionGroup && hasTrajectoryIdCol);
+    const needLegacyLockCols =
+        projectionMode === 'full'
+            ? true
+            : options.includeLegacyLockCols !== undefined
+                ? options.includeLegacyLockCols
+                : Boolean(options.hasRateLocks && (!src.isV3 || !options.conn || hasAnyV3LegacyEventKey(options.conn)));
+    const includeEnvLabel = projectionMode === 'full';
+    const includeAccountType = projectionMode !== 'annual';
+    const includeTimestampKind =
+        projectionMode === 'full'
+            ? true
+            : projectionMode === 'annual'
+                ? false
+                : options.includeTimestampKind !== false;
+    const includeGenerationIndex = projectionMode !== 'annual';
+    const includeSessionRawIdCols = !(projectionMode === 'annual' && projectSessionGroupKey && !needLegacyLockCols);
+
+    const selectItems: Array<{ name: string; expr: string }> = [];
+    const addCol = (name: string, expr: string) => {
+        selectItems.push({ name, expr });
+    };
+    if (needLegacyLockCols) addCol('event_key', 'ei.event_key');
+    addCol('timestamp', 'ei.timestamp');
+    addCol('account_id', 'ei.account_id');
+    addCol('account_email_lower', 'ei.account_email_lower');
+    if (needLegacyLockCols) addCol('account_confidence', accConfExpr);
+    addCol('env_kind', 'ei.env_kind');
+    addCol('env_id', 'ei.env_id');
+    if (includeEnvLabel) addCol('env_label', 'ei.env_label');
+    addCol('model', 'ei.model');
+    addCol('thinking_effort', 'ei.thinking_effort');
+    addCol('input_tokens', 'ei.input_tokens');
+    addCol('output_tokens', 'ei.output_tokens');
+    addCol('cached_tokens', 'ei.cached_tokens');
+    addCol('cache_write_tokens', 'ei.cache_write_tokens');
+    addCol('total_tokens', 'ei.total_tokens');
+    addCol('streaming_duration_seconds', 'ei.streaming_duration_seconds');
+    addCol('ttft_seconds', 'ei.ttft_seconds');
+    if (includeSessionRawIdCols) addCol('source_id', 'ei.source_id');
+    if (includeSessionRawIdCols) addCol('db_file', 'ei.db_file');
+    if (needLegacyLockCols) addCol('legacy_event_key', 'ei.legacy_event_key');
+    if (includeSessionRawIdCols) addCol('trajectory_id', hasTrajectoryIdCol ? 'ei.trajectory_id' : "'' AS trajectory_id");
+    if (includeGenerationIndex) addCol('generation_index', hasGenerationIndexCol ? 'ei.generation_index' : 'NULL AS generation_index');
+    if (needLegacyLockCols) addCol('execution', hasExecutionCol ? 'ei.execution' : "'' AS execution");
+    if (includeAccountType) {
+        addCol('account_type', hasAccountTypeCol ? "COALESCE(NULLIF(ei.account_type, ''), 'unknown') AS account_type" : "'unknown' AS account_type");
+    }
+    if (includeTimestampKind) addCol('timestamp_kind', hasTimestampKindCol ? 'ei.timestamp_kind' : "'' AS timestamp_kind");
+    addCol('turn_index', hasTurnIndexCol ? 'ei.turn_index' : 'NULL AS turn_index');
+    addCol('turn_active_seconds', hasTurnActiveCol ? 'ei.turn_active_seconds' : 'NULL AS turn_active_seconds');
+    addCol('turn_tool_calls', hasTurnToolCallsCol ? 'ei.turn_tool_calls' : 'NULL AS turn_tool_calls');
+    addCol('lock_usd', options.hasRateLocks ? 'rl.usd AS lock_usd' : 'NULL AS lock_usd');
+    addCol('lock_unit_price', options.hasRateLocks ? `${ratePriceExpr} AS lock_unit_price` : 'NULL AS lock_unit_price');
+    if (projectSessionGroupKey) {
+        addCol('session_group_key', `${buildPureSqlSessionGroupOrderExpr('ei')} AS session_group_key`);
+    }
+
+    const colIdxByName = new Map<string, number>();
+    const colNames: string[] = [];
+    for (let i = 0; i < selectItems.length; i++) {
+        const name = selectItems[i]!.name;
+        colIdxByName.set(name, i);
+        colNames.push(name);
+    }
+    const idxOf = (name: string): number => colIdxByName.get(name) ?? -1;
+    const columns: InsightSelectColumnMap = {
+        colNames,
+        event_key: idxOf('event_key'),
+        timestamp: idxOf('timestamp'),
+        account_id: idxOf('account_id'),
+        account_email_lower: idxOf('account_email_lower'),
+        account_confidence: idxOf('account_confidence'),
+        env_kind: idxOf('env_kind'),
+        env_id: idxOf('env_id'),
+        env_label: idxOf('env_label'),
+        model: idxOf('model'),
+        thinking_effort: idxOf('thinking_effort'),
+        input_tokens: idxOf('input_tokens'),
+        output_tokens: idxOf('output_tokens'),
+        cached_tokens: idxOf('cached_tokens'),
+        cache_write_tokens: idxOf('cache_write_tokens'),
+        total_tokens: idxOf('total_tokens'),
+        streaming_duration_seconds: idxOf('streaming_duration_seconds'),
+        ttft_seconds: idxOf('ttft_seconds'),
+        source_id: idxOf('source_id'),
+        db_file: idxOf('db_file'),
+        legacy_event_key: idxOf('legacy_event_key'),
+        trajectory_id: idxOf('trajectory_id'),
+        generation_index: idxOf('generation_index'),
+        execution: idxOf('execution'),
+        account_type: idxOf('account_type'),
+        timestamp_kind: idxOf('timestamp_kind'),
+        turn_index: idxOf('turn_index'),
+        turn_active_seconds: idxOf('turn_active_seconds'),
+        turn_tool_calls: idxOf('turn_tool_calls'),
+        lock_usd: idxOf('lock_usd'),
+        lock_unit_price: idxOf('lock_unit_price'),
+        session_group_key: idxOf('session_group_key'),
+    };
+
+    const selectExprSql = selectItems.map((item) => item.expr).join(', ');
     const buildSelectCols = (tableScanHint: string) =>
         options.hasRateLocks
-            ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
-                  ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
-                  ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
-                  rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price
+            ? `SELECT ${selectExprSql}
            FROM ${src.table} ei${tableScanHint}
            LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
            ${rateProfileJoin}`
-            : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
-                  ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
-                  ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
-                  NULL AS lock_usd, NULL AS lock_unit_price
+            : `SELECT ${selectExprSql}
            FROM ${src.table} ei${tableScanHint}`;
     const selectCols = buildSelectCols('');
 
@@ -327,10 +466,11 @@ export function buildInsightEventIndexSelectQuery(options: {
         const branch2Params = [...baseParams, filterAccEmail, ...envFilt.params];
         const unionSql = `${selectCols} WHERE ${branch1Where} UNION ALL ${selectCols} WHERE ${branch2Where}`;
         if (options.orderBySessionGroup) {
-            const sql = `SELECT * FROM (${unionSql}) u ORDER BY ${buildPureSqlSessionGroupOrderExpr('u')}`;
-            return { sql, params: [...branch1Params, ...branch2Params] };
+            const orderExpr = projectSessionGroupKey ? 'u.session_group_key' : buildPureSqlSessionGroupOrderExpr('u');
+            const sql = `SELECT * FROM (${unionSql}) u ORDER BY ${orderExpr}`;
+            return { sql, params: [...branch1Params, ...branch2Params], columns };
         }
-        return { sql: unionSql, params: [...branch1Params, ...branch2Params] };
+        return { sql: unionSql, params: [...branch1Params, ...branch2Params], columns };
     }
 
     const whereParts = [...baseWhereParts];
@@ -348,9 +488,9 @@ export function buildInsightEventIndexSelectQuery(options: {
     const finalSelectCols = src.isV3 && !hasLowerTimeBound && !hasSelectiveFilter ? buildSelectCols(' NOT INDEXED') : selectCols;
     const whereSql = `WHERE ${whereParts.join(' AND ')}`;
     const orderSql = options.orderBySessionGroup
-        ? ` ORDER BY ${buildPureSqlSessionGroupOrderExpr('ei')}`
+        ? ` ORDER BY ${projectSessionGroupKey ? 'session_group_key' : buildPureSqlSessionGroupOrderExpr('ei')}`
         : '';
-    return { sql: `${finalSelectCols} ${whereSql}${orderSql}`, params };
+    return { sql: `${finalSelectCols} ${whereSql}${orderSql}`, params, columns };
 }
 
 const REQUIRED_EVENT_INDEX_COLUMNS = [

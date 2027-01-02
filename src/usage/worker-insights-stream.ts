@@ -8,7 +8,7 @@ import {
     registerSessionGroupKeyFunction,
     type EventIndexFilter,
 } from '../usage-aggregate.js';
-import { INSIGHT_SELECT_COL } from './aggregate-index-query.js';
+import type { InsightProjectionMode } from './aggregate-index-query.js';
 import { createCachedUnitPriceParser } from './aggregate-env-pricing.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import { normalizeEventEnvironment, resolveDatabaseModelFullName } from '../usage-types.js';
@@ -101,6 +101,8 @@ export function streamInsightEventSamples(
         useIndex?: boolean;
         filter?: EventIndexFilter;
         orderBySessionGroup?: boolean;
+        projectionMode?: InsightProjectionMode;
+        includeTimestampKind?: boolean;
         /**
          * When true, reuses a single monomorphic sample object across callbacks to eliminate
          * per-row heap allocations (callers MUST NOT retain references to the sample).
@@ -247,56 +249,66 @@ export function streamInsightEventSamples(
 
     const reuseSample = pushdown?.reuseSampleObject === true;
     const scratchSample = reuseSample ? createMonomorphicSample() : null;
+    let prevSamplePriced = true;
+    let lastSqlGroupKey = '';
+    let lastJsGroupKey = '';
 
     if (useEventIndex) {
-        const { sql, params } = buildInsightEventIndexSelectQuery({
+        const { sql, params, columns: C } = buildInsightEventIndexSelectQuery({
             hasRateLocks,
             startSec: pushdown?.startSec,
             endExclusiveSec: pushdown?.endExclusiveSec,
             filter: pushdown?.filter,
             orderBySessionGroup: pushdown?.orderBySessionGroup,
             preloadRateProfiles: preloadedProfiles.size > 0 || !hasProfiles,
+            projectionMode: pushdown?.projectionMode,
+            includeTimestampKind: pushdown?.includeTimestampKind,
             conn,
         });
         const stmt = conn.prepare(sql);
         const canReturnArrays = typeof (stmt as { setReturnArrays?: (enabled: boolean) => void }).setReturnArrays === 'function';
-        if (canReturnArrays) {
-            (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
-        }
-        const C = INSIGHT_SELECT_COL;
-        const iter = stmt.iterate(...params) as Iterable<unknown>;
-        for (const rawRow of iter) {
-            const arr = canReturnArrays ? (rawRow as unknown[]) : null;
-            const obj = arr ? null : (rawRow as Record<string, unknown>);
-            const rawModelVal = arr ? arr[C.model] : obj!.model;
-            const rawEffortVal = arr ? arr[C.thinking_effort] : obj!.thinking_effort;
+        const hasEventKeyCol = C.event_key >= 0;
+        const hasLegacyKeyCol = C.legacy_event_key >= 0;
+        const hasAccConfCol = C.account_confidence >= 0;
+        const hasSourceIdCol = C.source_id >= 0;
+        const hasDbFileCol = C.db_file >= 0;
+        const hasTrajIdCol = C.trajectory_id >= 0;
+        const hasGenIdxCol = C.generation_index >= 0;
+        const hasExecCol = C.execution >= 0;
+        const hasAccTypeCol = C.account_type >= 0;
+        const hasTsKindCol = C.timestamp_kind >= 0;
+        const hasGroupKeyCol = C.session_group_key >= 0;
+
+        const emitArrayRow = (arr: unknown[]): void => {
+            const rawModelVal = arr[C.model];
+            const rawEffortVal = arr[C.thinking_effort];
             const rawModel = String(rawModelVal ?? '');
             const rawEffort = typeof rawEffortVal === 'string' ? rawEffortVal : '';
             const hydratedModel = resolveCachedModel(rawModel);
             const effort = resolveCachedEffort(rawEffort, rawModel);
-            const inputTokens = Number((arr ? arr[C.input_tokens] : obj!.input_tokens) ?? 0);
-            const outputTokens = Number((arr ? arr[C.output_tokens] : obj!.output_tokens) ?? 0);
-            const cachedTokens = Number((arr ? arr[C.cached_tokens] : obj!.cached_tokens) ?? 0);
-            const cacheWriteTokens = Number((arr ? arr[C.cache_write_tokens] : obj!.cache_write_tokens) ?? 0);
-            const rawEventKey = arr ? arr[C.event_key] : obj!.event_key;
-            const rawLegacyKey = arr ? arr[C.legacy_event_key] : obj!.legacy_event_key;
-            const eventKey = typeof rawEventKey === 'string' ? rawEventKey : '';
-            const legacyKey = typeof rawLegacyKey === 'string' ? rawLegacyKey : '';
-            const rawLockUsd = arr ? arr[C.lock_usd] : obj!.lock_usd;
-            const rawLockPrice = arr ? arr[C.lock_unit_price] : obj!.lock_unit_price;
-            const rawTs = Number((arr ? arr[C.timestamp] : obj!.timestamp) ?? 0);
-            const rawAccountId = arr ? arr[C.account_id] : obj!.account_id;
-            const rawAccountEmail = arr ? arr[C.account_email_lower] : obj!.account_email_lower;
-            const rawEnvKind = arr ? arr[C.env_kind] : obj!.env_kind;
-            const rawEnvId = arr ? arr[C.env_id] : obj!.env_id;
-            const rawDbFile = arr ? arr[C.db_file] : obj!.db_file;
-            const rawTrajId = arr ? arr[C.trajectory_id] : obj!.trajectory_id;
-            const rawExec = arr ? arr[C.execution] : obj!.execution;
+            const inputTokens = Number(arr[C.input_tokens] ?? 0);
+            const outputTokens = Number(arr[C.output_tokens] ?? 0);
+            const cachedTokens = Number(arr[C.cached_tokens] ?? 0);
+            const cacheWriteTokens = Number(arr[C.cache_write_tokens] ?? 0);
+            const rawLockUsd = arr[C.lock_usd];
+            const rawLockPrice = arr[C.lock_unit_price];
+            const rawTs = Number(arr[C.timestamp] ?? 0);
+            const rawAccountId = arr[C.account_id];
+            const rawAccountEmail = arr[C.account_email_lower];
+            const rawEnvKind = arr[C.env_kind];
+            const rawEnvId = arr[C.env_id];
+            const rawDbFile = hasDbFileCol ? arr[C.db_file] : '';
+            const rawTrajId = hasTrajIdCol ? arr[C.trajectory_id] : '';
+            const rawExec = hasExecCol ? arr[C.execution] : '';
 
             let lock: Readonly<ScratchLockResult>;
             if (rawLockPrice === null || rawLockPrice === undefined) {
+                const rawLegacyKey = hasLegacyKeyCol ? arr[C.legacy_event_key] : '';
+                const legacyKey = typeof rawLegacyKey === 'string' ? rawLegacyKey : '';
                 if (legacyKey && selectLockByKey) {
-                    const rawAccConf = arr ? arr[C.account_confidence] : obj!.account_confidence;
+                    const rawEventKey = hasEventKeyCol ? arr[C.event_key] : '';
+                    const eventKey = typeof rawEventKey === 'string' ? rawEventKey : '';
+                    const rawAccConf = hasAccConfCol ? arr[C.account_confidence] : 'unknown';
                     lock = resolveLock(
                         rawLockUsd,
                         rawLockPrice,
@@ -324,7 +336,7 @@ export function streamInsightEventSamples(
                 lock = resolveLock(
                     rawLockUsd,
                     rawLockPrice,
-                    eventKey,
+                    '',
                     '',
                     undefined,
                     inputTokens,
@@ -334,18 +346,18 @@ export function streamInsightEventSamples(
                 );
             }
 
-            const rawAccType = arr ? arr[C.account_type] : obj!.account_type;
+            const rawAccType = hasAccTypeCol ? arr[C.account_type] : 'unknown';
             const accType = rawAccType === 'consumer' || rawAccType === 'enterprise_vertex' ? rawAccType : 'unknown';
-            const rawTsKind = arr ? arr[C.timestamp_kind] : obj!.timestamp_kind;
+            const rawTsKind = hasTsKindCol ? arr[C.timestamp_kind] : undefined;
             const tsKind = rawTsKind === 'end' ? ('end' as const) : rawTsKind === 'start' ? ('start' as const) : undefined;
-            const rawDur = arr ? arr[C.streaming_duration_seconds] : obj!.streaming_duration_seconds;
-            const rawTtft = arr ? arr[C.ttft_seconds] : obj!.ttft_seconds;
-            const rawTurnIdx = arr ? arr[C.turn_index] : obj!.turn_index;
-            const rawTurnActive = arr ? arr[C.turn_active_seconds] : obj!.turn_active_seconds;
-            const rawTurnTools = arr ? arr[C.turn_tool_calls] : obj!.turn_tool_calls;
-            const rawGenIdx = arr ? arr[C.generation_index] : obj!.generation_index;
-            const rawSourceId = arr ? arr[C.source_id] : obj!.source_id;
-            const rawTotalTok = Number((arr ? arr[C.total_tokens] : obj!.total_tokens) ?? 0);
+            const rawDur = arr[C.streaming_duration_seconds];
+            const rawTtft = arr[C.ttft_seconds];
+            const rawTurnIdx = arr[C.turn_index];
+            const rawTurnActive = arr[C.turn_active_seconds];
+            const rawTurnTools = arr[C.turn_tool_calls];
+            const rawGenIdx = hasGenIdxCol ? arr[C.generation_index] : null;
+            const rawSourceId = hasSourceIdCol ? arr[C.source_id] : '';
+            const rawTotalTok = Number(arr[C.total_tokens] ?? 0);
 
             const sample = scratchSample ?? createMonomorphicSample();
             sample.timestamp = rawTs;
@@ -382,18 +394,64 @@ export function streamInsightEventSamples(
                 typeof rawGenIdx === 'number' && Number.isSafeInteger(rawGenIdx) && rawGenIdx >= 0 ? rawGenIdx : null;
             sample.execution = typeof rawExec === 'string' ? rawExec : '';
             sample.account_type = accType;
-            sample.usd = lock.usd;
-            sample.priced = lock.priced;
-            sample.cache_saved_usd = lock.cache_saved_usd;
-            sample.cache_read_saved_usd = lock.cache_read_saved_usd;
-            sample.cache_read_premium_usd = lock.cache_read_premium_usd;
-            sample.cache_write_saved_usd = lock.cache_write_saved_usd;
-            sample.cache_write_premium_usd = lock.cache_write_premium_usd;
-            sample.input_usd = lock.input_usd;
-            sample.output_usd = lock.output_usd;
-            sample.cache_read_usd = lock.cache_read_usd;
-            sample.cache_write_usd = lock.cache_write_usd;
+            if (hasGroupKeyCol) {
+                const rawSqlKey = typeof arr[C.session_group_key] === 'string' ? (arr[C.session_group_key] as string) : '';
+                if (rawSqlKey === '') {
+                    sample.session_group_key = '';
+                } else if (rawSqlKey === lastSqlGroupKey) {
+                    sample.session_group_key = lastJsGroupKey;
+                } else {
+                    const sepIdx = rawSqlKey.indexOf('\x1f');
+                    const converted = sepIdx >= 0 ? `${rawSqlKey.slice(0, sepIdx)}\0${rawSqlKey.slice(sepIdx + 1)}` : '';
+                    lastSqlGroupKey = rawSqlKey;
+                    lastJsGroupKey = converted;
+                    sample.session_group_key = converted;
+                }
+            }
+            if (lock.priced) {
+                sample.usd = lock.usd;
+                sample.priced = true;
+                sample.cache_saved_usd = lock.cache_saved_usd;
+                sample.cache_read_saved_usd = lock.cache_read_saved_usd;
+                sample.cache_read_premium_usd = lock.cache_read_premium_usd;
+                sample.cache_write_saved_usd = lock.cache_write_saved_usd;
+                sample.cache_write_premium_usd = lock.cache_write_premium_usd;
+                sample.input_usd = lock.input_usd;
+                sample.output_usd = lock.output_usd;
+                sample.cache_read_usd = lock.cache_read_usd;
+                sample.cache_write_usd = lock.cache_write_usd;
+                prevSamplePriced = true;
+            } else if (!reuseSample || prevSamplePriced) {
+                sample.usd = 0;
+                sample.priced = false;
+                sample.cache_saved_usd = 0;
+                sample.cache_read_saved_usd = 0;
+                sample.cache_read_premium_usd = 0;
+                sample.cache_write_saved_usd = 0;
+                sample.cache_write_premium_usd = 0;
+                sample.input_usd = 0;
+                sample.output_usd = 0;
+                sample.cache_read_usd = 0;
+                sample.cache_write_usd = 0;
+                prevSamplePriced = false;
+            }
             onSample(sample);
+        };
+
+        if (canReturnArrays) {
+            (stmt as { setReturnArrays: (enabled: boolean) => void }).setReturnArrays(true);
+            for (const row of stmt.iterate(...params) as Iterable<unknown[]>) {
+                emitArrayRow(row);
+            }
+        } else {
+            const colNames = C.colNames;
+            const objScratch = new Array<unknown>(colNames.length);
+            for (const obj of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
+                for (let i = 0; i < colNames.length; i++) {
+                    objScratch[i] = obj[colNames[i]!];
+                }
+                emitArrayRow(objScratch);
+            }
         }
         return;
     }
