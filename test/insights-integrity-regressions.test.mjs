@@ -1042,8 +1042,8 @@ test('P1-09: finalizeDeferredQuotaAttribution 不清零已归因的完整周期�
     },
   ];
   const report = computeInsightsReport(events, snapshots, {
-    period: 'all',
-    asOfSeconds: baseTs + 10_000,
+    range: 'all',
+    nowMs: (baseTs + 10_000) * 1000,
     preferredQuotaAccountId: 'acc-a',
   });
   const quotaCard = report.cards.quota_value;

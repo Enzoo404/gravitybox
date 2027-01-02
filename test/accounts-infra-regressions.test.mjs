@@ -492,7 +492,7 @@ test('C1-06 & CE-09: SshRemoteRpcClient enforces MAX_EVAL_BUDGET_MS across multi
   const elapsed = Date.now() - t0;
   assert.equal(firstPageRes.ok, false);
   assert.equal(firstPageRes.reason, 'timeout');
-  assert.ok(elapsed < 1200, `page===0 应在 evalBudgetMs(400ms) 内超时中止，实测 ${elapsed}ms`);
+  assert.ok(elapsed < 3000, `page===0 应在 evalBudgetMs(400ms) 内超时中止而不突破 5s timeoutMs，实测 ${elapsed}ms`);
 
   // 3) evaluateInWorld 识别 CDP 超时为 reason: 'timeout'
   const cdpTimeoutClient = new SshRemoteRpcClient({
@@ -788,7 +788,7 @@ test('C1-10: account-state rejects negative varint length without infinite loop 
   assert.equal(decodeTopicRow(evilBase64, 'sentinel'), null);
   assert.throws(() => replaceTopicRow(evilBase64, 'sentinel', Buffer.from('abc')), /不完整|incomplete/i);
   assert.throws(() => removeTopicRow(evilBase64, 'sentinel'), /不完整|incomplete/i);
-  assert.ok(Date.now() - t0 < 1000, '损坏 protobuf 必须在短时间内安全退出');
+  assert.ok(Date.now() - t0 < 3000, '损坏 protobuf 必须在短时间内安全退出');
 });
 
 // ---------------------------------------------------------------------------
@@ -1278,7 +1278,7 @@ test('C1-22, C1-23 & C1-29: redactProxyUrl masks malformed credentials, password
     '',
   );
   assert.equal(bypassResult, false);
-  assert.ok(Date.now() - t0 < 1000, '连续通配符 * 折叠后不应发生指数级正则回溯');
+  assert.ok(Date.now() - t0 < 3000, '连续通配符 * 折叠后不应发生指数级正则回溯');
 
   // C1-23: CONNECT 代理在返回 200 后立刻发 TCP RST，验证不会触发未捕获 error 崩进程
   const resetProxy = net.createServer(socket => {

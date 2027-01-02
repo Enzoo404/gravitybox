@@ -513,12 +513,16 @@ test('hardening [P9/GATE-06]: artifact-forensics 拦截 dist/ 非 .js 夹带、�
     res.errors.some((e) => e.includes('native.node')),
     res.errors.join('\n'),
   );
-  if (process.platform === 'darwin') {
+  await t.test('macOS lipo rejects fake Mach-O runtime/node', (st) => {
+    if (process.platform !== 'darwin') {
+      st.skip('requires macOS lipo binary inspection');
+      return;
+    }
     assert.ok(
       res.errors.some((e) => e.includes('Contents/Resources/runtime/node') && e.includes('lipo')),
       res.errors.join('\n'),
     );
-  }
+  });
 });
 
 test('hardening [GATE-13]: installSecurityClis 同目录暂存且在 EXDEV 时安全回退 copyFileSync + rmSync', async (t) => {

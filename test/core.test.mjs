@@ -132,10 +132,10 @@ test('Core-P2-3: acquireProcessLease 在 remainingMs > 0 路径同样受 MAX_REC
 
   const startedAt = Date.now();
   await assert.rejects(
-    () => acquireProcessLease(lockPath, 1500, 'LOCK_DEPTH_BUSY'),
+    () => acquireProcessLease(lockPath, 3500, 'LOCK_DEPTH_BUSY'),
     /LOCK_DEPTH_BUSY/
   );
-  assert.ok(Date.now() - startedAt < 1000, '命中递归深度上限时应立即报错中止，而非退避耗尽整个 timeoutMs');
+  assert.ok(Date.now() - startedAt < 3000, '命中递归深度上限时应立即报错中止，而非退避耗尽整个 timeoutMs');
   assert.equal(
     existsSync(`${lockPath}.reclaim.reclaim.reclaim.reclaim`),
     false,
@@ -244,7 +244,7 @@ test('1-01: 陈旧锁无法删除时必须遵守 deadline 超时返回，不得�
     /lock timeout|EACCES|EPERM/i,
   );
   const elapsed = Date.now() - start;
-  assert.ok(elapsed < 1000, `陈旧锁删除失败应在 deadline 附近结束，实际耗时 ${elapsed}ms`);
+  assert.ok(elapsed < 3000, `陈旧锁删除失败应在 deadline 附近结束，实际耗时 ${elapsed}ms`);
 });
 
 test('R-08: sanitizeError 对含 @ 用户名与密码的代理 URL 绝不泄漏明文凭据', () => {

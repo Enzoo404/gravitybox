@@ -171,7 +171,7 @@ test('P1-2 回归：SSH 远程模式仅采信 allSummaries 中归属当前会话
       timestamp: Date.now(),
     })
   );
-  await new Promise((r) => setTimeout(r, 30));
+  await waitFor(() => pushed.length >= 1, { timeoutMs: 3000, label: 'ssh-target initial push' });
 
   assert.equal(pushed.length, 1);
   assert.ok(fetchedStepIds.includes(childId), '直接子智能体应被拉取');
@@ -260,7 +260,7 @@ test('P1-20: SSH 超过 32 个子轨迹跨轮完整采集、终态复用且单�
     isStreaming: false,
     timestamp: Date.now(),
   }));
-  await new Promise(r => setTimeout(r, 40));
+  await waitFor(() => pushed.length >= 1, { timeoutMs: 3000, label: 'ssh-33 initial partial push' });
 
   // 第 1 轮最多抓取 32 个子轨迹，未收齐前必须标为 partial
   assert.equal(pushed.at(-1).availability, 'partial');
@@ -314,7 +314,7 @@ test('P1-20: SSH 超过 32 个子轨迹跨轮完整采集、终态复用且单�
     isStreaming: false,
     timestamp: Date.now(),
   }));
-  await new Promise(r => setTimeout(r, 30));
+  await waitFor(() => pushedSingle.length >= 1, { timeoutMs: 3000, label: 'ssh-single-fail partial push' });
   assert.equal(pushedSingle.at(-1).availability, 'partial', '单侧 RPC 失败必须标记 partial');
   assert.ok((pushedSingle.at(-1).failedChildCount ?? 0) >= 1, '单侧 RPC 失败必须计入 failedChildCount');
   bridge2.dispose();
@@ -789,7 +789,10 @@ test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite Wal
       isStreaming: false,
       timestamp: Date.now(),
     }));
-    await new Promise(r => setTimeout(r, 40));
+    await waitFor(() => remoteStepsCalls >= 1 && remoteCdpEvaluateCalls >= 1, {
+      timeoutMs: 3000,
+      label: 'remote-idle initial steps push',
+    });
     assert.equal(remoteStepsCalls, 1);
     const evalsBeforeIdlePoll = remoteCdpEvaluateCalls;
 
@@ -927,7 +930,7 @@ test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续
   assert.equal(fileWatchers1.size, 2, '应继续挂载 .db 与 .db-wal 单文件 watcher');
   const walWatcher1 = [...fileWatchers1.entries()].find(([p]) => p.endsWith('.db-wal'))?.[1];
   walWatcher1.trigger('change', null);
-  await new Promise((r) => setTimeout(r, 90));
+  await waitFor(() => matched1.length >= 1, { timeoutMs: 3000, label: 'walWatcher1 debounce flush' });
   assert.deepEqual(matched1, ['local::main']);
   ctrl1.close();
 
@@ -960,7 +963,7 @@ test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续
   assert.equal(ctrl2.isActive(), true);
   const walWatcher2 = [...fileWatchers2.entries()].find(([p]) => p.endsWith('.db-wal'))?.[1];
   walWatcher2.trigger('change', null);
-  await new Promise((r) => setTimeout(r, 90));
+  await waitFor(() => matched2.length >= 1, { timeoutMs: 3000, label: 'walWatcher2 debounce flush' });
   assert.deepEqual(matched2, ['local::main']);
   // 旧目录 watcher 若在 error/close 后晚到回调，不得影响状态
   dirWatcher2.trigger('rename', `${convId}.db`);

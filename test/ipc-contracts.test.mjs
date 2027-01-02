@@ -567,7 +567,6 @@ test('Main IPC 集成测试: 0.9.0 账号管理、额度策略、Token 用量与
 
     await rpc(directory, { command: 'stop' });
     await until(async () => child.exitCode === 0);
-    await sleep(50);
   } finally {
     await stopBackendChild(child);
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -760,7 +759,6 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、语言切换与�
     assert.equal(stderr, '');
     await rpc(dir, { command: 'stop' });
     await until(async () => child.exitCode === 0, 10000);
-    await sleep(50);
   } finally {
     await stopBackendChild(child);
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
